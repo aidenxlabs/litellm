@@ -1,12 +1,9 @@
 //! The conversions the generated management API types offer around their wrapped values: a
 //! JSON-RPC body from one message or a batch, a JSON-RPC id from an integer and its text form, and
-//! the transparent list and map answers to and from what they wrap.
-
-use std::collections::HashMap;
+//! the transparent list answers to and from what they wrap.
 
 use litellm_client::admin::generated::{
-    JsonRpcBody, JsonRpcEnvelope, JsonRpcId, LicenseEntitlementsReply, PolicyTemplateList,
-    PolicyTemplateView,
+    JsonRpcBody, JsonRpcEnvelope, JsonRpcId, PolicyTemplateList, PolicyTemplateView,
 };
 use serde_json::json;
 
@@ -44,12 +41,6 @@ fn a_json_rpc_id_shows_as_its_bare_value() {
 
 #[test]
 fn transparent_answers_convert_to_and_from_what_they_wrap() {
-    let granted = HashMap::from([("scim".to_owned(), true), ("saml_sso".to_owned(), false)]);
-    let reply = LicenseEntitlementsReply::from(granted.clone());
-    assert_eq!(reply.get("scim"), Some(&true));
-    assert_eq!(reply.len(), 2);
-    assert_eq!(HashMap::from(reply), granted);
-
     let templates: Vec<PolicyTemplateView> = Vec::new();
     let list = PolicyTemplateList::from(templates);
     assert!(list.is_empty());

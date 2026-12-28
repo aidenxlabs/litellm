@@ -1,13 +1,11 @@
 //! The expansion of a request that names a prompt (design §8.23.1): the reference is parsed
-//! strictly, the principal's allowlist and the license are checked before anything is read, the
-//! version is chosen from what the caller may see, the template is rendered with the variables and
+//! strictly, the principal's allowlist is checked before anything is read, the version is chosen from what the caller may see, the template is rendered with the variables and
 //! merged with what the client sent.
 
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use litellm_domain::ids::PromptId;
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::platform::prompt::dotprompt::{split_roles, variables_forge_roles};
 use litellm_domain::platform::prompt::merge::{
     ClientParts, MergeFlags, Merged, Params, TemplateParts, merge,
@@ -19,10 +17,9 @@ use litellm_ports::platform::{
 use litellm_ports::provider::Protocol;
 use serde_json::{Map, Value, json};
 
-use crate::auth::{AuthError, Principal};
+use crate::auth::Principal;
 use crate::error::AppError;
 use crate::inference::prompt::{ExpandedPrompt, PromptExpander};
-use crate::license::{RuntimeDecision, RuntimeGate};
 use crate::platform::error::{PlatformError, RenderReason};
 use crate::prompts::sources::PromptSourceError;
 
@@ -73,7 +70,6 @@ pub trait ExternalVersions: Send + Sync {
 pub struct RepoPromptExpander<R, E> {
     repo: R,
     engine: E,
-    gate: Arc<dyn RuntimeGate>,
     external: Arc<dyn ExternalVersions>,
 }
 
@@ -81,13 +77,11 @@ impl<R: PromptRepo, E: TemplateEngine> RepoPromptExpander<R, E> {
     pub fn new(
         repo: R,
         engine: E,
-        gate: Arc<dyn RuntimeGate>,
         external: Arc<dyn ExternalVersions>,
     ) -> RepoPromptExpander<R, E> {
         RepoPromptExpander {
             repo,
             engine,
-            gate,
             external,
         }
     }
@@ -113,7 +107,6 @@ impl<R: PromptRepo, E: TemplateEngine> RepoPromptExpander<R, E> {
         if !principal.prompts.permits(&reference.name) {
             return Err(AppError::NotFound);
         }
-        self.licensed(principal)?;
         let scope = AgentScope {
             org: principal.org,
             team: Some(principal.team),
@@ -179,20 +172,6 @@ impl<R: PromptRepo, E: TemplateEngine> RepoPromptExpander<R, E> {
             version_id: version.id,
             content_hash: version.content_hash,
         }))
-    }
-
-    fn licensed(&self, principal: &Principal) -> Result<(), AppError> {
-        match self
-            .gate
-            .runtime(FeatureId::ScopedPrompts, &principal.org.to_string())
-        {
-            RuntimeDecision::Allowed => Ok(()),
-            RuntimeDecision::Block | RuntimeDecision::Skip => {
-                Err(AppError::Auth(AuthError::LicenseRequired {
-                    feature: FeatureId::ScopedPrompts,
-                }))
-            }
-        }
     }
 }
 

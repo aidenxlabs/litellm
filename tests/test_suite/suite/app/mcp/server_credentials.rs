@@ -1077,7 +1077,7 @@ async fn token_exchange_failures_map_to_a_user_action_or_a_server_fault() {
         rig.resolver.resolve(&principal, &row).await.unwrap_err(),
         AccessIssue::AuthRequired
     );
-    *rig.subjects.result.lock().unwrap() = Err(SubjectError::LicenseRequired);
+    *rig.subjects.result.lock().unwrap() = Err(SubjectError::Unavailable);
     assert_eq!(
         rig.resolver.resolve(&principal, &row).await.unwrap_err(),
         AccessIssue::Internal

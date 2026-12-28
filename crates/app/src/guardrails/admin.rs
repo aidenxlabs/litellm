@@ -12,7 +12,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures_util::future::BoxFuture;
 use litellm_domain::admin::visible_scope;
 use litellm_domain::authz::{Action, AdminResource, Decision, DenyReason, Target, authorize};
 use litellm_domain::guardrails::cel_cost::{CelLimits, check_program};
@@ -29,8 +28,6 @@ use litellm_domain::ids::{CredentialId, EventId, GuardrailId, IntegrationId, Mod
 use litellm_domain::integrations::binding::ENDPOINT_KEY;
 use litellm_domain::integrations::policy::ContentMode;
 use litellm_domain::integrations::{IntegrationKind, IntegrationScope};
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::{GatedConfig, WriteClass};
 use litellm_domain::usage::GuardrailUnitName;
 use litellm_ports::clock::IdGen;
 use litellm_ports::egress::GuardrailRegistry;
@@ -46,14 +43,13 @@ pub use litellm_ports::config::{GuardrailConfigRow, MountScope};
 pub use litellm_ports::guardrail::GuardrailAdminRepo;
 pub use litellm_ports::tenancy::Actor;
 
-use super::resolver::{DriverFacts, scope_key};
+use super::resolver::DriverFacts;
 use super::runner::{
     GuardrailInstance, GuardrailRunner, RequestModels, RunCtx, TOKEN_ENDPOINT_KEY,
     token_endpoint_of,
 };
 use crate::admin::tenancy::audit_entry;
 use crate::integrations::{IntegrationSecrets, SecretOpenError, canonical};
-use crate::license::{Gate, GatedObject, LicenseError};
 
 pub const PAGE_DEFAULT: u32 = 50;
 pub const PAGE_MAX: u32 = 200;
@@ -70,8 +66,6 @@ pub enum GuardrailAdminError {
     NotFound,
     #[error("forbidden")]
     Forbidden,
-    #[error("license required")]
-    LicenseRequired(FeatureId),
     #[error("invalid request")]
     Invalid { field: String, code: &'static str },
     #[error("conflict")]
@@ -128,48 +122,10 @@ pub(super) fn store_failure(error: RepoError) -> GuardrailAdminError {
     }
 }
 
-/// The license check of a write, over whatever holds the license: a missing entitlement is
-/// `LicenseRequired`, a license store that cannot answer is `Unavailable` (ruling 146 C3).
-pub trait GuardrailWriteGate: Send + Sync {
-    fn check_write<'a>(
-        &'a self,
-        actor: &'a Actor,
-        feature: FeatureId,
-        change: (Option<&'a GatedConfig>, Option<&'a GatedConfig>),
-        object: &'a GatedObject,
-    ) -> BoxFuture<'a, Result<WriteClass, GuardrailAdminError>>;
-}
-
-impl<R, G> GuardrailWriteGate for Gate<R, G>
-where
-    R: litellm_ports::license::LicenseRepo + 'static,
-    G: IdGen + 'static,
-{
-    fn check_write<'a>(
-        &'a self,
-        actor: &'a Actor,
-        feature: FeatureId,
-        (before, after): (Option<&'a GatedConfig>, Option<&'a GatedConfig>),
-        object: &'a GatedObject,
-    ) -> BoxFuture<'a, Result<WriteClass, GuardrailAdminError>> {
-        Box::pin(async move {
-            Gate::check_write(self, actor, feature, before, after, object)
-                .await
-                .map_err(|error| match error {
-                    LicenseError::LicenseRequired { feature } => {
-                        GuardrailAdminError::LicenseRequired(feature)
-                    }
-                    other => GuardrailAdminError::from_cause(&other),
-                })
-        })
-    }
-}
-
 pub struct AdminServices {
     pub registry: Arc<dyn GuardrailRegistry>,
     pub drivers: Arc<dyn DriverFacts>,
     pub secrets: Arc<dyn IntegrationSecrets>,
-    pub gate: Arc<dyn GuardrailWriteGate>,
     pub runner: Arc<GuardrailRunner>,
     pub models: RequestModels,
     pub ids: Arc<dyn IdGen>,
@@ -299,7 +255,6 @@ pub struct DriverInfo {
     pub name: &'static str,
     pub registered: bool,
     pub modes: Vec<&'static str>,
-    pub license_feature: Option<&'static str>,
     pub data_categories: Vec<&'static str>,
     pub request_overridable: &'static [&'static str],
     pub default_api_base: Option<&'static str>,
@@ -535,18 +490,15 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
         &self,
         actor: &Actor,
         row: &GuardrailConfigRow,
-        before: Option<&GuardrailConfigRow>,
     ) -> Result<(), GuardrailAdminError> {
         let driver = self
             .svc
             .registry
             .driver(&row.driver)
             .ok_or_else(|| unknown_driver(&row.driver))?;
-        let rule = self
-            .svc
-            .drivers
-            .rule(&row.driver)
-            .ok_or_else(|| unknown_driver(&row.driver))?;
+        if self.svc.drivers.rule(&row.driver).is_none() {
+            return Err(unknown_driver(&row.driver));
+        }
         if row.modes.is_empty() {
             return Err(invalid("modes", "mode"));
         }
@@ -606,23 +558,7 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
                     invalid("params.api_base", "url_refused")
                 }
             })?;
-        self.check_credential(row).await?;
-        if let Some(feature) = rule.license_feature {
-            let object = GatedObject {
-                kind: "guardrail",
-                id: row.id.to_string(),
-                org: row.owner_org,
-            };
-            let (previous, now) = (
-                before.map(|_| GatedConfig::Enabled(true)),
-                GatedConfig::Enabled(true),
-            );
-            self.svc
-                .gate
-                .check_write(actor, feature, (previous.as_ref(), Some(&now)), &object)
-                .await?;
-        }
-        Ok(())
+        self.check_credential(row).await
     }
 
     async fn check_credential(&self, row: &GuardrailConfigRow) -> Result<(), GuardrailAdminError> {
@@ -689,7 +625,7 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
             InstanceStatus::PendingReview
         };
         let row = self.row_of(req, status)?;
-        self.check(actor, &row, None).await?;
+        self.check(actor, &row).await?;
         let outcome = self
             .store
             .create_audited(&self.audit(actor), &row, idem.as_ref())
@@ -758,7 +694,7 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
         if !platform_wide(actor) && security_fields_changed(&old, &new) {
             new.status = InstanceStatus::PendingReview;
         }
-        self.check(actor, &new, Some(&old)).await?;
+        self.check(actor, &new).await?;
         self.store
             .update_audited(&self.audit(actor), "guardrail.update", &new)
             .await
@@ -821,8 +757,7 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
     }
 
     /// Replaces the entities the instance is mounted on. An organization's instance mounts only
-    /// on that organization's entities. Mounts on a team, project or key are the
-    /// `scoped_guardrails` feature: without the license they cannot be created or widened.
+    /// on that organization's entities.
     pub async fn replace_mounts(
         &self,
         actor: &Actor,
@@ -849,25 +784,6 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
                 return Err(invalid("scopes", "foreign_entity"));
             }
         }
-        let old = self.store.mounts(id).await.map_err(store_failure)?;
-        let (before, after) = (scoped(&old), scoped(&scopes));
-        if !before.is_empty() || !after.is_empty() {
-            let (before, after) = (GatedConfig::Mounts(before), GatedConfig::Mounts(after));
-            let object = GatedObject {
-                kind: "guardrail",
-                id: id.to_string(),
-                org: row.owner_org,
-            };
-            self.svc
-                .gate
-                .check_write(
-                    actor,
-                    FeatureId::ScopedGuardrails,
-                    (Some(&before), Some(&after)),
-                    &object,
-                )
-                .await?;
-        }
         self.store
             .replace_mounts_audited(&self.audit(actor), &row, &scopes)
             .await
@@ -893,7 +809,7 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
         if !row.modes.contains(&mode) {
             return Err(invalid("mode", "mode_unsupported"));
         }
-        self.check(actor, &row, None).await?;
+        self.check(actor, &row).await?;
         let cel_cost = cel_cost_estimate(&row)?;
         let input = trial_input(&texts, mode, row.id);
         let instance = self.trial_instance(&row)?;
@@ -1014,7 +930,6 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
                             .map(|mode| mode.name())
                             .collect()
                     }),
-                    license_feature: kind.license_feature().map(|feature| feature.id()),
                     data_categories: kind
                         .data_categories()
                         .iter()
@@ -1026,19 +941,6 @@ impl<S: GuardrailAdminRepo> GuardrailAdmin<S> {
             })
             .collect()
     }
-}
-
-fn scoped(scopes: &[MountScope]) -> BTreeSet<String> {
-    scopes
-        .iter()
-        .filter(|scope| {
-            matches!(
-                scope,
-                MountScope::Team(_) | MountScope::Project(_) | MountScope::Key(_)
-            )
-        })
-        .map(scope_key)
-        .collect()
 }
 
 /// The static cost of a CEL rule draft: the program, or every `when` of its rules added up (the

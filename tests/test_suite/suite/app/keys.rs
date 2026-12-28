@@ -10,7 +10,6 @@ use jiff::{SignedDuration, Timestamp};
 use litellm_app::admin::key_views::{KeyPatch, KeyViews};
 use litellm_app::admin::keys::{KeyRequest, KeyStores, Keys, OwnerRef};
 use litellm_app::admin::tenancy::Tenancy;
-use litellm_app::license::{Gate, GateCounters, LicenseHandle};
 use litellm_app::{OsSecretRng, UlidGen};
 use litellm_domain::authz::{Caller, KeyScope, Role, RoleScope, Subject, membership_coverage};
 use litellm_domain::ids::{
@@ -25,7 +24,6 @@ use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::jobs::PgJobLock;
 use litellm_infra_postgres::keys::PgKeyRepo;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::pools::{PgPools, PoolSizes, PoolsConfig};
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_ports::clock::Clock;
@@ -72,15 +70,8 @@ impl Clock for TestClock {
     }
 }
 
-pub(super) type TestKeys = Keys<
-    PgKeyRepo,
-    PgIdempotencyRepo,
-    PgTenancyRepo,
-    OsSecretRng,
-    TestClock,
-    UlidGen,
-    PgLicenseRepo,
->;
+pub(super) type TestKeys =
+    Keys<PgKeyRepo, PgIdempotencyRepo, PgTenancyRepo, OsSecretRng, TestClock, UlidGen>;
 
 pub(super) fn keys_over(pools: &PgPools, clock: &TestClock) -> TestKeys {
     Keys::new(
@@ -93,12 +84,6 @@ pub(super) fn keys_over(pools: &PgPools, clock: &TestClock) -> TestKeys {
         clock.clone(),
         UlidGen,
         RotationPolicy::default(),
-        Gate::new(
-            LicenseHandle::new().0,
-            PgLicenseRepo::new(pools, Arc::new(UlidGen)),
-            UlidGen,
-            Arc::new(GateCounters::default()),
-        ),
     )
 }
 
@@ -1193,7 +1178,7 @@ async fn issuing_racing_a_team_deletion_never_leaves_a_live_key() {
         let fx = fixture("keys_race_team_delete").await;
         let pools = own_pools(&fx, 2, false).await;
         let keys = keys_over(&pools, &fx.clock);
-        let tenancy = Tenancy::new(PgTenancyRepo::new(&pools), UlidGen, LicenseHandle::new().0);
+        let tenancy = Tenancy::new(PgTenancyRepo::new(&pools), UlidGen);
 
         // Pin the interleaving: the issue holds the team `FOR KEY SHARE` and waits on the owner
         // row; the deletion then waits on the team; only then does the owner row come free.
@@ -1804,7 +1789,7 @@ async fn lineage_limit_writes_serialize_on_the_root() {
         .await
         .unwrap();
         let pools = own_pools(&fx, 2, false).await;
-        let tenancy = Tenancy::new(PgTenancyRepo::new(&pools), UlidGen, LicenseHandle::new().0);
+        let tenancy = Tenancy::new(PgTenancyRepo::new(&pools), UlidGen);
         let root = &fx.h.root;
         let first =
             tenancy.set_limit_policy(root, LimitTarget::Key(k0), Some(key_budget("0.50")), 1);
@@ -2012,7 +1997,7 @@ async fn a_rotated_key_keeps_its_predecessors_agent_and_passthrough_lists() {
 }
 
 #[tokio::test]
-async fn key_enforced_params_are_validated_and_a_non_empty_list_needs_the_license_at_issue() {
+async fn key_enforced_params_are_validated_at_issue() {
     bounded(async {
         let fx = fixture("keys_enforced_params_issue").await;
         let with = |params: &[&str]| KeyRequest {
@@ -2029,36 +2014,28 @@ async fn key_enforced_params_are_validated_and_a_non_empty_list_needs_the_licens
                 "{bad:?}: {refused:?}"
             );
         }
-        let refused = fx
-            .keys
-            .create(&fx.member, with(&["user"]), "ep-4", &body("ep-4"))
-            .await;
-        assert!(
-            matches!(
-                refused,
-                Err(KeyError::LicenseRequired {
-                    feature: litellm_domain::license::feature::FeatureId::EnforcedParams
-                })
-            ),
-            "{refused:?}"
-        );
-        let stored = sqlx::query_scalar!(
-            r#"SELECT count(*) AS "n!" FROM api_keys WHERE cardinality(enforced_params) > 0"#
-        )
-        .fetch_one(&fx.h.pool)
-        .await
-        .unwrap();
-        assert_eq!(stored, 0, "a refused key is not stored");
-        fx.keys
-            .create(&fx.member, with(&[]), "ep-5", &body("ep-5"))
+        let stored = || async {
+            sqlx::query_scalar!(
+                r#"SELECT count(*) AS "n!" FROM api_keys WHERE cardinality(enforced_params) > 0"#
+            )
+            .fetch_one(&fx.h.pool)
             .await
-            .expect("a key that requires nothing is core");
+            .unwrap()
+        };
+        assert_eq!(stored().await, 0, "a refused key is not stored");
+        for (idem, params) in [("ep-4", &["user"][..]), ("ep-5", &[])] {
+            fx.keys
+                .create(&fx.member, with(params), idem, &body(idem))
+                .await
+                .unwrap();
+        }
+        assert_eq!(stored().await, 1);
     })
     .await;
 }
 
 #[tokio::test]
-async fn key_patch_enforced_params_are_validated_and_need_the_license_and_clearing_them_does_not() {
+async fn a_key_patch_validates_sets_and_clears_enforced_params() {
     bounded(async {
         let fx = fixture("keys_enforced_params_patch").await;
         let k = fx.issue("ep-patch").await;
@@ -2079,28 +2056,21 @@ async fn key_patch_enforced_params_are_validated_and_need_the_license_and_cleari
             matches!(malformed, Err(KeyError::Validation(_))),
             "{malformed:?}"
         );
-        let unlicensed = views
-            .update(&fx.member, k.key, version, patch(&["user"]))
-            .await;
-        assert!(
-            matches!(
-                unlicensed,
-                Err(KeyError::LicenseRequired {
-                    feature: litellm_domain::license::feature::FeatureId::EnforcedParams
-                })
-            ),
-            "{unlicensed:?}"
-        );
         let row = views.get(&fx.member, k.key).await.unwrap();
         assert!(
             row.enforced_params.is_empty(),
             "the refused write stored nothing"
         );
         assert_eq!(row.version, version, "the refused write bumped no version");
-        views
-            .update(&fx.member, k.key, version, patch(&[]))
-            .await
-            .expect("clearing the list needs no license");
+        for params in [&["user"][..], &[]] {
+            let version = views.get(&fx.member, k.key).await.unwrap().version;
+            views
+                .update(&fx.member, k.key, version, patch(params))
+                .await
+                .unwrap();
+            let row = views.get(&fx.member, k.key).await.unwrap();
+            assert_eq!(row.enforced_params, params);
+        }
     })
     .await;
 }
@@ -2139,13 +2109,12 @@ async fn a_rotated_key_keeps_its_predecessors_enforced_params() {
     .await;
 }
 
-/// With the `enforced_params` license a key is issued with its list, the management view shows it
-/// and authentication hands it to the pipeline with the key's other admission settings.
+/// A key is issued with its enforced params, the management view shows them and authentication
+/// hands them to the pipeline with the key's other admission settings.
 #[tokio::test]
-async fn a_licensed_key_stores_its_enforced_params_and_its_principal_carries_them() {
+async fn a_key_stores_its_enforced_params_and_its_principal_carries_them() {
     bounded(async {
-        let rig = crate::app::identity::network::Rig::new("keys_enforced_params_licensed").await;
-        rig.grant(&["enforced_params"]).await;
+        let rig = crate::app::identity::network::Rig::new("keys_enforced_params_stored").await;
         let required = vec!["user".to_owned()];
         let issued = rig
             .keys()
@@ -2155,8 +2124,8 @@ async fn a_licensed_key_stores_its_enforced_params_and_its_principal_carries_the
                     enforced_params: required.clone(),
                     ..request(rig.fx.team, OwnerRef::User(rig.fx.owner))
                 },
-                "ep-licensed",
-                &body("ep-licensed"),
+                "ep-stored",
+                &body("ep-stored"),
             )
             .await
             .unwrap();
@@ -2208,15 +2177,8 @@ async fn cache_control_list_names_only_known_cache_controls() {
     .await;
 }
 
-pub(super) type TestKeyViews = KeyViews<
-    PgKeyAdminRepo,
-    PgKeyRepo,
-    PgTenancyRepo,
-    TestClock,
-    UlidGen,
-    PgLicenseRepo,
-    PgIdempotencyRepo,
->;
+pub(super) type TestKeyViews =
+    KeyViews<PgKeyAdminRepo, PgKeyRepo, PgTenancyRepo, TestClock, UlidGen, PgIdempotencyRepo>;
 
 pub(super) fn key_views_over(
     pools: &PgPools,
@@ -2230,12 +2192,6 @@ pub(super) fn key_views_over(
         PgTenancyRepo::new(pools),
         clock.clone(),
         UlidGen,
-        Gate::new(
-            LicenseHandle::new().0,
-            PgLicenseRepo::new(pools, Arc::new(UlidGen)),
-            UlidGen,
-            Arc::new(GateCounters::default()),
-        ),
     )
     .with_name_pattern(Some(pattern))
 }

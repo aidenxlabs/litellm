@@ -26,7 +26,6 @@ use litellm_domain::identity::login::{InviteEmailRejection, invitable_role, invi
 use litellm_domain::identity::password::{PasswordRejection, check_password};
 use litellm_domain::identity::provider::ProviderKind;
 use litellm_domain::ids::{EventId, InvitationId, MembershipId, OrgId, TeamId, UserId};
-use litellm_domain::license::limits::LimitPoint;
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::idempotency::principal_id;
 pub use litellm_ports::identity::InvitationRow;
@@ -35,7 +34,6 @@ use litellm_ports::identity::{
     IdentityRepoError, InvitationClaim, InvitationDelivery, InvitationRepo, LoginRepo,
     NewInvitation, PasswordHasher, TokenRotation,
 };
-use litellm_ports::license::LimitContext;
 use litellm_ports::secrets::{SubkeyPurpose, SubkeySource};
 use litellm_ports::sessions::SessionStore;
 use litellm_ports::tenancy::{
@@ -52,7 +50,6 @@ use crate::admin::tenancy::audit_entry;
 use crate::admin::throttle::{AdminCallClass, AdminRateGate};
 use crate::admin::visible_keyset;
 use crate::auth::RequestContext;
-use crate::license::LicenseHandle;
 
 /// How long an onboarding token can be claimed.
 pub const ONBOARDING_TOKEN_TTL: SignedDuration = SignedDuration::from_mins(15);
@@ -94,8 +91,6 @@ pub enum OnboardingError {
     PasswordRejected(#[from] PasswordRejection),
     #[error("password appears in a known breach")]
     Breached,
-    #[error("the licensed number of users is exceeded")]
-    LicenseLimit,
     #[error("too many invitations; retry after {retry_after} s")]
     RateLimited { retry_after: u64 },
     #[error("the invitation could not be delivered")]
@@ -117,7 +112,6 @@ impl From<ClaimError> for OnboardingError {
             ClaimError::Revoked => OnboardingError::Revoked,
             ClaimError::NotClaimable => OnboardingError::InvalidToken,
             ClaimError::AccountExists => OnboardingError::AccountExists,
-            ClaimError::LicenseLimit(_) => OnboardingError::LicenseLimit,
             ClaimError::Persistence(error) => unavailable(error),
         }
     }
@@ -223,7 +217,6 @@ pub struct Onboarding<R, T, L, H, B, S, C, I, G, K, D> {
     pub subkeys: K,
     pub clock: C,
     pub ids: G,
-    pub license: LicenseHandle,
     /// Counts the invitations each actor creates (`[admin.rate_limit] invitation_per_min`).
     pub invite_throttle: Arc<dyn AdminRateGate>,
     pub public_base_url: Url,
@@ -402,13 +395,7 @@ where
             membership: MembershipId::new(self.ids.ulid()),
         };
         self.invitations
-            .claim(
-                &audit,
-                now,
-                &claim,
-                &phc,
-                &self.limit_context(LimitPoint::InviteUser),
-            )
+            .claim(&audit, now, &claim, &phc)
             .await
             .map_err(OnboardingError::from)?;
         tracing::info!(event = "invitation_claimed", user = %user_id, invitation = %invitation);
@@ -771,16 +758,6 @@ where
                 tracing::warn!(%error, "breached-password lookup failed; the password is accepted");
                 Ok(())
             }
-        }
-    }
-
-    fn limit_context(&self, point: LimitPoint) -> LimitContext {
-        let evaluation = self.license.load();
-        LimitContext {
-            point,
-            limits: evaluation.effective_license.map(|_| evaluation.limits),
-            audit_id: EventId::new(self.ids.ulid()),
-            alert_id: EventId::new(self.ids.ulid()),
         }
     }
 }

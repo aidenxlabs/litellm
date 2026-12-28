@@ -46,9 +46,6 @@ pub fn failure(error: TenancyError) -> AdminFailure {
         TenancyError::Forbidden | TenancyError::RoleAboveActor => AdminFailure::Forbidden,
         TenancyError::Validation(reason) => AdminFailure::InvalidRequest { reason },
         TenancyError::IdempotencyMismatch => AdminFailure::IdempotencyMismatch,
-        TenancyError::LicenseRequired { feature } => AdminFailure::LicenseRequired {
-            feature: feature.id().to_owned(),
-        },
         TenancyError::CascadeConflict { kind, count } => AdminFailure::CascadeConflict {
             kind: format!("{kind:?}"),
             count,
@@ -62,9 +59,7 @@ pub fn failure(error: TenancyError) -> AdminFailure {
             AdminFailure::VersionConflict
         }
         TenancyError::Conflict(_) => AdminFailure::Conflict,
-        // Every management write counts at a core point, which crosses a license limit instead of
-        // refusing (§8.17.9); a hard-point refusal reaching here is a broken invariant.
-        other @ (TenancyError::Persistence(_) | TenancyError::LicenseLimit(_)) => {
+        other @ TenancyError::Persistence(_) => {
             tracing::error!(error = %other, "a tenancy read or write failed");
             AdminFailure::Persistence
         }

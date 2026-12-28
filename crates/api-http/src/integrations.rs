@@ -19,8 +19,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use http::{HeaderValue, StatusCode, header};
 use jiff::Timestamp;
-use litellm_app::auth::AuthError;
-use litellm_app::error::AppError;
 use litellm_app::integrations::{
     Actor, AdminError, AdminStore, Consent, CursorState, ExportCursor, ExportRun, IntegrationAdmin,
     IntegrationPatch, IntegrationRecord, IntegrationStatus, KindInfo, NewIntegration, PolicyRef,
@@ -36,8 +34,6 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use crate::admin::{data_page_reply, data_reply, shape};
-use crate::error::ErrorProtocol;
-use crate::inference::fail;
 use crate::ops::json_response;
 
 /// The largest accepted request body.
@@ -109,10 +105,6 @@ fn admin_error(error: &AdminError) -> Response {
             "forbidden",
             "the caller may not do this",
             None,
-        ),
-        AdminError::LicenseRequired(feature) => fail(
-            &AppError::Auth(AuthError::LicenseRequired { feature: *feature }),
-            ErrorProtocol::OpenAi,
         ),
         AdminError::Invalid { field, reason } => error_body(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -364,7 +356,6 @@ fn kind_json(info: &KindInfo) -> Value {
             .collect(),
         family: info.family.to_owned(),
         delivery: info.delivery.to_owned(),
-        license_feature: info.feature.map(str::to_owned),
         schema: info.schema.clone(),
     })
 }
@@ -1163,7 +1154,6 @@ pub struct IntegrationKindView {
     pub aliases: Vec<String>,
     pub family: String,
     pub delivery: String,
-    pub license_feature: Option<String>,
     #[schema(value_type = Option<Object>)]
     pub schema: Option<Value>,
 }

@@ -10,20 +10,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use litellm_app::guardrails::admin::{
-    AdminServices, GuardrailAdmin, GuardrailAdminError, GuardrailWriteGate,
-};
+use litellm_app::guardrails::admin::{AdminServices, GuardrailAdmin, GuardrailAdminError};
 use litellm_app::guardrails::binder::RefusingModels;
 use litellm_app::guardrails::content_lists::{ContentFilterLists, NewContentFilterList};
 use litellm_app::guardrails::resolver::ManifestDrivers;
 use litellm_app::guardrails::runner::{GuardrailRunner, RequestModels};
 use litellm_app::integrations::Actor;
-use litellm_app::license::GatedObject;
 use litellm_app::{SystemClock, UlidGen};
 use litellm_domain::authz::{KeyScope, Role, RoleGrant, RoleScope};
 use litellm_domain::ids::{GuardrailId, OrgId, ProjectId};
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::{GatedConfig, WriteClass};
 use litellm_infra_guardrails_core::StaticGuardrailRegistry;
 use litellm_infra_guardrails_local::content_filter::data::BuiltinCatalog;
 use litellm_infra_postgres::guardrail_lists::PgContentFilterLists;
@@ -41,21 +36,6 @@ use crate::app::integrations::admin_lists::{
     Refusing, Tenants, connect, key, one, session, tenants,
 };
 use crate::support::bounded;
-
-/// List and read never write: every write is refused.
-struct NoWrites;
-
-impl GuardrailWriteGate for NoWrites {
-    fn check_write<'a>(
-        &'a self,
-        _actor: &'a Actor,
-        feature: FeatureId,
-        _change: (Option<&'a GatedConfig>, Option<&'a GatedConfig>),
-        _object: &'a GatedObject,
-    ) -> BoxFuture<'a, Result<WriteClass, GuardrailAdminError>> {
-        Box::pin(async move { Err(GuardrailAdminError::LicenseRequired(feature)) })
-    }
-}
 
 struct NoAlerts;
 
@@ -121,7 +101,6 @@ fn admin(pools: &PgPools) -> GuardrailAdmin<PgGuardrailAdmin> {
             registry,
             drivers: Arc::new(ManifestDrivers),
             secrets: Arc::new(Refusing),
-            gate: Arc::new(NoWrites),
             runner,
             models: RequestModels(Arc::new(RefusingModels)),
             ids: Arc::new(UlidGen),

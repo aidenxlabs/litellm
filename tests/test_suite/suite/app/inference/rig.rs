@@ -34,7 +34,6 @@ use litellm_app::inference::{
     CallAdmission, CallCache, CallPipeline, CapabilitySource, ChatEndpoint, CredentialResolver,
     Inbound, InferenceConfig, PipelineServices, Tokenizers,
 };
-use litellm_app::license::{RuntimeDecision, RuntimeGate};
 use litellm_app::plugins::PluginBinding;
 use litellm_app::prompts::RepoPromptExpander;
 use litellm_app::responses::{ResponsesConfig, ResponsesService, StoredResponses};
@@ -46,7 +45,6 @@ use litellm_app::{SystemClock, UlidGen};
 use litellm_domain::admission::models::{ModelGroupKind, WildcardPolicy};
 use litellm_domain::controls::rules::Capability;
 use litellm_domain::ids::{DeploymentId, ModelGroupId, RequestId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::router::affinity::AffinityKey;
 use litellm_domain::router::health::HealthState;
 use litellm_domain::router::policy::{DeploymentParams, Endpoint};
@@ -800,23 +798,7 @@ pub(crate) struct Rig {
     pub(crate) sessions_store: Arc<FlakySessions>,
     pub(crate) session_fallback: Arc<ScriptedFallback>,
     pub(crate) guardrails: Arc<GuardrailSlot>,
-    pub(crate) prompt_gate: Arc<PromptGate>,
     pub(in crate::app) _health: TestRedis,
-}
-
-/// The runtime license decision for scoped prompts: allowed until a test sets another.
-pub(crate) struct PromptGate(Mutex<RuntimeDecision>);
-
-impl PromptGate {
-    pub(crate) fn set(&self, decision: RuntimeDecision) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = decision;
-    }
-}
-
-impl RuntimeGate for PromptGate {
-    fn runtime(&self, _: FeatureId, _: &str) -> RuntimeDecision {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
 /// The content store of the rig: keeps nothing until a test installs one.
@@ -1235,7 +1217,6 @@ impl Rig {
             litellm_app::integrations::NoContent,
         ))));
         let guardrails = Arc::new(GuardrailSlot(Mutex::new(Arc::new(NoGuardrails))));
-        let prompt_gate = Arc::new(PromptGate(Mutex::new(RuntimeDecision::Allowed)));
         let prompt_creds = Arc::new(crate::app::prompts::peer::Creds::default());
         let plans = Arc::new(Mutex::new(Vec::new()));
         let admit_delay = Arc::new(AtomicU64::new(0));
@@ -1404,7 +1385,6 @@ impl Rig {
             prompts: Arc::new(RepoPromptExpander::new(
                 PgPromptRepo::new(&stack.pools),
                 MiniJinjaEngine::new(EngineLimits::default()),
-                Arc::clone(&prompt_gate) as Arc<dyn RuntimeGate>,
                 Arc::new(crate::app::prompts::peer::test_sources(
                     &stack.pools,
                     Arc::clone(&prompt_creds),
@@ -1507,7 +1487,6 @@ impl Rig {
             sessions_store,
             session_fallback,
             guardrails,
-            prompt_gate,
             _health: health_redis,
         }
     }
@@ -3348,61 +3327,18 @@ impl Rig {
 }
 
 impl Rig {
-    /// The secret of a new inference key whose route ACL is exactly `routes`, created through the
-    /// key service of a licence that grants `key_route_acl` (the rig's own key service has no
-    /// licence, so it refuses a route ACL).
+    /// The secret of a new inference key whose route ACL is exactly `routes`.
     pub(crate) async fn routed_key(&mut self, idem: &str, routes: &[&str]) -> SecretValue {
-        use jiff::{SignedDuration, Timestamp};
         use litellm_app::admin::keys::{KeyRequest, KeyStores, Keys, OwnerRef};
-        use litellm_app::license::{
-            Gate, GateCounters, LicenseEvaluator, LicenseHandle, LicenseService,
-        };
         use litellm_app::{OsSecretRng, UlidGen};
         use litellm_domain::keys::RotationPolicy;
-        use litellm_infra_license::Ed25519Verifier;
         use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
         use litellm_infra_postgres::keys::PgKeyRepo;
-        use litellm_infra_postgres::license::PgLicenseRepo;
         use litellm_infra_postgres::tenancy::PgTenancyRepo;
-        use litellm_license_signer::sign_license;
-        use litellm_test_suite::license_keys::TestKeys as LicenseKeys;
 
         use crate::app::keys::{body, request};
 
-        const DAY: SignedDuration = SignedDuration::from_hours(24);
         let fx = &self.stack.fx;
-        let repo = PgLicenseRepo::new(&fx.h.pools, Arc::new(UlidGen));
-        let lic_keys = LicenseKeys::load().unwrap();
-        let (handle, writer) = LicenseHandle::new();
-        let verifier = || Ed25519Verifier::new(lic_keys.trusted().unwrap());
-        let counters = Arc::new(GateCounters::default());
-        let evaluator = LicenseEvaluator::new(repo.clone(), verifier(), writer);
-        let service = LicenseService::new(
-            repo.clone(),
-            verifier(),
-            handle.clone(),
-            Arc::clone(&counters),
-            UlidGen,
-        );
-        let now = Timestamp::now();
-        let key = lic_keys.key("lic-test-a").unwrap();
-        let payload = serde_json::to_vec(&json!({
-            "license_id": Ulid::new().to_string(),
-            "licensee": {"name": "Example Licensee", "contact": "ops@example.invalid"},
-            "issued_at": (now - DAY).to_string(),
-            "not_before": (now - DAY * 200).to_string(),
-            "expires_at": (now + DAY * 100).to_string(),
-            "grace_days": 14,
-            "features": ["key_route_acl"],
-            "limits": {},
-        }))
-        .unwrap();
-        let envelope = sign_license(&payload, &key.signer(), &key.trusted_key()).unwrap();
-        service
-            .import(&fx.h.root, &[envelope], &Ulid::new().to_string())
-            .await
-            .unwrap();
-        evaluator.evaluate_once().await.unwrap();
         let keys = Keys::new(
             KeyStores {
                 repo: PgKeyRepo::new(&fx.h.pools),
@@ -3413,7 +3349,6 @@ impl Rig {
             fx.clock.clone(),
             UlidGen,
             RotationPolicy::default(),
-            Gate::new(handle, repo, UlidGen, counters),
         );
         let owner = KeyRequest {
             allowed_routes: Some(routes.iter().map(|route| (*route).to_owned()).collect()),

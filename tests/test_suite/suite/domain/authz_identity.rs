@@ -159,7 +159,7 @@ const PROVIDER_BOUND: [R; 6] = [
     R::UserIdentities,
 ];
 
-/// The roles §8.21.12 (and the license rows of §8.17.15) allow for `action` at `at`;
+/// The roles §8.21.12 allow for `action` at `at`;
 /// a "—" cell is a role missing from the returned set.
 fn expected(action: Action, at: At) -> BTreeSet<Who> {
     use Who::{OrgAdmin as OA, PlatformAdmin as PA, PlatformViewer as PV, TeamAdmin as TA};
@@ -200,19 +200,10 @@ fn expected(action: Action, at: At) -> BTreeSet<Who> {
                 &[PA]
             }
         }
-        Action::Read(R::AuthSettings | R::License) => &[PA, PV],
-        Action::Write(R::AuthSettings | R::License)
-        | Action::Read(R::DeploymentIdentity)
-        | Action::Write(R::DeploymentIdentity)
+        Action::Read(R::AuthSettings) => &[PA, PV],
+        Action::Write(R::AuthSettings)
         | Action::ApproveEmailDomain
         | Action::ConfirmPlatformRoleMapping => &[PA],
-        Action::Read(R::GatedConfigs) => {
-            if own {
-                &[PA, PV, OA]
-            } else {
-                &[PA, PV]
-            }
-        }
         Action::MergeUsers | Action::DebugLogin => &[PA],
         Action::Read(R::Sessions) | Action::Write(R::Sessions) => {
             if own {
@@ -247,9 +238,6 @@ fn table_actions() -> Vec<(Action, bool)> {
         R::AuthPolicy,
         R::Sessions,
         R::Invitations,
-        R::License,
-        R::DeploymentIdentity,
-        R::GatedConfigs,
     ]
     .iter()
     .flat_map(|r| [(Action::Read(*r), false), (Action::Write(*r), false)])
@@ -348,17 +336,9 @@ fn org_admin_cannot_touch_other_org_provider() {
 }
 
 #[test]
-fn viewer_never_reads_deployment_identity() {
+fn a_platform_viewer_reads_the_authentication_settings_and_no_sessions() {
     let pv = as_role(Who::PlatformViewer);
     for at in EVERYWHERE {
-        assert_eq!(
-            authorize(
-                &pv,
-                &Action::Read(R::DeploymentIdentity),
-                &target(at, false)
-            ),
-            NOT_PERMITTED
-        );
         assert_eq!(
             authorize(&pv, &Action::Read(R::Sessions), &target(at, false)),
             NOT_PERMITTED
@@ -372,69 +352,10 @@ fn viewer_never_reads_deployment_identity() {
     assert_eq!(
         authorize(
             &viewer_key,
-            &Action::Read(R::DeploymentIdentity),
+            &Action::Read(R::AuthSettings),
             &Target::default()
         ),
-        NOT_PERMITTED
-    );
-    assert_eq!(
-        authorize(&viewer_key, &Action::Read(R::License), &Target::default()),
         ALLOW
-    );
-}
-
-#[test]
-fn entitlements_readable_by_any_admin_caller() {
-    let read = Action::ReadEntitlements;
-    let anywhere = Target::default();
-    assert_eq!(authorize(&session(vec![]), &read, &anywhere), ALLOW);
-    for who in EVERYONE {
-        assert_eq!(authorize(&as_role(who), &read, &anywhere), ALLOW, "{who:?}");
-    }
-    assert_eq!(
-        authorize(
-            &api_key(&[KeyScope::AdminRead], Some(user(ME)), vec![]),
-            &read,
-            &anywhere
-        ),
-        ALLOW
-    );
-    assert_eq!(
-        authorize(
-            &api_key(&[KeyScope::AdminWrite], None, vec![]),
-            &read,
-            &anywhere
-        ),
-        ALLOW
-    );
-    assert_eq!(
-        authorize(
-            &api_key(
-                &[KeyScope::Inference],
-                Some(user(ME)),
-                vec![grant_of(Who::PlatformAdmin)]
-            ),
-            &read,
-            &anywhere
-        ),
-        missing(KeyScope::AdminRead)
-    );
-    let master = |grants| Subject {
-        caller: Caller::MasterKey,
-        grants,
-    };
-    assert_eq!(
-        authorize(
-            &master(vec![grant_of(Who::PlatformAdmin)]),
-            &read,
-            &anywhere
-        ),
-        ALLOW
-    );
-    assert_eq!(authorize(&master(vec![]), &read, &anywhere), NOT_PERMITTED);
-    assert_eq!(
-        authorize(&session(vec![]), &Action::Read(R::License), &anywhere),
-        NOT_PERMITTED
     );
 }
 
@@ -490,7 +411,6 @@ fn users_see_their_own_identities_and_sessions() {
         R::ScimTokens,
         R::JwtKeyMappings,
         R::AuthPolicy,
-        R::License,
     ] {
         assert_eq!(
             authorize(&member, &Action::Read(r), &member_own_team),
@@ -577,11 +497,7 @@ fn keys_need_admin_write_scope_for_identity_writes_and_approvals() {
         grants: vec![grant_of(Who::PlatformAdmin)],
     };
     assert_eq!(
-        authorize(
-            &master,
-            &Action::Read(R::DeploymentIdentity),
-            &Target::default()
-        ),
+        authorize(&master, &Action::Write(R::AuthSettings), &Target::default()),
         ALLOW
     );
     let keyless_master = Subject {
@@ -591,7 +507,7 @@ fn keys_need_admin_write_scope_for_identity_writes_and_approvals() {
     assert_eq!(
         authorize(
             &keyless_master,
-            &Action::Read(R::DeploymentIdentity),
+            &Action::Write(R::AuthSettings),
             &Target::default()
         ),
         NOT_PERMITTED
@@ -918,7 +834,6 @@ fn external_caller_needs_admin_scope_for_admin_actions() {
     assert_eq!(authorize(&inference_only, &Action::Inference, &own), ALLOW);
     for (action, needed) in [
         (Action::Read(R::Users), KeyScope::AdminRead),
-        (Action::ReadEntitlements, KeyScope::AdminRead),
         (Action::Write(R::IdentityProviders), KeyScope::AdminWrite),
         (Action::ApproveEmailDomain, KeyScope::AdminWrite),
         (Action::Mcp, KeyScope::Mcp),
@@ -933,10 +848,6 @@ fn external_caller_needs_admin_scope_for_admin_actions() {
     let platform_writer = external(&[KeyScope::AdminWrite], vec![grant_of(Who::PlatformAdmin)]);
     assert_eq!(
         authorize(&platform_writer, &Action::Write(R::IdentityProviders), &own),
-        ALLOW
-    );
-    assert_eq!(
-        authorize(&platform_writer, &Action::ReadEntitlements, &own),
         ALLOW
     );
     let org_writer = external(&[KeyScope::AdminWrite], vec![grant_of(Who::OrgAdmin)]);

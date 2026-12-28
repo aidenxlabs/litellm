@@ -166,14 +166,14 @@ fn a_business_crate_below_85_in_total_fails_and_at_85_passes() {
 fn business_crates_are_judged_one_by_one() {
     let found = findings(
         &summary(&[
-            ("crates/license-signer/src/a.rs", 100, 36),
+            ("crates/infra-tokenizer/src/a.rs", 100, 36),
             ("crates/infra-cloud-auth/src/b.rs", 10_000, 10_000),
         ]),
         &[],
     );
     assert_eq!(
         details(&found),
-        ["crates/license-signer line coverage 36.00% is below 85% (36 of 100 lines, 0 excepted)"]
+        ["crates/infra-tokenizer line coverage 36.00% is below 85% (36 of 100 lines, 0 excepted)"]
     );
 }
 

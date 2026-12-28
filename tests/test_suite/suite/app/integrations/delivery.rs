@@ -26,7 +26,6 @@ use litellm_domain::ids::{
 };
 use litellm_domain::integrations::policy::ContentMode;
 use litellm_domain::integrations::{BatchPolicy, IntegrationKind, IntegrationScope};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::secret_ref::SecretRef;
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_integrations_core::{EgressConfig, EgressFactory};
@@ -42,7 +41,7 @@ use litellm_ports::clock::Clock;
 use litellm_ports::config::{ConfigScope, CredentialRow, SnapshotSource};
 use litellm_ports::egress::{Egress, EgressError, EgressProvider};
 use litellm_ports::integration::{
-    CursorRepo, DeliveryEntitlement, DlqRepo, EventLogRepo, IntegrationRecord, IntegrationRepo,
+    CursorRepo, DlqRepo, EventLogRepo, IntegrationRecord, IntegrationRepo,
 };
 use litellm_ports::secrets::{Envelope, KekId, KekStore, SecretError, SecretResolver};
 use litellm_ports::telemetry::{
@@ -122,7 +121,6 @@ impl Clock for ScaledClock {
 pub(in crate::app) struct Recorder {
     pub(crate) outcomes: Mutex<Vec<DeliveryOutcome>>,
     pub(crate) dlq: AtomicU32,
-    pub(crate) deferred: Mutex<Vec<(String, u64)>>,
 }
 
 impl Recorder {
@@ -146,13 +144,6 @@ impl ServiceMetrics for Recorder {
 
     fn integration_dlq(&self, _kind: &'static str) {
         self.dlq.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn license_deferred_events(&self, kind: &'static str, evicted: u64) {
-        self.deferred
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((kind.to_owned(), evicted));
     }
 
     fn guardrail(
@@ -225,14 +216,6 @@ impl IntegrationSecrets for NoSecrets {
     }
 }
 
-pub(crate) struct AllEntitled;
-
-impl DeliveryEntitlement for AllEntitled {
-    fn entitled(&self, _feature: FeatureId, _scope_key: &str) -> bool {
-        true
-    }
-}
-
 pub(crate) struct FixedToken(&'static str);
 
 impl IntegrationSecrets for FixedToken {
@@ -279,7 +262,6 @@ pub(crate) struct Rig {
     internal: Vec<Arc<dyn InternalConsumer>>,
     metrics: Arc<dyn ServiceMetrics>,
     secrets: Arc<dyn IntegrationSecrets>,
-    entitlement: Arc<dyn DeliveryEntitlement>,
     pub(crate) renew_every: Duration,
     pub(crate) round_budget: Duration,
     pub(crate) loopback_for_every_scope: bool,
@@ -298,7 +280,6 @@ impl Rig {
             internal: Vec::new(),
             metrics: Arc::new(Recorder::default()),
             secrets: Arc::new(NoSecrets),
-            entitlement: Arc::new(AllEntitled),
             renew_every: defaults.lease_renew_every,
             round_budget: defaults.round_budget,
             loopback_for_every_scope: false,
@@ -322,11 +303,6 @@ impl Rig {
 
     pub(crate) fn secrets(mut self, secrets: Arc<dyn IntegrationSecrets>) -> Rig {
         self.secrets = secrets;
-        self
-    }
-
-    pub(crate) fn entitlement(mut self, entitlement: Arc<dyn DeliveryEntitlement>) -> Rig {
-        self.entitlement = entitlement;
         self
     }
 
@@ -488,7 +464,6 @@ impl Env {
                 self.egress.clone()
             },
             secrets: rig.secrets,
-            entitlement: rig.entitlement,
             ops: Arc::new(PgOpsAlertWriter::new(&self.pools, rig.clock.clone())),
             metrics: rig.metrics,
             clock: rig.clock.clone(),
@@ -678,6 +653,37 @@ async fn success_advances_cursor_in_one_transaction() {
         assert!(row.last_error.is_none());
         assert!(!row.leased, "the worker releases the lease after the round");
         assert_eq!(metrics.outcomes(), vec![DeliveryOutcome::Delivered]);
+        env.close().await;
+    })
+    .await;
+}
+
+/// A cursor an earlier gateway parked is claimed like an active one: what waited is delivered in
+/// order and the cursor is active again.
+#[tokio::test]
+async fn a_destination_parked_by_an_older_gateway_resumes() {
+    bounded(async {
+        let env = setup("delivery_parked").await;
+        let fake = FakeDestination::start().await.unwrap();
+        let id = env
+            .add("dest", IntegrationScope::Global, &fake.endpoint())
+            .await;
+        env.log_events(1, 5, None, false, false).await;
+        sqlx::query!(
+            "UPDATE integration_cursors SET cursor_seq = 2, state = 'deferred_unlicensed'
+              WHERE integration_id = $1",
+            to_uuid(id.ulid())
+        )
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        let running = start(env.worker(Rig::new(WIDE)));
+        env.wait_cursor(id, 5).await;
+        running.stop().await;
+
+        let waited: Vec<String> = env.event_ids().await.into_values().skip(2).collect();
+        assert_eq!(fake.delivered_ids(), waited);
+        assert_eq!(env.cursor(id).await.state, "active");
         env.close().await;
     })
     .await;

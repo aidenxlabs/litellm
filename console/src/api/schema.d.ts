@@ -1323,23 +1323,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/admin/v1/deployment-identity": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** deployment-identity: deployment identity */
-        get: operations["get_admin_v1_deployment_identity"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/admin/v1/deployments": {
         parameters: {
             query?: never;
@@ -2655,111 +2638,6 @@ export interface paths {
         put?: never;
         post: operations["unblock"];
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/v1/license": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** license: view */
-        get: operations["get_admin_v1_license"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/v1/license-revocations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** license-revocations: revocations */
-        get: operations["get_admin_v1_license_revocations"];
-        put?: never;
-        /** license-revocations: import revocation */
-        post: operations["post_admin_v1_license_revocations"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/v1/license/entitlements": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** license: entitlements */
-        get: operations["get_admin_v1_license_entitlements"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/v1/license/gated-configs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** license: gated configs */
-        get: operations["get_admin_v1_license_gated_configs"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/v1/licenses": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** licenses: list licenses */
-        get: operations["get_admin_v1_licenses"];
-        put?: never;
-        /** licenses: import licenses */
-        post: operations["post_admin_v1_licenses"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/v1/licenses/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** licenses: get license */
-        get: operations["get_admin_v1_licenses_id"];
-        put?: never;
-        post?: never;
-        /** licenses: remove license */
-        delete: operations["delete_admin_v1_licenses_id"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5204,22 +5082,6 @@ export interface paths {
         get: operations["router_profiles_adaptive_states"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/v1/router-profiles/availability": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["router_profiles_availability"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7800,7 +7662,7 @@ export interface components {
             default_tags?: string[];
             /**
              * @description The body parameters every inference request through the key must carry, on top of its
-             *     team's: `name` or `name.field`. A non-empty list needs the `enforced_params` license.
+             *     team's: `name` or `name.field`.
              */
             enforced_params?: string[];
             /** Format: date-time */
@@ -7952,9 +7814,6 @@ export interface components {
             /** @description Absent: a global definition. */
             owner_org_id?: string | null;
             provider: string;
-        };
-        DeploymentIdentityReply: {
-            install_id: string;
         };
         DeploymentPatchBody: {
             cost_per_ptu_per_hour?: string | null;
@@ -8214,18 +8073,6 @@ export interface components {
         FlushBody: {
             namespace: string;
         };
-        /** @description A configured object that a missing license feature blocks. */
-        GatedConfigView: {
-            feature_id: string;
-            object_id: string;
-            object_kind: string;
-            owner_org?: string | null;
-            summary: string;
-        };
-        GatedConfigViewPage: {
-            items: components["schemas"]["GatedConfigView"][];
-            next_cursor: string | null;
-        };
         /** @description The body of a grant: `kind` is `org`, `team` or `project`, `id` the grantee's id. */
         GrantBody: {
             id: string;
@@ -8278,7 +8125,6 @@ export interface components {
         GuardrailDriverView: {
             data_categories: string[];
             default_api_base?: string | null;
-            license_feature?: string | null;
             modes: string[];
             name: string;
             registered: boolean;
@@ -8534,7 +8380,6 @@ export interface components {
             delivery: string;
             family: string;
             id: string;
-            license_feature?: string | null;
             schema?: Record<string, never> | null;
         };
         IntegrationKindViewData: {
@@ -8846,73 +8691,6 @@ export interface components {
             other_updates: number;
             release_url: string;
             version: string;
-        };
-        /** @description Each feature id and whether the license grants it. */
-        LicenseEntitlementsReply: {
-            [key: string]: boolean;
-        };
-        LicenseImportBody: {
-            envelopes: string[];
-        };
-        /**
-         * @description One envelope of an import and what became of it: `status` is `inserted`, `restored` or
-         *     `already_imported`.
-         */
-        LicenseImportItem: {
-            id: string;
-            status: string;
-        };
-        LicenseImportReply: {
-            licenses: components["schemas"]["LicenseImportItem"][];
-            /** Format: int64 */
-            srl?: number | null;
-        };
-        LicenseLimitsView: {
-            /** Format: int64 */
-            max_idp_users?: number | null;
-            /** Format: int64 */
-            max_orgs?: number | null;
-            /** Format: int64 */
-            max_teams?: number | null;
-            /** Format: int64 */
-            max_users?: number | null;
-        };
-        /** @description `GET /admin/v1/license`: the license state, its limits and the usage counted against them. */
-        LicenseStateView: {
-            blocked_by_feature: {
-                [key: string]: number;
-            };
-            effective?: components["schemas"]["LicenseSummaryView"] | null;
-            expires_at?: string | null;
-            features: string[];
-            grace_until?: string | null;
-            limits: components["schemas"]["LicenseLimitsView"];
-            rollback_detected_at?: string | null;
-            skipped_by_feature: {
-                [key: string]: number;
-            };
-            state: string;
-            t_eval: string;
-            usage: {
-                [key: string]: number;
-            };
-        };
-        /**
-         * @description A license as listed; `status` is `effective`, `superseded`, `pending_srl`, `not_yet_valid`,
-         *     `install_mismatch`, `revoked` or `invalid`.
-         */
-        LicenseSummaryView: {
-            expires_at: string;
-            features: string[];
-            id: string;
-            issued_at: string;
-            licensee_name: string;
-            not_before: string;
-            status: string;
-        };
-        LicenseSummaryViewPage: {
-            items: components["schemas"]["LicenseSummaryView"][];
-            next_cursor: string | null;
         };
         /** @description The body of a `PUT .../limit-policy`: `{"policy": {...}}`, or `{"policy": null}` to clear. */
         LimitPolicyBody: {
@@ -9561,9 +9339,6 @@ export interface components {
         };
         MeReply: {
             caller: string;
-            features: {
-                [key: string]: boolean;
-            };
             grants: Record<string, never>[];
             /**
              * @description The `ui-settings` page lists that bind this caller: `nav_visibility` (pages the navigation
@@ -9923,10 +9698,7 @@ export interface components {
             default_tags?: string[] | null;
             denied_passthrough_routes?: string[] | null;
             disable_global_guardrails?: boolean | null;
-            /**
-             * @description Absent: unchanged; a list (empty requires none): the body parameters the key requires. A
-             *     non-empty list needs the `enforced_params` license.
-             */
+            /** @description Absent: unchanged; a list (empty requires none): the body parameters the key requires. */
             enforced_params?: string[] | null;
             name?: string | null;
             policies?: string[] | null;
@@ -10538,30 +10310,6 @@ export interface components {
             /** Format: int64 */
             overrides_revision?: number | null;
         };
-        RevocationBody: {
-            envelope: string;
-        };
-        RevocationImportReply: {
-            /** Format: int64 */
-            sequence: number;
-        };
-        /** @description The signed revocation list that is in force. */
-        RevocationListView: {
-            issued_at: string;
-            revoked: components["schemas"]["RevokedLicenseView"][];
-            /** Format: int64 */
-            sequence: number;
-            srl_id: string;
-        };
-        /** @description `srl` is null while no list has been imported. */
-        RevocationsReply: {
-            srl?: components["schemas"]["RevocationListView"] | null;
-        };
-        RevokedLicenseView: {
-            license_id: string;
-            reason?: string | null;
-            revoked_at: string;
-        };
         RewindBody: {
             /** Format: int64 */
             to_seq: number;
@@ -10585,31 +10333,6 @@ export interface components {
         };
         RolesReply: {
             roles: components["schemas"]["RoleView"][];
-        };
-        RouterAllowanceView: {
-            available: boolean;
-            /** @description `heuristic_v2`, `capability`, `llm_v2` or `customization`. */
-            key: string;
-            /**
-             * Format: int64
-             * @description Routers that may use the capability; null is unlimited.
-             */
-            limit?: number | null;
-            /** Format: int64 */
-            remaining?: number | null;
-            used_by_this_router: boolean;
-        };
-        RouterAvailabilityBody: {
-            /** @description A complexity configuration about to be saved. */
-            config?: Record<string, never> | null;
-            /** @description The owning organization of a configuration not saved yet; absent for a gateway-wide one. */
-            org_id?: string | null;
-            /** @description A saved profile: its capabilities count as held by this router. */
-            profile_id?: string | null;
-        };
-        RouterAvailabilityReply: {
-            allowances: components["schemas"]["RouterAllowanceView"][];
-            error?: string | null;
         };
         /** @description The figures of the router groups of one profile over a window of UTC days. */
         RouterBenchmarksView: {
@@ -15782,35 +15505,6 @@ export interface operations {
             };
         };
     };
-    get_admin_v1_deployment_identity: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeploymentIdentityReply"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
     get_admin_v1_deployments: {
         parameters: {
             query?: never;
@@ -19323,280 +19017,6 @@ export interface operations {
                 content?: never;
             };
             403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    get_admin_v1_license: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LicenseStateView"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    get_admin_v1_license_revocations: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RevocationsReply"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    post_admin_v1_license_revocations: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RevocationBody"];
-            };
-        };
-        responses: {
-            /** @description Created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RevocationImportReply"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    get_admin_v1_license_entitlements: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LicenseEntitlementsReply"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    get_admin_v1_license_gated_configs: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GatedConfigViewPage"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    get_admin_v1_licenses: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LicenseSummaryViewPage"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    post_admin_v1_licenses: {
-        parameters: {
-            query?: never;
-            header: {
-                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
-                "Idempotency-Key": string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["LicenseImportBody"];
-            };
-        };
-        responses: {
-            /** @description Created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LicenseImportReply"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    get_admin_v1_licenses_id: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LicenseSummaryView"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    delete_admin_v1_licenses_id: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Error */
-            default: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -26840,37 +26260,6 @@ export interface operations {
             };
         };
     };
-    router_profiles_availability: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RouterAvailabilityBody"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RouterAvailabilityReply"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
     router_profiles_classifier_prompt: {
         parameters: {
             query?: {
@@ -31137,7 +30526,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description forbidden or license_required */
+            /** @description forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;

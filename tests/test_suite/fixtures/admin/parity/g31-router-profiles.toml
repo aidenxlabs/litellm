@@ -6,7 +6,7 @@ rows = [
   ["GET", "/auto_router/classifier/default_prompt", "route", "GET /admin/v1/router-profiles/classifier-prompt"],
   ["POST", "/auto_router/classifier/default_prompt", "route", "POST /admin/v1/router-profiles/classifier-prompt"],
   ["GET", "/auto_router/session", "route", "GET /admin/v1/router-profiles/session"],
-  ["POST", "/auto_router/availability", "route", "POST /admin/v1/router-profiles/availability"],
+  ["POST", "/auto_router/availability", "not_applicable", "it reported what a license allowed; there is no license (adr_056)"],
   ["GET", "/auto_router/benchmarks", "route", "GET /admin/v1/router-profiles/{id}/benchmarks"],
   ["GET", "/auto_router/shadow_eval", "route", "GET /admin/v1/shadow-evals"],
   ["POST", "/auto_router/shadow_eval/start", "route", "POST /admin/v1/shadow-evals"],

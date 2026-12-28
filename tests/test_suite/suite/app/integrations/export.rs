@@ -21,16 +21,14 @@ use litellm_domain::ids::{EventId, InstanceId, IntegrationId, OrgId};
 use litellm_domain::integrations::export::{Cadence, DayWindow, LastDone, plan};
 use litellm_domain::integrations::policy::ContentMode;
 use litellm_domain::integrations::{DeliveryError, IntegrationKind, IntegrationScope};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::resilience::BreakerSnapshot;
 use litellm_ports::alerting::{AlertWriteError, OpsAlert, OpsAlertWriter};
 use litellm_ports::clock::Clock;
 use litellm_ports::egress::{DriverRegistry, Egress, EgressError, EgressProvider, EgressResponse};
 use litellm_ports::integration::{
-    ClaimedCursor, CursorError, CursorRepo, CursorState, DeliveryCx, DeliveryEntitlement,
-    ExportDriver, ExportOutcome, ExportReceipt, ExportRequestStore, ExportRequested, ExportRow,
-    ExportRowSource, ExportRunStore, ExportStoreError, ExportWindow, FailureRecord,
-    IntegrationDriver, IntegrationRepo, RepoError,
+    ClaimedCursor, CursorError, CursorRepo, CursorState, DeliveryCx, ExportDriver, ExportOutcome,
+    ExportReceipt, ExportRequestStore, ExportRequested, ExportRow, ExportRowSource, ExportRunStore,
+    ExportStoreError, ExportWindow, FailureRecord, IntegrationDriver, IntegrationRepo, RepoError,
 };
 use litellm_ports::jobs::{LeaderEpoch, LeaderLease};
 use litellm_util::secret::SecretValue;
@@ -423,22 +421,6 @@ impl CursorRepo for Cursors {
         unused()
     }
 
-    fn defer_unlicensed<'a>(
-        &'a self,
-        _c: &'a ClaimedCursor,
-        _retry_at: Timestamp,
-    ) -> BoxFuture<'a, Result<(), CursorError>> {
-        unused()
-    }
-
-    fn resume_deferred<'a>(
-        &'a self,
-        _kinds: &'a [IntegrationKind],
-        _now: Timestamp,
-    ) -> BoxFuture<'a, Result<u64, CursorError>> {
-        unused()
-    }
-
     fn pause<'a>(
         &'a self,
         integration: IntegrationId,
@@ -494,14 +476,6 @@ impl OpsAlertWriter for Alerts {
                 .push(a.clone());
             Ok(())
         })
-    }
-}
-
-struct Entitled;
-
-impl DeliveryEntitlement for Entitled {
-    fn entitled(&self, _feature: FeatureId, _scope_key: &str) -> bool {
-        true
     }
 }
 
@@ -620,7 +594,6 @@ fn site_with(
             drivers: Arc::new(Registry(Arc::clone(&driver))),
             egress: Arc::new(Wire),
             secrets,
-            entitlement: Arc::new(Entitled),
             clock: Arc::clone(&clock) as Arc<dyn Clock>,
             cursors: Arc::clone(&cursors) as Arc<dyn CursorRepo>,
             ops: Arc::clone(&alerts) as Arc<dyn OpsAlertWriter>,

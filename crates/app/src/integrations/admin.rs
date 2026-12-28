@@ -21,12 +21,11 @@ use litellm_domain::integrations::policy::{ContentMode, LoggingPolicy, validate}
 use litellm_domain::integrations::{
     DeliveryMode, EventKind, IntegrationFamily, IntegrationKind, IntegrationScope,
 };
-use litellm_domain::license::feature::FeatureId;
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::idempotency::IdempotencyKey;
 use litellm_ports::integration::{
-    ConfigSchemas, Consent, CreateOutcome, CursorError, CursorRepo, DeliveryEntitlement, DlqEntry,
-    DlqRepo, ExportCursor, ExportRun, IntegrationAdminRepo, IntegrationRecord, IntegrationRepo,
+    ConfigSchemas, Consent, CreateOutcome, CursorError, CursorRepo, DlqEntry, DlqRepo,
+    ExportCursor, ExportRun, IntegrationAdminRepo, IntegrationRecord, IntegrationRepo,
     IntegrationStatus, PolicyRef, RepoError, ScopeRef, Visibility,
 };
 use litellm_ports::tenancy::{Actor, AuditEntry};
@@ -39,7 +38,6 @@ use super::config::{
     TestSendServices, TestSummary,
 };
 use super::delivery::{DeliveryWorker, ReplayError, ReplayOutcome};
-use super::entitlement::{permits, scope_key};
 use super::secret_opener::{IntegrationSecrets, SecretOpenError};
 use crate::admin::tenancy::audit_entry;
 
@@ -173,8 +171,6 @@ pub enum AdminError {
     NotFound,
     #[error("forbidden")]
     Forbidden,
-    #[error("license required")]
-    LicenseRequired(FeatureId),
     #[error("invalid request")]
     Invalid {
         field: String,
@@ -283,7 +279,6 @@ pub struct AdminServices {
     pub validator: ConfigValidator,
     pub schemas: Arc<dyn ConfigSchemas>,
     pub secrets: Arc<dyn IntegrationSecrets>,
-    pub entitlement: Arc<dyn DeliveryEntitlement>,
     pub replay: Arc<dyn DeadLetterReplay>,
     pub exports: Arc<dyn ExportRunner>,
     pub clock: Arc<dyn Clock>,
@@ -330,7 +325,6 @@ pub struct KindInfo {
     pub aliases: &'static [&'static str],
     pub family: &'static str,
     pub delivery: &'static str,
-    pub feature: Option<&'static str>,
     pub schema: Option<Value>,
 }
 
@@ -514,22 +508,6 @@ fn idempotency(
     }))
 }
 
-/// A change an unlicensed destination may still make: it sends less than before. Everything
-/// the license gates is a widening, and so is anything this test cannot prove narrower.
-fn narrows(old: &IntegrationRecord, new: &IntegrationRecord) -> bool {
-    let kinds_narrow = match (old.event_kinds.is_empty(), new.event_kinds.is_empty()) {
-        (_, true) => old.event_kinds.is_empty(),
-        (true, false) => true,
-        (false, false) => new.event_kinds.iter().all(|k| old.event_kinds.contains(k)),
-    };
-    new.config == old.config
-        && new.credential_id == old.credential_id
-        && new.suppress_inherited == old.suppress_inherited
-        && new.content <= old.content
-        && kinds_narrow
-        && (!new.enabled || old.enabled)
-}
-
 /// The page size of a list: `PAGE_DEFAULT` when none is given, a size outside 1 to `max`
 /// refused (never clamped).
 fn page_limit(requested: Option<u32>, max: u32) -> Result<u32, AdminError> {
@@ -598,28 +576,6 @@ impl<S: AdminStore> IntegrationAdmin<S> {
         let rec = self.load(id).await?;
         manageable(actor, &target_of(&rec.scope))?;
         Ok(rec)
-    }
-
-    fn gate(&self, kind: IntegrationKind, scope: &IntegrationScope) -> Result<(), AdminError> {
-        let key = scope_key(scope);
-        let scoped = matches!(
-            scope,
-            IntegrationScope::Team { .. } | IntegrationScope::Key { .. }
-        );
-        if scoped
-            && !self
-                .svc
-                .entitlement
-                .entitled(FeatureId::ScopedCallbacks, &key)
-        {
-            return Err(AdminError::LicenseRequired(FeatureId::ScopedCallbacks));
-        }
-        match kind.feature() {
-            Some(feature) if !permits(self.svc.entitlement.as_ref(), kind, &key) => {
-                Err(AdminError::LicenseRequired(feature))
-            }
-            Some(_) | None => Ok(()),
-        }
     }
 
     async fn check_destination(
@@ -698,7 +654,6 @@ impl<S: AdminStore> IntegrationAdmin<S> {
                 InvalidReason::SuppressInheritedScope,
             ));
         }
-        self.gate(kind, &scope)?;
         let rec = IntegrationRecord {
             id: IntegrationId::new(self.svc.ids.ulid()),
             kind,
@@ -779,11 +734,6 @@ impl<S: AdminStore> IntegrationAdmin<S> {
                 InvalidReason::SuppressInheritedScope,
             ));
         }
-        match self.gate(new.kind, &new.scope) {
-            Ok(()) => {}
-            Err(denied) if !narrows(&old, &new) => return Err(denied),
-            Err(_) => {}
-        }
         if new.config != old.config || new.credential_id != old.credential_id {
             self.check_destination(actor, &new).await?;
         }
@@ -821,7 +771,6 @@ impl<S: AdminStore> IntegrationAdmin<S> {
         id: IntegrationId,
     ) -> Result<IntegrationRecord, AdminError> {
         let rec = self.managed_record(actor, id).await?;
-        self.gate(rec.kind, &rec.scope)?;
         self.store
             .set_enabled_audited(&self.audit(actor), &rec, true)
             .await
@@ -869,7 +818,7 @@ impl<S: AdminStore> IntegrationAdmin<S> {
             .tester
             .test_connection(id)
             .await
-            .map_err(|error| test_failure(error, &rec))?;
+            .map_err(test_failure)?;
         self.store
             .record_audit(&self.audit(actor), "integration.test", &rec)
             .await
@@ -908,7 +857,7 @@ impl<S: AdminStore> IntegrationAdmin<S> {
             .replay
             .replay(id, seq)
             .await
-            .map_err(|error| replay_failure(error, &rec))?;
+            .map_err(replay_failure)?;
         self.store
             .record_audit(&self.audit(actor), "integration.dlq_replay", &rec)
             .await
@@ -941,7 +890,6 @@ impl<S: AdminStore> IntegrationAdmin<S> {
                 aliases: kind.aliases(),
                 family: family_name(kind.family()),
                 delivery: delivery_name(kind.delivery()),
-                feature: kind.feature().map(|feature| feature.id()),
                 schema: self.svc.schemas.schema(*kind),
             })
             .collect()
@@ -977,7 +925,6 @@ impl<S: AdminStore> IntegrationAdmin<S> {
 
     pub async fn run_export(&self, actor: &Actor, id: IntegrationId) -> Result<(), AdminError> {
         let rec = self.managed_record(actor, id).await?;
-        self.gate(rec.kind, &rec.scope)?;
         self.svc
             .exports
             .run_now(id)
@@ -1157,16 +1104,9 @@ fn credential_failure(error: SecretOpenError) -> AdminError {
     }
 }
 
-fn feature_of(rec: &IntegrationRecord) -> Option<FeatureId> {
-    rec.kind.feature()
-}
-
-fn test_failure(error: TestSendError, rec: &IntegrationRecord) -> AdminError {
+fn test_failure(error: TestSendError) -> AdminError {
     match error {
         TestSendError::NotFound => AdminError::NotFound,
-        TestSendError::Unlicensed => {
-            feature_of(rec).map_or(AdminError::Forbidden, AdminError::LicenseRequired)
-        }
         TestSendError::NoDriver => AdminError::Conflict(ConflictReason::NoDriver),
         TestSendError::EndpointMissing => invalid("endpoint", InvalidReason::EndpointMissing),
         TestSendError::CredentialUnusable => invalid("credential_id", InvalidReason::Credential),
@@ -1178,13 +1118,10 @@ fn test_failure(error: TestSendError, rec: &IntegrationRecord) -> AdminError {
     }
 }
 
-fn replay_failure(error: ReplayError, rec: &IntegrationRecord) -> AdminError {
+fn replay_failure(error: ReplayError) -> AdminError {
     match error {
         ReplayError::NotFound => AdminError::NotFound,
         ReplayError::NoDriver => AdminError::Conflict(ConflictReason::NoDriver),
-        ReplayError::Unlicensed => {
-            feature_of(rec).map_or(AdminError::Forbidden, AdminError::LicenseRequired)
-        }
         ReplayError::Delivery(_) => AdminError::DestinationRejected,
         ReplayError::Unavailable => AdminError::Unavailable,
     }

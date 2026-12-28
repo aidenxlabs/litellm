@@ -236,7 +236,6 @@ pub(crate) fn auth_status_and_code(error: &AuthError) -> (StatusCode, &'static s
         AuthError::Conflict => (StatusCode::CONFLICT, "already_initialized"),
         AuthError::Validation(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
         AuthError::Persistence(_) => (StatusCode::SERVICE_UNAVAILABLE, "persistence_unavailable"),
-        AuthError::LicenseRequired { .. } => (StatusCode::FORBIDDEN, "license_required"),
         AuthError::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "auth_unavailable"),
         AuthError::CsrfFailed => (StatusCode::FORBIDDEN, "csrf_failed"),
     }
@@ -378,16 +377,13 @@ fn param(error: &AppError) -> Option<&str> {
     }
 }
 
-/// Fields that only some errors carry: the rejecting scope of a 429 and the unlicensed feature.
+/// Fields that only some errors carry, such as the rejecting scope of a 429.
 fn extras(error: &AppError) -> Map<String, Value> {
     match error {
         AppError::Admission(AdmissionFailure::RateLimited(r)) => Map::from_iter([(
             "scope".to_owned(),
             json!({"type": v3_scope_name(r.scope.kind), "id": r.scope.id}),
         )]),
-        AppError::Auth(AuthError::LicenseRequired { feature }) => {
-            Map::from_iter([("feature_id".to_owned(), json!(feature.id()))])
-        }
         AppError::UpstreamFallbacksSkipped { skipped, .. } => {
             Map::from_iter([("fallbacks_skipped_for_capacity".to_owned(), json!(skipped))])
         }

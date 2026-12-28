@@ -557,8 +557,7 @@ fn banned_spec(cfg: &ResolvedGuardrail) -> Result<FilterSpec, ConfigError> {
 
 /// The `banned_keywords` preset of the content filter (§8.20.11): a keyword list matched as a
 /// case-insensitive substring in the request text, the response and the streamed text, a hit
-/// answering 400 "Keyword banned". It is its own registered name so that its license feature does
-/// not gate the content filter itself.
+/// answering 400 "Keyword banned", under its own registered name.
 #[derive(Default)]
 pub struct BannedKeywordsDriver {
     inner: ContentFilterDriver,

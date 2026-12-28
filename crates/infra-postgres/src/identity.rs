@@ -16,7 +16,7 @@ use litellm_domain::authz::role_rank;
 use litellm_domain::authz::{Role, RoleGrant, RoleScope};
 use litellm_domain::credential::CredentialKind;
 use litellm_domain::identity::login::{
-    ClaimStatus, IdentityChannel, OrgAuthPolicy, claim_expired, may_open_claim, verify_now_due,
+    ClaimStatus, OrgAuthPolicy, claim_expired, may_open_claim, verify_now_due,
 };
 use litellm_domain::identity::mapping::{MappingMatch, MappingTarget, RoleSync};
 use litellm_domain::identity::provider::ProviderKind;
@@ -25,7 +25,6 @@ use litellm_domain::ids::{
     ApiKeyId, CredentialId, EmailDomainClaimId, EventId, IdentityProviderId, JwtKeyMappingId,
     OrgId, ProjectId, RoleMappingId, TeamId, UserId, UserIdentityId,
 };
-use litellm_domain::license::limits::{LimitCounter, Limits};
 use litellm_ports::clock::IdGen;
 use litellm_ports::config::ConfigScope;
 use litellm_ports::idempotency::{Guarded, IdempotencyKey, RETENTION};
@@ -46,7 +45,6 @@ use uuid::Uuid;
 use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros, ts_to_micros};
 use crate::jobs::fence;
-use crate::license::{UsageChange, adjust_usage};
 use crate::pools::PgPools;
 use crate::revision::bump;
 use crate::tenancy::{Audited, write_audit_details};
@@ -1630,10 +1628,6 @@ fn merge_db(e: impl std::fmt::Display) -> MergeError {
     MergeError::Persistence(e.to_string())
 }
 
-fn release_error(e: impl std::fmt::Display) -> IdentityRepoError {
-    IdentityRepoError::Persistence(e.to_string())
-}
-
 /// Identity links and account merges through the admin pool.
 #[derive(Debug, Clone)]
 pub struct PgUserIdentityRepo {
@@ -1706,18 +1700,6 @@ impl PgUserIdentityRepo {
     }
 }
 
-/// Whether `user` has a link on a controlled channel (they count as `idp_users`).
-async fn has_controlled_link(conn: &mut PgConnection, user: Uuid) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM user_identities
-                           WHERE user_id = $1
-                             AND channel IN ('saml','org_idp','scim','jwt','custom_sso')) AS "controlled!""#,
-        user
-    )
-    .fetch_one(conn)
-    .await
-}
-
 impl UserIdentityRepo for PgUserIdentityRepo {
     async fn list(
         &self,
@@ -1749,11 +1731,10 @@ impl UserIdentityRepo for PgUserIdentityRepo {
         audit: &AuditEntry,
         id: UserIdentityId,
         user: UserId,
-        limits: Option<&Limits>,
     ) -> Result<(), IdentityRepoError> {
         let mut tx = begin(&self.pool).await?;
         let owner = to_uuid(user.ulid());
-        let status = sqlx::query_scalar!(
+        sqlx::query_scalar!(
             "SELECT status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
             owner
         )
@@ -1780,19 +1761,6 @@ impl UserIdentityRepo for PgUserIdentityRepo {
         .execute(&mut *tx)
         .await
         .map_err(persistence)?;
-        let channel: IdentityChannel = parse("channel", &removed.channel)?;
-        let counted = channel.controlled() && status == "active";
-        if counted
-            && !has_controlled_link(&mut tx, owner)
-                .await
-                .map_err(persistence)?
-        {
-            let change = UsageChange::Release {
-                counters: &[LimitCounter::IdpUsers],
-                limits,
-            };
-            adjust_usage(&mut tx, change).await.map_err(release_error)?;
-        }
         let details = json!({
             "user": user.to_string(),
             "provider": provider_id(removed.provider_id).to_string(),
@@ -1845,8 +1813,6 @@ impl UserIdentityRepo for PgUserIdentityRepo {
         let (from, into) = (to_uuid(req.from.ulid()), to_uuid(req.into.ulid()));
         lock_scim_groups(&mut tx, from).await?;
         let home = lock_parties(&mut tx, from, into, req.org, req.foreign_links_allowed).await?;
-        let from_counted = has_controlled_link(&mut tx, from).await.map_err(merge_db)?;
-        let into_counted = has_controlled_link(&mut tx, into).await.map_err(merge_db)?;
         let identities = sqlx::query!(
             "UPDATE user_identities SET user_id = $2 WHERE user_id = $1",
             from,
@@ -1881,16 +1847,6 @@ impl UserIdentityRepo for PgUserIdentityRepo {
         .execute(&mut *tx)
         .await
         .map_err(merge_db)?;
-        let counters = if from_counted && into_counted {
-            vec![LimitCounter::Users, LimitCounter::IdpUsers]
-        } else {
-            vec![LimitCounter::Users]
-        };
-        let release = UsageChange::Release {
-            counters: &counters,
-            limits: req.limits.as_ref(),
-        };
-        adjust_usage(&mut tx, release).await.map_err(merge_db)?;
         for org in &touched {
             bump(&mut tx, &ConfigScope::Org(*org))
                 .await

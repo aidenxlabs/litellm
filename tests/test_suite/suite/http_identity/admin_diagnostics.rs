@@ -14,7 +14,6 @@ use litellm_app::identity::sso::SsoError;
 use litellm_domain::authz::Role;
 use litellm_domain::identity::provider::{JwtConfig, ProviderKind};
 use litellm_domain::ids::IdentityProviderId;
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_identity::saml::BergshamraSamlVerifier;
 use litellm_infra_identity::{HttpIntrospector, HttpWebhookClient, JwtVerifier, OpenIdClient};
 use litellm_infra_postgres::identity::PgIdentityRepo;
@@ -766,9 +765,9 @@ async fn debug_login_refusals_and_provider_failures() {
 }
 
 #[tokio::test]
-async fn an_organization_provider_needs_org_idp_for_the_debug_login() {
+async fn a_debug_login_goes_to_an_organizations_provider() {
     bounded(async {
-        let rig = AdminRig::new("admin_diag_org_license").await;
+        let rig = AdminRig::new("admin_diag_org_provider").await;
         let id = IdentityProviderId::new(Ulid::new());
         rig.base
             .provider(
@@ -787,23 +786,16 @@ async fn an_organization_provider_needs_org_idp_for_the_debug_login() {
             .unwrap();
         let diagnostics = peer_diagnostics(&rig, &peer);
 
-        let refused = diagnostics.debug_start(&rig.base.root, id).await;
+        // The provider's address answers nobody here, so the login ends at the provider itself.
+        let started = diagnostics.debug_start(&rig.base.root, id).await;
         assert!(
             matches!(
-                refused,
-                Err(IdentityError::LicenseRequired {
-                    feature: FeatureId::OrgIdp
-                })
+                &started,
+                Err(IdentityError::Validation(message))
+                    if message.starts_with("the provider did not start a login")
             ),
             "{:?}",
-            refused.map(|_| ())
-        );
-        rig.base.grant(&["org_idp"]).await;
-        let licensed = diagnostics.debug_start(&rig.base.root, id).await;
-        assert!(
-            !matches!(licensed, Err(IdentityError::LicenseRequired { .. })),
-            "{:?}",
-            licensed.map(|_| ())
+            started.map(|_| ())
         );
     })
     .await;
@@ -935,13 +927,13 @@ async fn a_jwks_address_the_egress_policy_refuses_is_reported_as_a_policy_violat
 }
 
 #[tokio::test]
-async fn a_debug_callback_needs_a_well_formed_state_and_the_org_idp_license_when_it_returns() {
+async fn a_debug_callback_needs_a_well_formed_state_and_goes_to_an_organizations_provider() {
     use litellm_ports::sessions::{FlowKind, FlowStore};
     use litellm_util::secret::SecretValue;
     use sha2::{Digest, Sha256};
 
     bounded(async {
-        let rig = AdminRig::new("admin_diag_callback_license").await;
+        let rig = AdminRig::new("admin_diag_callback_state").await;
         let id = IdentityProviderId::new(Ulid::new());
         rig.base
             .provider(
@@ -968,8 +960,7 @@ async fn a_debug_callback_needs_a_well_formed_state_and_the_org_idp_license_when
             Err(SsoError::UnknownState)
         );
 
-        // A debug login parked for the organization's provider, whose org_idp license is gone by
-        // the time the browser comes back.
+        // A debug login parked for the organization's provider, whose address answers nobody here.
         let parked = json!({
             "provider": id.to_string(), "nonce": "nonce-1", "verifier": "verifier-1",
             "binding_sha256": hex::encode(Sha256::digest(binding.expose().as_bytes())),
@@ -984,12 +975,10 @@ async fn a_debug_callback_needs_a_well_formed_state_and_the_org_idp_license_when
             )
             .await
             .unwrap();
-        assert_eq!(
-            diagnostics
-                .debug_callback("parked-debug-state", SecretValue::new("code"), &binding)
-                .await,
-            Err(SsoError::LicenseRequired(FeatureId::OrgIdp))
-        );
+        let returned = diagnostics
+            .debug_callback("parked-debug-state", SecretValue::new("code"), &binding)
+            .await;
+        assert!(matches!(returned, Err(SsoError::Idp(_))), "{returned:?}");
     })
     .await;
 }
@@ -1032,7 +1021,6 @@ async fn a_jwks_refresh_rejected_as_a_token_is_reported_by_its_kind() {
             ),
             Arc::new(BergshamraSamlVerifier::new()),
             rig.base.flows(),
-            rig.base.license.clone(),
             &Url::parse(BASE_URL).unwrap(),
         )
         .unwrap();

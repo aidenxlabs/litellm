@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::config::check_config;
-use super::p3_wiring::{Gateway, Live, Reply, Setup, UPSTREAM_KEY, post_request, send, test_key};
+use super::p3_wiring::{Gateway, Live, Setup, UPSTREAM_KEY, post_request, send, test_key};
 use super::{Fixture, STARTUP, set};
 
 const SECTIONS: [&str; 6] = [
@@ -799,10 +799,9 @@ fn call_request(method: &str, path: &str, key: Option<&str>, body: &str) -> Stri
     format!("{head}\r\n{body}")
 }
 
-/// The job routes over the real server (design §8.18.3 D, §8.17.2): batches, fine-tuning and
+/// The job routes over the real server (design §8.18.3 D): batches, fine-tuning and
 /// videos authenticate first, list what the caller owns, refuse a body that does not decode, and
-/// answer an id the caller does not own with one body whatever the id. Fine-tuning is core: a
-/// server without a license serves it (the legacy premium gate is not carried over).
+/// answer an id the caller does not own with one body whatever the id.
 #[tokio::test(flavor = "multi_thread")]
 async fn job_routes_authenticate_list_refuse_bad_bodies_and_answer_unknown_ids_alike() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
@@ -902,36 +901,14 @@ async fn job_routes_authenticate_list_refuse_bad_bodies_and_answer_unknown_ids_a
     }
 }
 
-/// The license gate of the four fine-tuning rows (design A.2 g06 `ENT`, §8.17.2 "推理全部端点，
-/// 包括 fine-tuning", §8.18.3 D): the reference gates them on a premium license
-/// (`P/fine_tuning_endpoints/endpoints.py:113,265,419,540`); here fine-tuning is core, so a server
-/// that holds no license (state `community`) takes every one of them past authentication to its
-/// handler, and none answers `license_required`.
+/// The four fine-tuning rows (design A.2 g06, §8.18.3 D): the server takes every one of them past
+/// authentication to its handler, which judges the request itself.
 #[tokio::test(flavor = "multi_thread")]
-async fn fine_tuning_routes_are_core_and_an_unlicensed_server_never_answers_license_required() {
+async fn fine_tuning_routes_reach_their_handlers() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
-    let live = Live::open("server_fine_tuning_unlicensed", Setup::default()).await;
-    let licenses = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM licenses"#)
-        .fetch_one(live.pool())
-        .await
-        .unwrap();
-    assert_eq!(licenses, 0, "the server holds no license");
-    let state = sqlx::query_scalar!("SELECT state FROM license_state")
-        .fetch_one(live.pool())
-        .await
-        .unwrap();
-    assert_eq!(state, "community");
-
+    let live = Live::open("server_fine_tuning", Setup::default()).await;
     let port = live.server.port();
     let key = live.gateway.key().to_owned();
-    let unlicensed = |reply: &Reply, what: &str| {
-        assert_ne!(reply.status, 403, "{what}: {}", reply.body);
-        assert!(
-            !reply.body.contains("license"),
-            "{what} answered a license refusal: {}",
-            reply.body
-        );
-    };
     let managed = |prefix: &str| {
         ManagedId::generate(prefix, ulid::Ulid::new())
             .unwrap()
@@ -939,7 +916,6 @@ async fn fine_tuning_routes_are_core_and_an_unlicensed_server_never_answers_lice
     };
     for base in ["/v1/fine_tuning/jobs", "/fine_tuning/jobs"] {
         let listed = send(port, &call_request("GET", base, Some(&key), "")).await;
-        unlicensed(&listed, &format!("GET {base}"));
         assert_eq!(listed.status, 200, "GET {base}: {}", listed.body);
         assert!(listed.json()["data"].is_array(), "GET {base}");
 
@@ -949,7 +925,6 @@ async fn fine_tuning_routes_are_core_and_an_unlicensed_server_never_answers_lice
             &call_request("POST", base, Some(&key), &body.to_string()),
         )
         .await;
-        unlicensed(&created, &format!("POST {base}"));
         assert!(
             [400, 404].contains(&created.status),
             "POST {base}: the handler judged the body: {} {}",
@@ -963,7 +938,6 @@ async fn fine_tuning_routes_are_core_and_an_unlicensed_server_never_answers_lice
             ("POST", format!("{base}/{job}/cancel")),
         ] {
             let reply = send(port, &call_request(method, &path, Some(&key), "")).await;
-            unlicensed(&reply, &format!("{method} {path}"));
             assert_eq!(reply.status, 404, "{method} {path}: {}", reply.body);
         }
     }

@@ -140,7 +140,6 @@ fn build_onboarding_checking(
         subkeys: subkeys(),
         clock: SystemClock,
         ids: UlidGen,
-        license: base.license.clone(),
         invite_throttle: Arc::new(AdminThrottle::new(
             Arc::new(RedisLimiter::new(
                 base.client.clone(),

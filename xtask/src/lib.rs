@@ -17,7 +17,6 @@ pub mod gates;
 pub mod gen_integrations;
 pub mod host_probe;
 pub mod k6_quantiles;
-pub mod license_keys;
 pub mod openapi_client;
 pub mod p8_guards;
 pub mod parity;

@@ -333,19 +333,15 @@ async fn unlink_case_keys_keeps_other_prefixes() {
     );
 }
 
-use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use ed25519_dalek::Signer;
 use hmac::{Hmac, Mac};
 use http::{Method, Request, StatusCode};
 use ipnet::IpNet;
 use litellm_infra_http::{HttpClients, HttpConfig, OutboundClient, PoolKey, TlsProfile, UrlPolicy};
-use litellm_infra_license::TrustedKeys;
 use litellm_test_suite::browser::{Browser, saml_post_form};
 use litellm_test_suite::keycloak::{KeycloakAdmin, OidcClientSpec, UserSpec};
-use litellm_test_suite::license_keys::TestKeys;
 use litellm_test_suite::webhook_peer::{Reply, WebhookPeer};
 use litellm_util::secret::SecretValue;
 use sha2::Sha256;
@@ -482,41 +478,6 @@ async fn browser_completes_keycloak_password_login() {
     assert!(query.get("code").is_some_and(|c| !c.is_empty()));
     assert_eq!(query.get("state").map(|s| s.as_ref()), Some("state-123"));
     realm.delete().await.unwrap();
-}
-
-#[test]
-fn test_keys_sign_and_verify() {
-    let keys = TestKeys::load().unwrap();
-    let ids = ["lic-test-a", "lic-test-b", "srl-test-a", "lic-test-revoked"];
-    let embedded = TrustedKeys::embedded();
-    let production_ids = embedded
-        .entries()
-        .map(|k| k.key_id.to_string())
-        .collect::<BTreeSet<_>>();
-    let production_keys = embedded
-        .entries()
-        .map(|k| k.public_key)
-        .collect::<BTreeSet<_>>();
-    let mut public_keys = BTreeSet::new();
-    for id in ids {
-        let signing_key = keys.signing_key(id).unwrap();
-        let message = [b"litellm-rs-license/1\0".as_slice(), b"payload-bytes"].concat();
-        let signature = signing_key.sign(&message);
-        let verifying = signing_key.verifying_key();
-        verifying.verify_strict(&message, &signature).unwrap();
-        let mut altered = message.clone();
-        altered[message.len() - 1] ^= 1;
-        assert!(
-            verifying.verify_strict(&altered, &signature).is_err(),
-            "{id}"
-        );
-        assert!(
-            public_keys.insert(verifying.to_bytes()),
-            "{id} repeats a public key"
-        );
-        assert!(!production_ids.contains(id), "{id} is a production key id");
-        assert!(!production_keys.contains(&verifying.to_bytes()), "{id}");
-    }
 }
 
 async fn post_signed(

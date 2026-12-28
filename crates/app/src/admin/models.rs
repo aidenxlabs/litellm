@@ -24,8 +24,6 @@ use litellm_domain::ids::{
     CredentialId, DeploymentId, EventId, ModelGroupId, OrgId, SubscriptionAccountId,
 };
 use litellm_domain::integrations::binding::origin_matches;
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::GatedConfig;
 use litellm_domain::router::lar1::validate_type as validate_lar1_type;
 use litellm_domain::router::policy::{
     Endpoint, check_extra_endpoints, check_failed_job_billing, check_transcription_models,
@@ -39,7 +37,6 @@ use litellm_ports::admin::{
 pub use litellm_ports::admin::{GroupRecord, ModelInfo, ProbeSummary, ProviderEntry};
 use litellm_ports::clock::IdGen;
 pub use litellm_ports::config::DeploymentRow;
-use litellm_ports::license::LicenseRepo;
 use litellm_ports::platform::{AgentOutbound, NetworkScope, OutboundCall, OutboundFailure};
 use litellm_ports::provider::{DeploymentView, ProviderId, ProviderRegistry};
 use litellm_ports::tenancy::{Actor, TenancyRepo};
@@ -50,7 +47,6 @@ use url::Url;
 use super::failure::{AdminFailure, FieldError};
 use super::scope::failure as tenancy_failure;
 use super::tenancy::{Tenancy, audit_entry};
-use crate::license::{Gate, GatedObject, LicenseError};
 
 /// How a repository error reaches the API; the cause of a persistence failure is logged here and
 /// never leaves the process.
@@ -230,10 +226,9 @@ pub enum ProbeTarget {
 }
 
 /// Group and deployment management.
-pub struct ModelsAdmin<R, TR: TenancyRepo, G: IdGen, L> {
+pub struct ModelsAdmin<R, TR: TenancyRepo, G: IdGen> {
     repo: R,
     tenancy: Tenancy<TR, G>,
-    gate: Gate<L, G>,
     ids: G,
     providers: Arc<dyn ProviderDirectory>,
     prices: Arc<dyn ModelPrices>,
@@ -242,17 +237,15 @@ pub struct ModelsAdmin<R, TR: TenancyRepo, G: IdGen, L> {
     required_capacity: Option<RequiredCapacity>,
 }
 
-impl<R, TR, G, L> ModelsAdmin<R, TR, G, L>
+impl<R, TR, G> ModelsAdmin<R, TR, G>
 where
     R: ModelAdminRepo,
     TR: TenancyRepo,
     G: IdGen + 'static,
-    L: LicenseRepo + 'static,
 {
     pub fn new(
         repo: R,
         tenancy: Tenancy<TR, G>,
-        gate: Gate<L, G>,
         ids: G,
         providers: Arc<dyn ProviderDirectory>,
         prices: Arc<dyn ModelPrices>,
@@ -261,7 +254,6 @@ where
         Self {
             repo,
             tenancy,
-            gate,
             ids,
             providers,
             prices,
@@ -404,7 +396,6 @@ where
             version: 1,
         };
         self.check_group(&group, None).await?;
-        self.gate_admission(actor, &group, None).await?;
         self.repo
             .insert_group(&self.audit(actor), &group)
             .await
@@ -448,7 +439,6 @@ where
         if next.name != current.name {
             self.check_renamed_capacity(&current, &next.name).await?;
         }
-        self.gate_admission(actor, &next, Some(&current)).await?;
         next.version = self
             .repo
             .update_group(
@@ -553,42 +543,6 @@ where
             }
         }
         fields.finish()
-    }
-
-    /// Priority reservation is a licensed feature: a first or wider reservation is refused
-    /// without the license, narrowing and removing pass (design §8.17, P6 D25).
-    async fn gate_admission(
-        &self,
-        actor: &Actor,
-        group: &GroupRecord,
-        before: Option<&GroupRecord>,
-    ) -> Result<(), AdminFailure> {
-        let before = before.and_then(|g| reservation(&g.admission));
-        let after = reservation(&group.admission);
-        let object = GatedObject {
-            kind: "model_group",
-            id: group.id.to_string(),
-            org: group.owner_org,
-        };
-        self.gate
-            .check_write(
-                actor,
-                FeatureId::PriorityReservation,
-                before.as_ref(),
-                after.as_ref(),
-                &object,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|error| match error {
-                LicenseError::LicenseRequired { feature } => AdminFailure::LicenseRequired {
-                    feature: feature.id().to_owned(),
-                },
-                other => {
-                    tracing::error!(error = %other, "the license gate failed");
-                    AdminFailure::Persistence
-                }
-            })
     }
 
     async fn readable_deployment(
@@ -1151,21 +1105,6 @@ fn capacity_write<'a>(group: &'a str, d: &'a DeploymentRow) -> CapacityWrite<'a>
     }
 }
 
-/// The reservation a group's admission makes, as the gate compares it: one name per reserved
-/// class and share; `None` for no reservation.
-fn reservation(admission: &GroupAdmission) -> Option<GatedConfig> {
-    if admission.priority_reservation.is_empty() {
-        return None;
-    }
-    Some(GatedConfig::Names(
-        admission
-            .priority_reservation
-            .iter()
-            .map(|(class, share)| format!("{class}={share}"))
-            .collect(),
-    ))
-}
-
 /// What the HTTP layer needs from group and deployment management.
 pub trait ModelsFlows: Send + Sync + 'static {
     fn get_group(
@@ -1245,12 +1184,11 @@ pub trait ModelsFlows: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Option<ModelInfo>, AdminFailure>> + Send;
 }
 
-impl<R, TR, G, L> ModelsFlows for ModelsAdmin<R, TR, G, L>
+impl<R, TR, G> ModelsFlows for ModelsAdmin<R, TR, G>
 where
     R: ModelAdminRepo + 'static,
     TR: TenancyRepo + 'static,
     G: IdGen + 'static,
-    L: LicenseRepo + 'static,
 {
     async fn get_group(
         &self,

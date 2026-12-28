@@ -17,13 +17,12 @@ use litellm_infra_redis::prompt_cache::RedisPromptCache;
 use litellm_infra_redis::{KeySpace, RedisClient};
 use litellm_ports::secrets::{SubkeyPurpose, SubkeySource};
 
-use crate::identity_wiring::{IdentityParts, PgAdminAuth, PgGate};
+use crate::identity_wiring::{IdentityParts, PgAdminAuth};
 
 pub(crate) fn routes(
     parts: &IdentityParts<'_>,
     auth: &PgAdminAuth,
     edge: &PublicEdge,
-    _gate: &PgGate,
     subkeys: &dyn SubkeySource,
 ) -> Router {
     let pricing = PricingAdmin::new(

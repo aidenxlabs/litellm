@@ -123,7 +123,6 @@ rand.workspace = true
 litellm-util.workspace = true
 litellm-protocol.workspace = true
 uuid.workspace = true
-litellm-infra-license.workspace = true
 litellm-infra-integrations-core.workspace = true
 litellm-infra-integrations-sinks.workspace = true
 litellm-infra-integrations-tracing.workspace = true
@@ -144,7 +143,6 @@ litellm-infra-prompt-sources.workspace = true
 litellm-infra-a2a.workspace = true
 rmcp.workspace = true
 argon2.workspace = true
-litellm-license-signer.workspace = true
 litellm-client.workspace = true
 litellm-cli.workspace = true
 ed25519-dalek.workspace = true
@@ -180,8 +178,6 @@ serde_yaml.workspace = true
 # The fake Entra token endpoint of `infra_cloud_auth::azure`: an HTTP client of the Azure SDK pipeline.
 azure_core.workspace = true
 async-trait.workspace = true
-# The PKCS#11 cases of `xtask::license` provision their keys on the SoftHSM2 test token.
-cryptoki.workspace = true
 
 [lints]
 workspace = true

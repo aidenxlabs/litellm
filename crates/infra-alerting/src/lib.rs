@@ -1,6 +1,6 @@
 #![deny(warnings)]
 #![forbid(unsafe_code)]
-//! The alert channels that need no license (design §8.22.3): Slack, MS Teams, the signed webhook
+//! The core alert channels (design §8.22.3): Slack, MS Teams, the signed webhook
 //! and SMTP. A channel builds its request and classifies the answer; the egress it sends through
 //! is bound to the channel's URL policy by the framework.
 

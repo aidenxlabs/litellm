@@ -14,7 +14,6 @@ use litellm_domain::identity::scim::{GroupChange, ScimGroup, ScimUser};
 use litellm_domain::ids::{
     EventId, IdentityProviderId, ScimGroupId, ScimTokenId, TeamId, UserId, UserIdentityId,
 };
-use litellm_domain::license::limits::LimitPoint;
 use litellm_infra_postgres::identity::{PgIdentityRepo, PgUserIdentityRepo};
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::pools::{PgPools, PoolSizes, PoolsConfig};
@@ -24,7 +23,6 @@ use litellm_ports::identity::{
     ProviderDraft, ProviderMode, ScimContext, ScimRepo, ScimRepoError, ScimTokenError,
 };
 use litellm_ports::identity::{MergeRequest, UserIdentityRepo};
-use litellm_ports::license::LimitContext;
 use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_util::secret::SecretValue;
@@ -48,15 +46,6 @@ fn audit() -> AuditEntry {
         actor_kind: AuditActorKind::System,
         actor_id: "test".to_owned(),
         jwt_subject: None,
-    }
-}
-
-fn limit(point: LimitPoint) -> LimitContext {
-    LimitContext {
-        point,
-        limits: None,
-        audit_id: EventId::new(Ulid::new()),
-        alert_id: EventId::new(Ulid::new()),
     }
 }
 
@@ -276,7 +265,7 @@ async fn concurrent_deactivations_stop_at_the_guard_threshold() {
                 },
             };
             h.repo
-                .create_user(&audit(), &ctx, &new, &limit(LimitPoint::ScimProvision))
+                .create_user(&audit(), &ctx, &new)
                 .await
                 .unwrap();
             users.push(new.id);
@@ -290,7 +279,7 @@ async fn concurrent_deactivations_stop_at_the_guard_threshold() {
                     now,
                     alert: EventId::new(Ulid::new()),
                 };
-                repo.deactivate_user(&audit(), ctx, *user, &limit(LimitPoint::ScimReactivate), &guard)
+                repo.deactivate_user(&audit(), ctx, *user, &guard)
                     .await
             }
         }))
@@ -343,10 +332,7 @@ async fn fixture(h: &Harness, ctx: &ScimContext) -> Fixture {
                 active: true,
             },
         };
-        h.repo
-            .create_user(&audit(), ctx, &new, &limit(LimitPoint::ScimProvision))
-            .await
-            .unwrap();
+        h.repo.create_user(&audit(), ctx, &new).await.unwrap();
         users.push(new.id);
     }
     users.sort();
@@ -359,12 +345,7 @@ async fn fixture(h: &Harness, ctx: &ScimContext) -> Fixture {
             members: users.iter().copied().collect(),
         },
     };
-    let group = h
-        .repo
-        .create_group(&audit(), ctx, &new, &limit(LimitPoint::CreateTeamScim))
-        .await
-        .unwrap()
-        .id;
+    let group = h.repo.create_group(&audit(), ctx, &new).await.unwrap().id;
     Fixture { users, group }
 }
 
@@ -441,16 +422,7 @@ async fn writes_wait_for_the_guard_before_taking_user_or_group_locks() {
 
         let deactivate = {
             let (repo, ctx, user, request) = (h.repo.clone(), ctx.clone(), fx.users[0], request());
-            tokio::spawn(async move {
-                repo.deactivate_user(
-                    &audit(),
-                    &ctx,
-                    user,
-                    &limit(LimitPoint::ScimReactivate),
-                    &request,
-                )
-                .await
-            })
+            tokio::spawn(async move { repo.deactivate_user(&audit(), &ctx, user, &request).await })
         };
         let update = {
             let (repo, ctx, group, request) = (h.repo.clone(), ctx.clone(), fx.group, request());
@@ -537,7 +509,6 @@ async fn merge_takes_guard_and_group_locks_before_the_users() {
                 from: fx.users[0],
                 into: fx.users[1],
                 org: None,
-                limits: None,
                 source_audit: EventId::new(Ulid::new()),
                 foreign_links_allowed: true,
             };

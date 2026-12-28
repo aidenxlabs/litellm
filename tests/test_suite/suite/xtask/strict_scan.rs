@@ -143,7 +143,6 @@ fn the_repository_reads_no_setting_from_the_environment() {
         "tests/test_suite/src/env.rs",
         "tests/test_suite/src/live.rs",
         "xtask/src/db.rs",
-        "xtask/src/license_keys.rs",
         "xtask/src/main.rs",
         "xtask/src/ttfb_probe.rs",
         "tests/test_suite/bin/bench_hot_account.rs",

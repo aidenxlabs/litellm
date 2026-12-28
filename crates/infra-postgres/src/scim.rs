@@ -1,4 +1,4 @@
-//! SCIM provisioning persistence (design §8.21.7, §8.17.9; plan Task 26): users, groups, tokens
+//! SCIM provisioning persistence (design §8.21.7; plan Task 26): users, groups, tokens
 //! and the change guard of one provider. Every query is filtered by the calling provider (and,
 //! for an organization provider, its home organization), so a resource of another provider is
 //! indistinguishable from a missing one. Each write is one transaction with its audit row.
@@ -32,8 +32,7 @@ use litellm_ports::identity::{
     NewScimToken, NewScimUser, ScimContext, ScimGroupLink, ScimGroupRow, ScimRepo, ScimRepoError,
     ScimTokenError, ScimTokenMeta, ScimTokenRow, ScimUserRow, scope_of,
 };
-use litellm_ports::license::LimitContext;
-use litellm_ports::tenancy::{AuditActorKind, AuditEntry, CascadeEffects, TenancyError};
+use litellm_ports::tenancy::{AuditActorKind, AuditEntry, CascadeEffects};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -41,13 +40,12 @@ use uuid::Uuid;
 use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::identity::{Slot, take_slot};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros, ts_to_micros};
-use crate::license::{UsageChange, adjust_usage};
 use crate::logins::{add_grant, remove_grant};
 use crate::pools::PgPools;
 use crate::revision::bump;
 use crate::tenancy::{
     Audited, LockedKey, apply_key_cascade, key_state, locked_key, purge_user_mcp_state,
-    release_usage, user_counters, write_audit_details,
+    write_audit_details,
 };
 
 /// SCIM persistence through the admin pool.
@@ -149,13 +147,6 @@ fn write_error(e: sqlx::Error) -> ScimRepoError {
     match e.as_database_error().and_then(|d| d.code()).as_deref() {
         Some("23505") => ScimRepoError::Uniqueness,
         _ => db(e),
-    }
-}
-
-fn limit_error(e: TenancyError) -> ScimRepoError {
-    match e {
-        TenancyError::LicenseLimit(rejected) => ScimRepoError::LicenseLimit(rejected),
-        other => db(other),
     }
 }
 
@@ -567,13 +558,9 @@ async fn insert_external_id(
     .map_err(write_error)
 }
 
-/// Deactivates `user` like a disabling (`session_epoch`, `owner_disabled` blocks, license
-/// release), but into `scim_deactivated`.
-async fn deactivate(
-    conn: &mut PgConnection,
-    user: Uuid,
-    limits: Option<&litellm_domain::license::limits::Limits>,
-) -> Result<BTreeSet<OrgId>, ScimRepoError> {
+/// Deactivates `user` like a disabling (`session_epoch`, `owner_disabled` blocks), but
+/// into `scim_deactivated`.
+async fn deactivate(conn: &mut PgConnection, user: Uuid) -> Result<BTreeSet<OrgId>, ScimRepoError> {
     sqlx::query!(
         "UPDATE users SET status = 'scim_deactivated', session_epoch = session_epoch + 1,
                           version = version + 1, updated_at = now()
@@ -610,8 +597,6 @@ async fn deactivate(
     .await
     .map_err(db)?;
     orgs.extend(member_orgs.into_iter().map(org_id));
-    let counters = user_counters(conn, user).await.map_err(db)?;
-    release_usage(conn, &counters, limits).await.map_err(db)?;
     Ok(orgs)
 }
 
@@ -776,7 +761,6 @@ impl PgScimRepo {
         conn: &mut PgConnection,
         ctx: &ScimContext,
         new: &NewScimGroup,
-        limit: &LimitContext,
         touched: &mut BTreeSet<OrgId>,
     ) -> Result<Option<TeamId>, ScimRepoError> {
         let provider = to_uuid(ctx.provider.ulid());
@@ -816,10 +800,6 @@ impl PgScimRepo {
             return Err(ScimRepoError::NotFound);
         }
         touched.insert(org);
-        let audit = system_audit(limit.audit_id, ctx.provider);
-        adjust_usage(conn, UsageChange::Add(limit, &audit))
-            .await
-            .map_err(limit_error)?;
         Ok(Some(new.team))
     }
 }
@@ -932,7 +912,6 @@ async fn update_user_in(
     ctx: &ScimContext,
     id: UserId,
     change: &ScimUserChange,
-    limit: &LimitContext,
     guard: &GuardRequest,
 ) -> Result<ScimUserRow, ScimRepoError> {
     let uuid = to_uuid(id.ulid());
@@ -1019,12 +998,9 @@ async fn update_user_in(
     }
     let mut orgs = BTreeSet::new();
     if deactivating {
-        orgs = deactivate(conn, uuid, limit.limits.as_ref()).await?;
+        orgs = deactivate(conn, uuid).await?;
     }
     if reactivating {
-        adjust_usage(conn, UsageChange::Add(limit, audit))
-            .await
-            .map_err(limit_error)?;
         sqlx::query!(
             "UPDATE users SET status = 'active', updated_at = now(), version = version + 1
               WHERE id = $1",
@@ -1061,7 +1037,6 @@ async fn deactivate_user_in(
     audit: &AuditEntry,
     ctx: &ScimContext,
     id: UserId,
-    limit: &LimitContext,
     guard: &GuardRequest,
 ) -> Result<(), ScimRepoError> {
     let uuid = to_uuid(id.ulid());
@@ -1074,7 +1049,7 @@ async fn deactivate_user_in(
         return Ok(());
     }
     admit(conn, ctx, guard, 1).await?;
-    let orgs = deactivate(conn, uuid, limit.limits.as_ref()).await?;
+    let orgs = deactivate(conn, uuid).await?;
     bump_orgs(conn, &orgs).await?;
     let details = json!({"provider": ctx.provider.to_string(), "via": "delete"});
     audit_scim(
@@ -1650,7 +1625,6 @@ impl ScimRepo for PgScimRepo {
         audit: &AuditEntry,
         ctx: &ScimContext,
         new: &NewScimUser,
-        limit: &LimitContext,
     ) -> Result<ScimUserRow, ScimRepoError> {
         let mut tx = self.begin().await?;
         let provider = to_uuid(ctx.provider.ulid());
@@ -1700,11 +1674,6 @@ impl ScimRepo for PgScimRepo {
             &details,
         )
         .await?;
-        if new.user.active {
-            adjust_usage(&mut tx, UsageChange::Add(limit, audit))
-                .await
-                .map_err(limit_error)?;
-        }
         let row = fetch_user(&mut tx, ctx, id)
             .await?
             .ok_or(ScimRepoError::NotFound)?;
@@ -1786,11 +1755,10 @@ impl ScimRepo for PgScimRepo {
         ctx: &ScimContext,
         id: UserId,
         change: &ScimUserChange,
-        limit: &LimitContext,
         guard: &GuardRequest,
     ) -> Result<ScimUserRow, ScimRepoError> {
         let mut tx = self.begin().await?;
-        let outcome = update_user_in(&mut tx, audit, ctx, id, change, limit, guard).await;
+        let outcome = update_user_in(&mut tx, audit, ctx, id, change, guard).await;
         settle(tx, outcome).await
     }
 
@@ -1799,11 +1767,10 @@ impl ScimRepo for PgScimRepo {
         audit: &AuditEntry,
         ctx: &ScimContext,
         id: UserId,
-        limit: &LimitContext,
         guard: &GuardRequest,
     ) -> Result<(), ScimRepoError> {
         let mut tx = self.begin().await?;
-        let outcome = deactivate_user_in(&mut tx, audit, ctx, id, limit, guard).await;
+        let outcome = deactivate_user_in(&mut tx, audit, ctx, id, guard).await;
         settle(tx, outcome).await
     }
 
@@ -1812,7 +1779,6 @@ impl ScimRepo for PgScimRepo {
         audit: &AuditEntry,
         ctx: &ScimContext,
         new: &NewScimGroup,
-        limit: &LimitContext,
     ) -> Result<ScimGroupRow, ScimRepoError> {
         let mut tx = self.begin().await?;
         let provider = to_uuid(ctx.provider.ulid());
@@ -1822,9 +1788,7 @@ impl ScimRepo for PgScimRepo {
         }
         check_members(&mut tx, ctx, &new.group.members).await?;
         let mut touched = BTreeSet::new();
-        let team = self
-            .resolve_team(&mut tx, ctx, new, limit, &mut touched)
-            .await?;
+        let team = self.resolve_team(&mut tx, ctx, new, &mut touched).await?;
         let id = to_uuid(new.id.ulid());
         sqlx::query!(
             "INSERT INTO scim_groups (id, provider_id, display_name, team_id)

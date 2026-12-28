@@ -507,7 +507,6 @@ fn the_manifest_schema_the_registry_and_the_driver_agree() {
         entry.secrets,
         ["access_key_id", "secret_access_key", "service_account"]
     );
-    assert_eq!(entry.feature, "core");
 }
 
 #[test]

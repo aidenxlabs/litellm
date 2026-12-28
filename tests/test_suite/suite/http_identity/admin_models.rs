@@ -16,14 +16,12 @@ use litellm_app::admin::models::{DeploymentRow, ModelsAdmin, ProviderEntry, Reac
 use litellm_app::admin::routing::RoutingAdmin;
 use litellm_app::admin::settings::SettingsAdmin;
 use litellm_app::admin::tenancy::Tenancy;
-use litellm_app::license::{Gate, GateCounters};
 use litellm_app::secrets::{CredentialService, PlaintextCache};
 use litellm_domain::authz::Role;
 use litellm_infra_http::{HttpAgentOutbound, HttpClients, HttpConfig};
 use litellm_infra_postgres::admin_models::PgModelAdminRepo;
 use litellm_infra_postgres::credentials::PgCredentialRepo;
 use litellm_infra_postgres::kek::PgKekStore;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::settings::PgSettingsRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_secrets::KeyRing;
@@ -90,21 +88,7 @@ fn key_ring() -> KeyRing {
 
 /// The routes of the model resources over the services of `base`.
 pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge) -> Router {
-    let tenancy = || {
-        Tenancy::new(
-            PgTenancyRepo::new(&base.pools),
-            UlidGen,
-            base.license.clone(),
-        )
-    };
-    let gate = || {
-        Gate::new(
-            base.license.clone(),
-            PgLicenseRepo::new(&base.pools, Arc::new(UlidGen)),
-            UlidGen,
-            Arc::new(GateCounters::default()),
-        )
-    };
+    let tenancy = || Tenancy::new(PgTenancyRepo::new(&base.pools), UlidGen);
     let outbound = Arc::new(HttpAgentOutbound::new(
         Arc::new(HttpClients::new(HttpConfig::default()).unwrap()),
         vec!["127.0.0.0/8".parse().unwrap()],
@@ -113,7 +97,6 @@ pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge
         ModelsAdmin::new(
             PgModelAdminRepo::new(&base.pools),
             tenancy(),
-            gate(),
             UlidGen,
             Arc::new(Directory),
             Arc::new(
@@ -164,7 +147,6 @@ pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge
         SettingsAdmin::new(
             PgSettingsRepo::new(&base.pools),
             UlidGen,
-            gate(),
             30,
             Default::default(),
         ),
@@ -936,76 +918,60 @@ async fn deployment_test_connection_uses_url_policy_for_org_callers() {
     );
 }
 
-/// The legacy `POST /health/test_connection` (an enterprise row) is served by the deployment
-/// test-connection routes, which no license feature controls: a licensed deployment, a community
-/// one and one whose license lapsed get the same answers (design §8.17.2, the row of
-/// `models-and-endpoints` that names no feature).
+/// The legacy `POST /health/test_connection` is served by the deployment test-connection routes: a
+/// draft and a stored deployment, for the callers who may write them.
 #[tokio::test]
-async fn deployment_test_connection_answers_alike_licensed_and_unlicensed() {
-    use crate::support::license_kit::Condition;
-
-    const FEATURES: [&str; 2] = ["scim", "saml_sso"];
-    for case in [None, Some(Condition::Community), Some(Condition::Lapsed)] {
-        let rig = AdminRig::new("models_http_probe_license").await;
-        let c = cast(&rig).await;
-        match case {
-            None => rig.base.grant(&FEATURES).await,
-            Some(condition) => rig.base.condition(condition, &FEATURES).await,
+async fn a_draft_and_a_stored_deployment_are_tested_by_their_administrators() {
+    let rig = AdminRig::new("models_http_probe").await;
+    let c = cast(&rig).await;
+    let upstream = HttpFixture::start(None).await.unwrap();
+    let local = format!("http://127.0.0.1:{}/", upstream.port());
+    let draft = |owner: Option<&str>, base_url: &str| {
+        let mut body =
+            json!({"provider": "ollama", "endpoint": {"kind": "url", "base_url": base_url}});
+        if let Some(owner) = owner {
+            body["owner_org_id"] = json!(owner);
         }
-        let upstream = HttpFixture::start(None).await.unwrap();
-        let local = format!("http://127.0.0.1:{}/", upstream.port());
-        let draft = |owner: Option<&str>, base_url: &str| {
-            let mut body =
-                json!({"provider": "ollama", "endpoint": {"kind": "url", "base_url": base_url}});
-            if let Some(owner) = owner {
-                body["owner_org_id"] = json!(owner);
-            }
-            body
-        };
-        let draft_uri = "/admin/v1/deployments:test-connection";
-        let refused = post(
-            &rig,
-            &c.org_admin,
-            draft_uri,
-            &draft(Some(&c.org), "http://10.0.0.5:11434"),
-        )
-        .await;
-        assert_eq!(
-            (refused.status, code(&refused.body)),
-            (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
-            "{case:?}"
-        );
-        let allowed = post(&rig, &c.platform, draft_uri, &draft(None, &local)).await;
-        assert_eq!(allowed.status, StatusCode::OK, "{case:?}");
-        assert_eq!(allowed.body["reachable"], json!(true), "{case:?}");
-        assert_eq!(allowed.body["status"], json!(200), "{case:?}");
+        body
+    };
+    let draft_uri = "/admin/v1/deployments:test-connection";
+    let refused = post(
+        &rig,
+        &c.org_admin,
+        draft_uri,
+        &draft(Some(&c.org), "http://10.0.0.5:11434"),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, code(&refused.body)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed")
+    );
+    let allowed = post(&rig, &c.platform, draft_uri, &draft(None, &local)).await;
+    assert_eq!(allowed.status, StatusCode::OK);
+    assert_eq!(allowed.body["reachable"], json!(true));
+    assert_eq!(allowed.body["status"], json!(200));
 
-        let group = post(
-            &rig,
-            &c.platform,
-            "/admin/v1/model-groups",
-            &group_body(None, "global"),
-        )
-        .await;
-        let saved = post(
-            &rig,
-            &c.platform,
-            "/admin/v1/deployments",
-            &deployment_body(&id(&group), &local),
-        )
-        .await;
-        let uri = format!("/admin/v1/deployments/{}/test-connection", id(&saved));
-        for (who, expected) in [
-            (&c.platform, StatusCode::OK),
-            (&c.org_admin, StatusCode::FORBIDDEN),
-            (&c.viewer, StatusCode::FORBIDDEN),
-        ] {
-            assert_eq!(
-                post(&rig, who, &uri, &json!({})).await.status,
-                expected,
-                "{case:?}"
-            );
-        }
+    let group = post(
+        &rig,
+        &c.platform,
+        "/admin/v1/model-groups",
+        &group_body(None, "global"),
+    )
+    .await;
+    let saved = post(
+        &rig,
+        &c.platform,
+        "/admin/v1/deployments",
+        &deployment_body(&id(&group), &local),
+    )
+    .await;
+    let uri = format!("/admin/v1/deployments/{}/test-connection", id(&saved));
+    for (who, expected) in [
+        (&c.platform, StatusCode::OK),
+        (&c.org_admin, StatusCode::FORBIDDEN),
+        (&c.viewer, StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(post(&rig, who, &uri, &json!({})).await.status, expected);
     }
 }
 

@@ -124,9 +124,6 @@ async fn debug_login<Au: AdminAuthority, Dg: DiagnosticsFlows>(
 
 fn failure(error: &SsoError) -> Response {
     match error {
-        SsoError::LicenseRequired(_) | SsoError::LicenseLimit => {
-            error_reply(StatusCode::FORBIDDEN, "license_required")
-        }
         SsoError::Unavailable => error_reply(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         _ => error_reply(StatusCode::BAD_REQUEST, "debug_login_failed"),
     }

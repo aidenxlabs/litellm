@@ -7,7 +7,6 @@ use futures_util::future::join_all;
 use jiff::Timestamp;
 use litellm_app::UlidGen;
 use litellm_app::admin::tenancy::Tenancy;
-use litellm_app::license::LicenseHandle;
 use litellm_app::secrets::OrgSealer;
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::billing::{ChargePolicy, OperationRole, SettlementBasis, Slot, UsageOrigin};
@@ -809,7 +808,7 @@ async fn deleting_org_shreds_org_dek_and_purges_user_credentials() {
             },
             audit_id: root_user.to_string(),
         };
-        let tenancy = Tenancy::new(PgTenancyRepo::new(&e.pools), UlidGen, LicenseHandle::new().0);
+        let tenancy = Tenancy::new(PgTenancyRepo::new(&e.pools), UlidGen);
         tenancy.delete_org(&root, doomed).await.unwrap();
         let remaining = sqlx::query_scalar!("SELECT org_id FROM org_deks")
             .fetch_all(&e.pool)

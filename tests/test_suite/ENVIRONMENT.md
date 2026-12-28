@@ -61,10 +61,6 @@ values the harness hands its `node`, vitest and Playwright children (base URL, k
 | `LITELLM_TEST_PG_FAILOVER_CMD` | P2 live: command that triggers the PostgreSQL failover/restart for that disposable instance. |
 | `LITELLM_TEST_REDIS_FAILOVER_CMD` | P2 live: command that triggers the Redis primary switch of a disposable Redis (never the shared one). |
 | `LITELLM_BENCH_*` | P2 live (Task 9, 11): benchmark driver parameters (`billing_probe`, `bench_hot_account`); see each task. |
-| `LITELLM_TEST_PKCS11_MODULE` | P6 live (Task 11): path of the PKCS#11 module (for example `libsofthsm2.so`). |
-| `LITELLM_TEST_PKCS11_TOKEN_LABEL` | P6 live: label of the token holding the Ed25519 test key. |
-| `LITELLM_TEST_PKCS11_PIN` | P6 live: user PIN of that token. |
-| `LITELLM_TEST_PKCS11_KEY_LABEL` | P6 live: `CKA_LABEL` of the Ed25519 key pair (non-extractable, sensitive private key). The `xtask::license::pkcs11_*` cases create it, and the refusal keys labelled `<label>-exportable`, `-p256`, `-no-public` and `-bad-point`, on the token when missing; see "PKCS#11 token (SoftHSM2, ruling 271)". |
 | `LITELLM_TEST_KEYCLOAK_URL` | P6 live (Task 1, 20, 21, 23, 28, 30): base URL of a locally running Keycloak 26.x (JDK 21), for example `http://127.0.0.1:8180`. Used by `keycloak::KeycloakAdmin`. |
 | `LITELLM_TEST_KEYCLOAK_ADMIN_USER` | P6 live: administrator of the `master` realm (admin REST, `admin-cli` password grant). |
 | `LITELLM_TEST_KEYCLOAK_ADMIN_PASSWORD` | P6 live: password of that administrator. Never printed or logged. |
@@ -202,9 +198,7 @@ from the child's `http_listening` and `metrics_listening` lines); it is killed a
 - `browser::Browser` follows redirects by hand (at most 10 hops), keeps cookies per host and can
   reach only the networks passed to `Browser::new`. Pages and downloads are untrusted data and are
   capped at 4 MiB.
-- License test keys (`fixtures/license/test_keys.toml`) are test-only and public. They are never
-  referenced from `crates/` or `xtask/` and `TrustedKeys::embedded()` must not contain them
-  (`harness::test_keys_sign_and_verify`, `xtask license-keys --check`).
+
 ## MCP gateway and sandbox-runner (plan P7)
 
 The environment has no external MCP server, no IdP credentials, no Docker daemon and no Kubernetes
@@ -324,63 +318,3 @@ the test process's environment.
 
 Remove the `LITELLM_TEST_VAULT_*` keys (or comment them) when the dev server is not running: with the keys present
 and no server the cases fail instead of skipping.
-
-## PKCS#11 token (SoftHSM2, ruling 271)
-
-The `xtask::license::pkcs11_*` cases drive `Pkcs11Signer` against a real SoftHSM2 token (Homebrew
-`softhsm` 2.7.0, module `/opt/homebrew/lib/softhsm/libsofthsm2.so`). Neither the product code nor the
-suite sets or reads `SOFTHSM2_CONF`: when that variable is unset, `libsofthsm2` itself reads
-`$HOME/.config/softhsm2/softhsm2.conf` and only then `/opt/homebrew/etc/softhsm/softhsm2.conf` (both
-paths are compiled into the library). The per-user file keeps the test token outside the repository
-and leaves the Homebrew file untouched.
-
-One-time setup (the PINs live only in an owner-only file outside the repository and in the git-ignored
-`test-env.toml`; never commit them or the token directory):
-
-```sh
-mkdir -p ~/.config/softhsm2 ~/.config/litellm-test/softhsm2/tokens
-chmod 700 ~/.config/litellm-test ~/.config/litellm-test/softhsm2 ~/.config/litellm-test/softhsm2/tokens
-cat > ~/.config/softhsm2/softhsm2.conf <<EOF
-directories.tokendir = $HOME/.config/litellm-test/softhsm2/tokens
-objectstore.backend = file
-objectstore.umask = 0077
-log.level = ERROR
-slots.removable = false
-slots.mechanisms = ALL
-library.reset_on_fork = false
-EOF
-PIN=$(openssl rand -hex 8); SO_PIN=$(openssl rand -hex 8)
-umask 077; printf 'user_pin = "%s"\nso_pin = "%s"\n' "$PIN" "$SO_PIN" > ~/.config/litellm-test/softhsm2/pins.toml
-softhsm2-util --init-token --free --label litellm-test --so-pin "$SO_PIN" --pin "$PIN"
-softhsm2-util --show-slots   # a slot whose token label is litellm-test
-```
-
-Then set in `[live]` of `tests/test_suite/test-env.toml`:
-
-```toml
-LITELLM_TEST_PKCS11_MODULE = "/opt/homebrew/lib/softhsm/libsofthsm2.so"
-LITELLM_TEST_PKCS11_TOKEN_LABEL = "litellm-test"
-LITELLM_TEST_PKCS11_PIN = "<user_pin from pins.toml>"
-LITELLM_TEST_PKCS11_KEY_LABEL = "litellm-license-test"
-```
-
-`softhsm2-util` cannot generate key pairs and an imported key is never `CKA_ALWAYS_SENSITIVE` /
-`CKA_NEVER_EXTRACTABLE`, so the cases generate their keys on the token themselves (`cryptoki`,
-`C_GenerateKeyPair` in a user session) when a label is missing; later runs reuse them. No OpenSC
-`pkcs11-tool` is needed. Labels, all under `LITELLM_TEST_PKCS11_KEY_LABEL`:
-
-| Label | Key | Case |
-|---|---|---|
-| `<label>` | Ed25519, `CKA_SENSITIVE=true`, `CKA_EXTRACTABLE=false` | the signing and verifying cases |
-| `<label>-exportable` | Ed25519, `CKA_SENSITIVE=false`, `CKA_EXTRACTABLE=true` | `ExportableKey` |
-| `<label>-p256` | ECDSA P-256 (not `CKK_EC_EDWARDS`) | `KeyLookup`, found 0 |
-| `<label>-no-public` | Ed25519 private key, public key only a session object | `KeyLookup` of the public key |
-| `<label>-bad-point` | Ed25519 private key and a public key whose `CKA_EC_POINT` holds 16 bytes | `BadPublicKey` |
-
-PKCS#11 login state is per process and token, so the cases hold one lock while they use the token.
-`Pkcs11Signer` keeps every module it loads loaded and initialized for the life of the process: cryptoki
-never calls `C_Finalize` and unloads the module with its last context, after which SoftHSM2's OpenSSL
-thread-exit destructor points into unmapped memory and the next exiting thread that used the module
-crashes the process (SIGSEGV in `_pthread_tsd_cleanup`, seen on 2026-12-15 in the full suite).
-A host without the settings skips them in `local` mode (rows in `docs/parity/live_debts.toml`, group
-G13). To start over, `softhsm2-util --delete-token --token litellm-test` and run the setup again.

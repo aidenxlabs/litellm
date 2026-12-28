@@ -5034,37 +5034,6 @@
         }
       }
     },
-    "/admin/v1/deployment-identity": {
-      "get": {
-        "tags": [
-          "deployment-identity"
-        ],
-        "summary": "deployment-identity: deployment identity",
-        "operationId": "get_admin_v1_deployment_identity",
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeploymentIdentityReply"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/admin/v1/deployments": {
       "get": {
         "tags": [
@@ -9792,323 +9761,6 @@
             "description": "Unblocked"
           },
           "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/admin/v1/license": {
-      "get": {
-        "tags": [
-          "license"
-        ],
-        "summary": "license: view",
-        "operationId": "get_admin_v1_license",
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LicenseStateView"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/admin/v1/license-revocations": {
-      "get": {
-        "tags": [
-          "license-revocations"
-        ],
-        "summary": "license-revocations: revocations",
-        "operationId": "get_admin_v1_license_revocations",
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RevocationsReply"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "license-revocations"
-        ],
-        "summary": "license-revocations: import revocation",
-        "operationId": "post_admin_v1_license_revocations",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RevocationBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RevocationImportReply"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/admin/v1/license/entitlements": {
-      "get": {
-        "tags": [
-          "license"
-        ],
-        "summary": "license: entitlements",
-        "operationId": "get_admin_v1_license_entitlements",
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LicenseEntitlementsReply"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/admin/v1/license/gated-configs": {
-      "get": {
-        "tags": [
-          "license"
-        ],
-        "summary": "license: gated configs",
-        "operationId": "get_admin_v1_license_gated_configs",
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GatedConfigViewPage"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/admin/v1/licenses": {
-      "get": {
-        "tags": [
-          "licenses"
-        ],
-        "summary": "licenses: list licenses",
-        "operationId": "get_admin_v1_licenses",
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LicenseSummaryViewPage"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "licenses"
-        ],
-        "summary": "licenses: import licenses",
-        "operationId": "post_admin_v1_licenses",
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LicenseImportBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LicenseImportReply"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/admin/v1/licenses/{id}": {
-      "get": {
-        "tags": [
-          "licenses"
-        ],
-        "summary": "licenses: get license",
-        "operationId": "get_admin_v1_licenses_id",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LicenseSummaryView"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "tags": [
-          "licenses"
-        ],
-        "summary": "licenses: remove license",
-        "operationId": "delete_admin_v1_licenses_id",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "description": "Error",
             "content": {
               "application/json": {
                 "schema": {
@@ -19727,44 +19379,6 @@
         }
       }
     },
-    "/admin/v1/router-profiles/availability": {
-      "post": {
-        "tags": [
-          "router-profiles"
-        ],
-        "operationId": "router_profiles_availability",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RouterAvailabilityBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RouterAvailabilityReply"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/admin/v1/router-profiles/classifier-prompt": {
       "get": {
         "tags": [
@@ -25553,7 +25167,7 @@
             "description": "Stored"
           },
           "403": {
-            "description": "forbidden or license_required",
+            "description": "forbidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -29762,7 +29376,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The body parameters every inference request through the key must carry, on top of its\nteam's: `name` or `name.field`. A non-empty list needs the `enforced_params` license."
+            "description": "The body parameters every inference request through the key must carry, on top of its\nteam's: `name` or `name.field`."
           },
           "expires_at": {
             "type": [
@@ -30316,17 +29930,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "DeploymentIdentityReply": {
-        "type": "object",
-        "required": [
-          "install_id"
-        ],
-        "properties": {
-          "install_id": {
-            "type": "string"
-          }
-        }
       },
       "DeploymentPatchBody": {
         "type": "object",
@@ -31416,57 +31019,6 @@
         },
         "additionalProperties": false
       },
-      "GatedConfigView": {
-        "type": "object",
-        "description": "A configured object that a missing license feature blocks.",
-        "required": [
-          "feature_id",
-          "object_kind",
-          "object_id",
-          "summary"
-        ],
-        "properties": {
-          "feature_id": {
-            "type": "string"
-          },
-          "object_id": {
-            "type": "string"
-          },
-          "object_kind": {
-            "type": "string"
-          },
-          "owner_org": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "summary": {
-            "type": "string"
-          }
-        }
-      },
-      "GatedConfigViewPage": {
-        "type": "object",
-        "required": [
-          "items",
-          "next_cursor"
-        ],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/GatedConfigView"
-            }
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
       "GrantBody": {
         "type": "object",
         "description": "The body of a grant: `kind` is `org`, `team` or `project`, `id` the grantee's id.",
@@ -31670,12 +31222,6 @@
             }
           },
           "default_api_base": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "license_feature": {
             "type": [
               "string",
               "null"
@@ -32715,12 +32261,6 @@
           },
           "id": {
             "type": "string"
-          },
-          "license_feature": {
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "schema": {
             "type": [
@@ -33955,257 +33495,6 @@
           },
           "version": {
             "type": "string"
-          }
-        }
-      },
-      "LicenseEntitlementsReply": {
-        "type": "object",
-        "description": "Each feature id and whether the license grants it.",
-        "additionalProperties": {
-          "type": "boolean"
-        },
-        "propertyNames": {
-          "type": "string"
-        }
-      },
-      "LicenseImportBody": {
-        "type": "object",
-        "required": [
-          "envelopes"
-        ],
-        "properties": {
-          "envelopes": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "additionalProperties": false
-      },
-      "LicenseImportItem": {
-        "type": "object",
-        "description": "One envelope of an import and what became of it: `status` is `inserted`, `restored` or\n`already_imported`.",
-        "required": [
-          "id",
-          "status"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string"
-          }
-        }
-      },
-      "LicenseImportReply": {
-        "type": "object",
-        "required": [
-          "licenses"
-        ],
-        "properties": {
-          "licenses": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LicenseImportItem"
-            }
-          },
-          "srl": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          }
-        }
-      },
-      "LicenseLimitsView": {
-        "type": "object",
-        "properties": {
-          "max_idp_users": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          },
-          "max_orgs": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          },
-          "max_teams": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          },
-          "max_users": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          }
-        }
-      },
-      "LicenseStateView": {
-        "type": "object",
-        "description": "`GET /admin/v1/license`: the license state, its limits and the usage counted against them.",
-        "required": [
-          "state",
-          "features",
-          "limits",
-          "usage",
-          "t_eval",
-          "blocked_by_feature",
-          "skipped_by_feature"
-        ],
-        "properties": {
-          "blocked_by_feature": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 0
-            },
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "effective": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/LicenseSummaryView"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "expires_at": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "features": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "grace_until": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "limits": {
-            "$ref": "#/components/schemas/LicenseLimitsView"
-          },
-          "rollback_detected_at": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "skipped_by_feature": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 0
-            },
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "state": {
-            "type": "string"
-          },
-          "t_eval": {
-            "type": "string"
-          },
-          "usage": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 0
-            },
-            "propertyNames": {
-              "type": "string"
-            }
-          }
-        }
-      },
-      "LicenseSummaryView": {
-        "type": "object",
-        "description": "A license as listed; `status` is `effective`, `superseded`, `pending_srl`, `not_yet_valid`,\n`install_mismatch`, `revoked` or `invalid`.",
-        "required": [
-          "id",
-          "licensee_name",
-          "issued_at",
-          "not_before",
-          "expires_at",
-          "features",
-          "status"
-        ],
-        "properties": {
-          "expires_at": {
-            "type": "string"
-          },
-          "features": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "id": {
-            "type": "string"
-          },
-          "issued_at": {
-            "type": "string"
-          },
-          "licensee_name": {
-            "type": "string"
-          },
-          "not_before": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string"
-          }
-        }
-      },
-      "LicenseSummaryViewPage": {
-        "type": "object",
-        "required": [
-          "items",
-          "next_cursor"
-        ],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LicenseSummaryView"
-            }
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
           }
         }
       },
@@ -36576,7 +35865,6 @@
           "caller",
           "grants",
           "permissions",
-          "features",
           "orgs",
           "teams",
           "roles"
@@ -36584,15 +35872,6 @@
         "properties": {
           "caller": {
             "type": "string"
-          },
-          "features": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "boolean"
-            },
-            "propertyNames": {
-              "type": "string"
-            }
           },
           "grants": {
             "type": "array",
@@ -38069,7 +37348,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Absent: unchanged; a list (empty requires none): the body parameters the key requires. A\nnon-empty list needs the `enforced_params` license."
+            "description": "Absent: unchanged; a list (empty requires none): the body parameters the key requires."
           },
           "name": {
             "type": [
@@ -40624,97 +39903,6 @@
         },
         "additionalProperties": false
       },
-      "RevocationBody": {
-        "type": "object",
-        "required": [
-          "envelope"
-        ],
-        "properties": {
-          "envelope": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
-      "RevocationImportReply": {
-        "type": "object",
-        "required": [
-          "sequence"
-        ],
-        "properties": {
-          "sequence": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          }
-        }
-      },
-      "RevocationListView": {
-        "type": "object",
-        "description": "The signed revocation list that is in force.",
-        "required": [
-          "srl_id",
-          "sequence",
-          "issued_at",
-          "revoked"
-        ],
-        "properties": {
-          "issued_at": {
-            "type": "string"
-          },
-          "revoked": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RevokedLicenseView"
-            }
-          },
-          "sequence": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "srl_id": {
-            "type": "string"
-          }
-        }
-      },
-      "RevocationsReply": {
-        "type": "object",
-        "description": "`srl` is null while no list has been imported.",
-        "properties": {
-          "srl": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/RevocationListView"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      "RevokedLicenseView": {
-        "type": "object",
-        "required": [
-          "license_id",
-          "revoked_at"
-        ],
-        "properties": {
-          "license_id": {
-            "type": "string"
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "revoked_at": {
-            "type": "string"
-          }
-        }
-      },
       "RewindBody": {
         "type": "object",
         "required": [
@@ -40813,90 +40001,6 @@
             "items": {
               "$ref": "#/components/schemas/RoleView"
             }
-          }
-        }
-      },
-      "RouterAllowanceView": {
-        "type": "object",
-        "required": [
-          "key",
-          "used_by_this_router",
-          "available"
-        ],
-        "properties": {
-          "available": {
-            "type": "boolean"
-          },
-          "key": {
-            "type": "string",
-            "description": "`heuristic_v2`, `capability`, `llm_v2` or `customization`."
-          },
-          "limit": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Routers that may use the capability; null is unlimited.",
-            "minimum": 0
-          },
-          "remaining": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          },
-          "used_by_this_router": {
-            "type": "boolean"
-          }
-        }
-      },
-      "RouterAvailabilityBody": {
-        "type": "object",
-        "properties": {
-          "config": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "description": "A complexity configuration about to be saved."
-          },
-          "org_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The owning organization of a configuration not saved yet; absent for a gateway-wide one."
-          },
-          "profile_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "A saved profile: its capabilities count as held by this router."
-          }
-        },
-        "additionalProperties": false
-      },
-      "RouterAvailabilityReply": {
-        "type": "object",
-        "required": [
-          "allowances"
-        ],
-        "properties": {
-          "allowances": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RouterAllowanceView"
-            }
-          },
-          "error": {
-            "type": [
-              "string",
-              "null"
-            ]
           }
         }
       },

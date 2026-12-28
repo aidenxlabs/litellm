@@ -24,7 +24,7 @@ use litellm_infra_postgres::ui_plugins::PgUiPluginRepo;
 use litellm_infra_providers_compat::spec_source::CatalogActiveSpecs;
 use litellm_infra_secrets::KeyRingSubkeys;
 
-use crate::identity_wiring::{Api, IdentityParts, PgAdminAuth, PgGate};
+use crate::identity_wiring::{Api, IdentityParts, PgAdminAuth};
 use crate::p4_wiring::builtin_routes;
 
 fn check(policy: UrlPolicy) -> TargetCheck {
@@ -35,7 +35,6 @@ pub(crate) fn routes(
     parts: &IdentityParts<'_>,
     auth: &PgAdminAuth,
     edge: &PublicEdge,
-    _gate: &PgGate,
     (subkeys, api): (&Arc<KeyRingSubkeys>, &Arc<Api>),
 ) -> Router {
     let specs = Arc::new(ProviderSpecsAdmin::new(

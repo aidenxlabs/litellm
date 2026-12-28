@@ -2,15 +2,6 @@
 //! g27, requested at the routes that replace them (`/admin/v1/keys`, `users`, `teams`,
 //! `organizations`, `projects`, `end-users`, `budget-adjustments`, `me`): the happy path and the
 //! refusals the design names (authorization, `If-Match`, hidden foreign rows, ceilings).
-//!
-//! The rows marked `[ENT]` in the appendix are core in the new system (design §8.17.2: the
-//! organization model, RBAC, key rotation and budgets are never gated). Their licence evidence is
-//! therefore a scenario that runs over a Community, a lapsed and a licensed gateway and must leave
-//! the very same trace of statuses. Creating a project is the one exception: `projects` is a
-//! licensed deny_new_config feature (design §8.17 table), so the scenario works on an existing
-//! project and `admin_tenancy::projects_write_is_gated_by_projects_feature` pins the creation.
-
-use std::future::Future;
 
 use http::{Method, StatusCode};
 use jiff::Timestamp;
@@ -25,49 +16,9 @@ use sqlx::types::Uuid;
 
 use super::admin_identity::{AdminRig, Browser, code};
 use super::{PASSWORD, body_json_or_null};
-use crate::support::license_kit::Condition;
 
-const FEATURES: [&str; 2] = ["scim", "saml_sso"];
-
-#[derive(Clone, Copy, Debug)]
-enum Licence {
-    Unlicensed(Condition),
-    Licensed,
-}
-
-const CASES: [Licence; 3] = [
-    Licence::Unlicensed(Condition::Community),
-    Licence::Unlicensed(Condition::Lapsed),
-    Licence::Licensed,
-];
-
-/// Runs `scenario` on a fresh gateway under every licence situation and requires one trace.
-async fn same_under_every_licence<Fut: Future<Output = Vec<String>>>(
-    name: &str,
-    scenario: impl Fn(AdminRig) -> Fut,
-) {
-    let mut traces: Vec<(Licence, Vec<String>)> = Vec::new();
-    for (index, case) in CASES.iter().enumerate() {
-        let rig = AdminRig::new(&format!("{name}_{index}")).await;
-        match case {
-            Licence::Unlicensed(condition) => rig.base.condition(*condition, &FEATURES).await,
-            Licence::Licensed => rig.base.grant(&FEATURES).await,
-        }
-        traces.push((*case, scenario(rig).await));
-    }
-    let (_, first) = &traces[0];
-    assert!(!first.is_empty());
-    for (case, trace) in &traces[1..] {
-        assert_eq!(
-            trace, first,
-            "{case:?} behaves unlike the community gateway"
-        );
-    }
-}
-
-fn step(trace: &mut Vec<String>, label: &str, status: StatusCode, expected: &[StatusCode]) {
+fn step(label: &str, status: StatusCode, expected: &[StatusCode]) {
     assert!(expected.contains(&status), "{label}: unexpected {status}");
-    trace.push(format!("{label}={status}"));
 }
 
 async fn call(
@@ -172,8 +123,9 @@ async fn key_name(rig: &AdminRig, key: &str) -> String {
 
 /// `POST /key/regenerate`, `POST /key/{key:path}/regenerate` -> `POST /admin/v1/keys/{id}/rotate`
 /// and `POST /key/update` -> `PATCH /admin/v1/keys/{id}`.
-async fn key_rotation_and_update(rig: AdminRig) -> Vec<String> {
-    let mut t = Vec::new();
+#[tokio::test]
+async fn keys_are_rotated_and_updated_at_the_version_read() {
+    let rig = AdminRig::new("legacy_keys").await;
     let alice = member(&rig, "alice@example.test", Role::Member).await;
     let bob = member(&rig, "bob@example.test", Role::Member).await;
     let key = issue_key(&rig, &alice, "ci", "rot-create").await;
@@ -190,7 +142,6 @@ async fn key_rotation_and_update(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "rotate without idempotency key",
         s,
         &[StatusCode::BAD_REQUEST],
@@ -206,7 +157,7 @@ async fn key_rotation_and_update(rig: AdminRig) -> Vec<String> {
         json!({}),
     )
     .await;
-    step(&mut t, "rotate", s, &[StatusCode::CREATED]);
+    step("rotate", s, &[StatusCode::CREATED]);
     assert_ne!(rotated["key_id"].as_str().unwrap(), key);
     assert!(rotated["secret"].as_str().unwrap().starts_with("sk-"));
     let (s, replay) = call(
@@ -219,7 +170,7 @@ async fn key_rotation_and_update(rig: AdminRig) -> Vec<String> {
         json!({}),
     )
     .await;
-    step(&mut t, "rotate replay", s, &[StatusCode::CONFLICT]);
+    step("rotate replay", s, &[StatusCode::CONFLICT]);
     assert!(
         !replay
             .to_string()
@@ -236,7 +187,6 @@ async fn key_rotation_and_update(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "rotate foreign key",
         s,
         &[StatusCode::FORBIDDEN, StatusCode::NOT_FOUND],
@@ -256,7 +206,6 @@ async fn key_rotation_and_update(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "update without if-match",
         s,
         &[StatusCode::PRECONDITION_REQUIRED],
@@ -271,7 +220,7 @@ async fn key_rotation_and_update(rig: AdminRig) -> Vec<String> {
         json!({"name": "renamed"}),
     )
     .await;
-    step(&mut t, "update", s, &[StatusCode::OK]);
+    step("update", s, &[StatusCode::OK]);
     assert_eq!(version_of(&updated), 2);
     let (s, _) = call(
         &rig,
@@ -283,7 +232,7 @@ async fn key_rotation_and_update(rig: AdminRig) -> Vec<String> {
         json!({"name": "stale"}),
     )
     .await;
-    step(&mut t, "update stale version", s, &[StatusCode::CONFLICT]);
+    step("update stale version", s, &[StatusCode::CONFLICT]);
     let (s, _) = call(
         &rig,
         &bob.browser,
@@ -295,18 +244,11 @@ async fn key_rotation_and_update(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "update foreign key",
         s,
         &[StatusCode::FORBIDDEN, StatusCode::NOT_FOUND],
     );
     assert_eq!(key_name(&rig, &own).await, "renamed");
-    t
-}
-
-#[tokio::test]
-async fn key_rotation_and_update_answer_alike_for_community_lapsed_and_licensed_gateways() {
-    same_under_every_licence("legacy_keys_ent", key_rotation_and_update).await;
 }
 
 /// `GET /key/list`, `GET /key/aliases` -> `GET /admin/v1/keys[?q=]` and `POST /v2/key/info` ->
@@ -541,8 +483,9 @@ async fn reset_spend_is_a_credit_on_the_key_and_membership_accounts_for_administ
 
 /// `/organization/*`, `/v2/organization/{id}`, `/project/*` -> `/admin/v1/organizations*` and
 /// `/admin/v1/projects*`.
-async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
-    let mut t = Vec::new();
+#[tokio::test]
+async fn organization_and_project_routes_serve_the_legacy_rows() {
+    let rig = AdminRig::new("legacy_orgs").await;
     let pa = platform(&rig).await;
     let boss = rig.browser_with("oa@example.test", None, true).await;
     let plain = member(&rig, "plain@example.test", Role::Member).await;
@@ -560,7 +503,7 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
         json!({"name": "globex"}),
     )
     .await;
-    step(&mut t, "organization new", s, &[StatusCode::CREATED]);
+    step("organization new", s, &[StatusCode::CREATED]);
     let globex = id_of(&made);
     let (s, _) = call(
         &rig,
@@ -573,23 +516,21 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "organization new by an organization administrator",
         s,
         &[StatusCode::FORBIDDEN],
     );
     // /organization/list
     let (s, all) = get(&rig, &pa, "/admin/v1/organizations").await;
-    step(&mut t, "organization list", s, &[StatusCode::OK]);
+    step("organization list", s, &[StatusCode::OK]);
     assert!(items_of(&all).len() >= 2);
     let (_, mine) = get(&rig, &boss, "/admin/v1/organizations").await;
     assert_eq!(items_of(&mine).len(), 1);
     // /organization/info (GET and POST both read the organization)
     let (s, info) = get(&rig, &pa, &format!("/admin/v1/organizations/{globex}")).await;
-    step(&mut t, "organization info", s, &[StatusCode::OK]);
+    step("organization info", s, &[StatusCode::OK]);
     let (s, _) = get(&rig, &boss, &format!("/admin/v1/organizations/{globex}")).await;
     step(
-        &mut t,
         "organization info of a foreign organization",
         s,
         &[StatusCode::NOT_FOUND],
@@ -607,7 +548,6 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "organization update without if-match",
         s,
         &[StatusCode::PRECONDITION_REQUIRED],
@@ -622,7 +562,7 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
         json!({"name": "globex-2"}),
     )
     .await;
-    step(&mut t, "organization update", s, &[StatusCode::OK]);
+    step("organization update", s, &[StatusCode::OK]);
     assert_eq!(version_of(&updated), version_of(&info) + 1);
     let (s, _) = call(
         &rig,
@@ -635,7 +575,6 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "organization update of a foreign organization",
         s,
         &[StatusCode::FORBIDDEN, StatusCode::NOT_FOUND],
@@ -652,7 +591,6 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "organization update of the own organization",
         s,
         &[StatusCode::OK],
@@ -676,7 +614,7 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
         json!({"user_id": user.to_string(), "role": "org_admin"}),
     )
     .await;
-    step(&mut t, "organization member add", s, &[StatusCode::CREATED]);
+    step("organization member add", s, &[StatusCode::CREATED]);
     let membership = id_of(&added);
     let (_, listed) = get(&rig, &pa, &members_uri).await;
     let row = items_of(&listed)
@@ -696,7 +634,6 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "organization member update by a plain member",
         s,
         &[StatusCode::FORBIDDEN],
@@ -711,7 +648,7 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
         json!({"role": "org_admin"}),
     )
     .await;
-    step(&mut t, "organization member update", s, &[StatusCode::OK]);
+    step("organization member update", s, &[StatusCode::OK]);
     let (s, _) = call(
         &rig,
         &plain.browser,
@@ -723,7 +660,6 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "organization member delete by a plain member",
         s,
         &[StatusCode::FORBIDDEN],
@@ -739,7 +675,6 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "organization member delete",
         s,
         &[StatusCode::OK, StatusCode::NO_CONTENT],
@@ -757,7 +692,6 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "organization delete by an organization administrator",
         s,
         &[StatusCode::FORBIDDEN, StatusCode::NOT_FOUND],
@@ -772,7 +706,7 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
         json!({}),
     )
     .await;
-    step(&mut t, "organization delete", s, &[StatusCode::OK]);
+    step("organization delete", s, &[StatusCode::OK]);
     assert_eq!(effects["revoked_keys"], 0);
 
     // /project/new, /project/list, /project/info, /project/update, /project/delete
@@ -786,14 +720,7 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
         json!({"team_id": team, "name": "nope"}),
     )
     .await;
-    step(
-        &mut t,
-        "project new by a plain member",
-        s,
-        &[StatusCode::FORBIDDEN],
-    );
-    // A new project is licensed (`projects`, deny_new_config): the RBAC refusal above answers
-    // alike, the rest of the routes work on a project that already exists.
+    step("project new by a plain member", s, &[StatusCode::FORBIDDEN]);
     let project = rig
         .base
         .tenancy
@@ -808,11 +735,11 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
         .unwrap()
         .to_string();
     let (s, listed) = get(&rig, &boss, "/admin/v1/projects").await;
-    step(&mut t, "project list", s, &[StatusCode::OK]);
+    step("project list", s, &[StatusCode::OK]);
     assert!(items_of(&listed).iter().any(|p| p["id"] == json!(project)));
     let project_uri = format!("/admin/v1/projects/{project}");
     let (s, info) = get(&rig, &boss, &project_uri).await;
-    step(&mut t, "project info", s, &[StatusCode::OK]);
+    step("project info", s, &[StatusCode::OK]);
     let (s, _) = call(
         &rig,
         &boss,
@@ -824,7 +751,6 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "project update without if-match",
         s,
         &[StatusCode::PRECONDITION_REQUIRED],
@@ -839,7 +765,7 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
         json!({"name": "p2"}),
     )
     .await;
-    step(&mut t, "project update", s, &[StatusCode::OK]);
+    step("project update", s, &[StatusCode::OK]);
     assert_eq!(version_of(&updated), version_of(&info) + 1);
     let (s, _) = call(
         &rig,
@@ -852,7 +778,6 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "project update at a stale version",
         s,
         &[StatusCode::CONFLICT],
@@ -868,7 +793,6 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "project delete by a plain member",
         s,
         &[StatusCode::FORBIDDEN],
@@ -884,17 +808,10 @@ async fn organizations_and_projects(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "project delete",
         s,
         &[StatusCode::OK, StatusCode::NO_CONTENT],
     );
-    t
-}
-
-#[tokio::test]
-async fn organization_and_project_routes_answer_alike_for_community_lapsed_and_licensed_gateways() {
-    same_under_every_licence("legacy_orgs_ent", organizations_and_projects).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -914,8 +831,9 @@ async fn team_models(rig: &AdminRig, team: &str) -> Vec<String> {
 /// `/team/new`, `/team/update`, `/team/{team_id}`, `/team/info`, `/team/model/add|delete`,
 /// `/team/member_add|member_update`, `/team/bulk_member_add`, `/team/permissions_list`,
 /// `/team/filter/ui`, `/v2/team/list` -> `/admin/v1/teams*`.
-async fn teams(rig: AdminRig) -> Vec<String> {
-    let mut t = Vec::new();
+#[tokio::test]
+async fn team_routes_serve_the_legacy_rows() {
+    let rig = AdminRig::new("legacy_teams").await;
     let boss = rig.browser_with("oa@example.test", None, true).await;
     let plain = member(&rig, "plain@example.test", Role::Member).await;
     let org = rig.base.org.to_string();
@@ -930,12 +848,7 @@ async fn teams(rig: AdminRig) -> Vec<String> {
         json!({"org_id": org, "name": "x"}),
     )
     .await;
-    step(
-        &mut t,
-        "team new by a plain member",
-        s,
-        &[StatusCode::FORBIDDEN],
-    );
+    step("team new by a plain member", s, &[StatusCode::FORBIDDEN]);
     let (s, made) = call(
         &rig,
         &boss,
@@ -946,11 +859,11 @@ async fn teams(rig: AdminRig) -> Vec<String> {
         json!({"org_id": org, "name": "ops"}),
     )
     .await;
-    step(&mut t, "team new", s, &[StatusCode::CREATED]);
+    step("team new", s, &[StatusCode::CREATED]);
     let team = id_of(&made);
     let team_uri = format!("/admin/v1/teams/{team}");
     let (s, info) = get(&rig, &boss, &team_uri).await;
-    step(&mut t, "team info", s, &[StatusCode::OK]);
+    step("team info", s, &[StatusCode::OK]);
 
     // /team/update and PATCH /team/{team_id}
     let (s, _) = call(
@@ -964,7 +877,6 @@ async fn teams(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "team update without if-match",
         s,
         &[StatusCode::PRECONDITION_REQUIRED],
@@ -979,7 +891,7 @@ async fn teams(rig: AdminRig) -> Vec<String> {
         json!({"name": "ops-2"}),
     )
     .await;
-    step(&mut t, "team update", s, &[StatusCode::OK]);
+    step("team update", s, &[StatusCode::OK]);
     let (s, _) = call(
         &rig,
         &boss,
@@ -990,12 +902,7 @@ async fn teams(rig: AdminRig) -> Vec<String> {
         json!({"name": "ops-3"}),
     )
     .await;
-    step(
-        &mut t,
-        "team update at a stale version",
-        s,
-        &[StatusCode::CONFLICT],
-    );
+    step("team update at a stale version", s, &[StatusCode::CONFLICT]);
     let (s, _) = call(
         &rig,
         &plain.browser,
@@ -1006,12 +913,7 @@ async fn teams(rig: AdminRig) -> Vec<String> {
         json!({"name": "x"}),
     )
     .await;
-    step(
-        &mut t,
-        "team update by a plain member",
-        s,
-        &[StatusCode::FORBIDDEN],
-    );
+    step("team update by a plain member", s, &[StatusCode::FORBIDDEN]);
 
     // /team/model/add and /team/model/delete are patches of the allowlist.
     let (s, added) = call(
@@ -1024,7 +926,7 @@ async fn teams(rig: AdminRig) -> Vec<String> {
         json!({"allowed_models": ["gpt-a", "gpt-b"]}),
     )
     .await;
-    step(&mut t, "team model add", s, &[StatusCode::OK]);
+    step("team model add", s, &[StatusCode::OK]);
     assert_eq!(team_models(&rig, &team).await, ["gpt-a", "gpt-b"]);
     let (s, _) = call(
         &rig,
@@ -1036,7 +938,7 @@ async fn teams(rig: AdminRig) -> Vec<String> {
         json!({"allowed_models": ["gpt-b"]}),
     )
     .await;
-    step(&mut t, "team model delete", s, &[StatusCode::OK]);
+    step("team model delete", s, &[StatusCode::OK]);
     assert_eq!(team_models(&rig, &team).await, ["gpt-b"]);
 
     // /team/member_add and /team/member_update
@@ -1056,7 +958,6 @@ async fn teams(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "team member add above the ceiling",
         s,
         &[StatusCode::FORBIDDEN, StatusCode::BAD_REQUEST],
@@ -1074,7 +975,6 @@ async fn teams(rig: AdminRig) -> Vec<String> {
     // The route reads the team first to learn its organization, and a plain member cannot read a
     // team (design D3: what the caller cannot see is `NotFound`); either way nothing is added.
     step(
-        &mut t,
         "team member add by a plain member",
         s,
         &[StatusCode::FORBIDDEN, StatusCode::NOT_FOUND],
@@ -1089,7 +989,7 @@ async fn teams(rig: AdminRig) -> Vec<String> {
         json!({"user_id": user.to_string(), "role": "member"}),
     )
     .await;
-    step(&mut t, "team member add", s, &[StatusCode::CREATED]);
+    step("team member add", s, &[StatusCode::CREATED]);
     let membership = id_of(&added);
     let (_, listed) = get(&rig, &boss, &members_uri).await;
     let row = items_of(&listed)
@@ -1107,7 +1007,7 @@ async fn teams(rig: AdminRig) -> Vec<String> {
         json!({"role": "viewer"}),
     )
     .await;
-    step(&mut t, "team member update", s, &[StatusCode::OK]);
+    step("team member update", s, &[StatusCode::OK]);
     let (s, _) = call(
         &rig,
         &boss,
@@ -1119,7 +1019,6 @@ async fn teams(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "team member update at a stale version",
         s,
         &[StatusCode::CONFLICT],
@@ -1147,7 +1046,7 @@ async fn teams(rig: AdminRig) -> Vec<String> {
         ]}),
     )
     .await;
-    step(&mut t, "team bulk member add", s, &[StatusCode::CREATED]);
+    step("team bulk member add", s, &[StatusCode::CREATED]);
     assert_eq!(bulk["ids"].as_array().unwrap().len(), 2);
     let (s, _) = call(
         &rig,
@@ -1160,7 +1059,6 @@ async fn teams(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "team bulk member add without idempotency key",
         s,
         &[StatusCode::BAD_REQUEST],
@@ -1168,7 +1066,7 @@ async fn teams(rig: AdminRig) -> Vec<String> {
 
     // /team/filter/ui and /v2/team/list: the name search inside the visible scope.
     let (s, found) = get(&rig, &boss, "/admin/v1/teams?q=ops").await;
-    step(&mut t, "team search", s, &[StatusCode::OK]);
+    step("team search", s, &[StatusCode::OK]);
     assert!(items_of(&found).iter().any(|row| row["id"] == json!(team)));
     let (_, none) = get(&rig, &boss, "/admin/v1/teams?q=zzz-no-such-team").await;
     assert!(items_of(&none).is_empty());
@@ -1181,7 +1079,6 @@ async fn teams(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "team member permissions",
         s,
         &[StatusCode::OK, StatusCode::FORBIDDEN, StatusCode::NOT_FOUND],
@@ -1194,7 +1091,6 @@ async fn teams(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "team member permissions of an administrator",
         s,
         &[StatusCode::OK],
@@ -1206,12 +1102,6 @@ async fn teams(rig: AdminRig) -> Vec<String> {
             .iter()
             .any(|p| p == "keys:read")
     );
-    t
-}
-
-#[tokio::test]
-async fn team_routes_answer_alike_for_community_lapsed_and_licensed_gateways() {
-    same_under_every_licence("legacy_teams_ent", teams).await;
 }
 
 /// `GET /management/v1/users/me` and `GET /team/{team_id}/members/me` -> `GET /admin/v1/me`: the
@@ -1258,8 +1148,9 @@ async fn display_name(rig: &AdminRig, user: &str) -> Option<String> {
 /// `/user/new`, `/user/info`, `/v2/user/info`, `/user/list`, `/user/filter/ui`,
 /// `/user/available_users`, `/user/update`, `/user/bulk_update`, `/user/delete`,
 /// `/management/v1/users/bulk` -> `/admin/v1/users*`.
-async fn users(rig: AdminRig) -> Vec<String> {
-    let mut t = Vec::new();
+#[tokio::test]
+async fn user_routes_serve_the_legacy_rows() {
+    let rig = AdminRig::new("legacy_users").await;
     let pa = platform(&rig).await;
     let boss = rig.browser_with("oa@example.test", None, true).await;
 
@@ -1274,7 +1165,7 @@ async fn users(rig: AdminRig) -> Vec<String> {
         json!({"email": "new@example.test"}),
     )
     .await;
-    step(&mut t, "user new", s, &[StatusCode::CREATED]);
+    step("user new", s, &[StatusCode::CREATED]);
     let new = id_of(&made);
     let (s, _) = call(
         &rig,
@@ -1286,12 +1177,7 @@ async fn users(rig: AdminRig) -> Vec<String> {
         json!({"email": "new@example.test"}),
     )
     .await;
-    step(
-        &mut t,
-        "user new with a taken email",
-        s,
-        &[StatusCode::CONFLICT],
-    );
+    step("user new with a taken email", s, &[StatusCode::CONFLICT]);
     let (s, _) = call(
         &rig,
         &pa,
@@ -1303,7 +1189,6 @@ async fn users(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "user new with an unknown role",
         s,
         &[StatusCode::BAD_REQUEST, StatusCode::UNPROCESSABLE_ENTITY],
@@ -1319,7 +1204,6 @@ async fn users(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "user new with a platform role by an organization administrator",
         s,
         &[StatusCode::FORBIDDEN, StatusCode::BAD_REQUEST],
@@ -1340,7 +1224,6 @@ async fn users(rig: AdminRig) -> Vec<String> {
         .await;
     let (s, listed) = get(&rig, &boss, "/admin/v1/users").await;
     step(
-        &mut t,
         "user list of an organization administrator",
         s,
         &[StatusCode::OK],
@@ -1355,23 +1238,17 @@ async fn users(rig: AdminRig) -> Vec<String> {
         "{emails:?}"
     );
     let (s, found) = get(&rig, &pa, "/admin/v1/users?q=new@").await;
-    step(&mut t, "user search", s, &[StatusCode::OK]);
+    step("user search", s, &[StatusCode::OK]);
     assert_eq!(items_of(&found).len(), 1);
     assert_eq!(items_of(&found)[0]["email"], "new@example.test");
 
     // /user/info and /v2/user/info
     let (s, info) = get(&rig, &pa, &format!("/admin/v1/users/{new}")).await;
-    step(&mut t, "user info", s, &[StatusCode::OK]);
+    step("user info", s, &[StatusCode::OK]);
     let (s, _) = get(&rig, &boss, &format!("/admin/v1/users/{}", insider.user)).await;
-    step(
-        &mut t,
-        "user info of an organization member",
-        s,
-        &[StatusCode::OK],
-    );
+    step("user info of an organization member", s, &[StatusCode::OK]);
     let (s, _) = get(&rig, &boss, &format!("/admin/v1/users/{outsider}")).await;
     step(
-        &mut t,
         "user info of a user outside the organization",
         s,
         &[StatusCode::NOT_FOUND],
@@ -1390,7 +1267,6 @@ async fn users(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "user update without if-match",
         s,
         &[StatusCode::PRECONDITION_REQUIRED],
@@ -1405,7 +1281,7 @@ async fn users(rig: AdminRig) -> Vec<String> {
         json!({"display_name": "New One"}),
     )
     .await;
-    step(&mut t, "user update", s, &[StatusCode::OK]);
+    step("user update", s, &[StatusCode::OK]);
     assert_eq!(display_name(&rig, &new).await.as_deref(), Some("New One"));
     let (s, _) = call(
         &rig,
@@ -1417,12 +1293,7 @@ async fn users(rig: AdminRig) -> Vec<String> {
         json!({"display_name": "Stale"}),
     )
     .await;
-    step(
-        &mut t,
-        "user update at a stale version",
-        s,
-        &[StatusCode::CONFLICT],
-    );
+    step("user update at a stale version", s, &[StatusCode::CONFLICT]);
 
     // /user/bulk_update: all items or none.
     let (_, insider_info) = get(&rig, &pa, &format!("/admin/v1/users/{}", insider.user)).await;
@@ -1430,7 +1301,7 @@ async fn users(rig: AdminRig) -> Vec<String> {
         {"id": new, "version": version_of(&updated), "display_name": "Bulk One"},
         {"id": insider.user.to_string(), "version": version_of(&insider_info), "display_name": "Bulk Two"},
     ]})).await;
-    step(&mut t, "user bulk update", s, &[StatusCode::OK]);
+    step("user bulk update", s, &[StatusCode::OK]);
     assert_eq!(done["results"].as_array().unwrap().len(), 2);
     assert_eq!(display_name(&rig, &new).await.as_deref(), Some("Bulk One"));
     let (s, refused) = call(
@@ -1447,7 +1318,6 @@ async fn users(rig: AdminRig) -> Vec<String> {
     )
     .await;
     step(
-        &mut t,
         "user bulk update with a stale item",
         s,
         &[StatusCode::CONFLICT],
@@ -1472,27 +1342,20 @@ async fn users(rig: AdminRig) -> Vec<String> {
         ]}),
     )
     .await;
-    step(&mut t, "user bulk create", s, &[StatusCode::CREATED]);
+    step("user bulk create", s, &[StatusCode::CREATED]);
     assert_eq!(created["results"].as_array().unwrap().len(), 2);
 
     // /user/delete
     let (s, effects) = call(&rig, &boss, Method::DELETE, &new_uri, None, None, json!({})).await;
     step(
-        &mut t,
         "user delete by an organization administrator",
         s,
         &[StatusCode::FORBIDDEN, StatusCode::NOT_FOUND],
     );
     assert!(effects.get("blocked_keys").is_none());
     let (s, effects) = call(&rig, &pa, Method::DELETE, &new_uri, None, None, json!({})).await;
-    step(&mut t, "user delete", s, &[StatusCode::OK]);
+    step("user delete", s, &[StatusCode::OK]);
     assert_eq!(effects["revoked_keys"], 0);
-    t
-}
-
-#[tokio::test]
-async fn user_routes_answer_alike_for_community_lapsed_and_licensed_gateways() {
-    same_under_every_licence("legacy_users_ent", users).await;
 }
 
 // ---------------------------------------------------------------------------------------------

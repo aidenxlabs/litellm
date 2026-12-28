@@ -5,38 +5,27 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use jiff::{SignedDuration, Timestamp};
 use litellm_app::config::{ReloadConfig, Reloader};
 use litellm_app::identity::directory::IdentityDirectory;
 use litellm_app::identity::providers::{
     CredentialRefError, IdentityError, JwtKeyMappingDraft, MappingDraft, MappingTargetSpec,
     ProviderAdmin,
 };
-use litellm_app::license::{
-    Gate, GateCounters, GatedConfigSource, LicenseEvaluator, LicenseHandle, LicenseService,
-};
 use litellm_app::{SystemClock, UlidGen};
 use litellm_domain::authz::{AuthMethod, Caller, KeyScope, Role, RoleScope, Subject};
 use litellm_domain::identity::login::OrgAuthPolicy;
 use litellm_domain::identity::mapping::{MappingError, MappingMatch, RoleSync};
 use litellm_domain::identity::provider::{ConfigError, ProviderKind};
-use litellm_domain::ids::{
-    ApiKeyId, CredentialId, IdentityProviderId, LicenseId, OrgId, TeamId, UserId,
-};
-use litellm_domain::license::feature::FeatureId;
+use litellm_domain::ids::{ApiKeyId, CredentialId, IdentityProviderId, OrgId, TeamId, UserId};
 use litellm_infra_identity::saml::BergshamraSamlVerifier;
-use litellm_infra_license::Ed25519Verifier;
 use litellm_infra_postgres::catalog::PgCatalogStore;
 use litellm_infra_postgres::identity::PgIdentityRepo;
-use litellm_infra_postgres::ids::{to_uuid, ts_from_micros};
-use litellm_infra_postgres::license::PgLicenseRepo;
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::revision::read_all;
 use litellm_infra_postgres::snapshot::PgSnapshotSource;
-use litellm_license_signer::{sign_license, sign_srl};
 use litellm_ports::identity::{JwtKeyMappingPatch, ProviderDraft, ProviderMode, ProviderPatch};
 use litellm_ports::tenancy::Actor;
-use litellm_test_suite::license_keys::TestKeys;
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::tenant::{FixtureIds, TenantFixture};
 use litellm_util::secret::SecretValue;
@@ -49,19 +38,14 @@ use crate::app::tenancy::{at, session};
 use crate::support::bounded;
 use crate::support::saml_idp::{IDP_ENTITY, IdpKey, expired_key, metadata_xml, rsa_key, soon_key};
 
-const DAY: SignedDuration = SignedDuration::from_hours(24);
 const POLL_DEADLINE: Duration = Duration::from_secs(20);
 
-pub(in crate::app) type Admin = ProviderAdmin<PgIdentityRepo, PgLicenseRepo, UlidGen>;
+pub(in crate::app) type Admin = ProviderAdmin<PgIdentityRepo, UlidGen>;
 
 pub(in crate::app) struct Env {
     db: TestDb,
     pub(in crate::app) pool: PgPool,
     pools: PgPools,
-    keys: TestKeys,
-    handle: LicenseHandle,
-    evaluator: LicenseEvaluator<PgLicenseRepo, Ed25519Verifier>,
-    service: LicenseService<PgLicenseRepo, Ed25519Verifier, UlidGen>,
     repo: PgIdentityRepo,
     pub(in crate::app) admin: Admin,
     pub(in crate::app) root: Actor,
@@ -96,25 +80,9 @@ pub(in crate::app) async fn setup(case: &str) -> Env {
     .unwrap();
     let a = TenantFixture::insert_org_team_key(&pool).await.unwrap();
     let b = TenantFixture::insert_org_team_key(&pool).await.unwrap();
-    let keys = TestKeys::load().unwrap();
-    let license_repo = PgLicenseRepo::new(&pools, Arc::new(UlidGen));
-    let (handle, writer) = LicenseHandle::new();
-    let verifier = || Ed25519Verifier::new(keys.trusted().unwrap());
-    let evaluator = LicenseEvaluator::new(license_repo.clone(), verifier(), writer);
-    let counters = Arc::new(GateCounters::default());
-    let service = LicenseService::new(
-        license_repo.clone(),
-        verifier(),
-        handle.clone(),
-        Arc::clone(&counters),
-        UlidGen,
-    );
-    let gate = Gate::new(handle.clone(), license_repo, UlidGen, counters);
     let repo = PgIdentityRepo::new(&pools);
     let admin = ProviderAdmin::new(
         repo.clone(),
-        gate,
-        handle.clone(),
         UlidGen,
         Arc::new(BergshamraSamlVerifier::new()),
     );
@@ -122,10 +90,6 @@ pub(in crate::app) async fn setup(case: &str) -> Env {
         db,
         pool,
         pools,
-        keys,
-        handle,
-        evaluator,
-        service,
         repo,
         admin,
         root: session(root_user, at(Role::PlatformAdmin, RoleScope::Platform)),
@@ -160,60 +124,6 @@ impl Env {
             UserId::new(Ulid::new()),
             at(Role::PlatformViewer, RoleScope::Platform),
         )
-    }
-
-    async fn pg_now(&self) -> Timestamp {
-        let us = sqlx::query_scalar!(
-            r#"SELECT (extract(epoch from transaction_timestamp()) * 1000000)::bigint AS "us!""#
-        )
-        .fetch_one(&self.pool)
-        .await
-        .unwrap();
-        ts_from_micros(us).unwrap()
-    }
-
-    /// Imports a license granting `features` and publishes its evaluation.
-    pub(in crate::app) async fn grant(&self, features: &[&str]) -> LicenseId {
-        let now = self.pg_now().await;
-        let id = LicenseId::new(Ulid::new());
-        let key = self.keys.key("lic-test-a").unwrap();
-        let payload = serde_json::to_vec(&json!({
-            "license_id": id.to_string(),
-            "licensee": {"name": "Example Licensee", "contact": "ops@example.invalid"},
-            "issued_at": (now - DAY).to_string(),
-            "not_before": (now - DAY * 200).to_string(),
-            "expires_at": (now + DAY * 100).to_string(),
-            "grace_days": 14,
-            "features": features,
-            "limits": {},
-        }))
-        .unwrap();
-        let envelope = sign_license(&payload, &key.signer(), &key.trusted_key()).unwrap();
-        self.service
-            .import(&self.root, &[envelope], &Ulid::new().to_string())
-            .await
-            .unwrap();
-        self.evaluator.evaluate_once().await.unwrap();
-        id
-    }
-
-    /// Revokes `id` with a revocation list and publishes the new evaluation.
-    pub(in crate::app) async fn revoke(&self, id: LicenseId) {
-        let key = self.keys.key("srl-test-a").unwrap();
-        let payload = serde_json::to_vec(&json!({
-            "srl_id": "srl-1",
-            "sequence": 1,
-            "issued_at": "2026-01-01T00:00:00Z",
-            "revoked": [{"license_id": id.to_string(), "revoked_at": "2026-01-01T00:00:00Z", "reason": "test"}],
-        }))
-        .unwrap();
-        let envelope = sign_srl(&payload, &key.signer(), &key.trusted_key()).unwrap();
-        self.service
-            .import(&self.root, &[envelope], &Ulid::new().to_string())
-            .await
-            .unwrap();
-        self.evaluator.evaluate_once().await.unwrap();
-        assert!(self.handle.load().features.iter().next().is_none());
     }
 
     async fn credential(&self, owner: Option<OrgId>, kind: &str) -> CredentialId {
@@ -348,120 +258,61 @@ pub(in crate::app) async fn create(env: &Env, draft: ProviderDraft) -> IdentityP
     env.admin.create(&env.root, draft, &idem()).await.unwrap()
 }
 
+/// An organization's administrator runs its OIDC, SAML, JWT and SCIM providers, and the platform
+/// administrator the kinds only the platform may own.
 #[tokio::test]
-async fn org_saml_requires_saml_sso_and_org_idp() {
+async fn an_org_admin_creates_changes_and_deletes_a_provider_of_every_kind() {
     bounded(async {
-        let community = setup("identity_providers_community").await;
-        community
-            .admin
-            .create(&community.root, oidc(None, "core-oidc"), &idem())
-            .await
-            .unwrap();
-        let denied = community
-            .admin
-            .create(
-                &community.root,
-                saml(Some(community.org_a()), "org-saml"),
-                &idem(),
-            )
-            .await;
-        assert_eq!(
-            denied,
-            Err(IdentityError::LicenseRequired {
-                feature: FeatureId::SamlSso
-            })
-        );
-        community.close().await;
-
-        let saml_only = setup("identity_providers_saml_only").await;
-        saml_only.grant(&["saml_sso"]).await;
-        let denied = saml_only
-            .admin
-            .create(
-                &saml_only.root,
-                saml(Some(saml_only.org_a()), "org-saml"),
-                &idem(),
-            )
-            .await;
-        assert_eq!(
-            denied,
-            Err(IdentityError::LicenseRequired {
-                feature: FeatureId::OrgIdp
-            })
-        );
-        assert_eq!(saml_only.count("providers").await, 0);
-        saml_only.close().await;
-
-        let both = setup("identity_providers_saml_org_idp").await;
-        both.grant(&["saml_sso", "org_idp"]).await;
-        both.admin
-            .create(&both.root, saml(Some(both.org_a()), "org-saml"), &idem())
-            .await
-            .unwrap();
-        assert_eq!(both.count("providers").await, 1);
-        both.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unlicensed_admin_can_disable_and_delete() {
-    bounded(async {
-        let env = setup("identity_providers_l4").await;
-        let license = env.grant(&["saml_sso", "org_idp"]).await;
-        let provider = create(&env, saml(Some(env.org_a()), "org-saml")).await;
-        let mapping = env
-            .admin
-            .create_mapping(
+        let env = setup("identity_providers_every_kind").await;
+        let (org, org_admin) = (Some(env.org_a()), env.org_admin_a());
+        let introspection = json!({
+            "endpoint": "https://idp.example.test/introspect", "client_id": "cid",
+            "user_field": "sub", "team_field": "team",
+        });
+        let webhook = json!({"url": "https://hook.example.test/sso"});
+        for (actor, provider) in [
+            (&org_admin, oidc(org, "org-oidc")),
+            (&org_admin, saml(org, "org-saml")),
+            (&org_admin, jwt(org, "org-jwt", "api")),
+            (
+                &org_admin,
+                draft(org, "org-scim", ProviderKind::Scim, json!({})),
+            ),
+            (
                 &env.root,
-                provider,
-                group(MappingTargetSpec::Org(env.org_a(), Role::OrgAdmin), false),
-                &idem(),
-            )
-            .await
-            .unwrap();
-        env.revoke(license).await;
-
-        let disable = ProviderPatch {
-            enabled: Some(false),
-            ..ProviderPatch::default()
-        };
-        assert_eq!(
-            env.admin.update(&env.root, provider, 1, disable).await,
-            Ok(2)
-        );
-        let enable = ProviderPatch {
-            enabled: Some(true),
-            ..ProviderPatch::default()
-        };
-        assert_eq!(
-            env.admin.update(&env.root, provider, 2, enable).await,
-            Err(IdentityError::LicenseRequired {
-                feature: FeatureId::SamlSso
-            })
-        );
-        let added = env
-            .admin
-            .create_mapping(
+                draft(
+                    None,
+                    "introspection",
+                    ProviderKind::Oauth2Introspection,
+                    introspection,
+                ),
+            ),
+            (
                 &env.root,
-                provider,
-                group(MappingTargetSpec::Org(env.org_a(), Role::OrgAdmin), false),
-                &idem(),
-            )
-            .await;
-        assert_eq!(
-            added,
-            Err(IdentityError::LicenseRequired {
-                feature: FeatureId::SamlSso
-            })
-        );
+                draft(None, "sso-webhook", ProviderKind::CustomSsoWebhook, webhook),
+            ),
+        ] {
+            let name = provider.name.clone();
+            let created = env.admin.create(actor, provider, &idem()).await;
+            assert!(created.is_ok(), "create {name}: {created:?}");
+            let id = created.unwrap();
+            let listed = env.admin.list(actor, None).await.unwrap();
+            assert!(listed.iter().any(|row| row.id == id), "list {name}");
 
-        env.admin
-            .delete_mapping(&env.root, provider, mapping)
-            .await
-            .unwrap();
-        env.admin.delete(&env.root, provider).await.unwrap();
-        assert!(env.admin.list(&env.root, None).await.unwrap().is_empty());
+            for (version, enabled) in [(1, false), (2, true)] {
+                let patch = ProviderPatch {
+                    enabled: Some(enabled),
+                    ..ProviderPatch::default()
+                };
+                assert_eq!(
+                    env.admin.update(actor, id, version, patch).await,
+                    Ok(version + 1),
+                    "enabled = {enabled} on {name}"
+                );
+            }
+            assert_eq!(env.admin.delete(actor, id).await, Ok(()), "delete {name}");
+        }
+        assert_eq!(env.count("providers").await, 0);
         env.close().await;
     })
     .await;
@@ -471,7 +322,6 @@ async fn unlicensed_admin_can_disable_and_delete() {
 async fn credential_must_match_owner_and_kind() {
     bounded(async {
         let env = setup("identity_providers_credentials").await;
-        env.grant(&["org_idp"]).await;
         let (a, b) = (env.org_a(), env.org_b());
         let global_secret = env.credential(None, "identity_secret").await;
         let a_secret = env.credential(Some(a), "identity_secret").await;
@@ -567,7 +417,6 @@ async fn credential_must_match_owner_and_kind() {
 async fn directory_reloads_on_revision() {
     bounded(async {
         let env = setup("identity_providers_directory").await;
-        env.grant(&["jwt_auth"]).await;
         let first = create(&env, oidc(None, "first")).await;
         let follower = IdentityDirectory::load(env.repo.clone()).await.unwrap();
         assert!(follower.provider(first).is_some());
@@ -647,7 +496,6 @@ async fn directory_reloads_on_revision() {
 async fn platform_role_mapping_requires_platform_admin_confirmation() {
     bounded(async {
         let env = setup("identity_providers_platform_role").await;
-        env.grant(&["org_idp"]).await;
         let platform_provider = env
             .admin
             .create(
@@ -720,7 +568,6 @@ async fn platform_role_mapping_requires_platform_admin_confirmation() {
 async fn create_mapping_with_team_of_other_org_rejected() {
     bounded(async {
         let env = setup("identity_providers_foreign_team").await;
-        env.grant(&["org_idp"]).await;
         let provider = create(&env, oidc(Some(env.org_a()), "org")).await;
         let org_admin = env.org_admin_a();
         let foreign = MappingTargetSpec::Team(TeamId::new(env.b.team), Role::Member);
@@ -806,7 +653,6 @@ async fn invalid_config_is_refused_before_any_write_and_never_echoed() {
 async fn provider_max_role_is_capped_and_other_orgs_are_off_limits() {
     bounded(async {
         let env = setup("identity_providers_ceiling").await;
-        env.grant(&["org_idp"]).await;
         let org_admin = env.org_admin_a();
         let with_role = |role: Role| ProviderDraft {
             max_role: role,
@@ -885,7 +731,6 @@ async fn provider_max_role_is_capped_and_other_orgs_are_off_limits() {
 async fn org_admin_jwt_key_mapping_requires_an_org_only_key_owner() {
     bounded(async {
         let env = setup("identity_providers_jwt_key_owner").await;
-        env.grant(&["jwt_auth", "jwt_key_mapping", "org_idp"]).await;
         let org_admin = env.org_admin_a();
         let provider = env
             .admin
@@ -978,33 +823,21 @@ async fn org_admin_jwt_key_mapping_requires_an_org_only_key_owner() {
 }
 
 #[tokio::test]
-async fn jwt_key_mapping_is_gated_by_its_own_feature() {
+async fn a_jwt_key_mapping_belongs_to_a_jwt_provider() {
     bounded(async {
-        let env = setup("identity_providers_jwt_key_gate").await;
-        env.grant(&["jwt_auth"]).await;
+        let env = setup("identity_providers_jwt_key_kind").await;
         let provider = create(&env, jwt(None, "platform-jwt", "api")).await;
-        let key = JwtKeyMappingDraft {
-            claim_name: "team".to_owned(),
-            claim_value: "eng".to_owned(),
-            key_id: ApiKeyId::new(env.a.key),
-        };
-        assert_eq!(
-            env.admin
-                .create_jwt_key_mapping(&env.root, provider, key, &idem())
-                .await,
-            Err(IdentityError::LicenseRequired {
-                feature: FeatureId::JwtKeyMapping
-            })
-        );
         let not_jwt = create(&env, oidc(None, "not-jwt")).await;
-        let key = JwtKeyMappingDraft {
-            claim_name: "team".to_owned(),
-            claim_value: "eng".to_owned(),
-            key_id: ApiKeyId::new(env.a.key),
-        };
+        let mapping = claim_mapping("team", "eng", env.a.key);
+
+        let created = env
+            .admin
+            .create_jwt_key_mapping(&env.root, provider, mapping.clone(), &idem())
+            .await;
+        assert!(created.is_ok(), "{created:?}");
         assert!(matches!(
             env.admin
-                .create_jwt_key_mapping(&env.root, not_jwt, key, &idem())
+                .create_jwt_key_mapping(&env.root, not_jwt, mapping, &idem())
                 .await,
             Err(IdentityError::Validation(_))
         ));
@@ -1079,7 +912,6 @@ async fn auth_settings_patch_merges_validates_and_bumps_global() {
 async fn auth_policy_put_checks_allowed_providers_and_bumps_the_org() {
     bounded(async {
         let env = setup("identity_providers_auth_policy").await;
-        env.grant(&["org_idp"]).await;
         let org_admin = env.org_admin_a();
         let platform = create(&env, oidc(None, "platform")).await;
         let own = create(&env, oidc(Some(env.org_a()), "own")).await;
@@ -1184,77 +1016,6 @@ async fn create_replays_under_the_same_idempotency_key() {
     .await;
 }
 
-#[tokio::test]
-async fn gated_configs_list_unlicensed_providers_and_org_allowlists() {
-    bounded(async {
-        let env = setup("identity_providers_gated_configs").await;
-        let license = env
-            .grant(&[
-                "saml_sso",
-                "org_idp",
-                "jwt_auth",
-                "jwt_key_mapping",
-                "scoped_ip_allowlist",
-            ])
-            .await;
-        create(&env, oidc(None, "core")).await;
-        let org_saml = create(&env, saml(Some(env.org_a()), "org-saml")).await;
-        let jwt_provider = create(&env, jwt(None, "platform-jwt", "api")).await;
-        let mapping = env
-            .admin
-            .create_jwt_key_mapping(
-                &env.root,
-                jwt_provider,
-                JwtKeyMappingDraft {
-                    claim_name: "team".to_owned(),
-                    claim_value: "eng".to_owned(),
-                    key_id: ApiKeyId::new(env.a.key),
-                },
-                &idem(),
-            )
-            .await
-            .unwrap();
-        sqlx::query!(
-            "UPDATE organizations SET allowed_cidrs = ARRAY['10.1.0.0/16']::cidr[] WHERE id = $1",
-            to_uuid(env.a.org)
-        )
-        .execute(&env.pool)
-        .await
-        .unwrap();
-        assert!(env.admin.gated_configs(None).await.unwrap().is_empty());
-
-        env.revoke(license).await;
-
-        let listed: Vec<(FeatureId, String)> = env
-            .admin
-            .gated_configs(None)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|e| (e.feature, e.object_id))
-            .collect();
-        for expected in [
-            (FeatureId::SamlSso, org_saml.to_string()),
-            (FeatureId::OrgIdp, org_saml.to_string()),
-            (FeatureId::JwtAuth, jwt_provider.to_string()),
-            (FeatureId::JwtKeyMapping, mapping.to_string()),
-            (FeatureId::ScopedIpAllowlist, env.a.org.to_string()),
-        ] {
-            assert!(
-                listed.contains(&expected),
-                "{expected:?} missing from {listed:?}"
-            );
-        }
-        assert_eq!(listed.len(), 5, "{listed:?}");
-        let only_b = env.admin.gated_configs(Some(env.org_b())).await.unwrap();
-        assert!(only_b.is_empty());
-        let only_a = env.admin.gated_configs(Some(env.org_a())).await.unwrap();
-        assert_eq!(only_a.len(), 3);
-        env.close().await;
-    })
-    .await;
-}
-
 fn claim_mapping(name: &str, value: &str, key: Ulid) -> JwtKeyMappingDraft {
     JwtKeyMappingDraft {
         claim_name: name.to_owned(),
@@ -1264,46 +1025,28 @@ fn claim_mapping(name: &str, value: &str, key: Ulid) -> JwtKeyMappingDraft {
 }
 
 #[tokio::test]
-async fn lookalike_claim_mappings_are_distinct_gated_destinations() {
+async fn lookalike_claim_mappings_are_distinct() {
     bounded(async {
         let env = setup("identity_providers_destination_encoding").await;
-        let license = env.grant(&["jwt_auth", "jwt_key_mapping"]).await;
         let provider = create(&env, jwt(None, "platform-jwt", "api")).await;
-        env.admin
-            .create_jwt_key_mapping(
-                &env.root,
-                provider,
-                claim_mapping("a=b", "c", env.a.key),
-                &idem(),
-            )
+        for (name, value) in [("a=b", "c"), ("a", "b=c")] {
+            let created = env
+                .admin
+                .create_jwt_key_mapping(
+                    &env.root,
+                    provider,
+                    claim_mapping(name, value, env.a.key),
+                    &idem(),
+                )
+                .await;
+            assert!(created.is_ok(), "{name} = {value}: {created:?}");
+        }
+        let listed = env
+            .admin
+            .list_jwt_key_mappings(&env.root, provider)
             .await
             .unwrap();
-        env.revoke(license).await;
-
-        let lookalike = env
-            .admin
-            .create_jwt_key_mapping(
-                &env.root,
-                provider,
-                claim_mapping("a", "b=c", env.a.key),
-                &idem(),
-            )
-            .await;
-
-        assert_eq!(
-            lookalike,
-            Err(IdentityError::LicenseRequired {
-                feature: FeatureId::JwtKeyMapping
-            })
-        );
-        assert_eq!(
-            env.admin
-                .list_jwt_key_mappings(&env.root, provider)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(listed.len(), 2);
         env.close().await;
     })
     .await;
@@ -1313,7 +1056,6 @@ async fn lookalike_claim_mappings_are_distinct_gated_destinations() {
 async fn stale_versions_are_refused_before_the_change_is_examined() {
     bounded(async {
         let env = setup("identity_providers_stale_versions").await;
-        env.grant(&["jwt_auth", "jwt_key_mapping"]).await;
         let provider = create(&env, jwt(None, "platform-jwt", "api")).await;
         let mapping = env
             .admin
@@ -1366,7 +1108,6 @@ async fn stale_versions_are_refused_before_the_change_is_examined() {
 async fn jwt_key_mapping_entry_points_hide_other_orgs_providers() {
     bounded(async {
         let env = setup("identity_providers_provider_probe").await;
-        env.grant(&["jwt_auth", "org_idp"]).await;
         let org_admin = env.org_admin_a();
         let foreign_oidc = create(&env, oidc(Some(env.org_b()), "b-oidc")).await;
         let foreign_jwt = create(&env, jwt(Some(env.org_b()), "b-jwt", "api")).await;
@@ -1445,7 +1186,6 @@ async fn enabling_a_provider_revalidates_its_stored_config() {
 async fn saml_provider_writes_refuse_an_expired_signing_certificate() {
     bounded(async {
         let env = setup("identity_providers_saml_expired_cert").await;
-        env.grant(&["saml_sso"]).await;
 
         let refused = env
             .admin
@@ -1529,7 +1269,6 @@ async fn saml_provider_writes_refuse_an_expired_signing_certificate() {
 async fn enabling_a_saml_provider_rechecks_its_stored_certificate() {
     bounded(async {
         let env = setup("identity_providers_saml_enable_recheck").await;
-        env.grant(&["saml_sso"]).await;
         let provider = create(&env, saml(None, "will-expire")).await;
         let disable = ProviderPatch {
             enabled: Some(false),
@@ -1613,7 +1352,6 @@ async fn directory_names_the_headers_the_authentication_methods_read() {
 async fn writes_refuse_an_unusable_idempotency_key_before_changing_anything() {
     bounded(async {
         let env = setup("identity_providers_bad_idem").await;
-        env.grant(&["org_idp", "jwt_auth", "jwt_key_mapping"]).await;
         let provider = create(&env, oidc(Some(env.org_a()), "org")).await;
         let jwt_provider = create(&env, jwt(Some(env.org_a()), "jwt", "gateway")).await;
         let key = ApiKeyId::new(env.a.key);
@@ -1662,7 +1400,6 @@ async fn writes_refuse_an_unusable_idempotency_key_before_changing_anything() {
 async fn a_read_only_role_cannot_delete_a_role_mapping() {
     bounded(async {
         let env = setup("identity_providers_viewer_delete").await;
-        env.grant(&["org_idp"]).await;
         let provider = create(&env, oidc(Some(env.org_a()), "org")).await;
         let mapping = env
             .admin
@@ -1698,7 +1435,6 @@ async fn a_read_only_role_cannot_delete_a_role_mapping() {
 async fn blank_names_claims_and_match_values_are_refused() {
     bounded(async {
         let env = setup("identity_providers_blank_values").await;
-        env.grant(&["org_idp", "jwt_auth", "jwt_key_mapping"]).await;
         let provider = create(&env, oidc(Some(env.org_a()), "org")).await;
         let jwt_provider = create(&env, jwt(Some(env.org_a()), "jwt", "gateway")).await;
         let target = MappingTargetSpec::Org(env.org_a(), Role::OrgAdmin);
@@ -1781,22 +1517,6 @@ impl Env {
         pools
     }
 
-    /// Provider administration over `repo`, gating through a license store over `license`.
-    fn admin_over(&self, repo: PgIdentityRepo, license: &PgPools) -> Admin {
-        ProviderAdmin::new(
-            repo,
-            Gate::new(
-                self.handle.clone(),
-                PgLicenseRepo::new(license, Arc::new(UlidGen)),
-                UlidGen,
-                Arc::new(GateCounters::default()),
-            ),
-            self.handle.clone(),
-            UlidGen,
-            Arc::new(BergshamraSamlVerifier::new()),
-        )
-    }
-
     fn root_user(&self) -> UserId {
         match self.root.subject.caller {
             Caller::Session { user } => user,
@@ -1815,11 +1535,14 @@ fn no_roles() -> Actor {
 async fn identity_store_outage_is_persistence_for_policy_and_credential_checks() {
     bounded(async {
         let env = setup("identity_providers_store_down").await;
-        env.grant(&["org_idp"]).await;
         let platform = create(&env, oidc(None, "platform")).await;
         let credential = env.credential(None, "identity_secret").await;
         let closed = env.closed_pools().await;
-        let down = env.admin_over(PgIdentityRepo::new(&closed), &env.pools);
+        let down = ProviderAdmin::new(
+            PgIdentityRepo::new(&closed),
+            UlidGen,
+            Arc::new(BergshamraSamlVerifier::new()),
+        );
 
         let policy = OrgAuthPolicy {
             sso_enforced: true,
@@ -1838,26 +1561,6 @@ async fn identity_store_outage_is_persistence_for_policy_and_credential_checks()
             Err(IdentityError::Persistence(_))
         ));
         assert_eq!(env.count("providers").await, 1, "nothing was written");
-        env.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unlicensed_narrowing_delete_fails_when_its_audit_cannot_be_written() {
-    bounded(async {
-        let env = setup("identity_providers_gate_down").await;
-        let license = env.grant(&["saml_sso", "org_idp"]).await;
-        let provider = create(&env, saml(Some(env.org_a()), "org-saml")).await;
-        env.revoke(license).await;
-        let closed = env.closed_pools().await;
-        let unaudited = env.admin_over(env.repo.clone(), &closed);
-
-        assert!(matches!(
-            unaudited.delete(&env.root, provider).await,
-            Err(IdentityError::Persistence(_))
-        ));
-        assert_eq!(env.count("providers").await, 1, "the provider stays");
         env.close().await;
     })
     .await;
@@ -1884,7 +1587,6 @@ async fn an_actor_without_roles_lists_no_providers_and_reads_no_mappings() {
 async fn org_admin_cannot_read_or_move_a_mapping_whose_key_owner_holds_no_role_in_the_org() {
     bounded(async {
         let env = setup("identity_providers_jwt_key_foreign_owner").await;
-        env.grant(&["jwt_auth", "jwt_key_mapping", "org_idp"]).await;
         let provider = create(&env, jwt(Some(env.org_a()), "org-jwt", "api")).await;
         let key = ApiKeyId::new(env.a.key);
         let mapping = env
@@ -1941,7 +1643,6 @@ async fn org_admin_cannot_read_or_move_a_mapping_whose_key_owner_holds_no_role_i
 async fn a_default_team_in_a_jwt_config_must_belong_to_the_providers_org() {
     bounded(async {
         let env = setup("identity_providers_jwt_default_team").await;
-        env.grant(&["jwt_auth", "org_idp"]).await;
         let config = |team: Ulid| {
             json!({
                 "issuer": "https://jwt.example.test", "audience": "api",
@@ -1986,7 +1687,6 @@ async fn a_default_team_in_a_jwt_config_must_belong_to_the_providers_org() {
 async fn saml_metadata_that_cannot_be_read_is_refused() {
     bounded(async {
         let env = setup("identity_providers_saml_unreadable").await;
-        env.grant(&["saml_sso"]).await;
         let unreadable = json!({
             "idp_metadata_xml": "this is not metadata", "idp_entity_id": IDP_ENTITY,
             "sp_entity_id": "https://sp.example.test",
@@ -2015,7 +1715,6 @@ async fn saml_metadata_that_cannot_be_read_is_refused() {
 async fn mappings_record_the_user_behind_keys_and_external_callers() {
     bounded(async {
         let env = setup("identity_providers_mapping_creator").await;
-        env.grant(&["org_idp"]).await;
         let provider = create(&env, oidc(None, "platform")).await;
         let root_user = env.root_user();
         let grants = at(Role::PlatformAdmin, RoleScope::Platform);

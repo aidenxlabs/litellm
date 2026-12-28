@@ -49,13 +49,12 @@ fn defaults_meet_the_security_baseline() {
 }
 
 fn assert_secret_references(table: &toml::Table, path: &str) {
-    const SECRET_KEYS: [&str; 9] = [
+    const SECRET_KEYS: [&str; 8] = [
         "url",
         "listen_url",
         "source",
         "master_key",
         "drain_token",
-        "import_secret_ref",
         "password",
         "token",
         "api_key",
@@ -128,6 +127,19 @@ fn no_plaintext_secret_in_values_or_templates() {
         env_wiring_seen,
         "no template wires a secret through secretKeyRef"
     );
+}
+
+/// The gateway reads no license, so the chart asks for no secret that would hold one.
+#[test]
+fn the_chart_has_no_license_secret() {
+    for file in [
+        "values.yaml",
+        "values.schema.json",
+        "templates/_helpers.tpl",
+    ] {
+        let text = read_text(&format!("{CHART}/{file}")).to_lowercase();
+        assert!(!text.contains("license"), "{file} names a license");
+    }
 }
 
 #[test]

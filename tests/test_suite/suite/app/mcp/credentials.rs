@@ -1020,16 +1020,13 @@ mod sso {
 
     use futures_util::future::join_all;
     use jiff::Timestamp;
-    use litellm_app::license::{RuntimeDecision, RuntimeGate};
     use litellm_app::mcp::credentials::{
         AssertionConfig, AssertionError, LoginAssertionCapture, SsoAssertions, StoreOutcome,
         SubjectError, SubjectRequest, SubjectService,
     };
-    use litellm_domain::ids::{IdentityProviderId, McpServerId, OrgId, UserId};
-    use litellm_domain::license::feature::FeatureId;
+    use litellm_domain::ids::{IdentityProviderId, OrgId, UserId};
     use litellm_domain::mcp::auth::{
-        ClientAuthMethod, ExchangeProfile, ResourceClient, StaticScheme, SubjectSource,
-        UpstreamAuth,
+        ClientAuthMethod, ExchangeProfile, ResourceClient, SubjectSource, UpstreamAuth,
     };
     use litellm_domain::mcp::server::{
         ApprovalStatus, McpServerDef, NetworkExposure, ProtocolPin, UpstreamTransport, Visibility,
@@ -1182,26 +1179,6 @@ mod sso {
         }
     }
 
-    #[derive(Clone)]
-    struct FixedGate {
-        decision: RuntimeDecision,
-        asked: Arc<Mutex<Vec<(FeatureId, String)>>>,
-    }
-
-    impl RuntimeGate for FixedGate {
-        fn runtime(&self, f: FeatureId, scope_key: &str) -> RuntimeDecision {
-            self.asked.lock().unwrap().push((f, scope_key.to_owned()));
-            self.decision
-        }
-    }
-
-    fn gate(decision: RuntimeDecision) -> FixedGate {
-        FixedGate {
-            decision,
-            asked: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
     struct Env {
         store: MemAssertions,
         renewer: FakeRenewer,
@@ -1324,7 +1301,6 @@ mod sso {
         downstream: Option<&'a SecretValue>,
     ) -> SubjectRequest<'a> {
         SubjectRequest {
-            server_id: McpServerId::new(Ulid::new()),
             server,
             user,
             idp,
@@ -1340,29 +1316,15 @@ mod sso {
         }
     }
 
-    fn service(
-        env: &Env,
-        decision: RuntimeDecision,
-    ) -> (
-        FixedGate,
-        SubjectService<FixedGate, MemAssertions, FakeRenewer, MemLock, Directory>,
-    ) {
-        service_with_saml(env, decision, Vec::new())
+    fn service(env: &Env) -> SubjectService<MemAssertions, FakeRenewer, MemLock, Directory> {
+        service_with_saml(env, Vec::new())
     }
 
     fn service_with_saml(
         env: &Env,
-        decision: RuntimeDecision,
         saml: Vec<IdentityProviderId>,
-    ) -> (
-        FixedGate,
-        SubjectService<FixedGate, MemAssertions, FakeRenewer, MemLock, Directory>,
-    ) {
-        let gate = gate(decision);
-        (
-            gate.clone(),
-            SubjectService::new(gate, Arc::clone(&env.assertions), Arc::new(SamlIdps(saml))),
-        )
+    ) -> SubjectService<MemAssertions, FakeRenewer, MemLock, Directory> {
+        SubjectService::new(Arc::clone(&env.assertions), Arc::new(SamlIdps(saml)))
     }
 
     #[tokio::test]
@@ -1485,7 +1447,7 @@ mod sso {
     #[tokio::test]
     async fn missing_subject_is_412_and_storage_down_is_503() {
         let env = env(true);
-        let (_, service) = service(&env, RuntimeDecision::Allowed);
+        let service = service(&env);
         let exchange = server(exchange_auth());
         assert_eq!(
             service
@@ -1558,7 +1520,7 @@ mod sso {
             Duration::from_secs(600),
         )
         .await;
-        let (_, service) = service(&env, RuntimeDecision::Allowed);
+        let service = service(&env);
         let downstream = SecretValue::new("presented");
         let ask = |auth: UpstreamAuth, downstream: Option<&SecretValue>| {
             let server = server(auth);
@@ -1568,7 +1530,6 @@ mod sso {
             async move {
                 service
                     .subject(&SubjectRequest {
-                        server_id: McpServerId::new(Ulid::new()),
                         server: &server,
                         user,
                         idp: Some(idp),
@@ -1626,7 +1587,7 @@ mod sso {
             Duration::from_secs(600),
         )
         .await;
-        let (_, saml_service) = service_with_saml(&env, RuntimeDecision::Allowed, vec![env.idp]);
+        let saml_service = service_with_saml(&env, vec![env.idp]);
         let ask = |source: SubjectSource| {
             let server = server(idjag_auth(source));
             let service = &saml_service;
@@ -1634,7 +1595,6 @@ mod sso {
             async move {
                 service
                     .subject(&SubjectRequest {
-                        server_id: McpServerId::new(Ulid::new()),
                         server: &server,
                         user,
                         idp: Some(idp),
@@ -1656,7 +1616,7 @@ mod sso {
         let stored = ask(SubjectSource::StoredAssertion).await.unwrap();
         assert_eq!(stored.value.expose(), "login-id-token");
 
-        let (_, plain) = service(&env, RuntimeDecision::Allowed);
+        let plain = service(&env);
         let refresh_server = server(idjag_auth(SubjectSource::RefreshToken));
         let refresh = plain
             .subject(&req(env.user.id, &refresh_server, Some(env.idp), None))
@@ -1666,62 +1626,37 @@ mod sso {
     }
 
     #[tokio::test]
-    async fn unlicensed_token_exchange_is_blocked_not_downgraded() {
+    async fn a_token_exchange_uses_the_callers_own_identity() {
         let env = env(true);
         env.keep("login", Some("r"), Duration::from_secs(600)).await;
-        let token = SecretValue::new("downstream");
-        for decision in [RuntimeDecision::Block, RuntimeDecision::Skip] {
-            let (gate, service) = service(&env, decision);
-            let reads = env.store.reads.load(Ordering::SeqCst);
-            for auth in [exchange_auth(), idjag_auth(SubjectSource::StoredAssertion)] {
-                let id = McpServerId::new(Ulid::new());
-                let server = server(auth);
-                let outcome = service
-                    .subject(&SubjectRequest {
-                        server_id: id,
-                        server: &server,
-                        user: env.user.id,
-                        idp: Some(env.idp),
-                        downstream: Some(&token),
-                    })
-                    .await;
-                assert_eq!(outcome.unwrap_err(), SubjectError::LicenseRequired);
-                assert_eq!(
-                    service.ensure_licensed(id, &server),
-                    Err(SubjectError::LicenseRequired)
-                );
-            }
-            assert_eq!(
-                env.store.reads.load(Ordering::SeqCst),
-                reads,
-                "no credential is looked up"
-            );
-            let asked = gate.asked.lock().unwrap().clone();
-            assert!(asked.iter().all(|(feature, scope)| {
-                *feature == FeatureId::McpIdpTokenExchange && scope.starts_with("mcp_server:")
-            }));
-        }
+        let service = service(&env);
+        let presented = SecretValue::new("downstream");
+        let exchange = server(exchange_auth());
+        let subject = service
+            .subject(&req(
+                env.user.id,
+                &exchange,
+                Some(env.idp),
+                Some(&presented),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(subject.value.expose(), "downstream");
 
-        let (gate, service) = service(&env, RuntimeDecision::Block);
-        let id = McpServerId::new(Ulid::new());
-        for auth in [
-            UpstreamAuth::None,
-            UpstreamAuth::Static {
-                scheme: StaticScheme::Bearer,
-                header_name: None,
-            },
-            UpstreamAuth::TruePassthrough,
-        ] {
-            assert_eq!(service.ensure_licensed(id, &server(auth)), Ok(()));
-        }
-        assert!(
-            gate.asked.lock().unwrap().is_empty(),
-            "other servers never consult the gate"
-        );
-        let (_, allowed) = service_with_allowed(&env);
+        let idjag = server(idjag_auth(SubjectSource::StoredAssertion));
+        let own = service
+            .subject(&req(env.user.id, &idjag, Some(env.idp), None))
+            .await
+            .unwrap();
+        assert_eq!(own.value.expose(), "login");
+        let other = UserId::new(Ulid::new());
         assert_eq!(
-            allowed.ensure_licensed(id, &server(exchange_auth())),
-            Ok(())
+            service
+                .subject(&req(other, &idjag, Some(env.idp), None))
+                .await
+                .unwrap_err(),
+            SubjectError::MissingSubject,
+            "another user's login is never used"
         );
     }
 
@@ -1794,14 +1729,5 @@ mod sso {
         users: Users,
     ) -> LoginAssertionCapture<MemAssertions, FakeRenewer, MemLock, Directory, Users> {
         LoginAssertionCapture::new(Arc::clone(&env.assertions), users)
-    }
-
-    fn service_with_allowed(
-        env: &Env,
-    ) -> (
-        FixedGate,
-        SubjectService<FixedGate, MemAssertions, FakeRenewer, MemLock, Directory>,
-    ) {
-        service(env, RuntimeDecision::Allowed)
     }
 }

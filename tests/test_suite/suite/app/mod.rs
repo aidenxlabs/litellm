@@ -26,7 +26,6 @@ mod jobs_p3;
 mod kek_rotation;
 mod key_storage;
 mod keys;
-mod license;
 pub(crate) mod mcp;
 mod models;
 pub(crate) mod oauth;

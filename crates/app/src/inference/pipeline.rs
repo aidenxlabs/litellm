@@ -141,8 +141,8 @@ pub(super) struct Frozen<E: CallEndpoint> {
     pub(super) internal: Option<InternalCall>,
     /// The `Capability` controls the request used, for the usage event (§8.4.1.4).
     pub(super) controls_used: Vec<Value>,
-    /// What the request asked of the destinations that receive its events, once the policy and the
-    /// licence allow it.
+    /// What the request asked of the destinations that receive its events, once the policy
+    /// allows it.
     pub(super) event_controls: EventControls,
     pub(super) cancel: CancellationToken,
     pub(super) started: Instant,

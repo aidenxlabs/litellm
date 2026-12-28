@@ -18,7 +18,6 @@ use litellm_domain::guardrails::verdict::Verdict;
 use litellm_domain::ids::{
     ApiKeyId, ContentFilterListId, GuardrailId, ModelGroupId, OrgId, ProjectId, RequestId, TeamId,
 };
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::platform::policy::pipeline::Pipeline;
 use litellm_domain::usage::GuardrailUnitName;
 use litellm_util::secret::SecretValue;
@@ -557,8 +556,6 @@ pub enum PolicyFailure {
     UnknownPolicy,
     #[error("a policy version can only be named by a caller that may test policies")]
     TestForbidden,
-    #[error("feature `{}` requires a license", feature.id())]
-    LicenseRequired { feature: FeatureId },
 }
 
 pub trait PolicySource: Send + Sync {

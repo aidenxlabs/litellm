@@ -3,15 +3,12 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
-use litellm_api_http::refusal_codes;
-use litellm_app::license::{RuntimeDecision, RuntimeGate};
 use litellm_app::oauth::OAuthErrorKind;
 use litellm_app::oauth::exchange::{
     AssertionRefusal, AssertionVerifier, ClientAuth, ExchangeApp, ExchangeService,
     IdentityExchange, Principal, PrincipalDirectory, VerifiedAssertion, basic_credentials,
 };
 use litellm_domain::ids::{ApiKeyId, IdentityProviderId, TeamId, UserId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::oauth::client::RegistrationRequest;
 use litellm_ports::sessions::{ReplayGuard, SessionStoreError};
 use litellm_util::secret::SecretValue;
@@ -90,24 +87,11 @@ impl ReplayGuard for Replay {
     }
 }
 
-struct Licensed(Mutex<Vec<FeatureId>>);
-
-impl RuntimeGate for Licensed {
-    fn runtime(&self, feature: FeatureId, _: &str) -> RuntimeDecision {
-        if self.0.lock().unwrap().contains(&feature) {
-            RuntimeDecision::Allowed
-        } else {
-            RuntimeDecision::Block
-        }
-    }
-}
-
 struct Setup {
     rig: Rig,
     client: String,
     verdicts: Arc<Verdicts>,
     replay: Replay,
-    gate: Arc<Licensed>,
     service: ExchangeService<Registration, MemGrants, Replay>,
     alice: Principal,
 }
@@ -120,7 +104,7 @@ fn principal() -> Principal {
     }
 }
 
-async fn setup(mapped: Option<Principal>, licensed: &[FeatureId]) -> Setup {
+async fn setup(mapped: Option<Principal>) -> Setup {
     let rig = rig();
     let client = rig
         .registration
@@ -136,7 +120,6 @@ async fn setup(mapped: Option<Principal>, licensed: &[FeatureId]) -> Setup {
     let alice = principal();
     let verdicts = Arc::new(Verdicts::default());
     let replay = Replay::default();
-    let gate = Arc::new(Licensed(Mutex::new(licensed.to_vec())));
     let service = ExchangeService::new(
         Arc::clone(&rig.registration),
         Arc::clone(&rig.grants),
@@ -146,7 +129,6 @@ async fn setup(mapped: Option<Principal>, licensed: &[FeatureId]) -> Setup {
             by_claims: Some(alice),
         }),
         replay.clone(),
-        Arc::clone(&gate) as Arc<dyn RuntimeGate>,
         vec![ExchangeApp {
             client_id: client.clone(),
             secret: Some(SecretValue::new(SECRET)),
@@ -159,7 +141,6 @@ async fn setup(mapped: Option<Principal>, licensed: &[FeatureId]) -> Setup {
         client,
         verdicts,
         replay,
-        gate,
         service,
         alice,
     }
@@ -221,11 +202,9 @@ impl Setup {
     }
 }
 
-const ALL: [FeatureId; 2] = [FeatureId::McpIdpTokenExchange, FeatureId::JwtKeyMapping];
-
 #[tokio::test]
 async fn idjag_requires_whitelisted_app_valid_signature_and_required_claims() {
-    let s = setup(None, &ALL).await;
+    let s = setup(None).await;
     s.teach(ASSERTION, claims(&s.client, "jti-ok"));
     let assertion = SecretValue::new(ASSERTION);
 
@@ -289,7 +268,7 @@ async fn idjag_requires_whitelisted_app_valid_signature_and_required_claims() {
 
 #[tokio::test]
 async fn idjag_rejects_cnf_and_wrong_audience_and_another_clients_assertion() {
-    let s = setup(None, &ALL).await;
+    let s = setup(None).await;
     let mut with_cnf = claims(&s.client, "jti-cnf");
     with_cnf.insert("cnf".to_owned(), json!({"jkt": "thumbprint"}));
     s.teach("cnf", with_cnf);
@@ -319,7 +298,7 @@ async fn idjag_rejects_cnf_and_wrong_audience_and_another_clients_assertion() {
 
 #[tokio::test]
 async fn idjag_jti_is_single_use_and_fails_closed_when_store_is_down() {
-    let s = setup(None, &ALL).await;
+    let s = setup(None).await;
     s.teach("once", claims(&s.client, "jti-once"));
     s.bearer("once", None).await.unwrap();
     assert_eq!(
@@ -344,7 +323,7 @@ async fn idjag_jti_is_single_use_and_fails_closed_when_store_is_down() {
 
 #[tokio::test]
 async fn issued_credential_scope_narrows_routes() {
-    let s = setup(None, &ALL).await;
+    let s = setup(None).await;
     for n in 0..4 {
         s.teach(&format!("a{n}"), claims(&s.client, &format!("jti-{n}")));
     }
@@ -381,7 +360,7 @@ async fn issued_credential_scope_narrows_routes() {
 
 #[tokio::test]
 async fn token_exchange_idp_unavailable_is_temporarily_unavailable() {
-    let s = setup(None, &ALL).await;
+    let s = setup(None).await;
     let secret = SecretValue::new(SECRET);
     let subject = SecretValue::new("subject-jwt");
     s.answers("subject-jwt", Err(AssertionRefusal::Unavailable));
@@ -435,44 +414,22 @@ async fn token_exchange_idp_unavailable_is_temporarily_unavailable() {
 }
 
 #[tokio::test]
-async fn unlicensed_exchange_is_blocked() {
-    let s = setup(None, &[]).await;
-    s.teach(ASSERTION, claims(&s.client, "jti-unlicensed"));
-    let refused = s.bearer(ASSERTION, None).await.unwrap_err().kind;
-    assert_eq!(refused, OAuthErrorKind::UnauthorizedClient);
-    assert_eq!(
-        (refused.status(), refused.code()),
-        (
-            http::StatusCode::BAD_REQUEST,
-            refusal_codes::UNAUTHORIZED_CLIENT
-        ),
-        "an unlicensed grant answers the RFC 6749 unauthorized_client error"
-    );
-    let secret = SecretValue::new(SECRET);
-    assert_eq!(
-        s.service
-            .token_exchange(s.auth(&secret), &SecretValue::new(ASSERTION), None, None)
-            .await
-            .unwrap_err()
-            .kind,
-        OAuthErrorKind::UnauthorizedClient
-    );
-    // Licensing the feature opens the grant.
-    s.gate
-        .0
-        .lock()
-        .unwrap()
-        .push(FeatureId::McpIdpTokenExchange);
-    s.bearer(ASSERTION, None).await.unwrap();
+async fn an_exchange_issues_a_token() {
+    let s = setup(None).await;
+    s.teach(ASSERTION, claims(&s.client, "jti-issued"));
+    let issued = s.bearer(ASSERTION, None).await.unwrap();
+    let grant = s.rig.grants.load(issued.grant).await.unwrap().unwrap();
+    assert_eq!((grant.user, grant.team), (s.alice.user, s.alice.team));
+    assert!(!issued.access_token.expose().is_empty());
 }
 
 #[tokio::test]
-async fn jwt_key_mapping_hit_uses_the_mapped_principal_and_unlicensed_mapping_is_blocked() {
+async fn a_mapped_subject_gets_the_mapped_principal() {
     let mapped = Principal {
         key: Some(ApiKeyId::new(Ulid::new())),
         ..principal()
     };
-    let s = setup(Some(mapped), &ALL).await;
+    let s = setup(Some(mapped)).await;
     s.teach("mapped", claims(&s.client, "jti-mapped"));
     let issued = s.bearer("mapped", None).await.unwrap();
     let grant = s.rig.grants.load(issued.grant).await.unwrap().unwrap();
@@ -484,16 +441,8 @@ async fn jwt_key_mapping_hit_uses_the_mapped_principal_and_unlicensed_mapping_is
     );
     assert_ne!(grant.user, s.alice.user);
 
-    // A hit on an unlicensed feature is blocked, not silently served by the claim user.
-    let unlicensed = setup(Some(mapped), &[FeatureId::McpIdpTokenExchange]).await;
-    unlicensed.teach("mapped", claims(&unlicensed.client, "jti-mapped"));
-    assert_eq!(
-        unlicensed.bearer("mapped", None).await.unwrap_err().kind,
-        OAuthErrorKind::UnauthorizedClient
-    );
-
     // Without a mapping the claims select the user; without a user the grant is refused.
-    let miss = setup(None, &ALL).await;
+    let miss = setup(None).await;
     miss.teach("plain", claims(&miss.client, "jti-plain"));
     let issued = miss.bearer("plain", None).await.unwrap();
     let grant = miss.rig.grants.load(issued.grant).await.unwrap().unwrap();
@@ -503,7 +452,7 @@ async fn jwt_key_mapping_hit_uses_the_mapped_principal_and_unlicensed_mapping_is
 
 #[tokio::test]
 async fn assertion_and_issued_tokens_never_appear_in_errors_or_debug_output() {
-    let s = setup(None, &ALL).await;
+    let s = setup(None).await;
     s.answers(ASSERTION, Err(AssertionRefusal::Invalid));
     let refused = s.bearer(ASSERTION, None).await.unwrap_err();
     let rendered = format!("{refused} {refused:?}");

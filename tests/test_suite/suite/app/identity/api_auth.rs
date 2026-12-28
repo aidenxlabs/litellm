@@ -29,7 +29,6 @@ use litellm_app::identity::bearer::TokenAuth;
 use litellm_app::identity::directory::{IdentityDirectory, LoadedProvider};
 use litellm_app::identity::login::{LoginOrchestrator, NoSsoWebhook};
 use litellm_app::identity::sessions::{LogoutHook, SessionAdminFlows, SessionError, Sessions};
-use litellm_app::license::{Gate, GateCounters, LicenseEvaluator, LicenseHandle, LicenseService};
 use litellm_app::oauth::OAuthErrorKind;
 use litellm_app::oauth::authorize::TeamChoice;
 use litellm_app::oauth::exchange::{
@@ -47,28 +46,24 @@ use litellm_domain::identity::login::JIT_PLACEHOLDER_DOMAIN;
 use litellm_domain::identity::mapping::{MappingMatch, MappingTarget, RoleSync};
 use litellm_domain::identity::provider::{JwtConfig, ProviderKind, ProviderScope, validate_config};
 use litellm_domain::ids::{
-    ApiKeyId, CredentialId, EventId, IdentityProviderId, JwtKeyMappingId, LicenseId, McpServerId,
+    ApiKeyId, CredentialId, EventId, IdentityProviderId, JwtKeyMappingId, McpServerId,
     OAuthGrantId, OrgId, RoleMappingId, ServiceAccountId, TeamId, UserId,
 };
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::secret_ref::SecretRef;
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_identity::{
     HttpIntrospector, HttpWebhookClient, IntrospectionSettings, JwtSettings, JwtVerifier,
 };
-use litellm_infra_license::Ed25519Verifier;
 use litellm_infra_postgres::catalog::PgCatalogStore;
 use litellm_infra_postgres::credentials::PgCredentialRepo;
 use litellm_infra_postgres::identity::PgIdentityRepo;
-use litellm_infra_postgres::ids::{to_uuid, ts_from_micros};
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::kek::PgKekStore;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::snapshot::PgSnapshotSource;
 use litellm_infra_redis::{KeySpace, RedisLimiter, RedisSessionStore};
 use litellm_infra_secrets::KeyRing;
-use litellm_license_signer::sign_license;
 use litellm_ports::clock::Clock;
 use litellm_ports::config::ConfigScope;
 use litellm_ports::identity::{
@@ -79,7 +74,6 @@ use litellm_ports::identity::{
 };
 use litellm_ports::secrets::{KekId, KekStore, SecretError, SecretResolver};
 use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry, NewServiceAccount};
-use litellm_test_suite::license_keys::TestKeys;
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::redis::TestRedis;
 use litellm_test_suite::spans::SpanCapture;
@@ -1377,7 +1371,6 @@ async fn directory_serves_no_disabled_provider() {
 const AUD: &str = "gateway-api";
 const INTRO_CLIENT: &str = "gw-introspect";
 const INTRO_SECRET: &str = "introspect-secret-for-tests";
-const DAY: SignedDuration = SignedDuration::from_hours(24);
 
 /// The introspection client secret, which a case can withhold the way a secret store that lost it
 /// would.
@@ -1442,7 +1435,6 @@ type Tokens = TokenAuth<
     HttpIntrospector,
     Orch,
     StaticClientSecret,
-    Gate<PgLicenseRepo, UlidGen>,
     TestClock,
 >;
 type Assertions = IdentityAssertions<PgIdentityRepo, RedirectedJwks, Orch, Teams>;
@@ -1456,9 +1448,6 @@ struct JwtRig {
     repo: PgIdentityRepo,
     directory: IdentityDirectory<PgIdentityRepo>,
     api: TokenApi,
-    keys: TestKeys,
-    service: LicenseService<PgLicenseRepo, Ed25519Verifier, UlidGen>,
-    evaluator: LicenseEvaluator<PgLicenseRepo, Ed25519Verifier>,
     assertions: Assertions,
     /// Withholds the introspection client secret while set.
     client_secret_withheld: Arc<AtomicBool>,
@@ -1477,7 +1466,6 @@ fn mapping_audit() -> AuditEntry {
 }
 
 impl JwtRig {
-    /// No license is installed: every gated method is refused until `grant` runs.
     async fn new(case: &str) -> JwtRig {
         let fx = fixture(case).await;
         let run = start(&fx, case, AuthConfig::default()).await;
@@ -1491,20 +1479,6 @@ impl JwtRig {
         .unwrap();
         let repo = PgIdentityRepo::new(&fx.h.pools);
         let directory = IdentityDirectory::load(repo.clone()).await.unwrap();
-        let keys = TestKeys::load().unwrap();
-        let license_repo = PgLicenseRepo::new(&fx.h.pools, Arc::new(UlidGen));
-        let (handle, writer) = LicenseHandle::new();
-        let verifier = || Ed25519Verifier::new(keys.trusted().unwrap());
-        let evaluator = LicenseEvaluator::new(license_repo.clone(), verifier(), writer);
-        let counters = Arc::new(GateCounters::default());
-        let service = LicenseService::new(
-            license_repo.clone(),
-            verifier(),
-            handle.clone(),
-            Arc::clone(&counters),
-            UlidGen,
-        );
-        let gate = Gate::new(handle.clone(), license_repo, UlidGen, counters);
         let session_redis = TestRedis::new(&format!("{case}_sessions")).unwrap();
         let logins = Arc::new(LoginSwitches::default());
         let sessions = Sessions::new(
@@ -1521,14 +1495,8 @@ impl JwtRig {
             Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(&fx.h.pools)),
         );
         let sessions = Arc::new(sessions);
-        let orchestrator =
-            LoginOrchestrator::new(Arc::clone(&sessions), handle.clone(), UlidGen, NoSsoWebhook);
-        let exchange_users = Arc::new(LoginOrchestrator::new(
-            sessions,
-            handle,
-            UlidGen,
-            NoSsoWebhook,
-        ));
+        let orchestrator = LoginOrchestrator::new(Arc::clone(&sessions), UlidGen, NoSsoWebhook);
+        let exchange_users = Arc::new(LoginOrchestrator::new(sessions, UlidGen, NoSsoWebhook));
         let http = HttpClients::new(HttpConfig::default()).unwrap();
         let jwks = RedirectedJwks {
             inner: JwtVerifier::with_settings(
@@ -1557,7 +1525,6 @@ impl JwtRig {
                 id: fx.team,
                 name: "core".to_owned(),
             }]),
-            Arc::new(gate.clone()),
         );
         let client_secret = StaticClientSecret::default();
         let tokens = TokenAuth::new(
@@ -1566,7 +1533,6 @@ impl JwtRig {
             introspector,
             orchestrator,
             client_secret.clone(),
-            gate,
             fx.clock.clone(),
         );
         let api = ApiAuthenticator::new(run.authenticator()).with_bearer(tokens);
@@ -1577,46 +1543,11 @@ impl JwtRig {
             repo,
             directory,
             api,
-            keys,
-            service,
-            evaluator,
             assertions,
             client_secret_withheld: client_secret.withheld,
             logins,
             _redis: session_redis,
         }
-    }
-
-    async fn pg_now(&self) -> Timestamp {
-        let us = sqlx::query_scalar!(
-            r#"SELECT (extract(epoch from transaction_timestamp()) * 1000000)::bigint AS "us!""#
-        )
-        .fetch_one(&self.fx.h.pool)
-        .await
-        .unwrap();
-        ts_from_micros(us).unwrap()
-    }
-
-    async fn grant(&self, features: &[&str], limits: Value) {
-        let now = self.pg_now().await;
-        let key = self.keys.key("lic-test-a").unwrap();
-        let payload = serde_json::to_vec(&json!({
-            "license_id": LicenseId::new(Ulid::new()).to_string(),
-            "licensee": {"name": "Example Licensee", "contact": "ops@example.invalid"},
-            "issued_at": (now - DAY).to_string(),
-            "not_before": (now - DAY * 200).to_string(),
-            "expires_at": (now + DAY * 100).to_string(),
-            "grace_days": 14,
-            "features": features,
-            "limits": limits,
-        }))
-        .unwrap();
-        let envelope = sign_license(&payload, &key.signer(), &key.trusted_key()).unwrap();
-        self.service
-            .import(&self.fx.h.root, &[envelope], &Ulid::new().to_string())
-            .await
-            .unwrap();
-        self.evaluator.evaluate_once().await.unwrap();
     }
 
     fn now_s(&self) -> i64 {
@@ -1816,7 +1747,6 @@ fn jwt_method(provider: IdentityProviderId) -> AuthMethod {
 async fn jwt_principal_is_keyless_with_team_limits() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_keyless").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let provider = rig
             .jwt_provider(None, json!({"team_id": "team"}), json!({}), Role::Member)
             .await;
@@ -1860,7 +1790,6 @@ async fn jwt_principal_is_keyless_with_team_limits() {
 async fn unregistered_user_and_team_follow_the_provider() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_unregistered").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let provider = rig
             .jwt_provider(None, json!({"team_id": "team"}), json!({}), Role::Member)
             .await;
@@ -1903,7 +1832,6 @@ async fn unregistered_user_and_team_follow_the_provider() {
 async fn org_provider_cannot_map_other_org_team_or_key() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_org_scope").await;
-        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
         let (org, team, owner) = (rig.fx.org, rig.fx.team, rig.fx.owner);
 
         let other_org = rig.fx.h.org("other").await;
@@ -2007,7 +1935,6 @@ async fn org_provider_cannot_map_other_org_team_or_key() {
 async fn multi_tenant_issuer_requires_tenant_pin() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_tenant").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let provider = rig
             .jwt_provider(
                 None,
@@ -2052,7 +1979,6 @@ async fn multi_tenant_issuer_requires_tenant_pin() {
 async fn jwt_key_mapping_uses_mapped_key_limits() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_key_map").await;
-        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
         let provider = rig
             .jwt_provider(None, json!({}), json!({}), Role::Member)
             .await;
@@ -2116,7 +2042,6 @@ async fn jwt_key_mapping_uses_mapped_key_limits() {
 async fn a_mapped_key_carries_the_jwt_subject_to_the_actor_the_span_and_the_audit_row() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_actor").await;
-        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
         let provider = rig
             .jwt_provider(None, json!({}), json!({}), Role::Member)
             .await;
@@ -2213,7 +2138,6 @@ async fn a_mapped_key_carries_the_jwt_subject_to_the_actor_the_span_and_the_audi
 async fn userinfo_claims_select_the_mapped_key_and_an_unanswered_userinfo_is_503() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_userinfo").await;
-        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
         let userinfo = json!({"userinfo": rig.idp.userinfo_url().to_string()});
         let provider = rig
             .jwt_provider(None, json!({}), userinfo, Role::Member)
@@ -2276,16 +2200,6 @@ async fn exchange_assertions_are_judged_like_bearer_tokens_and_a_mapping_selects
         rig.link(provider, rig.fx.owner, "alice").await;
         let team = rig.fx.team.to_string();
         let token = |extra: Value| SecretValue::new(rig.jwt(extra));
-
-        // Without the licence of the JWT authentication nothing is accepted.
-        assert_eq!(
-            rig.assertions
-                .verify(&token(json!({"team": team})), Some(&audiences), now)
-                .await
-                .unwrap_err(),
-            AssertionRefusal::Invalid
-        );
-        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
 
         let verified = rig
             .assertions
@@ -2423,7 +2337,6 @@ async fn exchange_assertions_are_judged_like_bearer_tokens_and_a_mapping_selects
 async fn jwt_verdict_is_cached_for_sixty_seconds() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_cache").await;
-        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
         let provider = rig
             .jwt_provider(None, json!({}), json!({}), Role::Member)
             .await;
@@ -2468,8 +2381,6 @@ async fn jwt_verdict_is_cached_for_sixty_seconds() {
 async fn format_match_but_invalid_never_falls_through() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_no_fallthrough").await;
-        rig.grant(&["jwt_auth", "oauth2_introspection"], json!({}))
-            .await;
         let provider = rig
             .jwt_provider(None, json!({"team_id": "team"}), json!({}), Role::Member)
             .await;
@@ -2512,86 +2423,10 @@ async fn format_match_but_invalid_never_falls_through() {
     .await;
 }
 
+/// A provider's JWT, a JWT mapped to a key, an introspected token, the gateway's own access token
+/// and a virtual key each authenticate as the caller they name.
 #[tokio::test]
-async fn unlicensed_jwt_auth_blocks_but_virtual_keys_work() {
-    bounded(async {
-        let rig = JwtRig::new("api_auth_jwt_unlicensed").await;
-        let provider = rig
-            .jwt_provider(None, json!({"team_id": "team"}), json!({}), Role::Member)
-            .await;
-        rig.link(provider, rig.fx.owner, "alice").await;
-        rig.introspection_provider().await;
-        let issued = rig.fx.issue("k-1").await;
-
-        let token = rig.jwt(json!({"team": rig.fx.team.to_string()}));
-        assert_eq!(
-            rig.inference(&token).await.map(|_| ()),
-            Err(AuthError::LicenseRequired {
-                feature: FeatureId::JwtAuth
-            })
-        );
-        assert_eq!(rig.idp.jwks_hits(), 0, "an unlicensed method does no work");
-        rig.introspect_active("opaque-token", json!({}));
-        assert_eq!(
-            rig.inference("opaque-token").await.map(|_| ()),
-            Err(AuthError::LicenseRequired {
-                feature: FeatureId::Oauth2Introspection
-            })
-        );
-        assert_eq!(rig.idp.introspect_calls().len(), 0);
-
-        let by_key = rig.inference(issued.secret.expose()).await.unwrap();
-        assert_eq!(by_key.key, Some(issued.key));
-        assert_eq!(by_key.via, AuthMethod::VirtualKey);
-        rig.stop().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unlicensed_jwt_key_mapping_blocks_only_the_mapping() {
-    bounded(async {
-        let rig = JwtRig::new("api_auth_jwt_unlicensed_map").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
-        let provider = rig
-            .jwt_provider(None, json!({"team_id": "team"}), json!({}), Role::Member)
-            .await;
-        rig.link(provider, rig.fx.owner, "alice").await;
-        let issued = rig.fx.issue("mapped").await;
-        let mapping = JwtKeyMappingRow {
-            id: JwtKeyMappingId::new(Ulid::new()),
-            provider_id: provider,
-            claim_name: "client_id".to_owned(),
-            claim_value: "svc-a".to_owned(),
-            key_id: issued.key,
-            created_by: "test".to_owned(),
-            version: 1,
-        };
-        rig.repo
-            .create_jwt_key_mapping(&mapping_audit(), &mapping, None)
-            .await
-            .unwrap();
-
-        assert_eq!(
-            rig.inference(&rig.jwt(json!({"client_id": "svc-a"})))
-                .await
-                .map(|_| ()),
-            Err(AuthError::LicenseRequired {
-                feature: FeatureId::JwtKeyMapping
-            })
-        );
-        let plain = rig
-            .inference(&rig.jwt(json!({"team": rig.fx.team.to_string()})))
-            .await
-            .unwrap();
-        assert_eq!(plain.key, None);
-        rig.stop().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work() {
+async fn provider_tokens_mapped_tokens_and_keys_all_authenticate() {
     use crate::app::oauth::admission::{admission, gateway};
     use crate::app::oauth::support::{BASE, rig as oauth_rig};
     use litellm_app::mcp::session::admit_behind_throttle;
@@ -2603,21 +2438,73 @@ async fn unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work() {
     use litellm_domain::oauth::scope::{OAuthScope, audience_for};
 
     bounded(async {
-        // No license is installed: `jwt_auth` is not licensed (L-1).
-        let rig = JwtRig::new("api_auth_unlicensed_gateway_token").await;
+        let rig = JwtRig::new("api_auth_every_method").await;
         let provider = rig
-            .jwt_provider(None, json!({"team_id": "team"}), json!({}), Role::Member)
+            .jwt_provider(
+                None,
+                json!({"team_id": "team", "scopes": "scope"}),
+                json!({}),
+                Role::Member,
+            )
             .await;
         rig.link(provider, rig.fx.owner, "alice").await;
+        let introspection = rig.introspection_provider().await;
+        let mapped = rig.fx.issue("mapped").await;
+        let mapping = JwtKeyMappingRow {
+            id: JwtKeyMappingId::new(Ulid::new()),
+            provider_id: provider,
+            claim_name: "client_id".to_owned(),
+            claim_value: "svc-a".to_owned(),
+            key_id: mapped.key,
+            created_by: "test".to_owned(),
+            version: 1,
+        };
+        rig.repo
+            .create_jwt_key_mapping(&mapping_audit(), &mapping, None)
+            .await
+            .unwrap();
         let (mcp_key, mcp_secret) = scoped_key(&rig.fx, "mcp", &[KeyScope::Mcp]).await;
         let here = mcp_ctx();
+
+        // The provider's JWT, on the inference and on the MCP routes.
+        let provider_jwt = SecretValue::new(rig.jwt(json!({
+            "team": rig.fx.team.to_string(), "scope": "inference mcp",
+        })));
+        let by_jwt = rig.inference(provider_jwt.expose()).await.unwrap();
+        assert_eq!(
+            (by_jwt.key, by_jwt.user, by_jwt.via),
+            (None, Some(rig.fx.owner), jwt_method(provider))
+        );
+        let on_mcp = rig
+            .api
+            .authenticate_mcp(&gateway_only(&provider_jwt), &here)
+            .await
+            .unwrap()
+            .principal;
+        assert_eq!(on_mcp.via, jwt_method(provider));
+
+        // A JWT whose claim is mapped to a key.
+        let by_mapping = rig
+            .inference(&rig.jwt(json!({"client_id": "svc-a"})))
+            .await
+            .unwrap();
+        assert_eq!(by_mapping.key, Some(mapped.key));
+
+        // An opaque token the provider answers for.
+        rig.introspect_active("opaque-token", json!({}));
+        let by_introspection = rig.inference("opaque-token").await.unwrap();
+        assert_eq!(
+            by_introspection.via,
+            AuthMethod::Introspection {
+                provider: introspection
+            }
+        );
+
+        // The gateway's own access token is no provider's JWT: no provider is asked about it.
+        let hits = rig.idp.jwks_hits();
         let route = RouteScope::Aggregate;
         let oauth = oauth_rig();
         let gate = admission(&oauth);
-
-        // The external IdP's JWT is refused for want of the license, on the MCP route as on
-        // inference, and the refusal does no verification work.
-        let provider_jwt = SecretValue::new(rig.jwt(json!({"team": rig.fx.team.to_string()})));
         let undecided =
             admit_behind_throttle(&rig.api, &gate, &gateway(&provider_jwt), &here, &route)
                 .await
@@ -2626,25 +2513,6 @@ async fn unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work() {
             undecided.granted.is_none(),
             "a provider JWT is not the gateway's own token"
         );
-        assert_eq!(
-            rig.api
-                .authenticate_mcp(&gateway_only(&provider_jwt), &here)
-                .await
-                .map(|_| ()),
-            Err(AuthError::LicenseRequired {
-                feature: FeatureId::JwtAuth
-            })
-        );
-        assert_eq!(
-            rig.inference(provider_jwt.expose()).await.map(|_| ()),
-            Err(AuthError::LicenseRequired {
-                feature: FeatureId::JwtAuth
-            })
-        );
-        assert_eq!(rig.idp.jwks_hits(), 0, "an unlicensed method does no work");
-
-        // The gateway's self-issued access token is no external IdP's JWT: it is judged without
-        // any license and admits the grant's user.
         let client = ClientRecord {
             wire_id: "client-1".to_owned(),
             id: OAuthClientId::new(Ulid::new()),
@@ -2664,7 +2532,7 @@ async fn unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work() {
             })
             .await
             .unwrap();
-        let admitted = admit_behind_throttle(
+        let granted = admit_behind_throttle(
             &rig.api,
             &gate,
             &gateway(&issued.access_token),
@@ -2672,10 +2540,9 @@ async fn unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work() {
             &route,
         )
         .await
-        .unwrap();
-        let granted = admitted
-            .granted
-            .expect("the gateway's own token is judged without a license");
+        .unwrap()
+        .granted
+        .expect("the gateway's own token is judged by the gateway");
         let via_token = rig
             .api
             .authenticate_granted_mcp(granted, &here)
@@ -2693,7 +2560,7 @@ async fn unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work() {
             (Some(rig.fx.owner), rig.fx.team)
         );
 
-        // Virtual keys keep working.
+        // A virtual key.
         let by_key = rig
             .api
             .authenticate_mcp(&gateway_only(&mcp_secret), &here)
@@ -2701,7 +2568,7 @@ async fn unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work() {
             .unwrap();
         assert_eq!(by_key.principal.key, Some(mcp_key));
         assert_eq!(by_key.principal.via, AuthMethod::VirtualKey);
-        assert_eq!(rig.idp.jwks_hits(), 0);
+        assert_eq!(rig.idp.jwks_hits(), hits);
         rig.stop().await;
     })
     .await;
@@ -2711,7 +2578,6 @@ async fn unlicensed_provider_jwt_blocks_but_gateway_token_and_keys_work() {
 async fn jwks_outage_is_503_and_bad_tokens_count_against_the_ip() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_outage").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let provider = rig
             .jwt_provider(None, json!({"team_id": "team"}), json!({}), Role::Member)
             .await;
@@ -2762,7 +2628,6 @@ async fn jwks_outage_is_503_and_bad_tokens_count_against_the_ip() {
 async fn shadow_jwt_provider_never_authenticates() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_shadow").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let provider = rig
             .jwt_provider(None, json!({"team_id": "team"}), json!({}), Role::Member)
             .await;
@@ -2794,7 +2659,6 @@ async fn shadow_jwt_provider_never_authenticates() {
 async fn jwt_scopes_are_gated_and_intersect_the_roles() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_scopes").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let team = rig.fx.team.to_string();
         let claim_map = json!({"team_id": "team", "scopes": "scope"});
         let closed = rig
@@ -2840,7 +2704,6 @@ async fn jwt_scopes_are_gated_and_intersect_the_roles() {
 async fn jwt_roles_go_through_mappings_and_the_provider_ceiling() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_roles").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let (org, team) = (rig.fx.org, rig.fx.team);
         let provider = rig
             .jwt_provider(
@@ -2892,10 +2755,9 @@ async fn jwt_roles_go_through_mappings_and_the_provider_ceiling() {
 }
 
 #[tokio::test]
-async fn user_id_upsert_is_a_hard_limit_jit_with_no_verified_placeholder() {
+async fn user_id_upsert_creates_a_user_and_stores_no_unverified_email() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_upsert").await;
-        rig.grant(&["jwt_auth"], json!({"max_idp_users": 1})).await;
         let team = rig.fx.team;
         let provider = rig
             .jwt_provider(
@@ -2924,13 +2786,6 @@ async fn user_id_upsert_is_a_hard_limit_jit_with_no_verified_placeholder() {
             "an unverified e-mail is never stored: {stored}"
         );
 
-        assert_eq!(
-            rig.inference(&rig.jwt(json!({"sub": "dave", "email": "dave@example.test", "email_verified": true})))
-                .await
-                .map(|_| ()),
-            Err(AuthError::Unauthenticated),
-            "the license limit on idp users is hard"
-        );
         assert_eq!(rig.jwt_identities().await, 1);
 
         assert_eq!(
@@ -2949,7 +2804,6 @@ async fn user_id_upsert_is_a_hard_limit_jit_with_no_verified_placeholder() {
 async fn introspection_active_and_cache() {
     bounded(async {
         let rig = JwtRig::new("api_auth_introspect").await;
-        rig.grant(&["oauth2_introspection"], json!({})).await;
         let provider = rig.introspection_provider().await;
         let (owner, team) = (rig.fx.owner, rig.fx.team);
         rig.introspect_active("tok-a", json!({}));
@@ -3035,7 +2889,6 @@ async fn introspection_active_and_cache() {
 async fn introspection_endpoint_failure_is_503() {
     bounded(async {
         let rig = JwtRig::new("api_auth_introspect_down").await;
-        rig.grant(&["oauth2_introspection"], json!({})).await;
         let provider = rig.introspection_provider().await;
         rig.introspect_active("tok-a", json!({}));
 
@@ -3073,7 +2926,6 @@ async fn introspection_endpoint_failure_is_503() {
 async fn introspection_role_field_is_not_trusted() {
     bounded(async {
         let rig = JwtRig::new("api_auth_introspect_role").await;
-        rig.grant(&["oauth2_introspection"], json!({})).await;
         rig.introspection_provider().await;
         rig.introspect_active(
             "tok-a",
@@ -3099,7 +2951,6 @@ async fn introspection_role_field_is_not_trusted() {
 async fn introspection_checks_what_it_is_configured_to_check() {
     bounded(async {
         let rig = JwtRig::new("api_auth_introspect_checks").await;
-        rig.grant(&["oauth2_introspection"], json!({})).await;
         let provider = rig.introspection_provider().await;
         let ghost = UserId::new(Ulid::new()).to_string();
         rig.introspect_active("tok-inactive", json!({"active": false}));
@@ -3165,8 +3016,6 @@ async fn introspection_checks_what_it_is_configured_to_check() {
 async fn tokens_never_reach_logs_or_errors() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_secrecy").await;
-        rig.grant(&["jwt_auth", "oauth2_introspection"], json!({}))
-            .await;
         let provider = rig
             .jwt_provider(None, json!({"team_id": "team"}), json!({}), Role::Member)
             .await;
@@ -3279,7 +3128,6 @@ fn org_jwt_config(rig: &JwtRig, extra: Value) -> Value {
 async fn jwt_fallback_team_is_confined_to_the_provider_org() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_fallback_scope").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let org = rig.fx.org;
         let other_org = rig.fx.h.org("other").await;
         let other_team = rig.fx.h.team(other_org, "elsewhere").await;
@@ -3332,7 +3180,6 @@ async fn jwt_fallback_team_is_confined_to_the_provider_org() {
 async fn default_team_outside_the_provider_org_is_refused() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_default_scope").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let org = rig.fx.org;
         let other_org = rig.fx.h.org("other").await;
         let other_team = rig.fx.h.team(other_org, "elsewhere").await;
@@ -3373,7 +3220,6 @@ async fn default_team_outside_the_provider_org_is_refused() {
 async fn verdict_cache_is_dropped_when_the_directory_is_rebuilt() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_cache_generation").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let claim_map = json!({"team_id": "team", "scopes": "scope"});
         let provider = rig
             .jwt_provider(
@@ -3409,8 +3255,6 @@ async fn verdict_cache_is_dropped_when_the_directory_is_rebuilt() {
 async fn a_removed_issuer_does_not_keep_its_jwt_verdict() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_cache_method").await;
-        rig.grant(&["jwt_auth", "oauth2_introspection"], json!({}))
-            .await;
         let provider = rig
             .jwt_provider(None, json!({"team_id": "team"}), json!({}), Role::Member)
             .await;
@@ -3537,7 +3381,6 @@ async fn map_groups(rig: &JwtRig, provider: IdentityProviderId, groups: &[&str])
 async fn role_claims_of_every_scalar_shape_are_matched_as_text_and_other_shapes_are_ignored() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_claim_shapes").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let team = rig.fx.team;
         let provider = rig
             .jwt_provider(
@@ -3587,7 +3430,6 @@ async fn role_claims_of_every_scalar_shape_are_matched_as_text_and_other_shapes_
 async fn email_verified_as_text_is_honored_only_when_it_says_true() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_email_verified_text").await;
-        rig.grant(&["jwt_auth"], json!({})).await;
         let team = rig.fx.team;
         rig.jwt_provider(
             None,
@@ -4998,8 +4840,6 @@ async fn session_administration_is_unavailable_without_the_role_store_and_a_revo
 async fn token_authentication_is_unavailable_while_its_login_store_or_client_secret_is() {
     bounded(async {
         let rig = JwtRig::new("api_auth_token_dependencies").await;
-        rig.grant(&["jwt_auth", "oauth2_introspection"], json!({}))
-            .await;
         let provider = rig
             .jwt_provider(None, json!({}), json!({}), Role::Member)
             .await;
@@ -5047,7 +4887,6 @@ async fn token_authentication_is_unavailable_while_its_login_store_or_client_sec
 async fn a_mapping_to_a_deleted_key_is_refused_and_an_unreadable_mapping_table_is_unavailable() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_map_deleted").await;
-        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
         let provider = rig
             .jwt_provider(None, json!({}), json!({}), Role::Member)
             .await;
@@ -5307,7 +5146,6 @@ async fn provider_secrets_open_an_organizations_credentials_and_refuse_what_cann
 async fn a_mapped_key_whose_owner_roles_cannot_be_read_is_unavailable() {
     bounded(async {
         let rig = JwtRig::new("api_auth_jwt_map_roles_lost").await;
-        rig.grant(&["jwt_auth", "jwt_key_mapping"], json!({})).await;
         let provider = rig
             .jwt_provider(None, json!({}), json!({}), Role::Member)
             .await;

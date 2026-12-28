@@ -19,7 +19,6 @@ pub mod identity;
 pub mod inference;
 pub mod integrations;
 pub mod jobs;
-pub mod license;
 pub mod mcp;
 pub mod oauth;
 pub mod ops;

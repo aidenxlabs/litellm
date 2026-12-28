@@ -10,7 +10,6 @@ use litellm_app::error::AppError;
 use litellm_app::guardrails::binder::{BindCtx, BoundGuardrails, GuardrailBinder};
 use litellm_app::guardrails::resolver::GuardrailBindError;
 use litellm_app::inference::Phase;
-use litellm_app::license::RuntimeDecision;
 use litellm_app::platform::error::{PlatformError, RenderReason};
 use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::billing::AttachedRole;
@@ -376,30 +375,6 @@ async fn the_usage_event_records_the_version_and_hash_and_a_later_patch_does_not
         .unwrap();
         assert_ne!(repo.versions(id).await.unwrap()[0].content_hash, hash);
         assert_eq!(rig.events().await[0].controls_used, recorded);
-        rig.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn an_unlicensed_scoped_prompt_is_refused_and_a_plain_request_is_not() {
-    bounded(async {
-        let mut rig = world("prompt_pipe_license").await;
-        add_prompt(&rig, Some(rig.org()), "greet", GREETING).await;
-        bind(&mut rig, &["greet"]).await;
-        rig.prompt_gate.set(RuntimeDecision::Block);
-        let refused = rig.call(prompt_call(json!({})), &[]).await;
-        assert!(
-            matches!(
-                refused,
-                Err(AppError::Auth(
-                    litellm_app::auth::AuthError::LicenseRequired { .. }
-                ))
-            ),
-            "{refused:?}"
-        );
-        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 0);
-        rig.call(chat("stubbed"), &[]).await.unwrap();
         rig.close().await;
     })
     .await;

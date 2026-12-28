@@ -118,10 +118,7 @@ fn a1_rows_equal_the_table_rows_and_family_counts_equal_the_design_statement() {
         }
     }
     assert_eq!(tabled, stated);
-    assert!(
-        a1.iter()
-            .all(|r| r.credentials_ready.is_some() && !r.enterprise)
-    );
+    assert!(a1.iter().all(|r| r.credentials_ready.is_some()));
 }
 
 #[test]
@@ -210,16 +207,6 @@ fn a2_first_domain_is_chat_and_last_is_health_and_numbers_follow_heading_order()
             .iter()
             .any(|r| r.id.0.starts_with(&last) && r.id.0.contains("health"))
     );
-}
-
-#[test]
-fn a2_enterprise_rows_equal_the_preamble_statement() {
-    let design = design();
-    let lines = a2_lines(&design);
-    let inv = extract_a1_a2(&design).unwrap();
-    let preamble = lines.join("\n");
-    let enterprise = a2_rows_of(&inv).iter().filter(|r| r.enterprise).count();
-    assert_eq!(enterprise, number_after(&preamble, "其中 `[ENT]` "));
 }
 
 #[test]
@@ -615,22 +602,6 @@ fn a_provider_row_carries_its_credentials_readiness() {
     assert!(extract_a1_a2(&bad).is_err());
 }
 
-#[test]
-fn an_enterprise_route_is_flagged_and_a_plain_one_is_not() {
-    let design = minimal_design("未开始", "未开始")
-        .replace("|  | 未开始 |\n\n### A.3", "| ENT | 未开始 |\n\n### A.3");
-    assert_ne!(design, minimal_design("未开始", "未开始"));
-    let inv = extract_a1_a2(&design).unwrap();
-    let route = inv
-        .rows
-        .iter()
-        .find(|row| row.id.0.starts_with("A2-"))
-        .unwrap();
-    assert!(route.enterprise);
-    let plain = extract_a1_a2(&minimal_design("未开始", "未开始")).unwrap();
-    assert!(!plain.rows.iter().any(|row| row.enterprise));
-}
-
 mod results_parsing {
     use ::xtask::XtaskError;
     use ::xtask::parity::results::{SkipRow, TestOutcome, parse_list, parse_run, parse_skipped};
@@ -823,7 +794,6 @@ mod gate_rules {
             id: RowId(id.to_owned()),
             status: (status, reason.map(str::to_owned)),
             reason_cell: None,
-            enterprise: false,
             credentials_ready: None,
             marker: false,
             endpoints: Vec::new(),
@@ -1150,28 +1120,12 @@ mod gate_rules {
     }
 
     #[test]
-    fn enterprise_row_needs_a_license_gate_evidence() {
-        let mut ent = row("A2-g01:GET /x", RowStatus::Accepted, None);
-        ent.enterprise = true;
-        let run = passing_run(&["t::one"], 1, true);
-        let without = ledger(&replay_evidence("\"A2-g01:GET /x\"", "\"t::one\""));
-        let report = evaluate_with(
-            std::slice::from_ref(&ent),
-            &without,
-            &[],
-            std::slice::from_ref(&run),
-            Profile::Rc,
-        );
-        assert_eq!(rules(&report), [ParityRule::R10EnterpriseGate]);
-        let with = ledger(&format!(
-            "{}license_gate = true\n",
-            replay_evidence("\"A2-g01:GET /x\"", "\"t::one\"")
-        ));
-        assert!(
-            evaluate_with(&[ent], &with, &[], &[run], Profile::Rc)
-                .findings
-                .is_empty()
-        );
+    fn a_license_gate_key_is_refused() {
+        let entry = replay_evidence("\"A2-g01:GET /x\"", "\"t::one\"");
+        let text = format!("[meta]\nbaseline = \"b\"\n\n{entry}");
+        assert!(Ledger::parse(&text).is_ok());
+        let error = Ledger::parse(&format!("{text}license_gate = true\n")).unwrap_err();
+        assert!(error.to_string().contains("license_gate"), "{error}");
     }
 
     fn selector_ledger() -> Ledger {
@@ -1271,7 +1225,6 @@ mod gate_rules {
             id: RowId(format!("S11:{scenario}")),
             status: (RowStatus::FromEvidence, None),
             reason_cell: None,
-            enterprise: false,
             credentials_ready: None,
             marker: false,
             endpoints: Vec::new(),
@@ -1372,21 +1325,6 @@ mod gate_rules {
         let valid = evaluate_artifact(true);
         assert!(valid.findings.is_empty(), "{:?}", valid.findings);
         assert_eq!(valid.accepted, 1);
-    }
-
-    #[test]
-    fn enterprise_s11_row_needs_a_license_gate_evidence() {
-        let mut ent = s11_row("x");
-        ent.enterprise = true;
-        let evidenced = ledger(&replay_evidence("\"S11:x\"", "\"t::one\""));
-        let report = evaluate_with(
-            &[ent],
-            &evidenced,
-            &[],
-            &[passing_run(&["t::one"], 1, true)],
-            Profile::Cutover,
-        );
-        assert_eq!(rules(&report), [ParityRule::R10EnterpriseGate]);
     }
 
     #[test]
@@ -2318,13 +2256,12 @@ mod a3_a4_tables {
     }
 
     #[test]
-    fn the_enterprise_marker_is_cut_from_the_key_and_recorded_and_pipes_can_be_escaped() {
+    fn the_enterprise_marker_is_cut_from_the_key_and_pipes_can_be_escaped() {
         let text = mini(
             "#### A.3.1 s\n\n| k | 状态 |\n|---|---|\n| `pagerduty` [ENT] | 未开始 |\n| a\\|b | 不适用（x）**[设计方决定]** |\n",
         );
         let rows = extract_a3_a4(&text).unwrap();
-        let pagerduty = rows.iter().find(|r| r.id.0 == "A3.1:pagerduty").unwrap();
-        assert!(pagerduty.enterprise);
+        assert!(rows.iter().any(|r| r.id.0 == "A3.1:pagerduty"));
         let escaped = rows.iter().find(|r| r.id.0 == "A3.1:a\\|b").unwrap();
         assert_eq!(escaped.status.0, RowStatus::NotApplicable);
         assert!(escaped.marker);

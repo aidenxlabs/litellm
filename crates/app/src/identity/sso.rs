@@ -20,12 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::SignedDuration;
-use litellm_domain::identity::provider::{
-    OidcTemplate, ProviderConfig, ProviderKind, SamlConfig, required_features,
-};
+use litellm_domain::identity::provider::{OidcTemplate, ProviderConfig, ProviderKind, SamlConfig};
 use litellm_domain::ids::IdentityProviderId;
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::{Entitlement, entitled};
 use litellm_ports::agent_identity::{VerifiedSubjectLogin, VerifiedSubjectSink};
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::identity::{
@@ -44,7 +40,6 @@ use super::directory::LoadedProvider;
 use super::login::{LoginFailure, LoginOrchestrator};
 use super::sessions::{IssuedSession, Sessions, random_token};
 use crate::auth::RequestContext;
-use crate::license::LicenseHandle;
 
 /// How long a started login can be completed.
 const FLOW_TTL: Duration = Duration::from_secs(600);
@@ -56,8 +51,6 @@ const DEFAULT_RETURN_TO: &str = "/";
 pub enum SsoError {
     #[error("unknown identity provider")]
     UnknownProvider,
-    #[error("`{0:?}` requires a license")]
-    LicenseRequired(FeatureId),
     #[error("return_to is not a same-origin path")]
     InvalidReturnTo,
     #[error("login is not allowed from this address")]
@@ -71,8 +64,6 @@ pub enum SsoError {
     /// The login was refused for a reason the caller must not learn.
     #[error("login refused")]
     Refused,
-    #[error("license limit reached")]
-    LicenseLimit,
     /// The SAML response was refused; the payload is for the audit log and is never shown.
     #[error("saml login refused")]
     Saml(SamlRejection),
@@ -86,7 +77,6 @@ impl From<LoginFailure> for SsoError {
             LoginFailure::Denied(_)
             | LoginFailure::EmailInUse
             | LoginFailure::LastPlatformAdmin => SsoError::Refused,
-            LoginFailure::LicenseLimit => SsoError::LicenseLimit,
             LoginFailure::WebhookFailed | LoginFailure::Unavailable => SsoError::Unavailable,
         }
     }
@@ -179,7 +169,6 @@ pub struct Sso<L, S, C, I, G, W, F, O, K, V, P> {
     credentials: K,
     saml: Arc<V>,
     saml_credentials: P,
-    license: LicenseHandle,
     callback: Url,
     saml_base: Url,
     default_return_to: String,
@@ -221,7 +210,6 @@ where
         credentials: K,
         saml: V,
         saml_credentials: P,
-        license: LicenseHandle,
         public_base_url: &Url,
     ) -> Result<Self, SsoError> {
         Ok(Self {
@@ -232,7 +220,6 @@ where
             credentials,
             saml: Arc::new(saml),
             saml_credentials,
-            license,
             callback: endpoint(public_base_url, &["auth", "v1", "oidc", "callback"])?,
             saml_base: endpoint(public_base_url, &["auth", "v1", "saml"])?,
             default_return_to: DEFAULT_RETURN_TO.to_owned(),
@@ -267,20 +254,14 @@ where
         endpoint(&self.saml_base, &[provider.to_string().as_str(), "acs"])
     }
 
-    /// The platform providers the sign-in page offers: enabled, active, OIDC or SAML, and
-    /// licensed. An organization's provider is never listed; its members are sent to it by their
+    /// The platform providers the sign-in page offers: enabled, active, OIDC or SAML. An
+    /// organization's provider is never listed; its members are sent to it by their
     /// organization's policy.
     pub fn login_providers(&self) -> Vec<LoginProvider> {
-        let license = self.license.load();
         self.sessions
             .directory()
             .platform_login_providers()
             .into_iter()
-            .filter(|p| {
-                required_features(p.row.kind, p.row.scope())
-                    .into_iter()
-                    .all(|feature| matches!(entitled(&license, feature), Entitlement::Entitled))
-            })
             .map(|p| LoginProvider {
                 id: p.row.id,
                 name: p.row.name.clone(),
@@ -592,9 +573,7 @@ where
             .map_err(unavailable)
     }
 
-    /// The enabled, active SAML provider `id` with its configuration. It needs `saml_sso`, and an
-    /// organization's provider also `org_idp`, checked on every call so that losing the license
-    /// stops its logins at once.
+    /// The enabled, active SAML provider `id` with its configuration.
     fn saml_provider(
         &self,
         id: IdentityProviderId,
@@ -607,13 +586,6 @@ where
         let ProviderConfig::Saml(cfg) = &loaded.config else {
             return Err(SsoError::UnknownProvider);
         };
-        let license = self.license.load();
-        let missing = required_features(ProviderKind::Saml, loaded.row.scope())
-            .into_iter()
-            .find(|feature| !matches!(entitled(&license, *feature), Entitlement::Entitled));
-        if let Some(feature) = missing {
-            return Err(SsoError::LicenseRequired(feature));
-        }
         let cfg = cfg.clone();
         Ok((loaded, cfg))
     }
@@ -631,24 +603,13 @@ where
         }
     }
 
-    /// The enabled, active OIDC provider `id`; an organization's provider also needs `org_idp`,
-    /// checked on every call so that losing the license stops its logins at once.
+    /// The enabled, active OIDC provider `id`.
     fn oidc_provider(&self, id: IdentityProviderId) -> Result<Arc<LoadedProvider>, SsoError> {
-        let loaded = self
-            .sessions
+        self.sessions
             .directory()
             .active_provider(id)
             .filter(|p| matches!(p.config, ProviderConfig::Oidc(_)))
-            .ok_or(SsoError::UnknownProvider)?;
-        if loaded.row.owner_org.is_some()
-            && !matches!(
-                entitled(&self.license.load(), FeatureId::OrgIdp),
-                Entitlement::Entitled
-            )
-        {
-            return Err(SsoError::LicenseRequired(FeatureId::OrgIdp));
-        }
-        Ok(loaded)
+            .ok_or(SsoError::UnknownProvider)
     }
 }
 

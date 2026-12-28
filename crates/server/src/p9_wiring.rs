@@ -115,7 +115,6 @@ use futures_util::future::BoxFuture;
 use litellm_app::guardrails::runner::GuardrailRunner;
 use litellm_app::inference::PromptExpander;
 use litellm_app::jobs::DynJob;
-use litellm_app::license::RuntimeGate;
 use litellm_app::mcp::settings::SettingsService;
 use litellm_app::policy::admin::{PolicyAdmin, PolicyBindings};
 use litellm_app::policy::preview::{self as policy_preview, SnapshotPipelineDryRun};
@@ -151,7 +150,6 @@ pub(crate) struct PromptExpanderParts<'a> {
     pub(crate) pools: &'a PgPools,
     pub(crate) http: &'a HttpClients,
     pub(crate) cfg: &'a BootstrapConfig,
-    pub(crate) gate: Arc<dyn RuntimeGate>,
     pub(crate) snapshot: &'a SnapshotHandle,
     pub(crate) credentials: &'a Arc<CredentialService<PgCredentialRepo, Arc<KeyRing>>>,
     pub(crate) resolver: &'a Arc<Resolver>,
@@ -172,7 +170,6 @@ pub(crate) fn prompt_expander(parts: PromptExpanderParts<'_>) -> Arc<dyn PromptE
         pools,
         http,
         cfg,
-        gate,
         snapshot,
         credentials,
         resolver,
@@ -196,7 +193,6 @@ pub(crate) fn prompt_expander(parts: PromptExpanderParts<'_>) -> Arc<dyn PromptE
     Arc::new(RepoPromptExpander::new(
         PgPromptRepo::new(pools),
         MiniJinjaEngine::new(limits),
-        gate,
         Arc::new(external),
     ))
 }
@@ -658,11 +654,7 @@ pub(crate) fn admin_routes(parts: AdminParts<'_>) -> Router {
     );
     let binding_routes = policies::bindings_router(
         identity.admin_auth(),
-        Arc::new(PolicyBindings::new(
-            PgPolicyRepo::new(pools),
-            identity.gate.clone(),
-            UlidGen,
-        )),
+        Arc::new(PolicyBindings::new(PgPolicyRepo::new(pools), UlidGen)),
         identity.edge(),
     );
     let mcp_settings_routes = mcp_settings::router(
@@ -696,7 +688,6 @@ pub(crate) fn admin_routes(parts: AdminParts<'_>) -> Router {
         Arc::new(RouterProfileAdmin::new(
             PgRouterProfileAdminRepo::new(pools),
             UlidGen,
-            identity.gate.clone(),
         )),
         identity.edge(),
     );
@@ -707,7 +698,6 @@ pub(crate) fn admin_routes(parts: AdminParts<'_>) -> Router {
             PgAdaptiveStore::new(pools),
             PgSmartInsightRepo::new(pools),
             adaptive,
-            identity.license(),
         )),
         identity.edge(),
     );
@@ -1547,7 +1537,6 @@ pub(crate) struct PolicyAssistParts<'a> {
     pub(crate) cfg: &'a BootstrapConfig,
     pub(crate) identity: &'a Identity,
     pub(crate) snapshot: &'a SnapshotHandle,
-    pub(crate) gate: Arc<dyn RuntimeGate>,
     pub(crate) runner: Arc<GuardrailRunner>,
     pub(crate) guardrail_timeout: std::time::Duration,
 }
@@ -1584,13 +1573,12 @@ where
         cfg,
         identity,
         snapshot,
-        gate,
         runner,
         guardrail_timeout,
     } = parts;
     let preview = policy_preview::PolicyPreview::new(
         snapshot.clone(),
-        crate::p8_wiring::policy_resolver(cfg, pools, gate),
+        crate::p8_wiring::policy_resolver(cfg, pools),
         SnapshotPipelineDryRun::new(snapshot.clone(), Arc::clone(&runner), guardrail_timeout),
     );
     let preview_routes =

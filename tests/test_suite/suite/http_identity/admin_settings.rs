@@ -4,7 +4,7 @@
 use http::{Method, StatusCode};
 use serde_json::json;
 
-use super::admin_identity::{AdminRig, code};
+use super::admin_identity::{AdminRig, Browser, code};
 use super::{Req, body_bytes, body_json, header};
 
 pub(super) const PNG: [u8; 12] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
@@ -178,7 +178,6 @@ async fn org_admin_member_and_anonymous_cannot_write_settings() {
 async fn logo_upload_limits_types_and_public_headers() {
     let rig = AdminRig::new("settings_logo").await;
     rig.bootstrap().await;
-    rig.base.grant(&["ui_customization"]).await;
     let admin = rig.admin_browser().await;
     let upload = |bytes: Vec<u8>| {
         admin
@@ -243,7 +242,6 @@ async fn logo_upload_limits_types_and_public_headers() {
 async fn ui_assets_table_is_the_single_source_of_the_logo() {
     let rig = AdminRig::new("settings_ssot").await;
     rig.bootstrap().await;
-    rig.base.grant(&["ui_customization"]).await;
     let admin = rig.admin_browser().await;
     admin
         .write(Method::PUT, "/admin/v1/ui-settings/logo")
@@ -266,67 +264,42 @@ async fn ui_assets_table_is_the_single_source_of_the_logo() {
 }
 
 #[tokio::test]
-async fn branding_is_gated_by_ui_customization_and_defaults_and_narrowing_pass() {
-    let rig = AdminRig::new("settings_branding_gate").await;
+async fn a_platform_administrator_sets_and_clears_the_branding() {
+    let rig = AdminRig::new("settings_branding").await;
     rig.bootstrap().await;
     let admin = rig.admin_browser().await;
+    let member = rig.browser_with("member@example.test", None, false).await;
     let branded = json!({"theme": "dark", "nav_visibility": [], "page_access": [], "banner": "hello", "default_language": "en"});
     let defaults = json!({"theme": null, "nav_visibility": [], "page_access": [], "banner": null, "default_language": "en"});
-    // Unlicensed: a logo and a branded ui-settings are refused with the feature named, nothing is stored.
-    let logo = admin
-        .write(Method::PUT, "/admin/v1/ui-settings/logo")
-        .raw("image/png", PNG.to_vec())
-        .send(&rig.app)
-        .await;
-    assert_eq!(logo.status(), StatusCode::FORBIDDEN);
-    let body = body_json(logo).await;
-    assert_eq!(code(&body), "license_required");
-    assert_eq!(body["error"]["details"]["feature_id"], "ui_customization");
-    let first = admin
-        .write(Method::PUT, "/admin/v1/ui-settings")
-        .json(&branded)
-        .send(&rig.app)
-        .await;
-    assert_eq!(first.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        Req::get("/ui/v1/logo").send(&rig.app).await.status(),
-        StatusCode::NOT_FOUND
-    );
-    // Writing the defaults is not a customization and passes.
-    let restored = admin
-        .write(Method::PUT, "/admin/v1/ui-settings")
-        .json(&defaults)
-        .send(&rig.app)
-        .await;
-    assert_eq!(restored.status(), StatusCode::OK);
-    // Licensed: the branding goes through; once the license lapses a different branding is refused
-    // while restoring the defaults still passes.
-    rig.base.grant(&["ui_customization"]).await;
-    let put = |version: &str, body: &serde_json::Value| {
-        admin
-            .write(Method::PUT, "/admin/v1/ui-settings")
-            .header("if-match", version)
-            .json(body)
+    let logo = |browser: &Browser| {
+        browser
+            .write(Method::PUT, "/admin/v1/ui-settings/logo")
+            .raw("image/png", PNG.to_vec())
     };
     assert_eq!(
-        put("\"1\"", &branded).send(&rig.app).await.status(),
-        StatusCode::OK
-    );
-    rig.base
-        .condition(
-            crate::support::license_kit::Condition::Lapsed,
-            &["ui_customization"],
-        )
-        .await;
-    let other = json!({"theme": "light", "nav_visibility": [], "page_access": [], "banner": "other", "default_language": "en"});
-    assert_eq!(
-        put("\"2\"", &other).send(&rig.app).await.status(),
+        logo(&member).send(&rig.app).await.status(),
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        put("\"2\"", &defaults).send(&rig.app).await.status(),
+        Req::get("/ui/v1/logo").send(&rig.app).await.status(),
+        StatusCode::NOT_FOUND,
+        "the refused logo is not stored"
+    );
+    let uploaded = logo(&admin).send(&rig.app).await;
+    assert!(uploaded.status().is_success(), "{}", uploaded.status());
+    assert_eq!(
+        Req::get("/ui/v1/logo").send(&rig.app).await.status(),
         StatusCode::OK
     );
+    for (current, body) in [(None, &branded), (Some("\"1\""), &defaults)] {
+        let mut put = admin.write(Method::PUT, "/admin/v1/ui-settings").json(body);
+        if let Some(version) = current {
+            put = put.header("if-match", version);
+        }
+        assert_eq!(put.send(&rig.app).await.status(), StatusCode::OK);
+        let read = admin.get("/admin/v1/ui-settings").send(&rig.app).await;
+        assert_eq!(&body_json(read).await["value"], body);
+    }
 }
 
 #[tokio::test]
@@ -365,9 +338,8 @@ async fn ui_config_is_public_minimal_no_cache_and_has_a_fixed_key_set() {
         json!({"telemetry": false, "moyai": false})
     );
     assert_eq!(body["login"]["local"], true);
-    // After bootstrap, branding with a licensed logo shows up as a URL, never as bytes or secrets.
+    // After bootstrap, branding with a logo shows up as a URL, never as bytes or secrets.
     rig.bootstrap().await;
-    rig.base.grant(&["ui_customization"]).await;
     let admin = rig.admin_browser().await;
     admin
         .write(Method::PUT, "/admin/v1/ui-settings/logo")
@@ -405,7 +377,6 @@ async fn ui_config_is_public_minimal_no_cache_and_has_a_fixed_key_set() {
 async fn me_carries_the_page_lists_that_bind_the_caller_and_none_bind_a_ui_settings_writer() {
     let rig = AdminRig::new("settings_me_navigation").await;
     rig.bootstrap().await;
-    rig.base.grant(&["ui_customization"]).await;
     let admin = rig.admin_browser().await;
     let plain = rig.browser_with("plain@example.test", None, false).await;
     let navigation_of = |me: serde_json::Value| me["navigation"].clone();

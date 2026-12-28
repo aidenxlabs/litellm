@@ -1,21 +1,16 @@
 //! What the router profile API shows beyond the profile itself (design §8.24.4, §8.24.7): the
-//! adaptive router's state, the session summary of a key, and the license allowances of the
-//! gated router capabilities.
+//! adaptive router's state and the session summary of a key.
 //!
 //! The adaptive state is a profile read: it is visible to whoever may read the profile and shows
 //! counters and cell deltas, never message content. The session summary is open to any caller
 //! that has an identity of its own and only ever reads the rows written under that identity.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use litellm_domain::admin::{VisibleScope, visible_scope};
 use litellm_domain::authz::{Action, AdminResource, Caller};
-use litellm_domain::ids::{ApiKeyId, OrgId, RouterProfileId, UserId};
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::{Entitlement, entitled};
-use litellm_domain::license::limits::{LimitCounter, counter_cap};
-use litellm_domain::smart_routing::profile::{RouterKind, RouterProfileConfig};
+use litellm_domain::ids::{ApiKeyId, RouterProfileId, UserId};
+use litellm_domain::smart_routing::profile::RouterKind;
 use litellm_domain::smart_routing::rollup::bounded_session_id;
 use litellm_ports::adaptive::{AdaptiveStore, AdaptiveStoreError};
 use litellm_ports::router_profiles::{
@@ -31,26 +26,13 @@ use serde_json::{Value, json};
 
 use super::adaptive::AdaptiveAccumulator;
 use crate::admin::failure::{AdminFailure, FieldError};
-use crate::license::LicenseHandle;
 use crate::platform::allowed;
-
-/// The router capabilities the `auto_router` license gates, in the order they are listed.
-pub const GATED_CAPABILITIES: [&str; 4] = ["heuristic_v2", "capability", "llm_v2", "customization"];
 
 /// Days a benchmark covers when the caller names none, the last day included.
 const DEFAULT_WINDOW_DAYS: i64 = 30;
 
 /// Profiles read per store page while looking for adaptive ones.
 const SCAN_PAGE: u32 = 200;
-
-/// What an availability check asks about: a profile that is saved (its capabilities count as
-/// held by this router) and/or a configuration about to be saved.
-#[derive(Debug, Clone)]
-pub struct AvailabilityQuery {
-    pub org: Option<OrgId>,
-    pub profile: Option<RouterProfileId>,
-    pub config: Option<Value>,
-}
 
 fn store_failure(error: RouterProfileStoreError) -> AdminFailure {
     match error {
@@ -242,7 +224,6 @@ pub struct RouterProfileInsight<R, S, I> {
     adaptive: S,
     rollups: I,
     instance: Arc<AdaptiveAccumulator>,
-    license: LicenseHandle,
 }
 
 impl<R, S, I> RouterProfileInsight<R, S, I>
@@ -251,19 +232,12 @@ where
     S: AdaptiveStore,
     I: SmartInsightRepo + SmartBenchmarkRepo,
 {
-    pub fn new(
-        profiles: R,
-        adaptive: S,
-        rollups: I,
-        instance: Arc<AdaptiveAccumulator>,
-        license: LicenseHandle,
-    ) -> Self {
+    pub fn new(profiles: R, adaptive: S, rollups: I, instance: Arc<AdaptiveAccumulator>) -> Self {
         Self {
             profiles,
             adaptive,
             rollups,
             instance,
-            license,
         }
     }
 
@@ -447,81 +421,6 @@ where
             "routers": groups.iter().map(benchmark_json).collect::<Vec<_>>(),
         }))
     }
-
-    /// How many routers may still use each gated capability, from the `auto_router:<capability>`
-    /// counters the profile writes keep (§8.17.9). A caller who may write profiles at `query.org`
-    /// asks; the capabilities of the saved profile count as held by this router, and the
-    /// configuration about to be saved is checked against what is left.
-    pub async fn availability(
-        &self,
-        actor: &Actor,
-        query: AvailabilityQuery,
-    ) -> Result<Value, AdminFailure> {
-        let mut owner = query.org;
-        let mut owned: BTreeSet<&'static str> = BTreeSet::new();
-        if let Some(id) = query.profile {
-            let row = match self.profiles.get(id).await {
-                Ok(row) => row,
-                Err(error) => return Err(store_failure(error)),
-            };
-            owner = row.draft.org;
-            owned = row.draft.config.licensed_capabilities();
-        }
-        if !allowed(actor, Action::Write(AdminResource::RouterProfiles), owner) {
-            return Err(AdminFailure::Forbidden);
-        }
-        let claimed = match query.config {
-            None => BTreeSet::new(),
-            Some(config) => {
-                match RouterProfileConfig::from_stored(RouterKind::Complexity, config) {
-                    Ok(parsed) => parsed.licensed_capabilities(),
-                    Err(issue) => {
-                        return Err(AdminFailure::Validation {
-                            fields: vec![FieldError {
-                                path: issue.path,
-                                reason: issue.code.name().to_owned(),
-                            }],
-                        });
-                    }
-                }
-            }
-        };
-        let published = self.license.published();
-        let usage = self
-            .profiles
-            .capability_usage()
-            .await
-            .map_err(store_failure)?;
-        let entitled_now = matches!(
-            entitled(&published.evaluation, FeatureId::AutoRouter),
-            Entitlement::Entitled
-        );
-        let mut allowances = Vec::with_capacity(GATED_CAPABILITIES.len());
-        let mut denied: Option<&'static str> = None;
-        for capability in GATED_CAPABILITIES {
-            let counter = LimitCounter::AutoRouter(capability.to_owned());
-            let limit = counter_cap(&counter, None, entitled_now);
-            let held = usage.get(capability).copied().unwrap_or(0);
-            let mine = owned.contains(capability);
-            let available = mine || limit.is_none_or(|cap| held < cap);
-            if claimed.contains(capability) && !mine && !available && denied.is_none() {
-                denied = Some(capability);
-            }
-            allowances.push(json!({
-                "key": capability,
-                "limit": limit,
-                "remaining": limit.map(|cap| cap.saturating_sub(held)),
-                "used_by_this_router": mine,
-                "available": available,
-            }));
-        }
-        Ok(json!({
-            "allowances": allowances,
-            "error": denied.map(|capability| {
-                format!("{capability} has no available allowance; choose another option or free an existing allowance")
-            }),
-        }))
-    }
 }
 
 /// What the HTTP layer needs from these use cases.
@@ -543,12 +442,6 @@ pub trait RouterProfileInsightFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         session_id: &str,
-    ) -> impl std::future::Future<Output = Result<Value, AdminFailure>> + Send;
-
-    fn availability(
-        &self,
-        actor: &Actor,
-        query: AvailabilityQuery,
     ) -> impl std::future::Future<Output = Result<Value, AdminFailure>> + Send;
 
     fn benchmarks(
@@ -584,14 +477,6 @@ where
 
     async fn session(&self, actor: &Actor, session_id: &str) -> Result<Value, AdminFailure> {
         RouterProfileInsight::session(self, actor, session_id).await
-    }
-
-    async fn availability(
-        &self,
-        actor: &Actor,
-        query: AvailabilityQuery,
-    ) -> Result<Value, AdminFailure> {
-        RouterProfileInsight::availability(self, actor, query).await
     }
 
     async fn benchmarks(

@@ -62,18 +62,12 @@ variable "service_type" {
 
 variable "k8s_secret_name" {
   type        = string
-  description = "Name of a Kubernetes Secret in the namespace that holds the keys pg-url, pg-listen-url, redis-url and kek-k1, and optionally master-key, license and drain-token. You create it, for example from Secret Manager."
+  description = "Name of a Kubernetes Secret in the namespace that holds the keys pg-url, pg-listen-url, redis-url and kek-k1, and optionally master-key and drain-token. You create it, for example from Secret Manager."
 }
 
 variable "master_key_in_secret" {
   type        = bool
   description = "Whether the Kubernetes Secret has the master-key entry."
-  default     = false
-}
-
-variable "license_in_secret" {
-  type        = bool
-  description = "Whether the Kubernetes Secret has the license entry."
   default     = false
 }
 

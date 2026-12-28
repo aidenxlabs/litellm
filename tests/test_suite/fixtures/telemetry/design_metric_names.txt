@@ -1,13 +1,13 @@
 # Every platform metric the design names as exported (spec 2026-10-31-rust-rewrite-design.md:
-# §8.9, §8.10.18, §8.17.12, §8.19.7 new-name column, §8.26.3; plan P8 disposition table), one per
+# §8.9, §8.10.18, §8.19.7 new-name column, §8.26.3; plan P8 disposition table), one per
 # line: `<name> <evidence>`. Legacy names the design maps away are not listed; they are the
 # disposition table of `infra_telemetry::mapping`.
 #
 # Evidence:
 #   scrape        the name is in the /metrics scrape of a running server or of a registry driven
 #                 through every emitter (`infra_telemetry::mapping::every_design_metric_name_is_registered`);
-#   test:<name>   the series exists only for state that needs its own rig (an effective license,
-#                 a platform provider budget); the named test function asserts it.
+#   test:<name>   the series exists only for state that needs its own rig (a platform
+#                 provider budget); the named test function asserts it.
 litellm_requests_total scrape
 litellm_request_failures_total scrape
 litellm_request_duration_seconds scrape
@@ -64,12 +64,5 @@ litellm_managed_file_created_total scrape
 litellm_managed_file_deleted_total scrape
 litellm_managed_batch_created_total scrape
 litellm_managed_batch_duration_seconds scrape
-litellm_license_state scrape
-litellm_license_feature_blocked_total scrape
-litellm_license_feature_skipped_total scrape
-litellm_license_deferred_events scrape
-litellm_license_days_to_expiry test:license_gauges_report_state_expiry_usage_limits_and_runtime_blocks
-litellm_license_usage test:license_gauges_report_state_expiry_usage_limits_and_runtime_blocks
-litellm_license_limit test:license_gauges_report_state_expiry_usage_limits_and_runtime_blocks
 litellm_provider_remaining_budget_metric test:remaining_budget_gauge_covers_platform_provider_budgets_only
 litellm_cel_expressions_refused test:a_refused_stored_expression_is_alerted_every_pass_audited_once_and_counted

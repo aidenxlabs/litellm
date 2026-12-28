@@ -24,9 +24,8 @@ mod admin_health;
 mod admin_identity;
 mod admin_invitations;
 mod admin_keys;
-mod admin_legacy_login_license;
+mod admin_legacy_login;
 mod admin_legacy_management_routes;
-pub(crate) mod admin_license;
 mod admin_mcp;
 mod admin_mcp_stdio;
 mod admin_me;
@@ -71,14 +70,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::support::license_kit::{Applier, Condition};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::response::Response;
 use http::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
 use http::{Method, Request};
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use litellm_api_http::client_ip::TrustedProxies;
 use litellm_api_http::session::{CookieConfig, PublicEdge};
 use litellm_app::admin::tenancy::Tenancy;
@@ -87,38 +85,33 @@ use litellm_app::identity::local::{ConfiguredThrottle, LocalLogin};
 use litellm_app::identity::login::{LoginOrchestrator, NoSsoWebhook};
 use litellm_app::identity::sessions::Sessions;
 use litellm_app::identity::sso::Sso;
-use litellm_app::license::{GateCounters, LicenseEvaluator, LicenseHandle, LicenseService};
 use litellm_app::{SystemClock, UlidGen};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::identity::AuthSettings;
 use litellm_domain::identity::login::OrgAuthPolicy;
 use litellm_domain::identity::mapping::RoleSync;
 use litellm_domain::identity::provider::ProviderKind;
-use litellm_domain::ids::{IdentityProviderId, LicenseId, OrgId, TeamId, UserId};
+use litellm_domain::ids::{IdentityProviderId, OrgId, TeamId, UserId};
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_identity::saml::BergshamraSamlVerifier;
 use litellm_infra_identity::{Argon2Hasher, HibpClient, OidcSettings, OpenIdClient};
-use litellm_infra_license::Ed25519Verifier;
 use litellm_infra_postgres::identity::PgIdentityRepo;
 use litellm_infra_postgres::ids::{to_uuid, ts_from_micros};
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_redis::{
     KeySpace, RedisClient, RedisFlowStore, RedisLoginThrottle, RedisSessionStore,
 };
-use litellm_license_signer::{sign_license, sign_srl};
 use litellm_ports::identity::{
     IdentityRepo, IdpError, LoginRepo, NewProvider, OidcCredentials, PasswordHasher, ProviderDraft,
     ProviderMode, ProviderRow, SamlCredentials, SpKeys,
 };
 use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry, NewOrg, NewTeam, NewUser};
-use litellm_test_suite::license_keys::TestKeys;
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::redis::TestRedis;
 use litellm_util::secret::SecretValue;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tower::ServiceExt;
 use ulid::Ulid;
 
@@ -127,7 +120,6 @@ use crate::infra_redis::limiter::connect;
 
 pub(super) const PASSWORD: &str = "correct horse battery staple";
 pub(super) const BASE_URL: &str = "https://gw.example.test/";
-const DAY: SignedDuration = SignedDuration::from_hours(24);
 
 pub(super) type Sess = Sessions<PgLoginRepo, RedisSessionStore, SystemClock, PgIdentityRepo>;
 pub(super) type Login = LocalLogin<
@@ -179,7 +171,7 @@ pub(super) fn audit() -> AuditEntry {
     }
 }
 
-/// The databases, the services every route group needs, and the license machinery.
+/// The databases and the services every route group needs.
 pub(super) struct Base {
     _db: TestDb,
     pub(super) pool: sqlx::PgPool,
@@ -194,10 +186,6 @@ pub(super) struct Base {
     pub(super) directory: IdentityDirectory<PgIdentityRepo>,
     pub(super) sessions: Arc<Sess>,
     pub(super) http: HttpClients,
-    pub(super) license: LicenseHandle,
-    service: Arc<LicenseService<PgLicenseRepo, Ed25519Verifier, UlidGen>>,
-    evaluator: LicenseEvaluator<PgLicenseRepo, Ed25519Verifier>,
-    keys: TestKeys,
     tenancy: Tenancy<PgTenancyRepo, UlidGen>,
 }
 
@@ -234,19 +222,7 @@ impl Base {
             },
             audit_id: root_user.to_string(),
         };
-        let keys = TestKeys::load().unwrap();
-        let license_repo = PgLicenseRepo::new(&pools, Arc::new(UlidGen));
-        let (license, writer) = LicenseHandle::new();
-        let verifier = || Ed25519Verifier::new(keys.trusted().unwrap());
-        let evaluator = LicenseEvaluator::new(license_repo.clone(), verifier(), writer);
-        let service = Arc::new(LicenseService::new(
-            license_repo,
-            verifier(),
-            license.clone(),
-            Arc::new(GateCounters::default()),
-            UlidGen,
-        ));
-        let tenancy = Tenancy::new(PgTenancyRepo::new(&pools), UlidGen, license.clone());
+        let tenancy = Tenancy::new(PgTenancyRepo::new(&pools), UlidGen);
         let org = tenancy
             .create_org(
                 &root,
@@ -294,10 +270,6 @@ impl Base {
             directory,
             sessions,
             http: HttpClients::new(HttpConfig::default()).unwrap(),
-            license,
-            service,
-            evaluator,
-            keys,
             tenancy,
         }
     }
@@ -380,12 +352,7 @@ impl Base {
             jwks_refresh_cooldown: Duration::ZERO,
             ..OidcSettings::default()
         };
-        let login = LoginOrchestrator::new(
-            Arc::clone(&self.sessions),
-            self.license.clone(),
-            UlidGen,
-            NoSsoWebhook,
-        );
+        let login = LoginOrchestrator::new(Arc::clone(&self.sessions), UlidGen, NoSsoWebhook);
         let sso = Sso::new(
             Arc::clone(&self.sessions),
             login,
@@ -394,7 +361,6 @@ impl Base {
             Secrets(client_secret),
             BergshamraSamlVerifier::new(),
             Secrets(None),
-            self.license.clone(),
             &url::Url::parse(BASE_URL).unwrap(),
         )
         .unwrap();
@@ -471,68 +437,6 @@ impl Base {
         .await
         .unwrap();
         ts_from_micros(us).unwrap()
-    }
-
-    /// Imports a license for `features` signed with the test key and publishes its evaluation.
-    pub(super) async fn grant(&self, features: &[&str]) {
-        let envelope = self.license_envelope(features).await;
-        self.service
-            .import(&self.root, &[envelope], &Ulid::new().to_string())
-            .await
-            .unwrap();
-        self.evaluate().await;
-    }
-
-    /// Brings the stored licenses to `condition` for `features` and publishes the evaluation.
-    pub(crate) async fn condition(&self, condition: Condition, features: &[&str]) {
-        Applier {
-            keys: &self.keys,
-            pool: &self.pool,
-            root: &self.root,
-            service: self.service.as_ref(),
-            evaluator: &self.evaluator,
-        }
-        .apply(condition, features)
-        .await;
-    }
-
-    /// Publishes the evaluation of the licenses stored now.
-    pub(super) async fn evaluate(&self) {
-        self.evaluator.evaluate_once().await.unwrap();
-    }
-
-    /// A license for `features` signed with the test key, valid around the database's now.
-    pub(super) async fn license_envelope(&self, features: &[&str]) -> Vec<u8> {
-        let now = self.pg_now().await;
-        let key = self.keys.key("lic-test-a").unwrap();
-        let payload = serde_json::to_vec(&json!({
-            "license_id": LicenseId::new(Ulid::new()).to_string(),
-            "licensee": {"name": "Example Licensee", "contact": "ops@example.invalid"},
-            "issued_at": (now - DAY).to_string(),
-            "not_before": (now - DAY * 200).to_string(),
-            "expires_at": (now + DAY * 100).to_string(),
-            "grace_days": 14,
-            "features": features,
-            "limits": json!({}),
-        }))
-        .unwrap();
-        sign_license(&payload, &key.signer(), &key.trusted_key()).unwrap()
-    }
-
-    pub(super) fn srl_envelope(&self, sequence: u64, revoked: LicenseId) -> Vec<u8> {
-        let key = self.keys.key("srl-test-a").unwrap();
-        let payload = serde_json::to_vec(&json!({
-            "srl_id": format!("srl-{sequence}"),
-            "sequence": sequence,
-            "issued_at": "2026-01-01T00:00:00Z",
-            "revoked": [{
-                "license_id": revoked.to_string(),
-                "revoked_at": "2026-01-01T00:00:00Z",
-                "reason": "test",
-            }],
-        }))
-        .unwrap();
-        sign_srl(&payload, &key.signer(), &key.trusted_key()).unwrap()
     }
 }
 

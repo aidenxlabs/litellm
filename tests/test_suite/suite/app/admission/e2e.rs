@@ -21,7 +21,6 @@ use litellm_app::auth::{AuthConfig, KeyAdmission, Principal};
 use litellm_app::end_users::EndUserCache;
 use litellm_app::error::AppError;
 use litellm_app::inference::{CallAdmission, SettlementSubmitter, settle_with_retries};
-use litellm_app::license::RuntimeGate;
 use litellm_domain::admission::end_user::RequestIdentities;
 use litellm_domain::admission::scopes::AllowedModels;
 use litellm_domain::authz::{AuthMethod, Caller, KeyScope, Role, RoleScope};
@@ -85,7 +84,6 @@ use super::super::tenancy::{at, session};
 use crate::infra_postgres::billing::{
     activate_embedded_catalog, counted, money, monthly, statement_counts,
 };
-use crate::support::license_kit::LicenseKit;
 use crate::support::{
     LogBuf, RecordedLoops, bounded, capture_logs, logged_times, wait_for_lock_waiters,
 };
@@ -138,8 +136,6 @@ pub(crate) struct Setup {
     pub(crate) team_allowed_tags: Vec<String>,
     /// Tags of the organization: `(name, policy)`.
     pub(crate) tags: Vec<(String, Option<LimitPolicy>)>,
-    /// Whether a license grants `priority_reservation` (a real signed license is imported).
-    pub(crate) licensed: bool,
     pub(crate) mcp: McpSetup,
     /// The `/v1/messages` classifier and summary models of the inference rig's pipeline
     /// (`app::inference::rig`); the admission stack itself does not read it.
@@ -179,7 +175,6 @@ impl Default for Setup {
             key_class: None,
             team_allowed_tags: Vec::new(),
             tags: Vec::new(),
-            licensed: true,
             mcp: McpSetup::default(),
             messages_polyfill: litellm_app::inference::MessagesPolyfillConfig {
                 classifier_model: Some(crate::app::inference::rig::SAFEGUARD_CLASSIFIER.to_owned()),
@@ -254,8 +249,6 @@ pub(crate) struct Stack {
     pub(in crate::app) end_users: Arc<EndUserCache<PgEndUserRepo>>,
     pub(in crate::app) backlog: BacklogGuard,
     pub(in crate::app) service: Service,
-    pub(in crate::app) licensing: LicenseKit,
-    pub(in crate::app) gate: Arc<dyn RuntimeGate>,
     pub(in crate::app) cfg: AdmissionConfig,
     pub(in crate::app) price: PriceVersion,
     pub(in crate::app) group: ModelGroupId,
@@ -493,17 +486,8 @@ impl Stack {
             per_scope_headers: true,
             maintenance: false,
         };
-        let licensing = LicenseKit::new(&fx.h.pools, &fx.h.pool, fx.h.root.clone());
-        if s.licensed {
-            licensing.grant(&["priority_reservation"]).await;
-        }
-        let gate = licensing.runtime_gate();
         Stack {
-            service: service_over(
-                &repo, &limiter, &end_users, &backlog, &running, &fx, &gate, cfg,
-            ),
-            licensing,
-            gate,
+            service: service_over(&repo, &limiter, &end_users, &backlog, &running, &fx, cfg),
             fx,
             running,
             redis,
@@ -536,7 +520,6 @@ impl Stack {
             &self.backlog,
             &self.running,
             &self.fx,
-            &self.gate,
             cfg,
         )
     }
@@ -587,7 +570,6 @@ impl Stack {
             &self.backlog,
             &self.running,
             &self.fx,
-            &self.gate,
             self.cfg,
         )
     }
@@ -611,7 +593,6 @@ impl Stack {
             &self.backlog,
             &self.running,
             &self.fx,
-            &self.gate,
             AdmissionConfig {
                 fail_open,
                 ..self.cfg
@@ -1006,7 +987,6 @@ fn service_over<B: BillingRepo + Clone + 'static>(
     backlog: &BacklogGuard,
     running: &Running,
     fx: &Fx,
-    gate: &Arc<dyn RuntimeGate>,
     cfg: AdmissionConfig,
 ) -> ServiceOver<B> {
     let (_, live) = watch::channel(1_u32);
@@ -1021,7 +1001,6 @@ fn service_over<B: BillingRepo + Clone + 'static>(
             snapshot: running.handle.clone(),
             clock: fx.clock.clone(),
             ids: UlidGen,
-            gate: Arc::clone(gate),
         },
         cfg,
     )
@@ -2094,17 +2073,16 @@ async fn an_end_user_on_the_organization_blocked_list_is_refused_at_admission() 
     .await;
 }
 
-/// A.3.2 `blocked_user_list` [ENT] is core (§8.20.11, §8.17.4 table A): without any license the
-/// organization's blocked list still refuses the listed end user at admission.
+/// A.3.2 `blocked_user_list` (§8.20.11): the organization's blocked list refuses the listed end
+/// user at admission.
 #[tokio::test]
-async fn without_a_license_an_end_user_on_the_blocked_list_is_still_refused_at_admission() {
+async fn an_end_user_on_the_blocked_list_is_refused_at_admission() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
         let mut s = Stack::open(
-            "adm_end_user_blocked_unlicensed",
+            "adm_end_user_blocked",
             Setup {
                 team_policy: Some(team_limits()),
-                licensed: false,
                 ..Setup::default()
             },
         )
@@ -2489,6 +2467,7 @@ async fn ptu_and_priority_shares_are_enforced_by_admission() {
         let s = Stack::open(
             "adm_shares",
             Setup {
+                admission: "{\"priority_reservation\": {\"prod\": 0.75}}",
                 deployments: vec![(Some(600), Some(1)), (Some(400), Some(2))],
                 ptu_share: Some(Decimal::new(25, 2)),
                 ..Setup::default()
@@ -4079,7 +4058,6 @@ async fn unconfirmed_settlement_keeps_the_ticket_for_a_retry() {
             &s.backlog,
             &s.running,
             &s.fx,
-            &s.gate,
             s.cfg,
         );
         let p = s.principal().await;
@@ -4680,7 +4658,6 @@ async fn settle_retry_keeps_attached_effects() {
             &s.backlog,
             &s.running,
             &s.fx,
-            &s.gate,
             s.cfg,
         );
         let p = s.principal().await;
@@ -4967,7 +4944,6 @@ async fn abandon_with_the_ledger_down_still_gives_the_limiter_back() {
             &s.backlog,
             &s.running,
             &s.fx,
-            &s.gate,
             s.cfg,
         );
         let p = s.principal().await;
@@ -5090,7 +5066,6 @@ async fn settlement_observer_sees_failures_and_the_success_that_ends_them() {
             &s.backlog,
             &s.running,
             &s.fx,
-            &s.gate,
             s.cfg,
         )
         .with_settlement_observer(observer.clone());

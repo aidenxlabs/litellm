@@ -2,11 +2,10 @@
 //! Task 16, D34, D45).
 //!
 //! Every write runs the same ladder: authorize against a [`Target`] built from database rows,
-//! validate the input with the domain, pass the license [`Gate`], check the role ceiling chain,
-//! check credential references, then hand one transaction to the repository. A provider's
-//! secrets are only ever referenced by credential id.
+//! validate the input with the domain, check the role ceiling chain, check credential references,
+//! then hand one transaction to the repository. A provider's secrets are only ever referenced by
+//! credential id.
 
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -16,20 +15,18 @@ use litellm_domain::authz::{
 };
 use litellm_domain::identity::login::OrgAuthPolicy;
 use litellm_domain::identity::mapping::{
-    MappingError, MappingMatch, MappingTarget, idp_gate, mapping_write_allowed, max_role_allowed,
+    MappingError, MappingMatch, MappingTarget, mapping_write_allowed, max_role_allowed,
 };
 use litellm_domain::identity::network::CidrLayers;
 use litellm_domain::identity::provider::{
     ConfigError, ProviderConfig, ProviderKind, ProviderScope, check_team_refs, credential_slots,
-    required_features, validate_config,
+    validate_config,
 };
 use litellm_domain::identity::{AuthSettings, validate_auth_settings};
 use litellm_domain::ids::{
     ApiKeyId, CredentialId, EventId, IdentityProviderId, JwtKeyMappingId, OrgId, RoleMappingId,
     TeamId, UserId,
 };
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::{Entitlement, GatedConfig, entitled};
 use litellm_ports::clock::IdGen;
 use litellm_ports::idempotency::{IdempotencyKey, principal_id};
 use litellm_ports::identity::{
@@ -38,7 +35,6 @@ use litellm_ports::identity::{
 pub use litellm_ports::identity::{
     JwtKeyMappingPatch, JwtKeyMappingRow, MappingRow, ProviderDraft, ProviderPatch, ProviderRow,
 };
-use litellm_ports::license::LicenseRepo;
 use litellm_ports::platform::AdminReach;
 use litellm_ports::tenancy::{Actor, AuditEntry};
 use serde_json::{Map, Value, json};
@@ -46,9 +42,6 @@ use sha2::{Digest, Sha256};
 
 use crate::admin::lockout::{LockoutCheck, guard as guard_lockout};
 use crate::admin::tenancy::audit_entry;
-use crate::license::{
-    Gate, GatedConfigEntry, GatedConfigSource, GatedObject, LicenseError, LicenseHandle,
-};
 use crate::platform::admin_reach;
 
 /// `idempotency_keys.key` length bounds (DDL CHECK).
@@ -83,8 +76,6 @@ pub enum IdentityError {
         client_ip: String,
         allowlist: Vec<String>,
     },
-    #[error("feature `{}` requires a license", feature.id())]
-    LicenseRequired { feature: FeatureId },
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
@@ -106,15 +97,6 @@ impl From<IdentityRepoError> for IdentityError {
             IdentityRepoError::Invalid(reason) => IdentityError::Validation(reason),
             IdentityRepoError::IdempotencyMismatch => IdentityError::IdempotencyMismatch,
             IdentityRepoError::Persistence(reason) => IdentityError::Persistence(reason),
-        }
-    }
-}
-
-impl From<LicenseError> for IdentityError {
-    fn from(e: LicenseError) -> IdentityError {
-        match e {
-            LicenseError::LicenseRequired { feature } => IdentityError::LicenseRequired { feature },
-            other => IdentityError::Persistence(other.to_string()),
         }
     }
 }
@@ -143,36 +125,21 @@ pub struct JwtKeyMappingDraft {
 
 /// Provider, role-mapping, jwt-key-mapping, platform authentication settings and organization
 /// authentication policy use cases.
-pub struct ProviderAdmin<R, L, G> {
+pub struct ProviderAdmin<R, G> {
     repo: R,
-    gate: Gate<L, G>,
-    license: LicenseHandle,
     ids: G,
     saml: Arc<dyn SamlVerifier>,
 }
 
-impl<R, L, G> ProviderAdmin<R, L, G>
+impl<R, G> ProviderAdmin<R, G>
 where
     R: IdentityRepo,
-    L: LicenseRepo + 'static,
     G: IdGen + 'static,
 {
     /// `saml` judges the signing certificates of a SAML provider's metadata at every write that
     /// stores or enables its configuration.
-    pub fn new(
-        repo: R,
-        gate: Gate<L, G>,
-        license: LicenseHandle,
-        ids: G,
-        saml: Arc<dyn SamlVerifier>,
-    ) -> Self {
-        Self {
-            repo,
-            gate,
-            license,
-            ids,
-            saml,
-        }
+    pub fn new(repo: R, ids: G, saml: Arc<dyn SamlVerifier>) -> Self {
+        Self { repo, ids, saml }
     }
 
     /// Creates a provider. A retry with the same `idem_key` and request returns the provider the
@@ -194,9 +161,6 @@ where
         self.check_teams(&config, scope).await?;
         let id = IdentityProviderId::new(self.ids.ulid());
         self.check_idp_metadata(id, &config)?;
-        let after = idp_gate(draft.enabled, BTreeSet::new(), draft.max_role);
-        self.gate_provider(actor, draft.kind, draft.owner_org, id, None, Some(&after))
-            .await?;
         max_role_allowed(scope, draft.max_role, &actor.subject.grants)?;
         self.check_credentials(
             draft.kind,
@@ -228,9 +192,8 @@ where
             .await?)
     }
 
-    /// Changes a provider at `expected_version` and returns the new version. A narrowing change
-    /// (disabling, a lower `max_role`) needs no license (L-4), and the config is re-validated
-    /// only when the patch carries one.
+    /// Changes a provider at `expected_version` and returns the new version. The config is
+    /// re-validated when the patch carries one or enables the provider.
     pub async fn update(
         &self,
         actor: &Actor,
@@ -254,22 +217,6 @@ where
             self.check_teams(&config, scope).await?;
             self.check_idp_metadata(id, &config)?;
         }
-        let mappings = self.mapping_ids(id).await?;
-        let before = idp_gate(row.enabled, mappings.clone(), row.max_role);
-        let after = idp_gate(
-            patch.enabled.unwrap_or(row.enabled),
-            mappings,
-            patch.max_role.unwrap_or(row.max_role),
-        );
-        self.gate_provider(
-            actor,
-            row.kind,
-            row.owner_org,
-            id,
-            Some(&before),
-            Some(&after),
-        )
-        .await?;
         if let Some(role) = patch.max_role {
             max_role_allowed(scope, role, &actor.subject.grants)?;
         }
@@ -288,8 +235,7 @@ where
             .await?)
     }
 
-    /// Soft-deletes a provider with its SCIM tokens and jwt-key mappings; always allowed to a
-    /// writer, licensed or not (L-4).
+    /// Soft-deletes a provider with its SCIM tokens and jwt-key mappings.
     pub async fn delete(&self, actor: &Actor, id: IdentityProviderId) -> Result<(), IdentityError> {
         let row = self.provider(actor, id).await?;
         permit(
@@ -297,10 +243,6 @@ where
             Action::Write(AdminResource::IdentityProviders),
             &provider_target(row.owner_org),
         )?;
-        let mappings = self.mapping_ids(id).await?;
-        let before = idp_gate(row.enabled, mappings, row.max_role);
-        self.gate_provider(actor, row.kind, row.owner_org, id, Some(&before), None)
-            .await?;
         Ok(self.repo.delete_provider(&self.audit(actor), id).await?)
     }
 
@@ -381,19 +323,6 @@ where
         validate_match(&draft.match_)?;
         let target = self.resolve_target(draft.target).await?;
         let id = RoleMappingId::new(self.ids.ulid());
-        let mut ids = self.mapping_ids(provider).await?;
-        let before = idp_gate(row.enabled, ids.clone(), row.max_role);
-        ids.insert(id.to_string());
-        let after = idp_gate(row.enabled, ids, row.max_role);
-        self.gate_provider(
-            actor,
-            row.kind,
-            row.owner_org,
-            provider,
-            Some(&before),
-            Some(&after),
-        )
-        .await?;
         let confirm = platform_role && draft.confirm_platform_role;
         mapping_write_allowed(&target, scope, row.max_role, &actor.subject.grants, confirm)?;
         let idem = idempotency(
@@ -431,19 +360,6 @@ where
             Action::Write(AdminResource::RoleMappings),
             &provider_target(row.owner_org),
         )?;
-        let mut ids = self.mapping_ids(provider).await?;
-        let before = idp_gate(row.enabled, ids.clone(), row.max_role);
-        ids.remove(&id.to_string());
-        let after = idp_gate(row.enabled, ids, row.max_role);
-        self.gate_provider(
-            actor,
-            row.kind,
-            row.owner_org,
-            provider,
-            Some(&before),
-            Some(&after),
-        )
-        .await?;
         Ok(self
             .repo
             .delete_mapping(&self.audit(actor), provider, id)
@@ -483,21 +399,6 @@ where
             &key_target,
         )?;
         let id = JwtKeyMappingId::new(self.ids.ulid());
-        let existing = self.destinations(provider).await?;
-        let mut grown = existing.clone();
-        grown.insert(destination(
-            &draft.claim_name,
-            &draft.claim_value,
-            draft.key_id,
-        ));
-        self.gate_mapping(
-            actor,
-            &row,
-            id,
-            &GatedConfig::Destinations(existing),
-            &GatedConfig::Destinations(grown),
-        )
-        .await?;
         let idem = idempotency(
             actor,
             idem_key,
@@ -552,26 +453,6 @@ where
             let target = self.key_target(actor, scope, key).await?;
             permit(actor, Action::Write(AdminResource::JwtKeyMappings), &target)?;
         }
-        let before = self.destinations(current.provider_id).await?;
-        let mut after = before.clone();
-        after.remove(&destination(
-            &current.claim_name,
-            &current.claim_value,
-            current.key_id,
-        ));
-        after.insert(destination(
-            patch.claim_name.as_deref().unwrap_or(&current.claim_name),
-            patch.claim_value.as_deref().unwrap_or(&current.claim_value),
-            patch.key_id.unwrap_or(current.key_id),
-        ));
-        self.gate_mapping(
-            actor,
-            &row,
-            id,
-            &GatedConfig::Destinations(before),
-            &GatedConfig::Destinations(after),
-        )
-        .await?;
         Ok(self
             .repo
             .update_jwt_key_mapping(&self.audit(actor), id, expected_version, &patch)
@@ -595,21 +476,6 @@ where
             Action::Write(AdminResource::JwtKeyMappings),
             &key_target,
         )?;
-        let before = self.destinations(current.provider_id).await?;
-        let mut after = before.clone();
-        after.remove(&destination(
-            &current.claim_name,
-            &current.claim_value,
-            current.key_id,
-        ));
-        self.gate_mapping(
-            actor,
-            &row,
-            id,
-            &GatedConfig::Destinations(before),
-            &GatedConfig::Destinations(after),
-        )
-        .await?;
         Ok(self
             .repo
             .delete_jwt_key_mapping(&self.audit(actor), id, current.key_id)
@@ -793,32 +659,6 @@ where
         }
     }
 
-    async fn mapping_ids(
-        &self,
-        provider: IdentityProviderId,
-    ) -> Result<BTreeSet<String>, IdentityError> {
-        Ok(self
-            .repo
-            .list_mappings(provider)
-            .await?
-            .into_iter()
-            .map(|m| m.id.to_string())
-            .collect())
-    }
-
-    async fn destinations(
-        &self,
-        provider: IdentityProviderId,
-    ) -> Result<BTreeSet<String>, IdentityError> {
-        Ok(self
-            .repo
-            .list_jwt_key_mappings(provider)
-            .await?
-            .into_iter()
-            .map(|m| destination(&m.claim_name, &m.claim_value, m.key_id))
-            .collect())
-    }
-
     async fn resolve_target(
         &self,
         spec: MappingTargetSpec,
@@ -931,123 +771,8 @@ where
         Ok(())
     }
 
-    /// Runs the license gate for every feature the provider's kind and scope need.
-    async fn gate_provider(
-        &self,
-        actor: &Actor,
-        kind: ProviderKind,
-        owner: Option<OrgId>,
-        id: IdentityProviderId,
-        before: Option<&litellm_domain::license::gate::IdpGate>,
-        after: Option<&litellm_domain::license::gate::IdpGate>,
-    ) -> Result<(), IdentityError> {
-        let object = GatedObject {
-            kind: "identity_provider",
-            id: id.to_string(),
-            org: owner,
-        };
-        let before = before.map(|g| GatedConfig::Idp(g.clone()));
-        let after = after.map(|g| GatedConfig::Idp(g.clone()));
-        for feature in required_features(kind, scope_of(owner)) {
-            self.gate
-                .check_write(actor, feature, before.as_ref(), after.as_ref(), &object)
-                .await?;
-        }
-        Ok(())
-    }
-
-    async fn gate_mapping(
-        &self,
-        actor: &Actor,
-        provider: &ProviderRow,
-        id: JwtKeyMappingId,
-        before: &GatedConfig,
-        after: &GatedConfig,
-    ) -> Result<(), IdentityError> {
-        let object = GatedObject {
-            kind: "jwt_key_mapping",
-            id: id.to_string(),
-            org: provider.owner_org,
-        };
-        self.gate
-            .check_write(
-                actor,
-                FeatureId::JwtKeyMapping,
-                Some(before),
-                Some(after),
-                &object,
-            )
-            .await?;
-        Ok(())
-    }
-
     fn audit(&self, actor: &Actor) -> AuditEntry {
         audit_entry(actor, EventId::new(self.ids.ulid()))
-    }
-}
-
-impl<R, L, G> GatedConfigSource for ProviderAdmin<R, L, G>
-where
-    R: IdentityRepo,
-    L: LicenseRepo + 'static,
-    G: IdGen + 'static,
-{
-    /// Providers whose kind needs an unlicensed feature, jwt-key mappings without
-    /// `jwt_key_mapping`, and organization IP allowlists without `scoped_ip_allowlist`.
-    async fn gated_configs(
-        &self,
-        org: Option<OrgId>,
-    ) -> Result<Vec<GatedConfigEntry>, LicenseError> {
-        let evaluation = self.license.load();
-        let unlicensed = |f: FeatureId| entitled(&evaluation, f) != Entitlement::Entitled;
-        let persistence = |e: IdentityRepoError| LicenseError::Persistence(e.to_string());
-        let providers = self.repo.list_providers(org).await.map_err(persistence)?;
-        let mut entries = Vec::new();
-        for p in &providers {
-            for feature in required_features(p.kind, p.scope())
-                .into_iter()
-                .filter(|f| unlicensed(*f))
-            {
-                entries.push(GatedConfigEntry {
-                    feature,
-                    owner_org: p.owner_org,
-                    object_kind: "identity_provider",
-                    object_id: p.id.to_string(),
-                    summary: format!("{} provider `{}`", p.kind.name(), p.name),
-                });
-            }
-            if p.kind == ProviderKind::Jwt && unlicensed(FeatureId::JwtKeyMapping) {
-                let mappings = self
-                    .repo
-                    .list_jwt_key_mappings(p.id)
-                    .await
-                    .map_err(persistence)?;
-                entries.extend(mappings.into_iter().map(|m| GatedConfigEntry {
-                    feature: FeatureId::JwtKeyMapping,
-                    owner_org: p.owner_org,
-                    object_kind: "jwt_key_mapping",
-                    object_id: m.id.to_string(),
-                    summary: format!("claim `{}` of provider `{}`", m.claim_name, p.name),
-                }));
-            }
-        }
-        if unlicensed(FeatureId::ScopedIpAllowlist) {
-            let rows = self.repo.load_directory().await.map_err(persistence)?;
-            entries.extend(
-                rows.orgs
-                    .into_iter()
-                    .filter(|o| org.is_none_or(|only| only == o.org))
-                    .filter(|o| o.allowed_cidrs.as_ref().is_some_and(|c| !c.is_empty()))
-                    .map(|o| GatedConfigEntry {
-                        feature: FeatureId::ScopedIpAllowlist,
-                        owner_org: Some(o.org),
-                        object_kind: "organization",
-                        object_id: o.org.to_string(),
-                        summary: "organization IP allowlist".to_owned(),
-                    }),
-            );
-        }
-        Ok(entries)
     }
 }
 
@@ -1140,10 +865,6 @@ fn validate_match(m: &MappingMatch) -> Result<(), IdentityError> {
             "a mapping match needs a non-empty value".to_owned(),
         ))
     }
-}
-
-fn destination(claim_name: &str, claim_value: &str, key: ApiKeyId) -> String {
-    json!([claim_name, claim_value, key.to_string()]).to_string()
 }
 
 /// The idempotency slot of `request`: the digest covers the canonical JSON of the request, which
@@ -1305,12 +1026,11 @@ pub trait ProviderFlows: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), IdentityError>> + Send;
 }
 
-impl<R, L, G> ProviderFlows for ProviderAdmin<R, L, G>
+impl<R, G> ProviderFlows for ProviderAdmin<R, G>
 where
     R: IdentityRepo,
-    L: LicenseRepo + 'static,
     G: IdGen + 'static,
-    ProviderAdmin<R, L, G>: Send + Sync + 'static,
+    ProviderAdmin<R, G>: Send + Sync + 'static,
 {
     fn create(
         &self,

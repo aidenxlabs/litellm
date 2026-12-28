@@ -579,7 +579,6 @@ fn integration_kinds_scope_levels_follow_their_delivery_mode() {
         );
     }
     assert_eq!(IntegrationKind::Internal.family(), IntegrationFamily::Logs);
-    assert_eq!(IntegrationKind::Internal.feature(), None);
 }
 
 #[test]

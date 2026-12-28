@@ -151,7 +151,6 @@ define_ulid_id!(
     ChannelId,
     MembershipId,
     GrantId,
-    LicenseId,
     IdentityProviderId,
     RoleMappingId,
     UserIdentityId,

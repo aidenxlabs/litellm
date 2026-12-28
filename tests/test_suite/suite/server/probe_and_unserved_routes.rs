@@ -2,12 +2,12 @@
 //! resource: `/health/live` and `/health/ready` (the served names of the legacy
 //! `/health/liveliness`, `/health/liveness` and `/health/readiness`, no alias kept), the legacy
 //! `/health/services` and Lens routes that do not exist (design appendix A.2, A.4, §8.23.13), and
-//! `/robots.txt` with and without a license.
+//! `/robots.txt`.
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::p6_wiring::{MASTER, untrusted_license, with_master_key};
-use super::{Fixture, STARTUP, set, str_field};
+use super::p6_wiring::{MASTER, with_master_key};
+use super::{Fixture, STARTUP};
 use litellm_test_suite::server::ServerProcess;
 
 /// One HTTP/1.1 request on a fresh connection: status code, the lower-cased head and the body.
@@ -99,42 +99,17 @@ async fn lens_routes_are_not_served_because_the_remote_adapter_is_not_applicable
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn robots_txt_forbids_crawling_for_everyone_with_or_without_a_license() {
+async fn robots_txt_forbids_crawling_for_everyone() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
     let expected = "User-agent: *\nDisallow: /\n";
-    let fx = Fixture::new("server_robots_community");
-    let server = fx.spawn("server_robots_community", &with_master_key(&fx), &[]);
+    let fx = Fixture::new("server_robots");
+    let server = fx.spawn("server_robots", &with_master_key(&fx), &[]);
     server.wait_ready(STARTUP).await.unwrap();
     let auth = format!("Bearer {MASTER}");
     for credentials in [&[][..], &[("Authorization", auth.as_str())][..]] {
         let (status, head, body) = raw(&server, "GET", "/robots.txt", credentials).await;
         assert_eq!(status, 200);
         assert!(head.contains("content-type: text/plain"), "{head}");
-        assert_eq!(body, expected, "the community edition serves it");
+        assert_eq!(body, expected);
     }
-    drop(server);
-
-    // A license file that is rejected leaves the instance unlicensed: the answer is the same, so
-    // the route holds no license gate of its own (design appendix A.2: a static route).
-    let fx = Fixture::new("server_robots_rejected_license");
-    let dir = litellm_test_suite::dist_dir("server_robots_rejected_license_file").unwrap();
-    let file = dir.join("license.json");
-    std::fs::write(&file, untrusted_license()).unwrap();
-    let mut config = with_master_key(&fx);
-    set(
-        &mut config,
-        "license.import_file",
-        toml::Value::String(file.to_str().unwrap().to_owned()),
-    );
-    let server = fx.spawn("server_robots_rejected_license", &config, &[]);
-    server.wait_ready(STARTUP).await.unwrap();
-    server
-        .wait_for_log(
-            |line| str_field(line, "event") == Some("license.rejected"),
-            STARTUP,
-        )
-        .await
-        .unwrap();
-    let (status, _, body) = raw(&server, "GET", "/robots.txt", &[]).await;
-    assert_eq!((status, body.as_str()), (200, expected));
 }

@@ -29,7 +29,6 @@ use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::meter::{Meter, OutputUnit, TokenKind};
 use litellm_domain::error::DomainError;
 use litellm_domain::ids::{DeploymentId, InstanceId, McpServerId, OperationId, OrgId, UserId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::limits::{Enforce, LimitScope, RateLimits, ScopeKind};
 use litellm_domain::money::{Money, Quantity};
 use litellm_domain::ratelimit::RetryAfter;
@@ -1286,113 +1285,70 @@ async fn org_level_backlog_blocks_only_operations_without_deployment() {
     .await;
 }
 
-/// `(dedup_key)` of every license alert of `alert_type`, oldest first.
-async fn license_alerts(pool: &PgPool, alert_type: &str) -> Vec<Option<String>> {
-    sqlx::query_scalar!(
-        "SELECT dedup_key FROM event_outbox
-         WHERE kind = 'license' AND metadata->>'alert_type' = $1 ORDER BY created_seq",
-        alert_type
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap()
-}
-
-fn shared_group_setup(licensed: bool) -> e2e::Setup {
-    e2e::Setup {
-        deployments: vec![(Some(600), Some(1)), (Some(400), Some(2))],
-        ptu_share: Some(Decimal::new(25, 2)),
-        licensed,
+/// Admits calls of 60 tokens on a group of 1000 tokens a minute, for a key of `class`, until one is
+/// refused or `most` are held: how many were admitted, and the refusal.
+async fn calls_admitted(
+    case: &str,
+    admission: &'static str,
+    class: Option<&str>,
+    most: usize,
+) -> (usize, Option<AdmissionFailure>) {
+    let setup = e2e::Setup {
+        admission,
+        deployments: vec![(Some(1_000), None)],
+        key_class: class.map(str::to_owned),
         ..e2e::Setup::default()
+    };
+    let s = e2e::Stack::open(case, setup).await;
+    let p = s.principal().await;
+    let (mut held, mut refusal) = (Vec::new(), None);
+    while held.len() < most && refusal.is_none() {
+        let plan = s.plan_tokens(None, 40, 20);
+        match s.service.admit(&p, AdmissionShape::CALL, plan).await {
+            Ok(ticket) => held.push(ticket),
+            Err(failure) => refusal = Some(failure),
+        }
     }
+    let admitted = held.len();
+    for ticket in held {
+        s.service.abandon(ticket).await;
+    }
+    s.close().await;
+    (admitted, refusal)
 }
 
-/// A.3.3.1 D-P4 (plan Task 30): without `priority_reservation` the group runs on the fair share,
-/// so the default class is not held to its priority share, the skip is counted and alerted once
-/// per hour and group; with it the share is enforced as before (`e2e::
-/// ptu_and_priority_shares_are_enforced_by_admission` has the same data).
+/// A.3.3.1 D-P4: a group that reserves shares holds each class to its own share once half of the
+/// group is in use: 25 % for a call without a class, 75 % for the reserved one.
 #[tokio::test]
-async fn d_p4_unlicensed_priority_reservation_falls_back_to_fair_share() {
+async fn a_group_with_reserved_shares_holds_each_class_to_its_share() {
     bounded(async {
-        let feature = FeatureId::PriorityReservation;
-        let s = e2e::Stack::open("adm_d_p4_unlicensed", shared_group_setup(false)).await;
-        let p = s.principal().await;
-        let mut held = Vec::new();
-        for _ in 0..4 {
-            held.push(
-                s.service
-                    .admit(&p, AdmissionShape::CALL, s.plan_tokens(None, 150, 50))
-                    .await
-                    .unwrap(),
+        const SHARES: &str = "{\"priority_reservation\": {\"prod\": 0.75}}";
+        for (case, class, expected) in [
+            ("adm_shares_default", None, 9),
+            ("adm_shares_prod", Some("prod"), 12),
+        ] {
+            let (admitted, refusal) = calls_admitted(case, SHARES, class, 16).await;
+            assert_eq!(admitted, expected, "{class:?}");
+            assert!(
+                matches!(
+                    &refusal,
+                    Some(AdmissionFailure::RateLimited(r)) if r.kind == LimitKind::PriorityShare
+                ),
+                "{class:?}: {refusal:?}"
             );
         }
-        assert_eq!(s.licensing.counters().skipped_total(feature), 4);
-        let start = Instant::now();
-        let alerts = loop {
-            let alerts = license_alerts(&s.fx.h.pool, "license_feature_skipped").await;
-            if !alerts.is_empty() || start.elapsed() > Duration::from_secs(10) {
-                break alerts;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        let (pool, first) = (&s.fx.h.pool, &alerts);
-        wait::holds_for(
-            "no further license_feature_skipped alert",
-            Duration::from_millis(200),
-            move || async move { license_alerts(pool, "license_feature_skipped").await == *first },
-        )
-        .await;
-        let alerts_after = license_alerts(&s.fx.h.pool, "license_feature_skipped").await;
-        assert_eq!(
-            alerts, alerts_after,
-            "one alert per feature and group and hour"
-        );
-        assert_eq!(alerts.len(), 1, "{alerts:?}");
-        assert!(
-            alerts[0].as_deref().unwrap().starts_with(&format!(
-                "license_feature_skipped:priority_reservation:model_group:{}:",
-                s.group
-            )),
-            "{alerts:?}"
-        );
-        for t in held {
-            s.service.abandon(t).await;
-        }
-        s.close().await;
+    })
+    .await;
+}
 
-        let s = e2e::Stack::open("adm_d_p4_licensed", shared_group_setup(true)).await;
-        let p = s.principal().await;
-        let mut held = Vec::new();
-        for _ in 0..3 {
-            held.push(
-                s.service
-                    .admit(&p, AdmissionShape::CALL, s.plan_tokens(None, 150, 50))
-                    .await
-                    .unwrap(),
-            );
-        }
-        let failure = s
-            .service
-            .admit(&p, AdmissionShape::CALL, s.plan_tokens(None, 150, 50))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(
-                &failure,
-                AdmissionFailure::RateLimited(r) if r.kind == LimitKind::PriorityShare
-            ),
-            "{failure:?}"
-        );
-        assert_eq!(s.licensing.counters().skipped_total(feature), 0);
-        assert!(
-            license_alerts(&s.fx.h.pool, "license_feature_skipped")
-                .await
-                .is_empty()
-        );
-        for t in held {
-            s.service.abandon(t).await;
-        }
-        s.close().await;
+/// A group that reserves no share is not held to one: calls without a class use it up to its
+/// capacity, far past the half where shares would start to apply.
+#[tokio::test]
+async fn a_group_without_reserved_shares_can_be_used_up_to_its_capacity() {
+    bounded(async {
+        let (admitted, refusal) = calls_admitted("adm_no_shares", "{}", None, 16).await;
+        assert!(refusal.is_none(), "{refusal:?}");
+        assert_eq!(admitted, 16, "960 of 1000 tokens");
     })
     .await;
 }

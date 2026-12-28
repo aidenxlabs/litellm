@@ -36,7 +36,6 @@ use litellm_domain::integrations::policy::{ContentMode, MAX_RETENTION_DAYS};
 use litellm_domain::integrations::{
     EventBody, EventKind, IntegrationEvent, IntegrationKind, IntegrationScope,
 };
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_integrations_core::schema::ManifestSchemas;
 use litellm_infra_integrations_core::{EgressConfig, EgressFactory};
@@ -49,8 +48,8 @@ use litellm_infra_postgres::pools::{PgPools, PoolSizes, PoolsConfig};
 use litellm_infra_secrets::KeyRing;
 use litellm_ports::config::ConfigScope;
 use litellm_ports::integration::{
-    ConfigSchemas, CursorRepo, DeliveryEntitlement, DlqEntry, DlqRepo, EventLogRepo,
-    IntegrationRecord, IntegrationRepo, RangeQuery,
+    ConfigSchemas, CursorRepo, DlqEntry, DlqRepo, EventLogRepo, IntegrationRecord, IntegrationRepo,
+    RangeQuery,
 };
 use litellm_ports::secrets::{KekId, KekStore};
 use litellm_test_suite::fake_destination::{
@@ -118,14 +117,6 @@ fn actor(grant: Role, scope: RoleScope) -> Actor {
             grants: vec![RoleGrant { role: grant, scope }],
         },
         audit_id: user.to_string(),
-    }
-}
-
-struct Entitlement(AtomicBool);
-
-impl DeliveryEntitlement for Entitlement {
-    fn entitled(&self, _feature: FeatureId, _scope_key: &str) -> bool {
-        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -230,24 +221,14 @@ fn kek() -> KekId {
     KekId("kek-1".to_owned())
 }
 
-/// The license gate as the delivery side sees it.
-struct GateEntitlement(Arc<dyn litellm_app::license::RuntimeGate>);
-
-impl DeliveryEntitlement for GateEntitlement {
-    fn entitled(&self, feature: FeatureId, scope_key: &str) -> bool {
-        self.0.runtime(feature, scope_key) == litellm_app::license::RuntimeDecision::Allowed
-    }
-}
-
 /// The integration routes over the real use cases, store, config validator and test-send path of
 /// `pools`, behind the management authentication of the caller (the admin sample rig). The
 /// destination of a delivery is a local webhook receiver, returned with the routes: the caller
 /// keeps it alive and its `endpoint()` is where a sample integration delivers. Loopback is an
 /// allowed egress target, as in the other tests of this module; secrets, exports and the replay
-/// of a parked event are probes, and the license decisions are `gate`'s.
+/// of a parked event are probes.
 pub(crate) async fn routes<Au: litellm_api_http::admin::extract::AdminAuthority>(
     pools: &PgPools,
-    gate: Arc<dyn litellm_app::license::RuntimeGate>,
     auth: Au,
 ) -> (Router, FakeDestination) {
     let egress = Arc::new(EgressFactory::new(
@@ -258,7 +239,6 @@ pub(crate) async fn routes<Au: litellm_api_http::admin::extract::AdminAuthority>
         },
     ));
     let schemas = Arc::new(ManifestSchemas::load().unwrap());
-    let entitlement = Arc::new(GateEntitlement(gate));
     let secrets = Arc::new(ProbeSecrets::default());
     let admin = IntegrationAdmin::new(
         PgIntegrations::new(pools),
@@ -266,7 +246,6 @@ pub(crate) async fn routes<Au: litellm_api_http::admin::extract::AdminAuthority>
             validator: ConfigValidator::new(schemas.clone(), egress.clone(), BTreeMap::new()),
             schemas,
             secrets: secrets.clone(),
-            entitlement: entitlement.clone(),
             replay: Arc::new(ReplayProbe::default()),
             exports: Arc::new(ExportProbe::default()),
             clock: Arc::new(SystemClock),
@@ -282,7 +261,6 @@ pub(crate) async fn routes<Au: litellm_api_http::admin::extract::AdminAuthority>
             ))),
             egress,
             secrets,
-            entitlement,
             clock: Arc::new(SystemClock),
             ids: Arc::new(UlidGen),
             redactor: SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap(),
@@ -306,7 +284,6 @@ struct Site {
     app: Router,
     a: FixtureIds,
     b: FixtureIds,
-    entitlement: Arc<Entitlement>,
     secrets: Arc<ProbeSecrets>,
     exports: Arc<ExportProbe>,
     replays: Arc<ReplayProbe>,
@@ -346,7 +323,6 @@ impl Site {
             },
         ));
         let schemas = Arc::new(ManifestSchemas::load().unwrap());
-        let entitlement = Arc::new(Entitlement(AtomicBool::new(true)));
         let secrets = Arc::new(ProbeSecrets::default());
         let exports = Arc::new(ExportProbe::default());
         let replays = Arc::new(ReplayProbe::default());
@@ -357,7 +333,6 @@ impl Site {
                 validator: ConfigValidator::new(schemas.clone(), egress.clone(), BTreeMap::new()),
                 schemas,
                 secrets: secrets.clone(),
-                entitlement: entitlement.clone(),
                 replay: replays.clone(),
                 exports: exports.clone(),
                 clock: Arc::new(SystemClock),
@@ -373,7 +348,6 @@ impl Site {
                 ))),
                 egress,
                 secrets: secrets.clone(),
-                entitlement: entitlement.clone(),
                 clock: Arc::new(SystemClock),
                 ids: Arc::new(UlidGen),
                 redactor: SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap(),
@@ -410,7 +384,6 @@ impl Site {
             app,
             a,
             b,
-            entitlement,
             secrets,
             exports,
             replays,
@@ -653,7 +626,7 @@ async fn org_admin_manages_only_own_org_integrations() {
 }
 
 #[tokio::test]
-async fn team_scope_requires_scoped_callbacks_feature() {
+async fn a_callback_of_a_team_is_created_widened_narrowed_and_deleted() {
     bounded(async {
         let site = Site::open("itg_api_scoped").await;
         let team = json!({"type": "team", "team_id": site.a.team.to_string()});
@@ -671,13 +644,6 @@ async fn team_scope_requires_scoped_callbacks_feature() {
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let wide: IntegrationId = body["id"].as_str().unwrap().parse().unwrap();
 
-        site.entitlement.0.store(false, Ordering::SeqCst);
-        let (status, body) = site.create_in(ORG_A, team, "denied").await;
-        assert_eq!(
-            (status, error_code(&body)),
-            (StatusCode::FORBIDDEN, "license_required")
-        );
-
         let (status, _, widened) = site
             .call(
                 Some(ORG_A),
@@ -687,11 +653,8 @@ async fn team_scope_requires_scoped_callbacks_feature() {
                 &[("if-match", "1")],
             )
             .await;
-        assert_eq!(
-            (status, error_code(&widened)),
-            (StatusCode::FORBIDDEN, "license_required"),
-            "widening needs the license"
-        );
+        assert_eq!(status, StatusCode::OK, "{widened}");
+        assert_eq!(widened["content"], "full");
         let (status, _, narrowed) = site
             .call(
                 Some(ORG_A),
@@ -706,11 +669,7 @@ async fn team_scope_requires_scoped_callbacks_feature() {
         let (status, _, _) = site
             .call(Some(ORG_A), "DELETE", &path(id, ""), None, &[])
             .await;
-        assert_eq!(
-            status,
-            StatusCode::NO_CONTENT,
-            "delete never needs the license"
-        );
+        assert_eq!(status, StatusCode::NO_CONTENT);
         site.close().await;
     })
     .await;

@@ -1,7 +1,7 @@
 //! Two organizations with a team, a project and a key each, a gateway-wide model group with a
 //! deployment, guardrail rows written to the test database, the real snapshot loader and reloader
-//! publishing them, and the real license machinery behind the gate. Tests change rows with
-//! [`GuardrailFixture`] and call [`GuardrailWorld::publish`] to make the resolver see them.
+//! publishing them. Tests change rows with [`GuardrailFixture`] and call
+//! [`GuardrailWorld::publish`] to make the resolver see them.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,8 +35,6 @@ use sqlx::PgPool;
 use ulid::Ulid;
 use url::Url;
 
-use super::license_kit::LicenseKit;
-
 pub(crate) struct Tenant {
     pub(crate) org: OrgId,
     pub(crate) team: TeamId,
@@ -65,7 +63,6 @@ pub(crate) struct GuardrailWorld {
     pub(crate) pool: PgPool,
     pub(crate) pools: PgPools,
     pub(crate) root: Actor,
-    pub(crate) kit: LicenseKit,
     pub(crate) a: Tenant,
     pub(crate) b: Tenant,
     pub(crate) group: ModelGroupId,
@@ -149,7 +146,6 @@ impl GuardrailWorld {
             },
             audit_id: root_user.to_string(),
         };
-        let kit = LicenseKit::new(&pools, &pool, root.clone());
         let a = tenant(&pool, "alpha").await;
         let b = tenant(&pool, "beta").await;
         let group = ModelFixture::group(
@@ -198,7 +194,6 @@ impl GuardrailWorld {
             pool,
             pools,
             root,
-            kit,
             a,
             b,
             group,
@@ -231,7 +226,6 @@ impl GuardrailWorld {
     ) -> GuardrailResolver {
         GuardrailResolver::new(
             self.handle.clone(),
-            self.kit.runtime_gate(),
             policies,
             drivers,
             draw,

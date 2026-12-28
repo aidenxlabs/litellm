@@ -27,7 +27,6 @@ use litellm_domain::ids::{
     AgentId, ApiKeyId, EventId, OAuthGrantId, OrgId, ProjectId, ServiceAccountId, TeamId, UserId,
 };
 use litellm_domain::keys::{KeyHash, KeyPrefix, KeyTimes};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::limits::LimitPolicy;
 use litellm_domain::state::InvalidTransition;
 use litellm_domain::state::api_key::{ApiKeyEvent, ApiKeyState, BlockReason};
@@ -229,15 +228,6 @@ pub struct ServiceAccountInfo {
     pub role: Role,
 }
 
-/// A live key that carries an allowlist or route ACL, for the license's `gated-configs` listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyNetworkUse {
-    pub key: ApiKeyId,
-    pub org: OrgId,
-    pub cidrs: bool,
-    pub routes: bool,
-}
-
 /// A live key with a deadline at or before the scan time: its earliest such deadline, its state,
 /// the instants that drive its time-based transitions and whether it already has a pending claim
 /// (D27).
@@ -275,12 +265,9 @@ pub enum KeyError {
     OwnerUnavailable,
     #[error("invalid input: {0}")]
     Validation(String),
-    /// The configuration needs a feature the license does not grant (403 `license_required`).
     /// A restricted key may only issue keys whose allowlist and route ACL lie inside its own.
     #[error("the key's network controls exceed those of the issuing key")]
     NetworkExceedsCaller,
-    #[error("feature `{}` requires a license", feature.id())]
-    LicenseRequired { feature: FeatureId },
     /// A job write whose lease is no longer current; the run must stop.
     #[error(transparent)]
     Fenced(JobError),
@@ -295,25 +282,16 @@ impl From<TenancyError> for KeyError {
             TenancyError::NotFound => KeyError::NotFound,
             TenancyError::Validation(why) => KeyError::Validation(why),
             TenancyError::Persistence(why) => KeyError::Persistence(why),
-            TenancyError::LicenseRequired { feature } => KeyError::LicenseRequired { feature },
             TenancyError::IdempotencyMismatch => KeyError::IdempotencyMismatch,
             other @ (TenancyError::Conflict(_)
             | TenancyError::CascadeConflict { .. }
-            | TenancyError::ResourceBindings { .. }
-            | TenancyError::LicenseLimit(_)) => KeyError::Persistence(other.to_string()),
+            | TenancyError::ResourceBindings { .. }) => KeyError::Persistence(other.to_string()),
         }
     }
 }
 
 /// Key persistence. Ids come from the caller; each write method is one transaction.
 pub trait KeyRepo: Send + Sync {
-    /// Usable keys (not revoked or expired) of `org`, or of every organization for `None`, that
-    /// carry a non-empty allowlist or route ACL.
-    fn gated_networks(
-        &self,
-        org: Option<OrgId>,
-    ) -> impl Future<Output = Result<Vec<KeyNetworkUse>, KeyError>> + Send;
-
     /// A live key (`NotFound` if missing or deleted).
     fn load(&self, id: ApiKeyId) -> impl Future<Output = Result<StoredKey, KeyError>> + Send;
 
@@ -494,7 +472,7 @@ pub struct KeyRow {
     pub enforced_params: Vec<String>,
     pub expires_at: Option<Timestamp>,
     pub origin: String,
-    /// The key opts out of every `default_on` global guardrail (license `guardrail_opt_out`).
+    /// The key opts out of every `default_on` global guardrail.
     pub disable_global_guardrails: bool,
 
     /// The agent the key acts as; `None` for every other key.
@@ -558,7 +536,7 @@ pub struct KeyPatch {
     pub allowed_prompts: Option<Vec<String>>,
     pub allowed_search_tools: Option<Vec<String>>,
     /// The passthrough route ACL: the outer `Option` says whether to change the list, the inner
-    /// `None` clears it back to the default (no ACL). A licensed feature to set or widen.
+    /// `None` clears it back to the default (no ACL).
     pub allowed_passthrough_routes: Option<Option<Vec<String>>>,
     pub denied_passthrough_routes: Option<Option<Vec<String>>>,
     /// Opts the key out of the `default_on` global guardrails. Guardrail governance: only an actor
@@ -569,15 +547,11 @@ pub struct KeyPatch {
     pub allowed_agents: Option<Option<Vec<AgentId>>>,
     /// The vector stores the key may address, in the same shape as `allowed_agents` (ruling 157).
     pub allowed_vector_stores: Option<Option<Vec<litellm_domain::managed::ManagedId>>>,
-    /// The body parameters the key requires; an empty list requires none. Setting a non-empty
-    /// list is the licensed `enforced_params` feature.
+    /// The body parameters the key requires; an empty list requires none.
     pub enforced_params: Option<Vec<String>>,
 }
 
 /// Listing, reading and editing keys for the management API (design §8.11.3).
-/// A key's passthrough route ACL as stored: `(allowed, denied)`, `None` for no list.
-pub type PassthroughAcl = (Option<Vec<String>>, Option<Vec<String>>);
-
 pub trait KeyAdminRepo: Send + Sync {
     /// The keys `scope` can see, narrowed by `filter` with their state as it is at `now`, ordered
     /// by id after `after`; the visibility predicate is part of the query.
@@ -591,12 +565,6 @@ pub trait KeyAdminRepo: Send + Sync {
     ) -> impl Future<Output = Result<Vec<KeyRow>, KeyError>> + Send;
 
     fn get_key(&self, id: ApiKeyId) -> impl Future<Output = Result<KeyRow, KeyError>> + Send;
-
-    /// The key's passthrough route ACL as stored: `(allowed, denied)`, `None` for no list.
-    fn passthrough_acl(
-        &self,
-        id: ApiKeyId,
-    ) -> impl Future<Output = Result<PassthroughAcl, KeyError>> + Send;
 
     /// Updates the key at `expected_version` (`Validation` naming the version when it moved),
     /// audits the write and bumps its organization's revision; returns the new version.

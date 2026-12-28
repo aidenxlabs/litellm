@@ -24,7 +24,7 @@ Whether Cloud SQL lets its administrative role grant `pg_monitor` was not checke
 
 ## Secrets
 
-Create a Kubernetes Secret in the namespace with the keys `pg-url`, `pg-listen-url`, `redis-url` and `kek-k1`, and optionally `master-key`, `license` and `drain-token`. Pass its name as `k8s_secret_name`. You can fill it from Secret Manager with the GKE Secret Manager add-on or an external secrets controller. Pods wait in `CreateContainerConfigError` until it exists.
+Create a Kubernetes Secret in the namespace with the keys `pg-url`, `pg-listen-url`, `redis-url` and `kek-k1`, and optionally `master-key` and `drain-token`. Pass its name as `k8s_secret_name`. You can fill it from Secret Manager with the GKE Secret Manager add-on or an external secrets controller. Pods wait in `CreateContainerConfigError` until it exists.
 
 Secrets the server reads itself through a `secret://gcp-sm/...` reference are listed in `runtime_secret_ids`. Only those are granted to the workload identity.
 

@@ -2,7 +2,7 @@ use std::fmt::Debug;
 
 use litellm_domain::state::InvalidTransition;
 use litellm_domain::state::async_job::{self, AsyncJobEvent as JE, AsyncJobState as JS};
-use litellm_domain::state::license::*;
+use litellm_domain::state::license::LicenseState;
 use litellm_domain::state::managed_resource::{
     self, BindingEvent as BE, BindingState as BS, MinBindings, ResourceEvent as RE,
     ResourceState as RS, binding_retries_exhausted, binding_transition, bindings_satisfied,
@@ -603,10 +603,6 @@ fn names_and_serde_are_stable() {
         ]
     );
     assert_eq!(
-        serde_json::to_string(&LicenseState::OverLimitGrace).expect("serialize"),
-        r#""over_limit_grace""#
-    );
-    assert_eq!(
         serde_json::to_string(&JS::FailedToSubmit).expect("serialize"),
         r#""failed_to_submit""#
     );
@@ -618,133 +614,6 @@ fn names_and_serde_are_stable() {
         serde_json::to_string(&MinBindings::Any).expect("serialize"),
         r#""any""#
     );
-}
-
-fn facts() -> LicenseFacts {
-    LicenseFacts {
-        not_before: ts("2026-11-01T00:00:00Z"),
-        expires_at: ts("2027-11-01T00:00:00Z"),
-        grace_days: 14,
-        over_limit_since: None,
-        srl_pending: false,
-    }
-}
-
-#[rstest::rstest]
-#[case("2027-10-01T00:00:00Z", LicenseState::Valid)]
-#[case("2027-10-02T00:00:00Z", LicenseState::Expiring)]
-#[case("2027-11-01T00:00:00Z", LicenseState::Grace)]
-#[case("2027-11-15T00:00:00Z", LicenseState::Lapsed)]
-fn license_states_follow_section_8_17_10(#[case] t: &str, #[case] want: LicenseState) {
-    assert_eq!(evaluate_state(&LicenseInput::Present(facts()), ts(t)), want);
-}
-
-#[test]
-fn revocation_goes_straight_to_community_and_over_limit_has_30_days() {
-    assert_eq!(
-        evaluate_state(
-            &LicenseInput::Invalid(LicenseInvalidity::Revoked),
-            ts("2027-01-01T00:00:00Z")
-        ),
-        LicenseState::Community
-    );
-    let f = LicenseFacts {
-        over_limit_since: Some(ts("2027-01-01T00:00:00Z")),
-        ..facts()
-    };
-    assert_eq!(
-        evaluate_state(
-            &LicenseInput::Present(f.clone()),
-            ts("2027-01-30T23:59:59Z")
-        ),
-        LicenseState::OverLimitGrace
-    );
-    assert_eq!(
-        evaluate_state(&LicenseInput::Present(f), ts("2027-01-31T00:00:00Z")),
-        LicenseState::Lapsed
-    );
-    assert!(!LicenseState::Lapsed.controlled_features_available());
-    assert!(LicenseState::Grace.controlled_features_available());
-}
-
-#[test]
-fn license_absent_invalid_and_pending_inputs() {
-    let t = ts("2027-01-01T00:00:00Z");
-    assert_eq!(
-        evaluate_state(&LicenseInput::Absent, t),
-        LicenseState::Community
-    );
-    for inv in [
-        LicenseInvalidity::Revoked,
-        LicenseInvalidity::SignatureInvalid,
-        LicenseInvalidity::InstallIdMismatch,
-    ] {
-        assert_eq!(
-            evaluate_state(&LicenseInput::Invalid(inv), t),
-            LicenseState::Community
-        );
-    }
-    // before not_before, and srl_pending, both win over expiry evaluation
-    assert_eq!(
-        evaluate_state(&LicenseInput::Present(facts()), ts("2026-10-31T23:59:59Z")),
-        LicenseState::Pending
-    );
-    assert_eq!(
-        evaluate_state(&LicenseInput::Present(facts()), ts("2026-11-01T00:00:00Z")),
-        LicenseState::Valid
-    );
-    let pending = LicenseFacts {
-        srl_pending: true,
-        ..facts()
-    };
-    assert_eq!(
-        evaluate_state(&LicenseInput::Present(pending), t),
-        LicenseState::Pending
-    );
-}
-
-#[test]
-fn over_limit_applies_to_valid_and_expiring_only() {
-    // Expiring + over limit still within 30 days -> OverLimitGrace
-    let f = LicenseFacts {
-        over_limit_since: Some(ts("2027-10-05T00:00:00Z")),
-        ..facts()
-    };
-    assert_eq!(
-        evaluate_state(
-            &LicenseInput::Present(f.clone()),
-            ts("2027-10-10T00:00:00Z")
-        ),
-        LicenseState::OverLimitGrace
-    );
-    // Grace + over limit: the expiry state wins (grace is already a grace state)
-    assert_eq!(
-        evaluate_state(
-            &LicenseInput::Present(f.clone()),
-            ts("2027-11-02T00:00:00Z")
-        ),
-        LicenseState::Grace
-    );
-    // Lapsed stays lapsed
-    assert_eq!(
-        evaluate_state(&LicenseInput::Present(f), ts("2027-12-01T00:00:00Z")),
-        LicenseState::Lapsed
-    );
-}
-
-#[test]
-fn controlled_features_available_matrix() {
-    for (s, want) in [
-        (LicenseState::Community, false),
-        (LicenseState::Pending, false),
-        (LicenseState::Valid, true),
-        (LicenseState::Expiring, true),
-        (LicenseState::Grace, true),
-        (LicenseState::OverLimitGrace, true),
-        (LicenseState::Lapsed, false),
-    ] {
-        assert_eq!(s.controlled_features_available(), want, "{s:?}");
-    }
 }
 
 #[test]

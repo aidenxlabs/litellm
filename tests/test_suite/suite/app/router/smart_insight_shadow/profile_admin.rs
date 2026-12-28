@@ -1,26 +1,14 @@
 //! The management rules of router profiles (design §8.24.1, §8.11.4) over an in-memory profile
 //! store: the labels a profile must carry, how a store failure is answered, who is refused and
-//! how, and the license gate failing while it records a narrowed write.
+//! how.
 
-use std::sync::Arc;
-
-use jiff::Timestamp;
 use litellm_app::UlidGen;
 use litellm_app::admin::failure::AdminFailure;
-use litellm_app::license::{Gate, GateCounters, LicenseHandle};
 use litellm_app::router::smart::admin::{Created, ProfilePatch, ProfileSpec, RouterProfileAdmin};
 use litellm_domain::admission::models::ModelGroupKind;
-use litellm_domain::ids::{LicenseId, OrgId, RouterProfileId};
-use litellm_domain::license::limits::Limits;
+use litellm_domain::ids::{OrgId, RouterProfileId};
 use litellm_domain::smart_routing::profile::RouterKind;
-use litellm_ports::idempotency::IdempotencyKey;
-use litellm_ports::jobs::LeaderLease;
-use litellm_ports::license::{
-    ClockReading, FeatureAlert, GatedWrite, LicenseImport, LicenseInputs, LicenseRepo,
-    LicenseRepoError, NewLicenseRow, NewSrlRow, RecordOutcome, SrlImport, StateRecord, UsageDrift,
-};
 use litellm_ports::router_profiles::RouterProfileStoreError;
-use litellm_ports::tenancy::AuditEntry;
 use serde_json::json;
 use ulid::Ulid;
 
@@ -29,112 +17,12 @@ use super::support::{
 };
 use crate::support::bounded;
 
-/// A license store whose every read and write fails: the cases here never pass the gate's
-/// audit, and the one that reaches it pins how its failure is answered.
-struct RefusingLicense;
-
-fn refused<T>() -> Result<T, LicenseRepoError> {
-    Err(LicenseRepoError::Persistence(
-        "license store down".to_owned(),
-    ))
-}
-
-impl LicenseRepo for RefusingLicense {
-    async fn load_inputs(&self) -> Result<LicenseInputs, LicenseRepoError> {
-        refused()
-    }
-
-    async fn import_license(
-        &self,
-        _: &AuditEntry,
-        _: Option<&IdempotencyKey>,
-        _: &NewLicenseRow,
-    ) -> Result<LicenseImport, LicenseRepoError> {
-        refused()
-    }
-
-    async fn remove_license(&self, _: &AuditEntry, _: LicenseId) -> Result<(), LicenseRepoError> {
-        refused()
-    }
-
-    async fn import_srl(
-        &self,
-        _: &AuditEntry,
-        _: Option<&IdempotencyKey>,
-        _: &NewSrlRow,
-    ) -> Result<SrlImport, LicenseRepoError> {
-        refused()
-    }
-
-    async fn record_rejection(
-        &self,
-        _: &AuditEntry,
-        _: &str,
-        _: [u8; 32],
-    ) -> Result<(), LicenseRepoError> {
-        refused()
-    }
-
-    async fn record_gated_write(
-        &self,
-        _: &AuditEntry,
-        _: &GatedWrite,
-    ) -> Result<(), LicenseRepoError> {
-        refused()
-    }
-
-    async fn record_feature_alert(&self, _: &FeatureAlert) -> Result<(), LicenseRepoError> {
-        refused()
-    }
-
-    async fn clock_reading(&self) -> Result<ClockReading, LicenseRepoError> {
-        refused()
-    }
-
-    async fn tick_clock(&self, _: &LeaderLease) -> Result<ClockReading, LicenseRepoError> {
-        refused()
-    }
-
-    async fn startup_high_water(&self) -> Result<Timestamp, LicenseRepoError> {
-        refused()
-    }
-
-    async fn record_state(
-        &self,
-        _: &LeaderLease,
-        _: &StateRecord,
-    ) -> Result<RecordOutcome, LicenseRepoError> {
-        refused()
-    }
-
-    async fn clear_over_limit(
-        &self,
-        _: &LeaderLease,
-        _: &Limits,
-    ) -> Result<bool, LicenseRepoError> {
-        refused()
-    }
-
-    async fn reconcile_usage(&self, _: &LeaderLease) -> Result<Vec<UsageDrift>, LicenseRepoError> {
-        refused()
-    }
-}
-
-type Admin = RouterProfileAdmin<Profiles, UlidGen, RefusingLicense>;
+type Admin = RouterProfileAdmin<Profiles, UlidGen>;
 
 fn admin(profiles: &Profiles) -> Admin {
     profiles.usable("fast", ModelGroupKind::Exact);
     profiles.usable("strong", ModelGroupKind::Exact);
-    RouterProfileAdmin::new(
-        profiles.clone(),
-        UlidGen,
-        Gate::new(
-            LicenseHandle::new().0,
-            RefusingLicense,
-            UlidGen,
-            Arc::new(GateCounters::default()),
-        ),
-    )
+    RouterProfileAdmin::new(profiles.clone(), UlidGen)
 }
 
 fn spec(org: Option<OrgId>, name: &str, tags: Vec<String>) -> ProfileSpec {
@@ -319,35 +207,6 @@ async fn an_update_the_store_finds_changed_is_a_version_conflict() {
             Err(AdminFailure::VersionConflict)
         );
         assert_eq!(profiles.rows()[0].draft.name, "auto");
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_narrowing_update_whose_license_audit_cannot_be_written_is_a_storage_failure() {
-    bounded(async {
-        let two = complexity_config(json!({
-            "classifier_type": "heuristic_v2",
-            "capability_classifier_config": {
-                "efficient_tier": "SIMPLE", "capable_tier": "COMPLEX", "base_threshold": 0.5
-            }
-        }));
-        assert_eq!(two.licensed_capabilities().len(), 2);
-        let row = profile_row(None, "auto", two);
-        let id = row.id;
-        let profiles = Profiles::with(vec![row]);
-        let admin = admin(&profiles);
-
-        let narrowed = ProfilePatch {
-            config: Some(complexity_json(json!({"classifier_type": "heuristic_v2"}))),
-            ..ProfilePatch::default()
-        };
-
-        assert_eq!(
-            admin.update(&platform_admin(), id, 1, narrowed).await,
-            Err(AdminFailure::Persistence)
-        );
-        assert_eq!(profiles.rows()[0].version, 1, "nothing was written");
     })
     .await;
 }

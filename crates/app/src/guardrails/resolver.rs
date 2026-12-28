@@ -16,7 +16,6 @@ use litellm_domain::guardrails::mounts::{
 };
 use litellm_domain::ids::{DeploymentId, EventId, GuardrailId, OrgId, TeamId};
 use litellm_domain::integrations::consent::{DataCategory, declared_categories};
-use litellm_domain::license::feature::FeatureId;
 use litellm_ports::audit::{AuditEntry, AuditSink};
 use litellm_ports::clock::RandomDraw;
 use litellm_ports::config::{GuardrailConfigRow, GuardrailConfigs, MountScope};
@@ -29,14 +28,11 @@ use serde_json::{Map, Value};
 use crate::config::{Snapshot, SnapshotHandle};
 use crate::guardrails::stream::StreamGuardError;
 use crate::guardrails::view::GuardrailProtocolUnsupported;
-use crate::license::{RuntimeDecision, RuntimeGate};
 
 /// Why a request cannot be bound to its guardrails. No variant carries request content or
 /// configuration values.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GuardrailBindError {
-    #[error("feature `{}` requires a license", feature.id())]
-    LicenseRequired { feature: FeatureId },
     #[error(transparent)]
     ModificationForbidden(#[from] ModifyForbidden),
     #[error("no such guardrail `{name}`")]
@@ -65,8 +61,7 @@ pub enum GuardrailBindError {
 impl GuardrailBindError {
     pub fn status(&self) -> u16 {
         match self {
-            GuardrailBindError::LicenseRequired { .. }
-            | GuardrailBindError::EnforcedConsentRequired => 403,
+            GuardrailBindError::EnforcedConsentRequired => 403,
             GuardrailBindError::ModificationForbidden(_) => ModifyForbidden::STATUS,
             GuardrailBindError::UnknownGuardrail { .. }
             | GuardrailBindError::NotOverridable { .. } => 400,
@@ -77,14 +72,13 @@ impl GuardrailBindError {
             GuardrailBindError::Policy(failure) => match failure {
                 PolicyFailure::Unresolvable => 503,
                 PolicyFailure::UnknownPolicy => 400,
-                PolicyFailure::TestForbidden | PolicyFailure::LicenseRequired { .. } => 403,
+                PolicyFailure::TestForbidden => 403,
             },
         }
     }
 
     pub fn code(&self) -> &'static str {
         match self {
-            GuardrailBindError::LicenseRequired { .. } => "license_required",
             GuardrailBindError::EnforcedConsentRequired => "guardrail_consent_required",
             GuardrailBindError::ModificationForbidden(_) => ModifyForbidden::CODE,
             GuardrailBindError::UnknownGuardrail { .. } => "unknown_guardrail",
@@ -97,7 +91,6 @@ impl GuardrailBindError {
                 PolicyFailure::Unresolvable => "policy_unresolvable",
                 PolicyFailure::UnknownPolicy => "unknown_policy",
                 PolicyFailure::TestForbidden => "policy_test_forbidden",
-                PolicyFailure::LicenseRequired { .. } => "license_required",
             },
         }
     }
@@ -144,7 +137,7 @@ pub struct ResolvedGuardrails {
     pub set: FrozenGuardrailSet,
     pub instances: BTreeMap<GuardrailId, GuardrailConfigRow>,
     pub disclosure: BTreeMap<GuardrailId, Disclosure>,
-    /// Request-supplied parameter overrides the license and the driver allow, by instance.
+    /// Request-supplied parameter overrides the driver allows, by instance.
     pub overrides: BTreeMap<GuardrailId, Map<String, Value>>,
     /// The policies that apply to the request, in application order.
     pub policies: Vec<AppliedPolicy>,
@@ -182,15 +175,6 @@ pub fn policy_header_values(policies: &[AppliedPolicy]) -> Option<(String, Strin
     Some((applied.join(","), sources.join("; ")))
 }
 
-fn bind_failure(failure: PolicyFailure) -> GuardrailBindError {
-    match failure {
-        PolicyFailure::LicenseRequired { feature } => {
-            GuardrailBindError::LicenseRequired { feature }
-        }
-        other => GuardrailBindError::Policy(other),
-    }
-}
-
 /// The P8 production policy source: the policy engine arrives with P9 (OD-1).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoPolicySource;
@@ -206,11 +190,10 @@ impl PolicySource for NoPolicySource {
 
 pub struct GuardrailResolver {
     snapshot: SnapshotHandle,
-    gate: Arc<dyn RuntimeGate>,
     policies: Arc<dyn PolicySource>,
     drivers: Arc<dyn DriverFacts>,
     draw: Arc<dyn RandomDraw>,
-    /// Where each use of a licensed opt-out is recorded (ruling 138).
+    /// Where each use of an opt-out is recorded (ruling 138).
     audit: Arc<dyn AuditSink>,
 }
 
@@ -219,7 +202,6 @@ pub struct GuardrailResolver {
 pub struct DriverRule {
     pub data_categories: &'static [DataCategory],
     pub request_overridable: &'static [&'static str],
-    pub license_feature: Option<FeatureId>,
 }
 
 pub trait DriverFacts: Send + Sync {
@@ -236,7 +218,6 @@ impl DriverFacts for ManifestDrivers {
         Some(DriverRule {
             data_categories: kind.data_categories(),
             request_overridable: kind.request_overridable(),
-            license_feature: kind.license_feature(),
         })
     }
 }
@@ -248,17 +229,6 @@ pub(crate) fn candidate(row: &GuardrailConfigRow, source: MountSource) -> MountC
         priority: row.priority,
         run_in_parallel: row.run_in_parallel,
         scan_raw_request: row.scan_raw_request,
-    }
-}
-
-pub(crate) fn scope_key(scope: &MountScope) -> String {
-    match scope {
-        MountScope::Org(id) => format!("guardrail_mount:org:{id}"),
-        MountScope::Team(id) => format!("guardrail_mount:team:{id}"),
-        MountScope::Project(id) => format!("guardrail_mount:project:{id}"),
-        MountScope::Key(id) => format!("guardrail_mount:key:{id}"),
-        MountScope::ModelGroup(id) => format!("guardrail_mount:model_group:{id}"),
-        MountScope::Deployment(id) => format!("guardrail_mount:deployment:{id}"),
     }
 }
 
@@ -396,14 +366,12 @@ impl<'a> Library<'a> {
         Ok(out)
     }
 
-    /// Mounts attached to the request's own entities, with the scopes that need the
-    /// `scoped_guardrails` license.
+    /// Mounts attached to the request's own entities.
     fn mount_candidates(
         &self,
         req: &ResolveRequest<'_>,
-    ) -> Result<(Vec<MountCandidate>, BTreeSet<String>), GuardrailBindError> {
+    ) -> Result<Vec<MountCandidate>, GuardrailBindError> {
         let mut out = Vec::new();
-        let mut licensed_scopes = BTreeSet::new();
         for mount in self.configs().flat_map(|configs| configs.mounts.iter()) {
             let Some(source) = mount_source(&mount.scope, req) else {
                 continue;
@@ -411,15 +379,9 @@ impl<'a> Library<'a> {
             let Some(row) = self.admitted(mount.guardrail)? else {
                 continue;
             };
-            if matches!(
-                source,
-                MountSource::Team | MountSource::Project | MountSource::Key
-            ) {
-                licensed_scopes.insert(scope_key(&mount.scope));
-            }
             out.push(candidate(row, source));
         }
-        Ok((out, licensed_scopes))
+        Ok(out)
     }
 
     fn request_picks<'r>(
@@ -469,10 +431,59 @@ fn mount_source(scope: &MountScope, req: &ResolveRequest<'_>) -> Option<MountSou
     }
 }
 
+impl Library<'_> {
+    /// The instances that remain after the opt-outs. One whose driver is not registered refuses
+    /// the request.
+    fn members(
+        &self,
+        candidates: &MountCandidates,
+        opts: &ResolveOptions,
+    ) -> Result<BTreeMap<GuardrailId, GuardrailConfigRow>, GuardrailBindError> {
+        let mut instances = BTreeMap::new();
+        for member in resolve(candidates, opts).members() {
+            let Some(row) = self.find(member.guardrail) else {
+                continue;
+            };
+            self.rule(row)?;
+            instances.insert(row.id, row.clone());
+        }
+        Ok(instances)
+    }
+
+    /// `extra_body` of a requested guardrail: it may set only the keys the driver declares
+    /// `request_overridable`.
+    fn overrides(
+        &self,
+        picks: &[RequestPick<'_, '_>],
+        replaced: &BTreeMap<GuardrailId, GuardrailId>,
+    ) -> Result<BTreeMap<GuardrailId, Map<String, Value>>, GuardrailBindError> {
+        let mut out: BTreeMap<GuardrailId, Map<String, Value>> = BTreeMap::new();
+        for pick in picks {
+            let Some(body) = pick.extra_body.filter(|body| !body.is_empty()) else {
+                continue;
+            };
+            let rule = self.rule(pick.row)?;
+            if let Some(key) = body
+                .keys()
+                .find(|key| !rule.request_overridable.contains(&key.as_str()))
+            {
+                return Err(GuardrailBindError::NotOverridable {
+                    guardrail: pick.row.name.clone(),
+                    key: key.clone(),
+                });
+            }
+            let target = replaced.get(&pick.row.id).copied().unwrap_or(pick.row.id);
+            out.entry(target)
+                .or_default()
+                .extend(body.iter().map(|(key, value)| (key.clone(), value.clone())));
+        }
+        Ok(out)
+    }
+}
+
 impl GuardrailResolver {
     pub fn new(
         snapshot: SnapshotHandle,
-        gate: Arc<dyn RuntimeGate>,
         policies: Arc<dyn PolicySource>,
         drivers: Arc<dyn DriverFacts>,
         draw: Arc<dyn RandomDraw>,
@@ -480,7 +491,6 @@ impl GuardrailResolver {
     ) -> GuardrailResolver {
         GuardrailResolver {
             snapshot,
-            gate,
             policies,
             drivers,
             draw,
@@ -532,9 +542,7 @@ impl GuardrailResolver {
         let snapshot = self.snapshot.load();
         let library = Library::new(&snapshot, org, self.drivers.as_ref());
         let mut candidates = library.instance_candidates()?;
-        let (mounted, licensed_scopes) = library.mount_candidates(req)?;
-        candidates.extend(mounted);
-        self.require_scoped_license(&licensed_scopes)?;
+        candidates.extend(library.mount_candidates(req)?);
         let mut policies = Vec::new();
         let mut pipelines = Vec::new();
         let mut managed = BTreeSet::new();
@@ -542,7 +550,7 @@ impl GuardrailResolver {
             .policies
             .attachments(req.ctx)
             .await
-            .map_err(bind_failure)?;
+            .map_err(GuardrailBindError::Policy)?;
         for attachment in attachments {
             policies.push(AppliedPolicy {
                 name: attachment.policy,
@@ -585,10 +593,12 @@ impl GuardrailResolver {
                 ..plan
             })
             .collect();
-        let opts = self.effective_opts(&req.opts, org)?;
-        let opts = self.audited_opt_out(&candidates, opts, req.ctx, org).await;
-        let (candidates, instances) = self.gate_members(&library, candidates, &opts)?;
-        let mut overrides = self.overrides(&library, &picks, &replaced, org)?;
+        let opts = self
+            .audited_opt_out(&candidates, req.opts.clone(), req.ctx, org)
+            .await;
+        let candidates = MountCandidates { items: candidates };
+        let instances = library.members(&candidates, &opts)?;
+        let mut overrides = library.overrides(&picks, &replaced)?;
         overrides.retain(|id, _| instances.contains_key(id));
         let disclosure = instances
             .values()
@@ -615,8 +625,8 @@ pub struct NamedGuardrail {
 
 impl GuardrailResolver {
     /// The instance `name` as `org` sees it: its own first, then a gateway-wide one it consented
-    /// to. An instance that is not visible, not consented to or skipped by the license is `None`,
-    /// the same answer as a name that does not exist.
+    /// to. An instance that is not visible or not consented to is `None`, the same answer as a
+    /// name that does not exist.
     pub fn resolve_named(
         &self,
         org: OrgId,
@@ -629,57 +639,13 @@ impl GuardrailResolver {
             Ok(None) | Err(GuardrailBindError::EnforcedConsentRequired) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let kept = match library.rule(row)?.license_feature {
-            Some(feature) => self.decide(feature, &format!("guardrail:{}", row.id))?,
-            None => true,
-        };
-        if !kept {
-            return Ok(None);
-        }
         Ok(Some(NamedGuardrail {
             row: row.clone(),
             disclosure: library.disclosure(row)?,
         }))
     }
 
-    fn require_scoped_license(
-        &self,
-        licensed_scopes: &BTreeSet<String>,
-    ) -> Result<(), GuardrailBindError> {
-        for key in licensed_scopes {
-            self.decide(FeatureId::ScopedGuardrails, key)?;
-        }
-        Ok(())
-    }
-
-    /// `Ok(true)` keeps the feature's use, `Ok(false)` skips it, a refusal is an error.
-    fn decide(&self, feature: FeatureId, scope_key: &str) -> Result<bool, GuardrailBindError> {
-        match self.gate.runtime(feature, scope_key) {
-            RuntimeDecision::Allowed => Ok(true),
-            RuntimeDecision::Skip => Ok(false),
-            RuntimeDecision::Block => Err(GuardrailBindError::LicenseRequired { feature }),
-        }
-    }
-
-    /// Opt-outs are honored only under the `guardrail_opt_out` license; without it they are
-    /// ignored (and alerted), which leaves the global guardrails running.
-    fn effective_opts(
-        &self,
-        opts: &ResolveOptions,
-        org: OrgId,
-    ) -> Result<ResolveOptions, GuardrailBindError> {
-        if !opts.disable_global && opts.opted_out.is_empty() {
-            return Ok(ResolveOptions::default());
-        }
-        let key = format!("guardrail_opt_out:{org}");
-        if self.decide(FeatureId::GuardrailOptOut, &key)? {
-            Ok(opts.clone())
-        } else {
-            Ok(ResolveOptions::default())
-        }
-    }
-
-    /// Ruling 138: every use of a licensed opt-out writes one `audit_log` row per guardrail it
+    /// Ruling 138: every use of an opt-out writes one `audit_log` row per guardrail it
     /// removes (`guardrail.opt_out`, target the guardrail). Enforced and policy mounts are never
     /// removable (`MountSource::removable_by_opt_out`), so they are never named. An opt-out that
     /// cannot be audited is not honored: the guardrails run, and the failure is logged.
@@ -800,76 +766,5 @@ impl GuardrailResolver {
             point -= weight;
         }
         ids.first().copied()
-    }
-
-    /// Licenses and registrations of the guardrails that remain after the opt-outs. A member
-    /// whose feature is skipped is dropped, one whose feature is blocked refuses the request.
-    fn gate_members(
-        &self,
-        library: &Library<'_>,
-        candidates: Vec<MountCandidate>,
-        opts: &ResolveOptions,
-    ) -> Result<(MountCandidates, BTreeMap<GuardrailId, GuardrailConfigRow>), GuardrailBindError>
-    {
-        let mut candidates = MountCandidates { items: candidates };
-        let mut instances = BTreeMap::new();
-        let mut skipped = BTreeSet::new();
-        for member in resolve(&candidates, opts).members() {
-            let Some(row) = library.find(member.guardrail) else {
-                continue;
-            };
-            let kept = match library.rule(row)?.license_feature {
-                Some(feature) => self.decide(feature, &format!("guardrail:{}", row.id))?,
-                None => true,
-            };
-            if kept {
-                instances.insert(row.id, row.clone());
-            } else {
-                skipped.insert(row.id);
-            }
-        }
-        candidates.items.retain(|c| !skipped.contains(&c.guardrail));
-        Ok((candidates, instances))
-    }
-
-    /// `extra_body` of a requested guardrail, under the `guardrail_dynamic_params` license. An
-    /// unlicensed request keeps the configured values; a licensed one may set only the keys the
-    /// driver declares `request_overridable`.
-    fn overrides(
-        &self,
-        library: &Library<'_>,
-        picks: &[RequestPick<'_, '_>],
-        replaced: &BTreeMap<GuardrailId, GuardrailId>,
-        org: OrgId,
-    ) -> Result<BTreeMap<GuardrailId, Map<String, Value>>, GuardrailBindError> {
-        let with_body: Vec<_> = picks
-            .iter()
-            .filter_map(|pick| {
-                let body = pick.extra_body.filter(|body| !body.is_empty())?;
-                Some((pick, body))
-            })
-            .collect();
-        let key = format!("guardrail_dynamic_params:{org}");
-        if with_body.is_empty() || !self.decide(FeatureId::GuardrailDynamicParams, &key)? {
-            return Ok(BTreeMap::new());
-        }
-        let mut out: BTreeMap<GuardrailId, Map<String, Value>> = BTreeMap::new();
-        for (pick, body) in with_body {
-            let rule = library.rule(pick.row)?;
-            if let Some(key) = body
-                .keys()
-                .find(|key| !rule.request_overridable.contains(&key.as_str()))
-            {
-                return Err(GuardrailBindError::NotOverridable {
-                    guardrail: pick.row.name.clone(),
-                    key: key.clone(),
-                });
-            }
-            let target = replaced.get(&pick.row.id).copied().unwrap_or(pick.row.id);
-            out.entry(target)
-                .or_default()
-                .extend(body.iter().map(|(key, value)| (key.clone(), value.clone())));
-        }
-        Ok(out)
     }
 }

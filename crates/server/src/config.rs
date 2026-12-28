@@ -331,8 +331,6 @@ pub(crate) struct BootstrapConfig {
     #[serde(default)]
     pub(crate) session: SessionSection,
     #[serde(default)]
-    pub(crate) license: LicenseSection,
-    #[serde(default)]
     pub(crate) identity: IdentitySection,
     #[serde(default)]
     pub(crate) providers: ProvidersSection,
@@ -499,7 +497,6 @@ impl BootstrapConfig {
         )?;
         self.cache.check()?;
         self.request_log.check()?;
-        self.license.check()?;
         self.uploads.body_limits()?;
         self.passthrough.endpoint_body_limits(&self.uploads)?;
         self.rag.check()?;
@@ -3370,42 +3367,9 @@ impl SystemSection {
     }
 }
 
-/// `[license]` (plan Task 31, §8.17.6): the one-time import of a license file, given by path or by
-/// a secret reference to its content. The database stays the source of truth afterwards.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub(crate) struct LicenseSection {
-    #[serde(deserialize_with = "de_empty_path")]
-    pub(crate) import_file: Option<PathBuf>,
-    #[serde(deserialize_with = "de_empty_secret_ref")]
-    pub(crate) import_secret_ref: Option<SecretRef>,
-}
-
-impl LicenseSection {
-    fn check(&self) -> Result<(), ConfigError> {
-        if self.import_file.is_some() && self.import_secret_ref.is_some() {
-            return Err(invalid(
-                "license.import_secret_ref",
-                "set either license.import_file or license.import_secret_ref, not both",
-            ));
-        }
-        Ok(())
-    }
-}
-
 fn de_empty_path<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
     let path = String::deserialize(d)?;
     Ok((!path.is_empty()).then(|| PathBuf::from(path)))
-}
-
-fn de_empty_secret_ref<'de, D: Deserializer<'de>>(d: D) -> Result<Option<SecretRef>, D::Error> {
-    let reference = String::deserialize(d)?;
-    if reference.is_empty() {
-        return Ok(None);
-    }
-    SecretRef::from_str(&reference)
-        .map(Some)
-        .map_err(|_| de::Error::custom("must be a secret:// reference or empty"))
 }
 
 /// `[identity]` (plan Task 31).
@@ -3944,18 +3908,14 @@ impl Default for GuardrailsSection {
     }
 }
 
-/// `[integrations]` (plan Task 70): the delivery workers, the event log retention, the bound on
-/// events an unlicensed destination holds back, and the hosts global destinations may name.
+/// `[integrations]` (plan Task 70): the delivery workers, the event log retention and the
+/// hosts global destinations may name.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct IntegrationsSection {
     pub(crate) delivery_slots: NonZeroU32,
     #[serde(deserialize_with = "de_duration")]
     pub(crate) event_log_retention: Duration,
-    #[serde(deserialize_with = "de_duration")]
-    pub(crate) deferred_retention: Duration,
-    #[serde(deserialize_with = "de_byte_size")]
-    pub(crate) deferred_capacity: u64,
     #[serde(deserialize_with = "de_duration")]
     pub(crate) request_timeout: Duration,
     pub(crate) allowed_hosts: BTreeMap<String, Vec<String>>,
@@ -3967,8 +3927,6 @@ impl Default for IntegrationsSection {
             delivery_slots: NonZeroU32::new(litellm_app::integrations::DEFAULT_SLOTS)
                 .unwrap_or(NonZeroU32::MIN),
             event_log_retention: Duration::from_secs(7 * 86_400),
-            deferred_retention: Duration::from_secs(7 * 86_400),
-            deferred_capacity: 1 << 30,
             request_timeout: Duration::from_secs(30),
             allowed_hosts: BTreeMap::new(),
         }
@@ -3978,7 +3936,6 @@ impl Default for IntegrationsSection {
 const MAX_DELIVERY_SLOTS: u32 = 1024;
 const MAX_INTEGRATION_RETENTION: Duration = Duration::from_secs(365 * 86_400);
 const MAX_INTEGRATION_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
-const MAX_DEFERRED_CAPACITY: u64 = 1 << 40;
 
 impl IntegrationsSection {
     fn check(&self) -> Result<(), ConfigError> {
@@ -3988,24 +3945,16 @@ impl IntegrationsSection {
                 format!("must be at most {MAX_DELIVERY_SLOTS}"),
             ));
         }
-        for (key, value) in [
-            ("integrations.event_log_retention", self.event_log_retention),
-            ("integrations.deferred_retention", self.deferred_retention),
-        ] {
-            if value > MAX_INTEGRATION_RETENTION {
-                return Err(invalid(key, "must be at most 365 days"));
-            }
+        if self.event_log_retention > MAX_INTEGRATION_RETENTION {
+            return Err(invalid(
+                "integrations.event_log_retention",
+                "must be at most 365 days",
+            ));
         }
         if self.request_timeout > MAX_INTEGRATION_REQUEST_TIMEOUT {
             return Err(invalid(
                 "integrations.request_timeout",
                 "must be at most 10 minutes",
-            ));
-        }
-        if self.deferred_capacity > MAX_DEFERRED_CAPACITY {
-            return Err(invalid(
-                "integrations.deferred_capacity",
-                "must be at most 1TiB",
             ));
         }
         self.kind_hosts().map(|_| ())

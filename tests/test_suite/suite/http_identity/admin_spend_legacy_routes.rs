@@ -1,7 +1,7 @@
 //! The legacy spend, daily-activity, report, export and audit routes of appendix A.2 g33, each
 //! requested by the served route its parity fixture maps it to (`g33-spend`, `g33-audit`): the
 //! rollup of the scope type the legacy route meant, the refusals of the scope rules, the
-//! exports, and the audit trail under every license condition (design 8.9, 8.11, 8.17.2, 8.23).
+//! exports, and the audit trail (design 8.9, 8.11, 8.23).
 
 use http::{Method, StatusCode};
 use jiff::{SignedDuration, Timestamp};
@@ -14,7 +14,6 @@ use ulid::Ulid;
 use super::admin_identity::{AdminRig, Browser, code};
 use super::admin_spend::{DAY, foreign_team, member, read, rollup, uri};
 use super::body_json;
-use crate::support::license_kit::Condition;
 
 const IDEM: &str = "idempotency-key";
 
@@ -853,15 +852,11 @@ async fn audit_count(rig: &AdminRig) -> i64 {
         .unwrap()
 }
 
-/// Under `condition` (`None`: a license with the enterprise features): the audit trail records a
-/// write, lists it and reads it back by id, so a license never decides whether evidence exists.
-async fn audit_trail_is_complete(case: &str, condition: Option<Condition>) {
-    let rig = AdminRig::new(case).await;
+/// The audit trail records a write, lists it and reads it back by id.
+#[tokio::test]
+async fn a_write_is_recorded_listed_and_read_in_the_audit_trail() {
+    let rig = AdminRig::new("spend_legacy_audit").await;
     rig.bootstrap().await;
-    match condition {
-        Some(condition) => rig.base.condition(condition, &["scim", "saml_sso"]).await,
-        None => rig.base.grant(&["scim", "saml_sso"]).await,
-    }
     let admin = rig.admin_browser().await;
     let before = audit_count(&rig).await;
     let resp = admin
@@ -869,11 +864,8 @@ async fn audit_trail_is_complete(case: &str, condition: Option<Condition>) {
         .json(&json!({"org_id": rig.base.org.to_string(), "name": "audited"}))
         .send(&rig.app)
         .await;
-    assert_eq!(resp.status(), StatusCode::CREATED, "{condition:?}");
-    assert!(
-        audit_count(&rig).await > before,
-        "{condition:?}: a write is audited without a license"
-    );
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert!(audit_count(&rig).await > before, "a write is audited");
     let listed = admin
         .get(&format!(
             "/admin/v1/audit-logs?{}&action=tag.create",
@@ -881,32 +873,17 @@ async fn audit_trail_is_complete(case: &str, condition: Option<Condition>) {
         ))
         .send(&rig.app)
         .await;
-    assert_eq!(listed.status(), StatusCode::OK, "{condition:?}");
+    assert_eq!(listed.status(), StatusCode::OK);
     let listed = body_json(listed).await;
     let row = &listed["items"][0];
-    assert_eq!(row["action"], "tag.create", "{condition:?}");
+    assert_eq!(row["action"], "tag.create");
     let id = row["id"].as_str().unwrap();
     let read = admin
         .get(&format!("/admin/v1/audit-logs/{id}"))
         .send(&rig.app)
         .await;
-    assert_eq!(read.status(), StatusCode::OK, "{condition:?}");
+    assert_eq!(read.status(), StatusCode::OK);
     assert_eq!(body_json(read).await["id"], id);
-}
-
-#[tokio::test]
-async fn audit_list_and_read_work_and_writes_are_recorded_with_a_license() {
-    audit_trail_is_complete("spend_legacy_audit_licensed", None).await;
-}
-
-#[tokio::test]
-async fn audit_list_and_read_work_and_writes_are_recorded_without_a_license() {
-    audit_trail_is_complete("spend_legacy_audit_community", Some(Condition::Community)).await;
-}
-
-#[tokio::test]
-async fn audit_list_and_read_work_and_writes_are_recorded_after_a_license_lapsed() {
-    audit_trail_is_complete("spend_legacy_audit_lapsed", Some(Condition::Lapsed)).await;
 }
 
 #[test]

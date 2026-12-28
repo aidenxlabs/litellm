@@ -242,25 +242,6 @@ impl KeyAdminRepo for PgKeyAdminRepo {
         row(raw)
     }
 
-    async fn passthrough_acl(
-        &self,
-        id: ApiKeyId,
-    ) -> Result<(Option<Vec<String>>, Option<Vec<String>>), KeyError> {
-        let row = sqlx::query!(
-            "SELECT allowed_passthrough_routes, denied_passthrough_routes FROM api_keys
-              WHERE id = $1 AND deleted_at IS NULL",
-            to_uuid(id.ulid())
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(persistence)?
-        .ok_or(KeyError::NotFound)?;
-        Ok((
-            row.allowed_passthrough_routes,
-            row.denied_passthrough_routes,
-        ))
-    }
-
     async fn update_key(
         &self,
         w: &KeyWrite,

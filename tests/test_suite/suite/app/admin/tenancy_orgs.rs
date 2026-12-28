@@ -5,13 +5,10 @@ use std::collections::BTreeMap;
 
 use litellm_app::UlidGen;
 use litellm_app::admin::tenancy::{Tenancy, TenancyAdmin};
-use litellm_app::license::{Gate, GateCounters, LicenseHandle};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{OrgId, ProjectId, TeamId, UserId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_postgres::admin_tenancy::PgTenancyAdminRepo;
 use litellm_infra_postgres::ids::to_uuid;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_ports::tenancy::{
@@ -21,18 +18,14 @@ use litellm_ports::tenancy::{
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_util::secret::SecretValue;
 use sqlx::PgPool;
-use std::sync::Arc;
 use std::time::Duration;
 use ulid::Ulid;
 
-use crate::support::license_kit::LicenseKit;
-
-type Admin = TenancyAdmin<PgTenancyRepo, PgTenancyAdminRepo, UlidGen, PgLicenseRepo>;
+type Admin = TenancyAdmin<PgTenancyRepo, PgTenancyAdminRepo, UlidGen>;
 
 struct Rig {
     _db: TestDb,
     pool: PgPool,
-    pools: PgPools,
     admin: Admin,
     tenancy: Tenancy<PgTenancyRepo, UlidGen>,
     root: Actor,
@@ -77,8 +70,7 @@ async fn rig(case: &str) -> Rig {
     .await
     .unwrap();
     let root = actor(root_user, Role::PlatformAdmin, RoleScope::Platform);
-    let (license, _writer) = LicenseHandle::new();
-    let make = || Tenancy::new(PgTenancyRepo::new(&pools), UlidGen, license.clone());
+    let make = || Tenancy::new(PgTenancyRepo::new(&pools), UlidGen);
     let tenancy = make();
     let org_a = tenancy
         .create_org(
@@ -132,17 +124,10 @@ async fn rig(case: &str) -> Rig {
         )
         .await
         .unwrap();
-    let gate = Gate::new(
-        license.clone(),
-        PgLicenseRepo::new(&pools, Arc::new(UlidGen)),
-        UlidGen,
-        Arc::new(GateCounters::default()),
-    );
-    let admin = TenancyAdmin::new(make(), PgTenancyAdminRepo::new(&pools), gate);
+    let admin = TenancyAdmin::new(make(), PgTenancyAdminRepo::new(&pools));
     Rig {
         _db: db,
         pool,
-        pools,
         admin,
         tenancy,
         root,
@@ -498,12 +483,8 @@ async fn project_update_follows_projects_resource() {
 }
 
 #[tokio::test]
-async fn project_update_is_gated_by_projects_feature_for_creation_only() {
-    // Design §8.17 table: `projects` is deny_new_config. Without the license a new project is
-    // refused (after the RBAC check, so a caller without `projects:write` still sees Forbidden)
-    // and nothing is stored; the existing project is still changed, narrowed and deleted. With the
-    // license the same creation succeeds.
-    let rig = rig("tenancy_admin_projects_gate").await;
+async fn a_team_administrator_creates_and_renames_a_project() {
+    let rig = rig("tenancy_admin_team_admin_project").await;
     let plain = actor(
         user(&rig, "plain@example.test").await,
         Role::Member,
@@ -515,67 +496,46 @@ async fn project_update_is_gated_by_projects_feature_for_creation_only() {
             .await,
         Err(TenancyError::Forbidden)
     );
-    assert_eq!(
-        rig.admin
-            .create_project(&rig.root, rig.team_a, "p-new".into())
-            .await,
-        Err(TenancyError::LicenseRequired {
-            feature: FeatureId::Projects
-        })
-    );
     let listed = rig.admin.list_projects(&rig.root, None, 50).await.unwrap();
     assert_eq!(
         listed.iter().map(|p| p.id).collect::<Vec<_>>(),
         vec![rig.project_a],
         "the refused creation stored nothing"
     );
-    let narrowed = ProjectPatch {
+    let lead = actor(
+        user(&rig, "lead@example.test").await,
+        Role::TeamAdmin,
+        RoleScope::Team(rig.team_a),
+    );
+    assert_eq!(
+        rig.admin
+            .create_project(&lead, rig.team_b, "p-foreign".into())
+            .await,
+        Err(TenancyError::Forbidden)
+    );
+    let created = rig
+        .admin
+        .create_project(&lead, rig.team_a, "p-new".into())
+        .await
+        .unwrap();
+    let renamed = ProjectPatch {
         name: Some("renamed".into()),
         policies: Some(Vec::new()),
         allowed_prompts: Some(Vec::new()),
         ..ProjectPatch::default()
     };
     assert_eq!(
-        rig.admin
-            .update_project(&rig.root, rig.project_a, 1, narrowed)
-            .await,
+        rig.admin.update_project(&lead, created, 1, renamed).await,
         Ok(2)
     );
     assert_eq!(
-        rig.admin
-            .get_project(&rig.root, rig.project_a)
-            .await
-            .unwrap()
-            .name,
+        rig.admin.get_project(&lead, created).await.unwrap().name,
         "renamed"
     );
-    rig.admin
-        .delete_project(&rig.root, rig.project_a)
-        .await
-        .unwrap();
+    rig.admin.delete_project(&lead, created).await.unwrap();
     assert_eq!(
-        rig.admin.get_project(&rig.root, rig.project_a).await,
+        rig.admin.get_project(&lead, created).await,
         Err(TenancyError::NotFound)
-    );
-
-    let licensing = LicenseKit::new(&rig.pools, &rig.pool, rig.root.clone());
-    licensing.grant(&["projects"]).await;
-    let licensed = TenancyAdmin::new(
-        Tenancy::new(
-            PgTenancyRepo::new(&rig.pools),
-            UlidGen,
-            LicenseHandle::new().0,
-        ),
-        PgTenancyAdminRepo::new(&rig.pools),
-        licensing.gate(),
-    );
-    let created = licensed
-        .create_project(&rig.root, rig.team_a, "p-licensed".into())
-        .await
-        .unwrap();
-    assert_eq!(
-        licensed.get_project(&rig.root, created).await.unwrap().name,
-        "p-licensed"
     );
 }
 
@@ -900,7 +860,7 @@ async fn team_policy_fields_validate_and_round_trip() {
 }
 
 #[tokio::test]
-async fn object_permission_lists_are_validated_and_policies_and_prompts_are_licensed() {
+async fn object_permission_lists_are_validated_and_stored() {
     let rig = rig("tenancy_admin_object_lists").await;
     let v = team_version(&rig, rig.team_a).await;
     let too_many = TeamPatch {
@@ -913,52 +873,40 @@ async fn object_permission_lists_are_validated_and_policies_and_prompts_are_lice
             .await,
         Err(TenancyError::Validation(_))
     ));
-    // Without the license a first policy or prompt binding is refused; harnesses and plugins are not gated.
-    let policies = TeamPatch {
+    assert_eq!(team_version(&rig, rig.team_a).await, v);
+    let lists = TeamPatch {
         policies: Some(vec!["p1".into()]),
-        ..TeamPatch::default()
-    };
-    assert!(matches!(
-        rig.admin
-            .update_team(&rig.root, rig.team_a, v, policies)
-            .await,
-        Err(TenancyError::LicenseRequired { .. })
-    ));
-    let prompts = TeamPatch {
         allowed_prompts: Some(vec!["greeting".into()]),
-        ..TeamPatch::default()
-    };
-    assert!(matches!(
-        rig.admin
-            .update_team(&rig.root, rig.team_a, v, prompts)
-            .await,
-        Err(TenancyError::LicenseRequired { .. })
-    ));
-    let harnesses = TeamPatch {
         allowed_harnesses: Some(vec!["claude-code".into()]),
         ..TeamPatch::default()
     };
     rig.admin
-        .update_team(&rig.root, rig.team_a, v, harnesses)
+        .update_team(&rig.root, rig.team_a, v, lists)
         .await
         .unwrap();
+    let team = rig.admin.get_team(&rig.root, rig.team_a).await.unwrap();
+    assert_eq!(team.policies, ["p1"]);
+    assert_eq!(team.allowed_prompts, ["greeting"]);
     let project = ProjectPatch {
         policies: Some(vec!["p1".into()]),
+        allowed_prompts: Some(vec!["greeting".into()]),
         ..ProjectPatch::default()
     };
-    assert!(matches!(
-        rig.admin
-            .update_project(&rig.root, rig.project_a, 1, project)
-            .await,
-        Err(TenancyError::LicenseRequired { .. })
-    ));
-    // The refused write changed nothing and bumped no revision beyond the allowed one.
-    let detail = rig.admin.get_team(&rig.root, rig.team_a).await.unwrap();
-    assert!(detail.policies.is_empty() && detail.allowed_prompts.is_empty());
+    rig.admin
+        .update_project(&rig.root, rig.project_a, 1, project)
+        .await
+        .unwrap();
+    let project = rig
+        .admin
+        .get_project(&rig.root, rig.project_a)
+        .await
+        .unwrap();
+    assert_eq!(project.policies, ["p1"]);
+    assert_eq!(project.allowed_prompts, ["greeting"]);
 }
 
 #[tokio::test]
-async fn enforced_params_are_validated_and_need_the_license_and_clearing_them_does_not() {
+async fn a_team_patch_validates_sets_and_clears_enforced_params() {
     let rig = rig("tenancy_admin_enforced_params").await;
     let v = team_version(&rig, rig.team_a).await;
     let patch = |params: &[&str]| TeamPatch {
@@ -971,21 +919,20 @@ async fn enforced_params_are_validated_and_need_the_license_and_clearing_them_do
             .await,
         Err(TenancyError::Validation(_))
     ));
-    assert!(matches!(
-        rig.admin
-            .update_team(&rig.root, rig.team_a, v, patch(&["user"]))
-            .await,
-        Err(TenancyError::LicenseRequired { .. })
-    ));
     let detail = rig.admin.get_team(&rig.root, rig.team_a).await.unwrap();
     assert!(
         detail.enforced_params.is_empty(),
         "the refused write stored nothing"
     );
-    rig.admin
-        .update_team(&rig.root, rig.team_a, v, patch(&[]))
-        .await
-        .unwrap();
+    for params in [&["user"][..], &[]] {
+        let v = team_version(&rig, rig.team_a).await;
+        rig.admin
+            .update_team(&rig.root, rig.team_a, v, patch(params))
+            .await
+            .unwrap();
+        let detail = rig.admin.get_team(&rig.root, rig.team_a).await.unwrap();
+        assert_eq!(detail.enforced_params, params);
+    }
 }
 
 #[tokio::test]
@@ -1594,11 +1541,10 @@ async fn replay_revalidates_current_permission() {
 
 /// Ruling 262 (`team_member_key_duration`): the member key lifetime cap is written by
 /// `PATCH /teams/{id}` alone with `keys:write`, so a team admin sets it for its own team (and is
-/// audited) but not in a patch with other team fields, nor for another team; a member cannot. A
-/// first or longer cap is the licensed `key_duration_policy` feature, a shorter one or none is
-/// not; zero is refused. The read view shows it.
+/// audited) but not in a patch with other team fields, nor for another team; a member cannot. Zero
+/// is refused. The read view shows it.
 #[tokio::test]
-async fn a_team_admin_sets_the_member_key_lifetime_cap_which_is_licensed_and_audited() {
+async fn a_team_admin_sets_and_clears_the_member_key_lifetime_cap_and_is_audited() {
     let rig = rig("tenancy_admin_member_key_max_duration").await;
     let cap = |seconds: Option<u64>| TeamPatch {
         member_key_max_duration: Some(seconds.map(Duration::from_secs)),
@@ -1614,30 +1560,12 @@ async fn a_team_admin_sets_the_member_key_lifetime_cap_which_is_licensed_and_aud
     let v = team_version(&rig, rig.team_a).await;
     assert!(matches!(
         rig.admin
-            .update_team(&lead, rig.team_a, v, cap(Some(7 * 86_400)))
-            .await,
-        Err(TenancyError::LicenseRequired { .. })
-    ));
-
-    let licensing = LicenseKit::new(&rig.pools, &rig.pool, rig.root.clone());
-    licensing.grant(&["key_duration_policy"]).await;
-    let licensed = TenancyAdmin::new(
-        Tenancy::new(
-            PgTenancyRepo::new(&rig.pools),
-            UlidGen,
-            LicenseHandle::new().0,
-        ),
-        PgTenancyAdminRepo::new(&rig.pools),
-        licensing.gate(),
-    );
-    assert!(matches!(
-        licensed
             .update_team(&lead, rig.team_a, v, cap(Some(0)))
             .await,
         Err(TenancyError::Validation(_))
     ));
     assert_eq!(
-        licensed
+        rig.admin
             .update_team(&member, rig.team_a, v, cap(Some(86_400)))
             .await,
         Err(TenancyError::Forbidden)
@@ -1647,13 +1575,13 @@ async fn a_team_admin_sets_the_member_key_lifetime_cap_which_is_licensed_and_aud
         ..cap(Some(86_400))
     };
     assert_eq!(
-        licensed.update_team(&lead, rig.team_a, v, with_name).await,
+        rig.admin.update_team(&lead, rig.team_a, v, with_name).await,
         Err(TenancyError::Forbidden),
         "other team fields still need teams:write"
     );
     let other = team_version(&rig, rig.team_b).await;
     assert_eq!(
-        licensed
+        rig.admin
             .update_team(&lead, rig.team_b, other, cap(Some(86_400)))
             .await,
         Err(TenancyError::Forbidden)
@@ -1664,7 +1592,8 @@ async fn a_team_admin_sets_the_member_key_lifetime_cap_which_is_licensed_and_aud
         "nothing was written"
     );
 
-    let v = licensed
+    let v = rig
+        .admin
         .update_team(&lead, rig.team_a, v, cap(Some(7 * 86_400)))
         .await
         .unwrap();
@@ -1687,22 +1616,14 @@ async fn a_team_admin_sets_the_member_key_lifetime_cap_which_is_licensed_and_aud
     .unwrap();
     assert_eq!(audited, 1);
 
-    // Without the license a longer cap is refused; a shorter one and none pass.
-    assert!(matches!(
-        rig.admin
-            .update_team(&lead, rig.team_a, v, cap(Some(14 * 86_400)))
-            .await,
-        Err(TenancyError::LicenseRequired { .. })
-    ));
-    let v = rig
-        .admin
-        .update_team(&lead, rig.team_a, v, cap(Some(86_400)))
-        .await
-        .unwrap();
-    rig.admin
-        .update_team(&lead, rig.team_a, v, cap(None))
-        .await
-        .unwrap();
+    let mut v = v;
+    for next in [Some(14 * 86_400), Some(86_400), None] {
+        v = rig
+            .admin
+            .update_team(&lead, rig.team_a, v, cap(next))
+            .await
+            .unwrap();
+    }
     assert_eq!(
         rig.admin
             .get_team(&rig.root, rig.team_a)

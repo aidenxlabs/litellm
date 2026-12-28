@@ -1,12 +1,10 @@
 //! The pipeline error of the application layer (design §6.5): a fault answered with its fixed
 //! reason, the guardrail binding errors it takes over, and the client side of a binding error.
 
-use litellm_app::auth::AuthError;
 use litellm_app::error::AppError;
 use litellm_app::guardrails::resolver::GuardrailBindError;
 use litellm_app::guardrails::view::GuardrailProtocolUnsupported;
 use litellm_domain::ids::GuardrailId;
-use litellm_domain::license::feature::FeatureId;
 use litellm_ports::provider::Protocol;
 use ulid::Ulid;
 
@@ -22,19 +20,7 @@ fn a_fault_is_answered_as_an_internal_error_with_its_fixed_reason() {
 }
 
 #[test]
-fn a_license_or_protocol_binding_error_becomes_its_own_application_error() {
-    let licensed = AppError::from(GuardrailBindError::LicenseRequired {
-        feature: FeatureId::EmailEvents,
-    });
-    assert!(
-        matches!(
-            licensed,
-            AppError::Auth(AuthError::LicenseRequired {
-                feature: FeatureId::EmailEvents
-            })
-        ),
-        "{licensed:?}"
-    );
+fn a_protocol_binding_error_becomes_its_own_application_error() {
     let unsupported = AppError::from(GuardrailBindError::ProtocolUnsupported(
         GuardrailProtocolUnsupported(Protocol::Embeddings),
     ));

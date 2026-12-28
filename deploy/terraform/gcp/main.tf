@@ -35,7 +35,6 @@ locals {
       "pdf_worker_path = \"/litellm-pdf-worker\"",
     ],
     var.master_key_in_secret ? ["", "[auth]", "master_key = \"secret://env/LITELLM_MASTER_KEY\""] : [],
-    var.license_in_secret ? ["", "[license]", "import_secret_ref = \"secret://env/LITELLM_LICENSE\""] : [],
     [""],
   ))
 
@@ -47,7 +46,6 @@ locals {
       kek         = { existingSecret = var.k8s_secret_name }
     },
     var.master_key_in_secret ? { masterKey = { existingSecret = var.k8s_secret_name } } : {},
-    var.license_in_secret ? { license = { existingSecret = var.k8s_secret_name } } : {},
     var.drain_enabled ? { drainToken = { existingSecret = var.k8s_secret_name } } : {},
   )
 }

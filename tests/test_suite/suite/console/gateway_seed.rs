@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use litellm_app::UlidGen;
 use litellm_app::admin::tenancy::Tenancy;
-use litellm_app::license::LicenseHandle;
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{EventId, OrgId, TeamId, UserId};
 use litellm_infra_identity::Argon2Hasher;
@@ -106,8 +105,7 @@ pub(crate) async fn seed(fx: &Fixture, server: &ServerProcess) -> String {
         },
         audit_id: admin.to_string(),
     };
-    let (license, _writer) = LicenseHandle::new();
-    let tenancy = Tenancy::new(PgTenancyRepo::new(&pools), UlidGen, license);
+    let tenancy = Tenancy::new(PgTenancyRepo::new(&pools), UlidGen);
     let logins = PgLoginRepo::new(&pools);
     let org: OrgId = tenancy
         .create_org(

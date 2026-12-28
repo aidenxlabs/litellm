@@ -229,7 +229,6 @@ pub enum LoopName {
     ModelInfoRefresh,
     BillingRecovery,
     InstanceHeartbeat,
-    LicenseEvaluate,
     RequestLogWriter,
     AdaptiveRouterFlush,
     ShadowEvalFunnelFlush,
@@ -240,11 +239,10 @@ pub enum LoopName {
 }
 
 impl LoopName {
-    pub const ALL: [LoopName; 11] = [
+    pub const ALL: [LoopName; 10] = [
         LoopName::ModelInfoRefresh,
         LoopName::BillingRecovery,
         LoopName::InstanceHeartbeat,
-        LoopName::LicenseEvaluate,
         LoopName::RequestLogWriter,
         LoopName::AdaptiveRouterFlush,
         LoopName::ShadowEvalFunnelFlush,
@@ -259,7 +257,6 @@ impl LoopName {
             LoopName::ModelInfoRefresh => "model_info_refresh",
             LoopName::BillingRecovery => "billing_recovery",
             LoopName::InstanceHeartbeat => "instance_heartbeat",
-            LoopName::LicenseEvaluate => "license_evaluate",
             LoopName::RequestLogWriter => "request_log_writer",
             LoopName::AdaptiveRouterFlush => "adaptive_router_flush",
             LoopName::ShadowEvalFunnelFlush => "shadow_eval_funnel_flush",
@@ -376,17 +373,15 @@ pub enum PolicyResolutionOutcome {
     Unresolvable,
     UnknownPolicy,
     TestForbidden,
-    LicenseRequired,
 }
 
 impl PolicyResolutionOutcome {
-    pub const ALL: [PolicyResolutionOutcome; 6] = [
+    pub const ALL: [PolicyResolutionOutcome; 5] = [
         PolicyResolutionOutcome::Applied,
         PolicyResolutionOutcome::NoPolicy,
         PolicyResolutionOutcome::Unresolvable,
         PolicyResolutionOutcome::UnknownPolicy,
         PolicyResolutionOutcome::TestForbidden,
-        PolicyResolutionOutcome::LicenseRequired,
     ];
 
     pub fn name(self) -> &'static str {
@@ -396,7 +391,6 @@ impl PolicyResolutionOutcome {
             Self::Unresolvable => "unresolvable",
             Self::UnknownPolicy => "unknown_policy",
             Self::TestForbidden => "test_forbidden",
-            Self::LicenseRequired => "license_required",
         }
     }
 }
@@ -410,8 +404,6 @@ pub trait ServiceMetrics: Send + Sync {
     fn integration_lag(&self, kind: &'static str, lag: Duration);
 
     fn integration_dlq(&self, kind: &'static str);
-
-    fn license_deferred_events(&self, kind: &'static str, evicted: u64);
 
     fn guardrail(&self, driver: &'static str, mode: Mode, status: GuardrailStatus, took: Duration);
 
@@ -523,8 +515,6 @@ impl ServiceMetrics for NoopServiceMetrics {
     fn integration_lag(&self, _kind: &'static str, _lag: Duration) {}
 
     fn integration_dlq(&self, _kind: &'static str) {}
-
-    fn license_deferred_events(&self, _kind: &'static str, _evicted: u64) {}
 
     fn guardrail(
         &self,

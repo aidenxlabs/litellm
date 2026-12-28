@@ -10,13 +10,12 @@ use jiff::Timestamp;
 use litellm_domain::alerting::{AlertType, Level};
 use litellm_domain::ids::ChannelId;
 use litellm_domain::integrations::{DeliveryError, backoff};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::resilience::{
     Admit, BreakerSnapshot, BreakerState, INTEGRATION_BREAKER, admit, begin_probe, record,
 };
 use litellm_ports::alerting::{
-    AlertChannel, AlertDelivery, AlertRepo, ChannelCx, ChannelRow, CoreChannelRepo,
-    EmailEventSettings, OpsAlert, OpsAlertWriter, RenderedAlert,
+    AlertChannel, AlertDelivery, AlertRepo, ChannelCx, ChannelRow, EmailEventSettings, OpsAlert,
+    OpsAlertWriter, RenderedAlert,
 };
 use litellm_ports::clock::Clock;
 use litellm_ports::egress::Egress;
@@ -24,8 +23,7 @@ use litellm_ports::integration::RepoError;
 use litellm_util::secret::SecretValue;
 use serde_json::json;
 
-use super::email_events::{channel_feature, event_mail_feature, event_of, is_email};
-use crate::license::{RuntimeDecision, RuntimeGate};
+use super::email_events::{event_of, is_email};
 
 pub const DELIVERED: &str = "delivered";
 pub const FAILED: &str = "failed";
@@ -33,18 +31,10 @@ pub const CIRCUIT_OPEN: &str = "circuit_open";
 pub const CHANNEL_UNAVAILABLE: &str = "channel_unavailable";
 pub const NO_DRIVER: &str = "no_driver";
 pub const RATE_LIMITED: &str = "rate_limited";
-pub const REROUTED_UNLICENSED: &str = "rerouted_unlicensed";
 pub const EMAIL_EVENT_DISABLED: &str = "email_event_disabled";
-/// An SMTP event mail skipped because the license does not grant `email_events` (ruling 74).
-pub const EMAIL_EVENTS_UNLICENSED: &str = "email_events_unlicensed";
 pub const ALREADY_DELIVERED: &str = "already_delivered";
 
 const RECENT_TTL_S: i64 = 30;
-
-struct Gated {
-    gate: Arc<dyn RuntimeGate>,
-    core: Arc<dyn CoreChannelRepo>,
-}
 
 /// What a channel needs to send: a policy-bound egress and its opened secrets.
 pub struct ChannelResources {
@@ -84,7 +74,6 @@ pub struct ChannelSender {
     clock: Arc<dyn Clock>,
     retry: RetryPolicy,
     breakers: Mutex<HashMap<ChannelId, BreakerSnapshot>>,
-    gated: Option<Gated>,
     events: Option<Arc<dyn EmailEventSettings>>,
     recent: Mutex<HashMap<(AlertType, String, ChannelId), Timestamp>>,
 }
@@ -106,21 +95,9 @@ impl ChannelSender {
             clock,
             retry,
             breakers: Mutex::new(HashMap::new()),
-            gated: None,
             events: None,
             recent: Mutex::new(HashMap::new()),
         }
-    }
-
-    /// Channels of a licensed kind are skipped without the license and their alert goes to the
-    /// platform core channels instead.
-    pub fn with_license(
-        mut self,
-        gate: Arc<dyn RuntimeGate>,
-        core: Arc<dyn CoreChannelRepo>,
-    ) -> ChannelSender {
-        self.gated = Some(Gated { gate, core });
-        self
     }
 
     pub fn with_email_events(mut self, settings: Arc<dyn EmailEventSettings>) -> ChannelSender {
@@ -136,15 +113,13 @@ impl ChannelSender {
     }
 
     fn remember(&self, channel: ChannelId, msg: &RenderedAlert) {
-        if self.gated.is_some() {
-            self.recent
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(
-                    (msg.alert_type, msg.dedup_key.clone(), channel),
-                    self.clock.now(),
-                );
-        }
+        self.recent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                (msg.alert_type, msg.dedup_key.clone(), channel),
+                self.clock.now(),
+            );
     }
 
     fn breaker(&self, channel: ChannelId) -> BreakerSnapshot {
@@ -202,51 +177,7 @@ impl ChannelSender {
         let Some(row) = self.repo.channel(channel).await?.filter(|row| row.active) else {
             return self.skip(channel, msg, CHANNEL_UNAVAILABLE).await;
         };
-        if let Some(gated) = &self.gated
-            && let Some(feature) = channel_feature(row.kind)
-            && gated.gate.runtime(feature, &channel.to_string()) != RuntimeDecision::Allowed
-        {
-            return self.reroute(gated, channel, msg).await;
-        }
-        if let Some(feature) = event_mail_feature(row.kind, msg.alert_type)
-            && !self.licensed(feature, channel)
-        {
-            tracing::info!(
-                channel = %channel,
-                alert_type = msg.alert_type.name(),
-                feature = feature.id(),
-                reason = EMAIL_EVENTS_UNLICENSED,
-                "event mail not sent: the license does not grant the feature"
-            );
-            return self.skip(channel, msg, EMAIL_EVENTS_UNLICENSED).await;
-        }
         self.dispatch(&row, msg).await
-    }
-
-    /// Whether `feature` is licensed for `channel` now; without a license gate nothing is (fail
-    /// closed). An unlicensed use is counted and alerted by the gate.
-    fn licensed(&self, feature: FeatureId, channel: ChannelId) -> bool {
-        self.gated.as_ref().is_some_and(|gated| {
-            gated.gate.runtime(feature, &channel.to_string()) == RuntimeDecision::Allowed
-        })
-    }
-
-    /// Delivers to the platform core channels the alert would have reached anyway, each once.
-    async fn reroute(
-        &self,
-        gated: &Gated,
-        channel: ChannelId,
-        msg: &RenderedAlert,
-    ) -> Result<&'static str, RepoError> {
-        for target in gated.core.core_channels(msg.level).await? {
-            let Some(row) = self.repo.channel(target).await?.filter(|row| row.active) else {
-                continue;
-            };
-            if channel_feature(row.kind).is_none() {
-                self.dispatch(&row, msg).await?;
-            }
-        }
-        self.skip(channel, msg, REROUTED_UNLICENSED).await
     }
 
     async fn dispatch(

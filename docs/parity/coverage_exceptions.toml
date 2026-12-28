@@ -314,11 +314,6 @@ lines = [818]
 reason = "unreachable: cov-domain list"
 
 [[exception]]
-path = "crates/domain/src/license/limits.rs"
-lines = [129]
-reason = "unreachable: cov-domain list"
-
-[[exception]]
 path = "crates/domain/src/mcp/openapi.rs"
 lines = [219, 220, 221]
 reason = "unreachable: `visit_some`: `deserialize_any` never calls it"

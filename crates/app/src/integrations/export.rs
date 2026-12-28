@@ -24,16 +24,15 @@ use litellm_ports::alerting::OpsAlertWriter;
 use litellm_ports::clock::Clock;
 use litellm_ports::egress::{DriverRegistry, Egress, EgressError, EgressProvider};
 use litellm_ports::integration::{
-    CursorError, CursorRepo, CursorState, DeliveryCx, DeliveryEntitlement, ExportDriver,
-    ExportOutcome, ExportRequestStore, ExportRequested, ExportRowSource, ExportRunStore,
-    ExportStoreError, ExportWindow, IntegrationRecord, IntegrationRepo, ResolvedConfig,
+    CursorError, CursorRepo, CursorState, DeliveryCx, ExportDriver, ExportOutcome,
+    ExportRequestStore, ExportRequested, ExportRowSource, ExportRunStore, ExportStoreError,
+    ExportWindow, IntegrationRecord, IntegrationRepo, ResolvedConfig,
 };
 use litellm_ports::jobs::{JobError, JobName, LeaderLease};
 use serde_json::Value;
 
 use super::admin::{ExportRunError, ExportRunner};
 use super::delivery::{misconfigured_error, raise_misconfigured, secret_failure};
-use super::entitlement::{permits, scope_key};
 use super::secret_opener::IntegrationSecrets;
 use crate::jobs::{Job, Schedule};
 
@@ -51,7 +50,6 @@ pub struct ExportServices {
     pub drivers: Arc<dyn DriverRegistry>,
     pub egress: Arc<dyn EgressProvider>,
     pub secrets: Arc<dyn IntegrationSecrets>,
-    pub entitlement: Arc<dyn DeliveryEntitlement>,
     pub clock: Arc<dyn Clock>,
     pub cursors: Arc<dyn CursorRepo>,
     pub ops: Arc<dyn OpsAlertWriter>,
@@ -170,13 +168,6 @@ impl ExportJob {
         forced: bool,
         now: Timestamp,
     ) -> Result<(), JobError> {
-        if !permits(
-            self.svc.entitlement.as_ref(),
-            rec.kind,
-            &scope_key(&rec.scope),
-        ) {
-            return Ok(());
-        }
         if self.paused(rec).await? {
             return Ok(());
         }

@@ -987,7 +987,6 @@ fn the_manifest_schema_the_registry_and_the_driver_agree() {
         let policy = driver.batch_policy();
         assert_eq!(policy.max_events, batch.max_events as usize, "{id}");
         assert_eq!(entry.consumes, ["usage", "usage_failed"], "{id}");
-        assert_eq!(entry.feature, "core", "{id}");
         let secrets: Vec<&str> = match sink {
             Sink::Metrics => vec!["api_key", "app_key"],
             other => other.required().to_vec(),

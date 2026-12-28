@@ -1,12 +1,8 @@
 # Identity providers and their role mappings, jwt-key mappings, SCIM tokens, group links and
-# change guard, the platform authentication settings, organization e-mail domains, user merge and
-# the license import that the SCIM and jwt features need (design §8.21.14, §8.17.15).
+# change guard, the platform authentication settings, organization e-mail domains and user merge
+# (design §8.21.14).
 #
-# The runner supplies `${license_envelope}` (a license for scim, jwt_auth, jwt_key_mapping and scoped_policies,
-# signed with the test key), `${srl_envelope}` (a revocation list of sequence 3 that revokes an
-# unknown license) and `${in_one_hour}` (the timestamp one hour from now), and publishes the license
-# evaluation after every step whose path is under `/admin/v1/licenses`.
-# The licensed section opens and closes inside this file, so no other file runs with the license.
+# The runner supplies `${in_one_hour}` (the timestamp one hour from now).
 
 [[step]]
 method = "POST"
@@ -17,25 +13,7 @@ status = 201
 audit_rows = 1
 capture = { idn_key = "key_id" }
 
-[[step]]
-method = "POST"
-path = "/admin/v1/licenses"
-caller = "platform"
-headers = { idempotency-key = "idn-license" }
-body = { envelopes = ["${license_envelope}"] }
-status = 201
-audit_rows = 1
-capture = { idn_license = "licenses.0.id" }
-
-[[step]]
-method = "POST"
-path = "/admin/v1/license-revocations"
-caller = "platform"
-body = { envelope = "${srl_envelope}" }
-status = 201
-audit_rows = 1
-
-# An OIDC provider: no license feature, a role mapping, a rename.
+# An OIDC provider: a role mapping, a rename.
 [[step]]
 method = "POST"
 path = "/admin/v1/identity-providers"
@@ -230,7 +208,7 @@ caller = "platform"
 status = 204
 audit_rows = 1
 
-# The providers go before the license does.
+# The providers go.
 [[step]]
 method = "DELETE"
 path = "/admin/v1/identity-providers/${idn_scim}"
@@ -248,13 +226,6 @@ audit_rows = 1
 [[step]]
 method = "DELETE"
 path = "/admin/v1/identity-providers/${idn_oidc}"
-caller = "platform"
-status = 204
-audit_rows = 1
-
-[[step]]
-method = "DELETE"
-path = "/admin/v1/licenses/${idn_license}"
 caller = "platform"
 status = 204
 audit_rows = 1

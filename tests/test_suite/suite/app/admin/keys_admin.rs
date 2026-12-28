@@ -12,7 +12,6 @@ use litellm_app::admin::key_views::{KeyPatch, KeyViews};
 use litellm_app::admin::keys::{KeyRequest, OwnerRef};
 use litellm_app::admin::limits::LimitTemplateAdmin;
 use litellm_app::admin::tenancy::Tenancy;
-use litellm_app::license::LicenseHandle;
 use litellm_domain::authz::{AuthMethod, Caller, KeyScope, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{ApiKeyId, LimitTemplateId, UserId};
 use litellm_domain::keys::KeyNamePattern;
@@ -354,12 +353,6 @@ async fn minted_limits_and_models_are_within_the_callers() {
 async fn minted_cidrs_routes_passthrough_routes_expiry_and_rotation_never_exceed_the_callers() {
     bounded(async {
         let rig = Rig::new("keys_admin_network").await;
-        rig.grant(&[
-            "scoped_ip_allowlist",
-            "key_route_acl",
-            "passthrough_route_acl",
-        ])
-        .await;
         let fx = &rig.fx;
         let now = fx.clock.now();
         let month = now
@@ -455,7 +448,7 @@ async fn minted_cidrs_routes_passthrough_routes_expiry_and_rotation_never_exceed
             .await
             .expect("expiry, rotation and network controls inside the caller's");
 
-        // A licensed session gives the calling key a passthrough route ACL.
+        // A session gives the calling key a passthrough route ACL.
         let views: TestKeyViews = KeyViews::new(
             PgKeyAdminRepo::new(&fx.h.pools),
             PgIdempotencyRepo::new(&fx.h.pools),
@@ -463,7 +456,6 @@ async fn minted_cidrs_routes_passthrough_routes_expiry_and_rotation_never_exceed
             PgTenancyRepo::new(&fx.h.pools),
             fx.clock.clone(),
             UlidGen,
-            rig.gate().clone(),
         );
         let passthrough = |list: Option<&[&str]>| KeyPatch {
             allowed_passthrough_routes: Some(list.map(names)),
@@ -731,11 +723,7 @@ async fn template_version(fx: &Fx, id: LimitTemplateId) -> u64 {
 
 fn templates(fx: &Fx) -> LimitTemplateAdmin<PgTenancyRepo, UlidGen, PgLimitTemplateRepo> {
     LimitTemplateAdmin::new(
-        Tenancy::new(
-            PgTenancyRepo::new(&fx.h.pools),
-            UlidGen,
-            LicenseHandle::new().0,
-        ),
+        Tenancy::new(PgTenancyRepo::new(&fx.h.pools), UlidGen),
         PgLimitTemplateRepo::new(&fx.h.pools),
     )
 }

@@ -1,7 +1,7 @@
 //! The MCP data plane as the server assembles it (plan P7 Task 40, design §8.10.5, §8.12): the
 //! startup order is unchanged, the MCP routes are mounted by role, the gateway answers behind the
 //! host check and authentication, shutdown drains it, and the server does not link the sandbox
-//! runner or the license signer.
+//! runner.
 
 use std::collections::BTreeSet;
 use std::process::Command;
@@ -134,7 +134,7 @@ async fn sigterm_drains_the_mcp_gateway_and_exits_within_the_grace() {
 }
 
 #[test]
-fn server_dependency_graph_excludes_sandbox_runner_and_license_signer() {
+fn server_dependency_graph_excludes_the_sandbox_runner() {
     let output = Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--offline"])
         .current_dir(workspace_root())
@@ -169,10 +169,8 @@ fn server_dependency_graph_excludes_sandbox_runner_and_license_signer() {
             pending.push(dep.as_str().unwrap().to_owned());
         }
     }
-    for forbidden in ["litellm-sandbox-runner", "litellm-license-signer"] {
-        assert!(
-            !seen.iter().any(|id| id.contains(forbidden)),
-            "the server links {forbidden}"
-        );
-    }
+    assert!(
+        !seen.iter().any(|id| id.contains("litellm-sandbox-runner")),
+        "the server links the sandbox runner"
+    );
 }

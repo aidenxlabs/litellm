@@ -1,4 +1,4 @@
-//! SCIM v2 server use cases (design §8.21.7, §8.17.4, §8.17.9; plan Task 26).
+//! SCIM v2 server use cases (design §8.21.7; plan Task 26).
 //!
 //! A SCIM caller is a provider, found through the hash of its bearer token. Every call works
 //! inside that provider only: users and groups of another provider or organization do not exist
@@ -26,8 +26,6 @@ use litellm_domain::ids::{
     EventId, IdentityProviderId, ScimGroupId, ScimTokenId, TeamId, UserId, UserIdentityId,
 };
 use litellm_domain::keys::{KeyFormatError, KeyHash, hash_matches, hash_token};
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::limits::LimitPoint;
 use litellm_ports::clock::{Clock, IdGen, SecretRng};
 use litellm_ports::idempotency::{Guarded, IdempotencyKey, principal_id};
 use litellm_ports::identity::{
@@ -36,7 +34,6 @@ use litellm_ports::identity::{
     ScimUserRow,
 };
 pub use litellm_ports::identity::{GuardState, ScimGroupLink, ScimTokenMeta};
-use litellm_ports::license::{LicenseRepo, LimitContext};
 use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry};
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
@@ -48,7 +45,6 @@ use super::providers::provider_target;
 use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
 use crate::auth::RequestContext;
-use crate::license::{Gate, LicenseHandle, RuntimeDecision};
 
 /// `idempotency_keys.key` length bound (DDL CHECK).
 const IDEMPOTENCY_KEY_MAX: usize = 255;
@@ -141,7 +137,6 @@ impl From<ScimRepoError> for ScimHttpError {
                 Some("mutability"),
                 "the user is disabled and cannot be reactivated by SCIM",
             ),
-            ScimRepoError::LicenseLimit(_) => ScimHttpError::forbidden("license_limit_exceeded"),
             ScimRepoError::GuardTripped { retry_after_s } => ScimHttpError {
                 status: 503,
                 scim_type: None,
@@ -294,43 +289,36 @@ pub struct TokenRequest {
 }
 
 /// What the SCIM service reads and writes through.
-pub struct ScimStores<R, I, L, G> {
+pub struct ScimStores<R, I> {
     pub repo: R,
     pub identity: I,
     pub directory: IdentityDirectory<I>,
-    pub gate: Gate<L, G>,
-    pub license: LicenseHandle,
 }
 
 /// SCIM v2 service and its administration (tokens, change guard).
-pub struct Scim<R, I, L, G, C, S> {
+pub struct Scim<R, I, G, C, S> {
     repo: R,
     identity: I,
     directory: IdentityDirectory<I>,
-    gate: Gate<L, G>,
-    license: LicenseHandle,
     ids: G,
     clock: C,
     rng: S,
     base_url: Arc<str>,
 }
 
-impl<R, I, L, G, C, S> Scim<R, I, L, G, C, S>
+impl<R, I, G, C, S> Scim<R, I, G, C, S>
 where
     R: ScimRepo,
     I: IdentityRepo + Clone,
-    L: LicenseRepo + 'static,
     G: IdGen + 'static,
     C: Clock,
     S: SecretRng,
 {
-    pub fn new(stores: ScimStores<R, I, L, G>, ids: G, clock: C, rng: S, base_url: &str) -> Self {
+    pub fn new(stores: ScimStores<R, I>, ids: G, clock: C, rng: S, base_url: &str) -> Self {
         Scim {
             repo: stores.repo,
             identity: stores.identity,
             directory: stores.directory,
-            gate: stores.gate,
-            license: stores.license,
             ids,
             clock,
             rng,
@@ -340,8 +328,8 @@ where
 
     /// Resolves the bearer token to a provider: token shape, hash lookup, constant-time hash
     /// comparison, expiry and revocation (401); then the provider must be an enabled SCIM
-    /// provider, the client IP must pass the platform, organization and token allowlists, and
-    /// the `scim` (and for an organization provider `org_idp`) feature must be licensed (403).
+    /// provider, and the client IP must pass the platform, organization and token allowlists
+    /// (403).
     pub async fn authenticate(
         &self,
         token: &SecretValue,
@@ -407,15 +395,6 @@ where
         if allowed(request.client_ip, &layers).is_err() {
             return Err(ScimHttpError::forbidden("forbidden"));
         }
-        let scope_key = loaded.row.id.to_string();
-        let mut features = vec![FeatureId::Scim];
-        features.extend(loaded.row.owner_org.map(|_| FeatureId::OrgIdp));
-        let blocked = features
-            .into_iter()
-            .any(|f| self.gate.runtime(f, &scope_key) == RuntimeDecision::Block);
-        if blocked {
-            return Err(ScimHttpError::forbidden("license_required"));
-        }
         Ok(())
     }
 
@@ -432,16 +411,6 @@ where
         GuardRequest {
             now: self.clock.now(),
             alert: EventId::new(self.ids.ulid()),
-        }
-    }
-
-    fn limit_context(&self, point: LimitPoint) -> LimitContext {
-        let evaluation = self.license.load();
-        LimitContext {
-            point,
-            limits: evaluation.effective_license.map(|_| evaluation.limits),
-            audit_id: EventId::new(self.ids.ulid()),
-            alert_id: EventId::new(self.ids.ulid()),
         }
     }
 
@@ -570,12 +539,7 @@ where
         }
         let row = self
             .repo
-            .create_user(
-                &self.audit(caller),
-                &caller.ctx,
-                &new,
-                &self.limit_context(LimitPoint::ScimProvision),
-            )
+            .create_user(&self.audit(caller), &caller.ctx, &new)
             .await?;
         Ok(ScimReply::created(
             self.user_json(&row),
@@ -660,7 +624,6 @@ where
                 &caller.ctx,
                 current.id,
                 &change,
-                &self.limit_context(LimitPoint::ScimReactivate),
                 &self.guard(),
             )
             .await?;
@@ -688,13 +651,7 @@ where
             return Ok(ScimReply::no_content());
         }
         self.repo
-            .deactivate_user(
-                &self.audit(caller),
-                &caller.ctx,
-                id,
-                &self.limit_context(LimitPoint::ScimReactivate),
-                &self.guard(),
-            )
+            .deactivate_user(&self.audit(caller), &caller.ctx, id, &self.guard())
             .await?;
         Ok(ScimReply::no_content())
     }
@@ -732,12 +689,7 @@ where
         }
         let row = self
             .repo
-            .create_group(
-                &self.audit(caller),
-                &caller.ctx,
-                &new,
-                &self.limit_context(LimitPoint::CreateTeamScim),
-            )
+            .create_group(&self.audit(caller), &caller.ctx, &new)
             .await?;
         Ok(ScimReply::created(
             self.group_json(&row),
@@ -1369,15 +1321,14 @@ pub trait ScimFlows: Send + Sync + 'static {
     fn resource_types(&self) -> Value;
 }
 
-impl<R, I, L, G, C, S> ScimFlows for Scim<R, I, L, G, C, S>
+impl<R, I, G, C, S> ScimFlows for Scim<R, I, G, C, S>
 where
     R: ScimRepo,
     I: IdentityRepo + Clone,
-    L: LicenseRepo + 'static,
     G: IdGen + 'static,
     C: Clock,
     S: SecretRng,
-    Scim<R, I, L, G, C, S>: Send + Sync + 'static,
+    Scim<R, I, G, C, S>: Send + Sync + 'static,
 {
     fn authenticate(
         &self,
@@ -1518,15 +1469,14 @@ pub trait ScimAdminFlows: Send + Sync + 'static {
     ) -> impl Future<Output = Result<GuardState, ScimAdminError>> + Send;
 }
 
-impl<R, I, L, G, C, S> ScimAdminFlows for Scim<R, I, L, G, C, S>
+impl<R, I, G, C, S> ScimAdminFlows for Scim<R, I, G, C, S>
 where
     R: ScimRepo,
     I: IdentityRepo + Clone,
-    L: LicenseRepo + 'static,
     G: IdGen + 'static,
     C: Clock,
     S: SecretRng,
-    Scim<R, I, L, G, C, S>: Send + Sync + 'static,
+    Scim<R, I, G, C, S>: Send + Sync + 'static,
 {
     fn create_token(
         &self,

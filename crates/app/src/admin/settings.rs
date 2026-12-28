@@ -11,11 +11,8 @@ use litellm_domain::admin::settings::{
 };
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
 use litellm_domain::ids::{EventId, OrgId, TeamId};
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::GatedConfig;
 use litellm_domain::request_log::PatternLimits;
 use litellm_ports::clock::IdGen;
-use litellm_ports::license::LicenseRepo;
 use litellm_ports::settings::SettingsRepo;
 pub use litellm_ports::settings::{AssetKind, StoredAsset};
 use litellm_ports::tenancy::Actor;
@@ -27,7 +24,6 @@ use sha2::{Digest, Sha256};
 use super::failure::{AdminFailure, FieldError};
 use super::scope::failure;
 use super::tenancy::audit_entry;
-use crate::license::{Gate, GatedObject, LicenseError};
 
 /// The namespaces of the `settings` table that the API serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,26 +144,6 @@ pub fn validated(
     }
 }
 
-/// The fingerprint of the branding part of a `ui-settings` value (theme, navigation, page access,
-/// banner); `None` for the defaults, which is what restoring the defaults writes.
-fn branding_digest(value: &Value) -> Option<[u8; 32]> {
-    let parsed: UiSettings = serde_json::from_value(value.clone()).ok()?;
-    if parsed.theme.is_none()
-        && parsed.banner.is_none()
-        && parsed.nav_visibility.is_empty()
-        && parsed.page_access.is_empty()
-    {
-        return None;
-    }
-    let canonical = serde_json::json!([
-        parsed.theme,
-        parsed.nav_visibility,
-        parsed.page_access,
-        parsed.banner
-    ]);
-    Some(Sha256::digest(canonical.to_string().as_bytes()).into())
-}
-
 /// A setting as read: its value and version.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingView {
@@ -176,10 +152,9 @@ pub struct SettingView {
 }
 
 /// Settings and branding for the management API.
-pub struct SettingsAdmin<S, G, L> {
+pub struct SettingsAdmin<S, G> {
     repo: S,
     ids: G,
-    gate: Gate<L, G>,
     /// The platform ceiling of `request-logging.body_retention_days` (`[retention]`).
     retention_cap_days: u32,
     /// `[request_log]` limits of the extra redaction patterns.
@@ -189,18 +164,11 @@ pub struct SettingsAdmin<S, G, L> {
     global_groups: Option<std::sync::Arc<dyn litellm_ports::admin::GlobalGroups>>,
 }
 
-impl<S: SettingsRepo, G: IdGen + 'static, L: LicenseRepo + 'static> SettingsAdmin<S, G, L> {
-    pub fn new(
-        repo: S,
-        ids: G,
-        gate: Gate<L, G>,
-        retention_cap_days: u32,
-        pattern_limits: PatternLimits,
-    ) -> Self {
+impl<S: SettingsRepo, G: IdGen + 'static> SettingsAdmin<S, G> {
+    pub fn new(repo: S, ids: G, retention_cap_days: u32, pattern_limits: PatternLimits) -> Self {
         Self {
             repo,
             ids,
-            gate,
             retention_cap_days,
             pattern_limits,
             global_groups: None,
@@ -215,44 +183,6 @@ impl<S: SettingsRepo, G: IdGen + 'static, L: LicenseRepo + 'static> SettingsAdmi
     ) -> Self {
         self.global_groups = Some(groups);
         self
-    }
-
-    /// Branding (theme, navigation, page access, banner, logo, favicon) is the `ui_customization`
-    /// feature: without the license a first or wider customization is refused, restoring the
-    /// defaults and narrowing pass (fail closed).
-    async fn gate_branding(
-        &self,
-        actor: &Actor,
-        object: &str,
-        before: Option<[u8; 32]>,
-        after: Option<[u8; 32]>,
-    ) -> Result<(), AdminFailure> {
-        let object = GatedObject {
-            kind: "ui_branding",
-            id: object.to_owned(),
-            org: None,
-        };
-        let before = before.map(GatedConfig::Opaque);
-        let after = after.map(GatedConfig::Opaque);
-        self.gate
-            .check_write(
-                actor,
-                FeatureId::UiCustomization,
-                before.as_ref(),
-                after.as_ref(),
-                &object,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|error| match error {
-                LicenseError::LicenseRequired { feature } => AdminFailure::LicenseRequired {
-                    feature: feature.id().to_owned(),
-                },
-                other => {
-                    tracing::error!(error = %other, "the license gate failed");
-                    AdminFailure::Persistence
-                }
-            })
     }
 
     fn permit(actor: &Actor, action: Action) -> Result<(), AdminFailure> {
@@ -389,11 +319,6 @@ impl<S: SettingsRepo, G: IdGen + 'static, L: LicenseRepo + 'static> SettingsAdmi
         expected_version: Option<u64>,
     ) -> Result<SettingView, AdminFailure> {
         let current = self.repo.get(ns.name(), org, team).await.map_err(failure)?;
-        if ns == Namespace::UiSettings {
-            let before = current.as_ref().and_then(|row| branding_digest(&row.value));
-            self.gate_branding(actor, ns.name(), before, branding_digest(&value))
-                .await?;
-        }
         let expected = match (current, expected_version) {
             (Some(_), None) => return Err(AdminFailure::PreconditionRequired),
             (Some(_), Some(version)) => Some(version),
@@ -614,18 +539,9 @@ impl<S: SettingsRepo, G: IdGen + 'static, L: LicenseRepo + 'static> SettingsAdmi
             AssetRefusal::TooLarge => AdminFailure::PayloadTooLarge,
             AssetRefusal::UnsupportedType => AdminFailure::UnsupportedMediaType,
         })?;
-        let digest = Sha256::digest(&bytes);
-        let before = self
-            .repo
-            .asset(kind)
-            .await
-            .map_err(failure)?
-            .map(|existing| Sha256::digest(&existing.bytes).into());
-        self.gate_branding(actor, kind.name(), before, Some(digest.into()))
-            .await?;
         let etag = format!(
             "\"{}\"",
-            digest
+            Sha256::digest(&bytes)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
@@ -711,9 +627,7 @@ pub trait SettingsFlows: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = Result<Option<StoredAsset>, AdminFailure>> + Send;
 }
 
-impl<S: SettingsRepo + 'static, G: IdGen + 'static, L: LicenseRepo + 'static> SettingsFlows
-    for SettingsAdmin<S, G, L>
-{
+impl<S: SettingsRepo + 'static, G: IdGen + 'static> SettingsFlows for SettingsAdmin<S, G> {
     async fn get(&self, actor: &Actor, ns: Namespace) -> Result<SettingView, AdminFailure> {
         SettingsAdmin::get(self, actor, ns).await
     }

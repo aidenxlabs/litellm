@@ -17,9 +17,8 @@ use super::startup::startup_steps;
 use super::{Fixture, STARTUP, STARTUP_STEPS, set};
 use crate::infra_postgres::event_log::usage_event;
 
-const P8_JOBS: [&str; 6] = [
+const P8_JOBS: [&str; 5] = [
     "outbox_sequencer",
-    "entitlement_sweeper",
     "alert_detector_outage",
     "alert_detector_slow",
     "alert_detector_hanging",
@@ -167,16 +166,11 @@ async fn admin_surfaces_absent_on_data_plane() {
 #[test]
 fn bad_p8_config_exits_2_with_key_paths_only() {
     let fx = Fixture::new("server_p8_config");
-    let cases: [(&str, toml::Value, &str); 5] = [
+    let cases: [(&str, toml::Value, &str); 4] = [
         (
             "integrations.delivery_slots",
             5000.into(),
             "integrations.delivery_slots",
-        ),
-        (
-            "integrations.deferred_capacity",
-            "12 parsecs".into(),
-            "deferred_capacity",
         ),
         ("integrations.bogus", true.into(), "bogus"),
         ("alerting.sidecar_queue", 0.into(), "sidecar_queue"),
@@ -206,6 +200,20 @@ fn bad_p8_config_exits_2_with_key_paths_only() {
     let (code, stderr) = check("server_p8_config_kind", &unknown_kind);
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("integrations.allowed_hosts"), "{stderr}");
+}
+
+/// The two keys that sized the backlog of a parked destination are gone: a configuration that still
+/// sets one is refused by its name.
+#[test]
+fn the_removed_deferral_keys_are_refused_by_name() {
+    let fx = Fixture::new("server_p8_deferral_keys");
+    for (key, value) in [("deferred_retention", "72h"), ("deferred_capacity", "1GiB")] {
+        let mut config = fx.config();
+        set(&mut config, &format!("integrations.{key}"), value.into());
+        let (code, stderr) = check(&format!("server_p8_{key}"), &config);
+        assert_eq!(code, Some(2), "{key}: {stderr}");
+        assert!(stderr.contains(key), "{key}: {stderr}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

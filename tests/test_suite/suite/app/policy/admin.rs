@@ -1,5 +1,4 @@
-//! The policy management use cases over real PostgreSQL and the real license machinery (plan P9
-//! Task 13; design §8.23.2): write-time validation, the status machine, the organization boundary
+//! The policy management use cases over real PostgreSQL (plan P9 Task 13; design §8.23.2): write-time validation, the status machine, the organization boundary
 //! of every row, the impact estimate, and the policies attached to a team, project and user.
 
 use litellm_app::UlidGen;
@@ -8,7 +7,6 @@ use litellm_app::policy::admin::{
 };
 use litellm_domain::authz::{Caller, KeyScope, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{GuardrailId, OrgId, PolicyId, UserId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::platform::policy::state::PolicyStatus;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::policies::PgPolicyRepo;
@@ -29,10 +27,8 @@ fn admin(w: &GuardrailWorld) -> PolicyAdmin<PgPolicyRepo, UlidGen> {
     PolicyAdmin::new(PgPolicyRepo::new(&w.pools), UlidGen)
 }
 
-fn bindings(
-    w: &GuardrailWorld,
-) -> PolicyBindings<PgPolicyRepo, litellm_infra_postgres::license::PgLicenseRepo, UlidGen> {
-    PolicyBindings::new(PgPolicyRepo::new(&w.pools), w.kit.gate(), UlidGen)
+fn bindings(w: &GuardrailWorld) -> PolicyBindings<PgPolicyRepo, UlidGen> {
+    PolicyBindings::new(PgPolicyRepo::new(&w.pools), UlidGen)
 }
 
 fn org_admin(org: OrgId) -> Actor {
@@ -664,48 +660,9 @@ async fn estimate_impact_never_counts_other_orgs_requests() {
 }
 
 #[tokio::test]
-async fn unlicensed_direct_attachment_write_follows_the_gate_matrix() {
-    bounded(async {
-        let w = GuardrailWorld::new("pol_admin_gate").await;
-        let svc = bindings(&w);
-        let org = org_admin(w.a.org);
-        let team = PolicyHolder::Team(w.a.team);
-
-        assert_eq!(
-            svc.set(&org, team, strings(&["p"])).await.unwrap_err(),
-            PolicyError::LicenseRequired {
-                feature: FeatureId::ScopedPolicies
-            }
-        );
-        assert_eq!(svc.get(&org, team).await.unwrap(), Vec::<String>::new());
-
-        let license = w.kit.grant(&["scoped_policies"]).await;
-        svc.set(&org, team, strings(&["p", "q"])).await.unwrap();
-        assert_eq!(svc.get(&org, team).await.unwrap(), strings(&["p", "q"]));
-
-        w.kit.applier().revoke(license).await;
-        assert_eq!(
-            svc.set(&org, team, strings(&["p", "q", "r"]))
-                .await
-                .unwrap_err(),
-            PolicyError::LicenseRequired {
-                feature: FeatureId::ScopedPolicies
-            },
-            "widening without a license is refused"
-        );
-        svc.set(&org, team, strings(&["p"])).await.unwrap();
-        svc.set(&org, team, Vec::new()).await.unwrap();
-        assert!(svc.get(&org, team).await.unwrap().is_empty());
-        w.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn project_and_user_bindings_are_written_read_and_bounded_by_role() {
     bounded(async {
         let mut w = GuardrailWorld::new("pol_admin_holders").await;
-        w.kit.grant(&["scoped_policies"]).await;
         let svc = bindings(&w);
         let org = org_admin(w.a.org);
         let project = PolicyHolder::Project(w.a.project);
@@ -755,7 +712,6 @@ async fn project_and_user_bindings_are_written_read_and_bounded_by_role() {
 async fn a_binding_changed_since_it_was_read_is_a_conflict_and_the_audit_holds_hashes_only() {
     bounded(async {
         let w = GuardrailWorld::new("pol_admin_audit").await;
-        w.kit.grant(&["scoped_policies"]).await;
         let svc = bindings(&w);
         let org = org_admin(w.a.org);
         let team = PolicyHolder::Team(w.a.team);

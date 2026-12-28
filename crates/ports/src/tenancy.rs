@@ -14,12 +14,10 @@ use litellm_domain::ids::{
     AccessGroupId, ApiKeyId, CredentialId, EndUserId, EventId, GrantId, LimitTemplateId,
     MembershipId, ModelGroupId, OrgId, ProjectId, ServiceAccountId, TagId, TeamId, UserId,
 };
-use litellm_domain::license::limits::Limits;
 use litellm_domain::limits::LimitPolicy;
 
 use crate::config::Grantee;
 use crate::idempotency::IdempotencyKey;
-use crate::license::{LimitContext, LimitRejected};
 
 /// The caller of a tenancy use case: its authorization subject and the identity recorded in
 /// the audit log.
@@ -232,14 +230,6 @@ pub enum TenancyError {
     ResourceBindings { count: u64, kinds: Vec<String> },
     #[error("invalid input: {0}")]
     Validation(String),
-    /// The write uses a feature the license does not grant (403 `license_required`).
-    #[error("feature `{}` requires a license", feature.id())]
-    LicenseRequired {
-        feature: litellm_domain::license::feature::FeatureId,
-    },
-    /// A hard-limit write that would exceed a license limit (§8.17.9); nothing was written.
-    #[error("license limit exceeded: {} would be {}, the limit is {}", .0.counter, .0.value, .0.limit)]
-    LicenseLimit(LimitRejected),
     /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
     #[error("the idempotency key was used with a different request")]
     IdempotencyMismatch,
@@ -251,16 +241,12 @@ pub enum TenancyError {
 pub trait TenancyRepo: Send + Sync {
     /// The organization and, in the same transaction, its `org-system` team (D30). Its
     /// revision row comes from the `organizations` insert trigger and is bumped once.
-    /// The creating transactions of organizations, teams and users also count `limit.point`'s
-    /// usage counters (§8.17.9): a hard point past its limit is `LicenseLimit`, a core point past
-    /// it succeeds and sets `over_limit_since`. System organizations and teams are not counted.
     fn create_org(
         &self,
         audit: &AuditEntry,
         o: &NewOrg,
         id: OrgId,
         system_team: TeamId,
-        limit: &LimitContext,
     ) -> impl Future<Output = Result<(), TenancyError>> + Send;
 
     fn create_team(
@@ -268,7 +254,6 @@ pub trait TenancyRepo: Send + Sync {
         audit: &AuditEntry,
         t: &NewTeam,
         id: TeamId,
-        limit: &LimitContext,
     ) -> impl Future<Output = Result<(), TenancyError>> + Send;
 
     fn create_project(
@@ -286,7 +271,6 @@ pub trait TenancyRepo: Send + Sync {
         audit: &AuditEntry,
         u: &NewUser,
         id: UserId,
-        limit: &LimitContext,
         idem: Option<&IdempotencyKey>,
     ) -> impl Future<Output = Result<UserId, TenancyError>> + Send;
 
@@ -426,9 +410,6 @@ pub trait TenancyRepo: Send + Sync {
     // cascades and child writes never deadlock. Key
     // states move by `domain::state::api_key::transition`. The cascade writes, the revision
     // bumps, the audit row and its outbox event share one transaction.
-    // A deleted team or organization and a disabled active user release their usage counters in
-    // that transaction (§8.17.9); `limits` (the effective license's, `None` in community) lets it
-    // clear `over_limit_since` once every core counter is within them.
 
     /// Refuses (`PendingOperations`) while the team has unfinished billing operations, and in
     /// `Reject` mode while it has live keys (`ActiveKeys`). Otherwise revokes its keys,
@@ -440,7 +421,6 @@ pub trait TenancyRepo: Send + Sync {
         audit: &AuditEntry,
         team: TeamId,
         mode: CascadeMode,
-        limits: Option<&Limits>,
     ) -> impl Future<Output = Result<CascadeEffects, TenancyError>> + Send;
 
     /// Soft-deletes a project: refused (`ActiveKeys`) while it has live keys, otherwise deletes the
@@ -462,7 +442,6 @@ pub trait TenancyRepo: Send + Sync {
         &self,
         audit: &AuditEntry,
         org: OrgId,
-        limits: Option<&Limits>,
     ) -> impl Future<Output = Result<CascadeEffects, TenancyError>> + Send;
 
     /// Deletes the membership (after `FOR KEY SHARE` on its live team, or organization for an
@@ -486,7 +465,6 @@ pub trait TenancyRepo: Send + Sync {
         audit: &AuditEntry,
         user: UserId,
         authorized_orgs: Option<&BTreeSet<OrgId>>,
-        limits: Option<&Limits>,
     ) -> impl Future<Output = Result<Option<CascadeEffects>, TenancyError>> + Send;
 
     /// A global group with grants is refused (`Grants`); a private group's grants are deleted.
@@ -550,8 +528,7 @@ pub struct TeamPatch {
     /// Typed, so a name the snapshot load could not parse never reaches the row.
     pub end_user_sources: Option<Vec<litellm_domain::admission::end_user::EndUserSource>>,
     pub end_user_required: Option<bool>,
-    /// Replaces the body parameters every inference request must carry (licensed
-    /// `enforced_params`).
+    /// Replaces the body parameters every inference request must carry (`enforced_params`).
     pub enforced_params: Option<Vec<String>>,
     pub priority_class: Option<Option<String>>,
     /// `Some(None)` clears the share; a share is above 0 and at most 1.
@@ -891,13 +868,12 @@ pub struct BulkFailure {
     pub error: TenancyError,
 }
 
-/// One user of a bulk creation, with the audit record and license context of its own.
+/// One user of a bulk creation, with the audit record of its own.
 #[derive(Debug, Clone)]
 pub struct BulkNewUser {
     pub audit: AuditEntry,
     pub user: NewUser,
     pub id: UserId,
-    pub limit: LimitContext,
 }
 
 /// One user of a bulk update.
@@ -954,13 +930,12 @@ pub trait UserAdminRepo: Send + Sync {
 
     /// Re-enables a `disabled` user and lifts the `owner_disabled` block of its keys (a key also
     /// blocked by an administrator stays blocked). `false`: the user was not disabled and nothing
-    /// changed. The re-activation counts the user against the license again (`limit`).
+    /// changed.
     fn unblock_user(
         &self,
         audit: &AuditEntry,
         id: UserId,
         authorized_orgs: Option<&BTreeSet<OrgId>>,
-        limit: &LimitContext,
     ) -> impl Future<Output = Result<bool, TenancyError>> + Send;
 
     /// Creates every user in one transaction; one failure writes nothing. With `idem` the claim,

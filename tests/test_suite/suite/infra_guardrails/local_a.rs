@@ -1143,14 +1143,13 @@ async fn a_gemini_built_in_beside_declarations_is_denied_by_default_and_allowed_
     assert!(matches!(allowed, Verdict::Allow), "{allowed:?}");
 }
 
-mod d21_licensing {
+mod hide_secrets_in_scope {
     use litellm_app::guardrails::resolver::{
         GuardrailBindError, ResolveRequest, ResolveStage, ResolvedGuardrails,
     };
     use litellm_domain::guardrails::mounts::{
         RequestGuardrailFields, ResolveOptions, TeamGuardrailFlags,
     };
-    use litellm_domain::license::feature::FeatureId;
     use litellm_ports::guardrail::ResolveCtx;
     use litellm_test_suite::tenant::{GuardrailFixture, InstanceSpec};
 
@@ -1175,12 +1174,6 @@ mod d21_licensing {
             .await
     }
 
-    fn secrets_required() -> GuardrailBindError {
-        GuardrailBindError::LicenseRequired {
-            feature: FeatureId::EntGuardrailSecretDetection,
-        }
-    }
-
     fn member_names(resolved: &ResolvedGuardrails) -> Vec<&str> {
         resolved
             .set
@@ -1192,10 +1185,9 @@ mod d21_licensing {
     }
 
     #[tokio::test]
-    async fn unlicensed_hide_secrets_blocks_in_scope_requests_with_403_and_recovers_on_uninstall_or_license()
-     {
+    async fn hide_secrets_runs_on_an_in_scope_request() {
         bounded(async {
-            let mut w = GuardrailWorld::new("gr_d21_hide_secrets").await;
+            let mut w = GuardrailWorld::new("gr_hide_secrets_in_scope").await;
             let mut platform = InstanceSpec::new("platform-secrets", "hide-secrets", None);
             platform.default_on = true;
             let platform = GuardrailFixture::instance(&w.pool, &platform)
@@ -1215,23 +1207,10 @@ mod d21_licensing {
             b_other.project = None;
             b_other.key = None;
 
-            let refused = resolve(&w, &w.a.ctx()).await.unwrap_err();
-            assert_eq!(refused, secrets_required());
-            assert_eq!(
-                (refused.status(), refused.code()),
-                (403, "license_required")
-            );
-            assert_eq!(
-                resolve(&w, &w.b.ctx()).await,
-                Err(GuardrailBindError::LicenseRequired {
-                    feature: FeatureId::ScopedGuardrails
-                })
-            );
-            assert!(member_names(&resolve(&w, &b_other).await.unwrap()).is_empty());
-
-            w.kit.grant(&["scoped_guardrails"]).await;
-            assert_eq!(resolve(&w, &w.b.ctx()).await, Err(secrets_required()));
-            assert_eq!(resolve(&w, &w.a.ctx()).await, Err(secrets_required()));
+            let platform_only = resolve(&w, &w.a.ctx()).await.unwrap();
+            assert_eq!(member_names(&platform_only), ["platform-secrets"]);
+            let team_only = resolve(&w, &w.b.ctx()).await.unwrap();
+            assert_eq!(member_names(&team_only), ["team-secrets"]);
             assert!(member_names(&resolve(&w, &b_other).await.unwrap()).is_empty());
 
             sqlx::query!(
@@ -1247,28 +1226,6 @@ mod d21_licensing {
             w.publish().await;
             assert!(member_names(&resolve(&w, &w.a.ctx()).await.unwrap()).is_empty());
             assert!(member_names(&resolve(&w, &w.b.ctx()).await.unwrap()).is_empty());
-
-            sqlx::query!(
-                "UPDATE guardrail_configs SET default_on = true WHERE id = $1",
-                litellm_infra_postgres::ids::to_uuid(platform.ulid())
-            )
-            .execute(&w.pool)
-            .await
-            .unwrap();
-            GuardrailFixture::mount(&w.pool, "team", w.b.team.ulid(), scoped)
-                .await
-                .unwrap();
-            w.publish().await;
-            assert_eq!(resolve(&w, &w.a.ctx()).await, Err(secrets_required()));
-            assert_eq!(resolve(&w, &w.b.ctx()).await, Err(secrets_required()));
-
-            w.kit
-                .grant(&["scoped_guardrails", "ent_guardrail.secret_detection"])
-                .await;
-            let platform_only = resolve(&w, &w.a.ctx()).await.unwrap();
-            assert_eq!(member_names(&platform_only), ["platform-secrets"]);
-            let team_only = resolve(&w, &w.b.ctx()).await.unwrap();
-            assert_eq!(member_names(&team_only), ["team-secrets"]);
             w.close().await;
         })
         .await;

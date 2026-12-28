@@ -38,7 +38,7 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
             .await?;
         let effects = self
             .repo
-            .delete_team(&self.audit(actor), team, mode, self.limits().as_ref())
+            .delete_team(&self.audit(actor), team, mode)
             .await?;
         Ok(with_deferred(effects, &TEAM_DELETION_DEFERRED))
     }
@@ -70,10 +70,7 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
         org: OrgId,
     ) -> Result<CascadeEffects, TenancyError> {
         permit(actor, AdminResource::Organizations, &Target::default())?;
-        let effects = self
-            .repo
-            .delete_org(&self.audit(actor), org, self.limits().as_ref())
-            .await?;
+        let effects = self.repo.delete_org(&self.audit(actor), org).await?;
         Ok(with_deferred(effects, &TEAM_DELETION_DEFERRED))
     }
 
@@ -109,12 +106,7 @@ impl<R: TenancyRepo, G: IdGen> Tenancy<R, G> {
         let authorized = self.authorize_user_write(actor, user).await?;
         let effects = self
             .repo
-            .disable_user(
-                &self.audit(actor),
-                user,
-                authorized.as_ref(),
-                self.limits().as_ref(),
-            )
+            .disable_user(&self.audit(actor), user, authorized.as_ref())
             .await?;
         Ok(effects.map_or_else(CascadeEffects::default, |e| {
             with_deferred(e, &[DeferredEffect::OauthGrantsRevoked])

@@ -17,8 +17,6 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use http::{HeaderValue, StatusCode, header};
-use litellm_app::auth::AuthError;
-use litellm_app::error::AppError;
 use litellm_app::guardrails::admin::{
     Actor, DriverInfo, GuardrailAdmin, GuardrailAdminError, GuardrailAdminRepo, GuardrailConfigRow,
     GuardrailPatch, MountScope, NewGuardrail, TrialOutcome,
@@ -30,8 +28,6 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use crate::admin::{data_page_reply, shape};
-use crate::error::ErrorProtocol;
-use crate::inference::fail;
 use crate::ops::json_response;
 
 pub const MAX_BODY_BYTES: usize = 1_048_576;
@@ -104,10 +100,6 @@ pub(crate) fn admin_error(error: &GuardrailAdminError) -> Response {
             "forbidden",
             "the caller may not do this",
             None,
-        ),
-        GuardrailAdminError::LicenseRequired(feature) => fail(
-            &AppError::Auth(AuthError::LicenseRequired { feature: *feature }),
-            ErrorProtocol::OpenAi,
         ),
         GuardrailAdminError::Invalid { field, code } => error_body(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -291,7 +283,6 @@ fn driver_view(info: &DriverInfo) -> GuardrailDriverView {
         name: info.name.to_owned(),
         registered: info.registered,
         modes: info.modes.iter().map(|m| (*m).to_owned()).collect(),
-        license_feature: info.license_feature.map(str::to_owned),
         data_categories: info
             .data_categories
             .iter()
@@ -880,7 +871,6 @@ pub struct GuardrailDriverView {
     pub name: String,
     pub registered: bool,
     pub modes: Vec<String>,
-    pub license_feature: Option<String>,
     pub data_categories: Vec<String>,
     pub request_overridable: Vec<String>,
     pub default_api_base: Option<String>,

@@ -16,15 +16,12 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use futures_util::future::BoxFuture;
 use litellm_api_http::guardrails::{GuardrailsApi, MAX_BODY_BYTES, router};
 use litellm_app::auth::{ApiCredentials, AuthError, Credentials, Principal, RequestContext};
-use litellm_app::guardrails::admin::{
-    AdminServices, GuardrailAdmin, GuardrailAdminError, GuardrailWriteGate,
-};
+use litellm_app::guardrails::admin::{AdminServices, GuardrailAdmin};
 use litellm_app::guardrails::binder::RefusingModels;
 use litellm_app::guardrails::resolver::ManifestDrivers;
 use litellm_app::guardrails::runner::{GuardrailRunner, RequestModels};
 use litellm_app::identity::api_auth::{ApiAuthentication, McpAuthenticated};
 use litellm_app::integrations::{Actor, IntegrationSecrets, SecretOpenError};
-use litellm_app::license::GatedObject;
 use litellm_app::{SystemClock, UlidGen};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::guardrails::Mode;
@@ -32,8 +29,6 @@ use litellm_domain::guardrails::driver_kind::DriverKind;
 use litellm_domain::guardrails::failure::DriverFailure;
 use litellm_domain::guardrails::verdict::Verdict;
 use litellm_domain::ids::{OrgId, TeamId, UserId};
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::{GatedConfig, WriteClass, classify_write};
 use litellm_infra_guardrails_core::StaticGuardrailRegistry;
 use litellm_infra_guardrails_local::cel::CelRuleDriver;
 use litellm_infra_postgres::guardrails_admin::PgGuardrailAdmin;
@@ -62,7 +57,6 @@ const ORG_B: &str = "tok-org-b";
 const TEAM_A: &str = "tok-team-a";
 const VIEWER: &str = "tok-viewer";
 const PLAIN: &str = "hide-secrets";
-const LICENSED: &str = "banned_keywords";
 const CEL_RULE: &str = "cel_rule";
 const SECRET_PAYLOAD: &str = "stored-credential-plaintext-9f3a";
 
@@ -201,39 +195,22 @@ impl IntegrationSecrets for Secrets {
     }
 }
 
-/// The license decision of a write by the gate's own classification: without the entitlement a
-/// creation or an expansion is refused, a narrowing or a deletion passes.
-struct Licence(AtomicBool);
-
-impl GuardrailWriteGate for Licence {
-    fn check_write<'a>(
-        &'a self,
-        _actor: &'a Actor,
-        feature: FeatureId,
-        (before, after): (Option<&'a GatedConfig>, Option<&'a GatedConfig>),
-        _object: &'a GatedObject,
-    ) -> BoxFuture<'a, Result<WriteClass, GuardrailAdminError>> {
-        let class = classify_write(feature, before, after);
-        let allowed = self.0.load(Ordering::SeqCst)
-            || !matches!(class, WriteClass::Create | WriteClass::Expand);
-        Box::pin(async move {
-            if allowed {
-                Ok(class)
-            } else {
-                Err(GuardrailAdminError::LicenseRequired(feature))
-            }
-        })
-    }
+/// The manifest drivers a [`Probe`] stands in for: all but `cel_rule`, which the site registers
+/// itself, and `mcp_jwt_signer`, which only holds its name.
+fn vendor_names() -> Vec<&'static str> {
+    DriverKind::ALL
+        .iter()
+        .map(|kind| kind.name())
+        .filter(|name| ![CEL_RULE, "mcp_jwt_signer"].contains(name))
+        .collect()
 }
 
 /// The guardrail management routes over the real use cases and store of `pools`, behind the
 /// management authentication of the caller (the admin sample rig). The registry holds the real
-/// local driver `block_code_execution`; credentials are not used, so the secret store is a probe,
-/// and the license decisions of a write are `gate`'s.
-pub(crate) fn routes<Au, G>(pools: &PgPools, gate: G, auth: Au) -> Router
+/// local driver `block_code_execution`; credentials are not used, so the secret store is a probe.
+pub(crate) fn routes<Au>(pools: &PgPools, auth: Au) -> Router
 where
     Au: litellm_api_http::admin::extract::AdminAuthority,
-    G: GuardrailWriteGate + 'static,
 {
     let registry = Arc::new(
         StaticGuardrailRegistry::new()
@@ -260,7 +237,6 @@ where
             secrets: Arc::new(Secrets {
                 refuse: AtomicBool::new(false),
             }),
-            gate: Arc::new(gate),
             runner,
             models: RequestModels(Arc::new(RefusingModels)),
             ids: Arc::new(UlidGen),
@@ -280,7 +256,6 @@ struct Site {
     app: Router,
     a: FixtureIds,
     b: FixtureIds,
-    licence: Arc<Licence>,
     secrets: Arc<Secrets>,
 }
 
@@ -311,14 +286,11 @@ impl Site {
         let b = TenantFixture::insert_org_team_key(&pool).await.unwrap();
         let registry = Arc::new(
             StaticGuardrailRegistry::new()
-                .register(&[PLAIN], Arc::new(Probe(PLAIN)))
-                .unwrap()
-                .register(&[LICENSED], Arc::new(Probe(LICENSED)))
+                .register(&vendor_names(), Arc::new(Probe(PLAIN)))
                 .unwrap()
                 .register(&[CEL_RULE], Arc::new(CelRuleDriver::new()))
                 .unwrap(),
         );
-        let licence = Arc::new(Licence(AtomicBool::new(true)));
         let secrets = Arc::new(Secrets {
             refuse: AtomicBool::new(false),
         });
@@ -335,7 +307,6 @@ impl Site {
                 registry: Arc::clone(&registry) as Arc<dyn GuardrailRegistry>,
                 drivers: Arc::new(ManifestDrivers),
                 secrets: Arc::clone(&secrets) as Arc<dyn IntegrationSecrets>,
-                gate: Arc::clone(&licence) as Arc<dyn GuardrailWriteGate>,
                 runner,
                 models: RequestModels(Arc::new(RefusingModels)),
                 ids: Arc::new(UlidGen),
@@ -376,7 +347,6 @@ impl Site {
             app,
             a,
             b,
-            licence,
             secrets,
         }
     }
@@ -888,10 +858,6 @@ async fn driver_listing_matches_the_manifest_and_marks_p7_owned_entries() {
             false,
             "a P7 driver only holds its name"
         );
-        assert_eq!(
-            by_name(LICENSED)["license_feature"],
-            "ent_guardrail.banned_keywords"
-        );
         let (status, _) = site.get(TEAM_A, "/admin/v1/guardrail-drivers").await;
         assert_eq!(
             status,
@@ -908,8 +874,7 @@ async fn driver_listing_matches_the_manifest_and_marks_p7_owned_entries() {
 }
 
 #[tokio::test]
-async fn unlicensed_scoped_mount_writes_follow_check_write_create_expand_denied_narrow_delete_allowed()
- {
+async fn a_scoped_mount_is_created_widened_narrowed_and_deleted() {
     bounded(async {
         let site = Site::open("gr_admin_mounts").await;
         let (_, body) = site.create(PLATFORM, Some(site.a.org), "mounted").await;
@@ -934,39 +899,19 @@ async fn unlicensed_scoped_mount_writes_follow_check_write_create_expand_denied_
         let org = json!({ "type": "org", "id": site.a.org.to_string() });
         let team = json!({ "type": "team", "id": site.a.team.to_string() });
 
-        site.licence.0.store(false, Ordering::SeqCst);
-        let (status, body) = put(ORG_A, json!([org.clone()])).await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "an organization mount is core: {body}"
-        );
-        let (status, _) = put(ORG_A, json!([org.clone(), team.clone()])).await;
-        assert_eq!(
-            status,
-            StatusCode::FORBIDDEN,
-            "creating a team mount needs the license"
-        );
-        let (status, body) = put(ORG_A, json!([org.clone()])).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(
-            body["scopes"].as_array().unwrap().len(),
-            1,
-            "the refused write left the mounts"
-        );
-
-        site.licence.0.store(true, Ordering::SeqCst);
-        let (status, body) = put(ORG_A, json!([org.clone(), team.clone()])).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["scopes"].as_array().unwrap().len(), 2);
-
-        site.licence.0.store(false, Ordering::SeqCst);
-        let (status, body) = put(ORG_A, json!([org.clone()])).await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "narrowing passes unlicensed: {body}"
-        );
+        for scopes in [
+            json!([org.clone()]),
+            json!([org.clone(), team.clone()]),
+            json!([team.clone()]),
+        ] {
+            let (status, body) = put(ORG_A, scopes.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{scopes}: {body}");
+            assert_eq!(
+                body["scopes"].as_array().unwrap().len(),
+                scopes.as_array().unwrap().len(),
+                "{scopes}"
+            );
+        }
         let other = json!({ "type": "team", "id": site.b.team.to_string() });
         let (status, body) = put(ORG_A, json!([other])).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -987,7 +932,7 @@ async fn unlicensed_scoped_mount_writes_follow_check_write_create_expand_denied_
                 &[],
             )
             .await;
-        assert_eq!(status, StatusCode::NO_CONTENT, "deleting passes unlicensed");
+        assert_eq!(status, StatusCode::NO_CONTENT);
         let left = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM guardrail_mounts"#)
             .fetch_one(&site.pool)
             .await
@@ -999,19 +944,15 @@ async fn unlicensed_scoped_mount_writes_follow_check_write_create_expand_denied_
 }
 
 #[tokio::test]
-async fn a_licensed_driver_cannot_be_created_without_its_license() {
+async fn every_driver_can_be_created() {
     bounded(async {
-        let site = Site::open("gr_admin_license").await;
-        site.licence.0.store(false, Ordering::SeqCst);
-        let (status, body) = site
-            .create_with(PLATFORM, None, "kw", LICENSED, json!({}))
-            .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        site.licence.0.store(true, Ordering::SeqCst);
-        let (status, _) = site
-            .create_with(PLATFORM, None, "kw", LICENSED, json!({}))
-            .await;
-        assert_eq!(status, StatusCode::CREATED);
+        let site = Site::open("gr_admin_every_driver").await;
+        for driver in vendor_names() {
+            let (status, body) = site
+                .create_with(PLATFORM, None, driver, driver, json!({}))
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{driver}: {body}");
+        }
         site.close().await;
     })
     .await;

@@ -1,15 +1,13 @@
 //! The registered guardrail names of appendix A.3.2 against the production registry (the
 //! generated composition root of the server, compiled here unchanged): every name the manifest
 //! gives a gateway-owned driver resolves to a driver that declares the manifest's modes and
-//! capabilities, the names the MCP pipeline owns and the names without a driver resolve to
-//! nothing, and the enterprise names carry their license feature. The driver behaviour itself
-//! is covered by the per-family suites of this directory.
+//! capabilities, and the names the MCP pipeline owns and the names without a driver resolve to
+//! nothing. The driver behaviour itself is covered by the per-family suites of this directory.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use ::xtask::gen_integrations::{DriverEntry, GUARDRAIL_MANIFEST, Owner, parse_manifest};
 use litellm_domain::guardrails::Mode;
-use litellm_domain::guardrails::driver_kind::DriverKind;
 use litellm_domain::ids::GuardrailId;
 use litellm_ports::egress::GuardrailRegistry;
 use litellm_ports::guardrail::{DriverMetering, GuardrailDriver, ResolvedGuardrail, Unmetered};
@@ -145,38 +143,6 @@ fn the_names_the_mcp_pipeline_owns_and_the_names_without_a_driver_resolve_to_not
         "replaced by CEL and webhook"
     );
     assert!(registry.driver("no_such_driver").is_none());
-}
-
-#[test]
-fn a_license_feature_is_declared_by_the_manifest_and_the_domain_for_the_same_drivers() {
-    let mut licensed = BTreeSet::new();
-    for entry in entries() {
-        let kind = DriverKind::from_name(&entry.id)
-            .unwrap_or_else(|| panic!("`{}` is a driver kind", entry.id));
-        assert_eq!(
-            kind.license_feature().map(|f| f.id().to_owned()),
-            entry.license_feature,
-            "`{}` license feature",
-            entry.id
-        );
-        if entry.license_feature.is_some() {
-            licensed.insert(entry.id);
-        }
-    }
-    for enterprise in [
-        "banned_keywords",
-        "google_text_moderation",
-        "llama_guard",
-        "llm_guard",
-        "hide-secrets",
-        "openai_moderations",
-    ] {
-        assert!(
-            licensed.contains(enterprise),
-            "{enterprise} is an [ENT] driver"
-        );
-    }
-    assert!(!licensed.contains("cel_rule"), "the CEL driver is open");
 }
 
 #[derive(Deserialize)]

@@ -229,12 +229,6 @@ variable "drain_token_secret_arn" {
   }
 }
 
-variable "license_secret_arn" {
-  type        = string
-  description = "Optional secret holding the license import secret."
-  default     = null
-}
-
 variable "secrets_kms_key_arn" {
   type        = string
   description = "KMS key that encrypts the secrets, when it is not the AWS managed key."

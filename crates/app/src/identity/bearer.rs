@@ -21,7 +21,6 @@ use litellm_domain::identity::provider::{
     IntrospectionConfig, JwtConfig, ProviderConfig, Unregistered,
 };
 use litellm_domain::ids::{IdentityProviderId, TeamId, UserId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_ports::clock::Clock;
 use litellm_ports::identity::{
     IdentityRepo, IdentityRepoError, JwksSource, OidcCredentials, TokenIntrospector, VerifiedJwt,
@@ -35,7 +34,6 @@ use super::api_auth::BearerAuthentication;
 use super::directory::{IdentityDirectory, LoadedProvider};
 use super::login::{LoginFailure, UserResolver};
 use crate::auth::{AuthError, Credentials, Selected, Selection};
-use crate::license::{RuntimeDecision, RuntimeGate};
 
 const MAX_ALLOW_CACHE: Duration = Duration::from_secs(60);
 const DENY_CACHE: Duration = Duration::from_secs(10);
@@ -67,25 +65,23 @@ struct Slot {
 }
 
 /// The JWT and introspection methods over the identity directory.
-pub struct TokenAuth<R, J, T, U, K, V, C> {
+pub struct TokenAuth<R, J, T, U, K, C> {
     directory: IdentityDirectory<R>,
     jwks: J,
     introspector: T,
     resolver: U,
     credentials: K,
-    gate: V,
     clock: C,
     cache: Cache<[u8; 32], Cached>,
 }
 
-impl<R, J, T, U, K, V, C> TokenAuth<R, J, T, U, K, V, C>
+impl<R, J, T, U, K, C> TokenAuth<R, J, T, U, K, C>
 where
     R: IdentityRepo,
     J: JwksSource,
     T: TokenIntrospector,
     U: UserResolver,
     K: OidcCredentials,
-    V: RuntimeGate,
     C: Clock,
 {
     pub fn new(
@@ -94,7 +90,6 @@ where
         introspector: T,
         resolver: U,
         credentials: K,
-        gate: V,
         clock: C,
     ) -> Self {
         TokenAuth {
@@ -103,21 +98,11 @@ where
             introspector,
             resolver,
             credentials,
-            gate,
             clock,
             cache: Cache::builder()
                 .time_to_live(MAX_ALLOW_CACHE)
                 .max_capacity(CACHE_CAPACITY)
                 .build(),
-        }
-    }
-
-    fn licensed(&self, feature: FeatureId, provider: &LoadedProvider) -> Result<(), AuthError> {
-        match self.gate.runtime(feature, &provider.row.id.to_string()) {
-            RuntimeDecision::Allowed => Ok(()),
-            RuntimeDecision::Skip | RuntimeDecision::Block => {
-                Err(AuthError::LicenseRequired { feature })
-            }
         }
     }
 
@@ -166,7 +151,6 @@ where
             );
             return Err(AuthError::Unauthenticated);
         };
-        self.licensed(FeatureId::JwtAuth, &provider)?;
         let slot = slot_of("jwt", provider.row.id, token, generation);
         if let Some(decided) = self.decided(&slot, now).await {
             return decided;
@@ -221,7 +205,6 @@ where
                 LoginFailure::Unavailable | LoginFailure::WebhookFailed => AuthError::Unavailable,
                 LoginFailure::Denied(_)
                 | LoginFailure::EmailInUse
-                | LoginFailure::LicenseLimit
                 | LoginFailure::LastPlatformAdmin => {
                     tracing::info!(event = "auth_rejected", reason = "jwt_user", failure = ?failure, provider = %provider.row.id);
                     AuthError::Unauthenticated
@@ -257,7 +240,6 @@ where
         else {
             return Ok(None);
         };
-        self.licensed(FeatureId::JwtKeyMapping, provider)?;
         let key = match self.directory.repo().mapped_key(mapping.key_id).await {
             Ok(key) => key,
             Err(IdentityRepoError::NotFound) => return Err(AuthError::Unauthenticated),
@@ -296,7 +278,6 @@ where
         let ProviderConfig::Introspection(cfg) = &provider.config else {
             return Err(AuthError::Unauthenticated);
         };
-        self.licensed(FeatureId::Oauth2Introspection, &provider)?;
         let slot = slot_of("introspection", provider.row.id, token, generation);
         if let Some(decided) = self.decided(&slot, now).await {
             return decided;
@@ -342,14 +323,13 @@ where
     }
 }
 
-impl<R, J, T, U, K, V, C> BearerAuthentication for TokenAuth<R, J, T, U, K, V, C>
+impl<R, J, T, U, K, C> BearerAuthentication for TokenAuth<R, J, T, U, K, C>
 where
     R: IdentityRepo,
     J: JwksSource,
     T: TokenIntrospector,
     U: UserResolver,
     K: OidcCredentials,
-    V: RuntimeGate,
     C: Clock,
 {
     fn recognizes(&self, creds: &Credentials) -> bool {

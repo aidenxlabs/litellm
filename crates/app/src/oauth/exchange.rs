@@ -16,7 +16,6 @@ use base64::engine::general_purpose::STANDARD;
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_domain::ids::{ApiKeyId, IdentityProviderId, TeamId, UserId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::oauth::grant::GrantKind;
 use litellm_domain::oauth::scope::OAuthScope;
 use litellm_ports::clock::Clock;
@@ -37,7 +36,6 @@ use crate::auth::{AuthError, Selected};
 use crate::identity::bearer::{assertion as jwt_assertion, claim_values, jwt_team};
 use crate::identity::directory::{IdentityDirectory, LoadedProvider};
 use crate::identity::login::{LoginFailure, UserResolver};
-use crate::license::{RuntimeDecision, RuntimeGate};
 
 pub const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 pub const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
@@ -152,7 +150,6 @@ pub struct ExchangeService<C, G, P> {
     verifier: Arc<dyn AssertionVerifier>,
     principals: Arc<dyn PrincipalDirectory>,
     replay: P,
-    gate: Arc<dyn RuntimeGate>,
     apps: Vec<ExchangeApp>,
     clock: Arc<dyn Clock>,
     cfg: Arc<OAuthConfig>,
@@ -171,7 +168,6 @@ where
         verifier: Arc<dyn AssertionVerifier>,
         principals: Arc<dyn PrincipalDirectory>,
         replay: P,
-        gate: Arc<dyn RuntimeGate>,
         apps: Vec<ExchangeApp>,
         clock: Arc<dyn Clock>,
         cfg: Arc<OAuthConfig>,
@@ -182,7 +178,6 @@ where
             verifier,
             principals,
             replay,
-            gate,
             apps,
             clock,
             cfg,
@@ -202,16 +197,6 @@ where
             (None, _) => Ok(()),
             (Some(expected), Some(given)) if expected == given => Ok(()),
             (Some(_), _) => Err(denied()),
-        }
-    }
-
-    fn licensed(&self, feature: FeatureId, scope_key: &str) -> Result<(), OAuthError> {
-        match self.gate.runtime(feature, scope_key) {
-            RuntimeDecision::Allowed => Ok(()),
-            RuntimeDecision::Skip | RuntimeDecision::Block => Err(OAuthError::new(
-                OAuthErrorKind::UnauthorizedClient,
-                "the license does not cover this grant",
-            )),
         }
     }
 
@@ -250,10 +235,6 @@ where
         scope: Option<&str>,
     ) -> Result<IssuedTokens, OAuthError> {
         self.authenticate(client)?;
-        self.licensed(
-            FeatureId::McpIdpTokenExchange,
-            &format!("oauth_client:{}", client.client_id),
-        )?;
         let record = self.clients.resolve(client.client_id).await?;
         let scopes = Self::scopes(scope)?;
         let now = self.clock.now();
@@ -345,14 +326,9 @@ where
         }
     }
 
-    /// A `jwt_key_mappings` row decides first and needs its feature licensed; without a row the
-    /// claims select the user.
+    /// A `jwt_key_mappings` row decides first; without a row the claims select the user.
     async fn principal(&self, verified: &VerifiedAssertion) -> Result<Principal, OAuthError> {
         if let Some(mapped) = self.principals.mapped(verified).await? {
-            self.licensed(
-                FeatureId::JwtKeyMapping,
-                &format!("identity_provider:{}", verified.provider),
-            )?;
             return Ok(mapped);
         }
         self.principals
@@ -449,14 +425,12 @@ fn form_decode(raw: &str) -> Option<String> {
 
 /// The identity provider side of the exchange grants over the gateway's own JWT authentication:
 /// the provider directory, the JWK Set verification and the login resolver that API requests
-/// authenticate with. An assertion is judged by the very rules a bearer token is, and the licence
-/// of the provider's JWT authentication applies to it.
+/// authenticate with. An assertion is judged by the very rules a bearer token is.
 pub struct IdentityAssertions<R, J, U, T> {
     directory: IdentityDirectory<R>,
     jwks: J,
     users: Arc<U>,
     teams: T,
-    gate: Arc<dyn RuntimeGate>,
 }
 
 impl<R, J, U, T> IdentityAssertions<R, J, U, T> {
@@ -465,14 +439,12 @@ impl<R, J, U, T> IdentityAssertions<R, J, U, T> {
         jwks: J,
         users: Arc<U>,
         teams: T,
-        gate: Arc<dyn RuntimeGate>,
     ) -> IdentityAssertions<R, J, U, T> {
         IdentityAssertions {
             directory,
             jwks,
             users,
             teams,
-            gate,
         }
     }
 }
@@ -570,13 +542,6 @@ where
                 .filter(|audience| allowed.as_ref().is_none_or(|set| set.contains(audience)))
                 .find_map(|audience| self.directory.jwt_provider_for(&jwt.issuer, audience))
                 .ok_or_else(|| refused("issuer_or_audience"))?;
-            match self
-                .gate
-                .runtime(FeatureId::JwtAuth, &provider.row.id.to_string())
-            {
-                RuntimeDecision::Allowed => {}
-                RuntimeDecision::Skip | RuntimeDecision::Block => return Err(refused("licence")),
-            }
             let verified = self
                 .jwks
                 .verify_jwt(&provider.row, &cfg, &token, now)

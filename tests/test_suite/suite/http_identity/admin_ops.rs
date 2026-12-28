@@ -42,10 +42,6 @@ use super::{Base, body_json};
 struct Probe;
 
 impl SystemProbe for Probe {
-    fn license_expires_at(&self) -> Option<Timestamp> {
-        None
-    }
-
     fn redis_degraded(&self) -> bool {
         false
     }

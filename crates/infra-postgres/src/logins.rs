@@ -18,15 +18,13 @@ use litellm_ports::identity::{
     AppliedPlan, IdentityRepoError, LocalCredential, LoginApplied, LoginLookup, LoginRepo,
     LoginRepoError, SessionSubject,
 };
-use litellm_ports::license::LimitContext;
-use litellm_ports::tenancy::{AuditActorKind, AuditEntry, TenancyError};
+use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::ids::{from_uuid, to_uuid};
-use crate::license::{UsageChange, adjust_usage};
 use crate::pools::PgPools;
 use crate::revision::bump;
 use crate::tenancy::{Audited, write_audit, write_audit_details};
@@ -548,22 +546,6 @@ async fn insert_identity(
     )
 }
 
-async fn count_license(
-    conn: &mut PgConnection,
-    audit: &AuditEntry,
-    limit: Option<&LimitContext>,
-) -> Result<(), LoginRepoError> {
-    let Some(limit) = limit else {
-        return Ok(());
-    };
-    adjust_usage(conn, UsageChange::Add(limit, audit))
-        .await
-        .map_err(|e| match e {
-            TenancyError::LicenseLimit(rejected) => LoginRepoError::LicenseLimit(rejected),
-            other => db(other),
-        })
-}
-
 /// Inserts the user a login creates and its identity link.
 async fn insert_sso_user(
     conn: &mut PgConnection,
@@ -632,8 +614,7 @@ async fn create_jit_user(
     };
     write_audit_details(conn, audit, what, &details)
         .await
-        .map_err(db)?;
-    count_license(conn, audit, plan.limit.as_ref()).await
+        .map_err(db)
 }
 
 /// Consumes the pending invitation `invitation` of `plan.email` and creates the invited user in the
@@ -696,8 +677,7 @@ async fn create_invited_user(
     };
     write_audit_details(conn, audit, what, &details)
         .await
-        .map_err(db)?;
-    count_license(conn, audit, plan.limit.as_ref()).await
+        .map_err(db)
 }
 
 /// Applies `plan.diff` to what the provider granted: removals first, then additions that never

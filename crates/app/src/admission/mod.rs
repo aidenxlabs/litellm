@@ -56,7 +56,6 @@ use litellm_domain::ids::{
     DeploymentId, EndUserId, InstanceId, McpServerId, McpToolId, ModelGroupId, OperationId, OrgId,
     ShadowEvalJobId, TagId,
 };
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::limits::{Budget, BudgetPeriod, LimitScope, RateLimits, ScopeKind, TpmBasis};
 use litellm_domain::managed::ManagedId;
 use litellm_domain::mcp::server::ApprovalStatus;
@@ -88,7 +87,6 @@ use crate::billing::{
 use crate::config::{Snapshot, SnapshotHandle};
 use crate::end_users::{EndUserCache, EndUserResolution, effective_policy, effective_sources};
 use crate::inference::SettlementSubmitter;
-use crate::license::{RuntimeDecision, RuntimeGate};
 use backlog::{BacklogBlocked, BacklogGuard};
 use degrade::{AlertPacer, LocalLimiter};
 use gate::CompensationAlarm;
@@ -803,8 +801,6 @@ pub struct AdmissionParts<B, L, E: EndUserRepo, C, G> {
     pub snapshot: SnapshotHandle,
     pub clock: C,
     pub ids: G,
-    /// The license gate of the request path; an unlicensed `priority_reservation` is skipped.
-    pub gate: Arc<dyn RuntimeGate>,
 }
 
 /// Where a request's limits were counted.
@@ -1266,7 +1262,6 @@ pub struct AdmissionService<
     snapshot: SnapshotHandle,
     clock: C,
     ids: G,
-    gate: Arc<dyn RuntimeGate>,
     cfg: AdmissionConfig,
     alarm: AlertPacer,
     compensation: Arc<CompensationAlarm<B>>,
@@ -1300,7 +1295,6 @@ where
             snapshot: parts.snapshot,
             clock: parts.clock,
             ids: parts.ids,
-            gate: parts.gate,
             cfg,
             alarm: AlertPacer::default(),
             compensation,
@@ -1601,7 +1595,7 @@ where
         }
         let token = self.ids.ulid().to_string();
         let priority = if shape.billable {
-            priority_scope(&plan, team, &p.key_admission, &group, self.gate.as_ref())?
+            priority_scope(&plan, team, &p.key_admission, &group)?
         } else {
             None
         };
@@ -2635,25 +2629,25 @@ fn check_ptu(
 /// The group's priority-share scope (D14): counted under the effective class — the team's class,
 /// else the key's, lowered (never raised) by the requested class among the group's classes; a
 /// class without a share is the default class — and enforced once the group is saturated;
-/// `None` when the group's capacity is unknown in both dimensions, and while `priority_reservation`
-/// is not licensed (D-P4): the group then runs on the fair share, with one counted alert per hour.
+/// `None` when the group reserves no shares or its capacity is unknown in both dimensions: the group
+/// then runs on the fair share.
 fn priority_scope(
     plan: &CallPlan,
     team: &TeamRow,
     key: &KeyAdmission,
     group: &Group<'_>,
-    gate: &dyn RuntimeGate,
 ) -> Result<Option<ScopeRequest>, AdmissionFailure> {
     let capacity_rpm = group_capacity(&group.deployments, CapacityDim::Rpm);
     let capacity_tpm = group_capacity(&group.deployments, CapacityDim::Tpm);
     if capacity_rpm.is_none() && capacity_tpm.is_none() {
         return Ok(None);
     }
-    let scope_key = format!("model_group:{}", plan.served_group);
-    if gate.runtime(FeatureId::PriorityReservation, &scope_key) != RuntimeDecision::Allowed {
+    let Some(admission) = group
+        .admission
+        .filter(|admission| !admission.priority_reservation.is_empty())
+    else {
         return Ok(None);
-    }
-    let admission = group.admission.cloned().unwrap_or_default();
+    };
     let shares = normalize_shares(&admission.priority_reservation, admission.default_priority);
     // The classes a request may ask for: the group's own (the domain only ever lowers to one).
     let requestable: BTreeSet<String> = shares.keys().cloned().collect();

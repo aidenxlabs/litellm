@@ -179,11 +179,6 @@ pub enum AdminResource {
     AuthPolicy,
     Sessions,
     Invitations,
-    /// Licenses and the signed revocation list.
-    License,
-    DeploymentIdentity,
-    /// Configurations that use an unlicensed feature (§8.17.15); read-only.
-    GatedConfigs,
     McpOpenapiSpecs,
     McpStdioSpecs,
     McpToolsets,
@@ -266,7 +261,6 @@ pub enum Action {
     ApproveScimGuard,
     MergeUsers,
     ConfirmPlatformRoleMapping,
-    ReadEntitlements,
     /// `identity-providers/{id}/debug-login` (§8.21.14).
     DebugLogin,
     /// Approving or rejecting a guardrail instance that awaits review (§8.22.6).
@@ -349,8 +343,6 @@ pub enum OwnerReach {
 /// - `McpRevokeUserCredential`: `org` = the credential server's `owner_org` (`None` for a global server, so only a platform admin revokes it), `owner_user` = the credential owner, `owner_reach` = `owner_reach(owner grants, org)`; the handler also checks the credential row's `org_id` equals `org`
 /// - list endpoints judge each row with its own `owner_reach` and drop denied rows; a list-level
 ///   Target without an owner is denied
-/// - `GatedConfigs`: `org` = the row's `owner_org`, `None` for global rows (org admins cannot see
-///   them)
 /// - `DebugLogin`: platform_admin only, independent of the Target
 /// - email-domain revoke of a verified claim uses `ApproveEmailDomain`, of a pending claim
 ///   `Write(EmailDomains)` (the organization's own admin may withdraw it); merges only go through
@@ -493,8 +485,8 @@ fn caller_user(caller: &Caller) -> Option<UserId> {
     }
 }
 
-/// What a caller may do without any role (§8.21.12, §8.17.15): read the entitlement summary in
-/// a console session, and view its own identity links and view or revoke its own sessions.
+/// What a caller may do without any role (§8.21.12): view its own identity links and view or
+/// revoke its own sessions.
 fn self_service_allows(
     caller: &Caller,
     me: Option<UserId>,
@@ -503,10 +495,6 @@ fn self_service_allows(
 ) -> bool {
     let own = matches!((me, target.owner_user), (Some(a), Some(b)) if a == b);
     match action {
-        Action::ReadEntitlements => match caller {
-            Caller::Session { .. } => true,
-            Caller::Key { .. } | Caller::External { .. } | Caller::MasterKey => false,
-        },
         Action::Read(AdminResource::UserIdentities | AdminResource::Sessions)
         | Action::Write(AdminResource::Sessions) => own,
         // Design §8.11.1: `me/provider-connections` is "已登录即可 | 自己": every console session
@@ -559,7 +547,7 @@ fn required_scope(action: &Action) -> KeyScope {
         Action::Inference => KeyScope::Inference,
         Action::Mcp => KeyScope::Mcp,
         Action::ManageOwnMcpCredential => KeyScope::AdminWrite,
-        Action::Read(_) | Action::ReadEntitlements => KeyScope::AdminRead,
+        Action::Read(_) => KeyScope::AdminRead,
         Action::Write(_)
         | Action::RotateKey
         | Action::ClaimKey
@@ -605,17 +593,11 @@ fn key_gate(
         });
     }
     let needed = required_scope(action);
-    let any_admin_scope =
-        matches!(action, Action::ReadEntitlements) && scopes.contains(&KeyScope::AdminWrite);
-    if !scopes.contains(&needed) && !any_admin_scope {
+    if !scopes.contains(&needed) {
         return Some(Decision::Deny(DenyReason::MissingKeyScope(needed)));
     }
-    // Inference, MCP and the entitlement summary are authorised by the scope itself.
-    matches!(
-        action,
-        Action::Inference | Action::Mcp | Action::ReadEntitlements
-    )
-    .then_some(Decision::Allow)
+    // Inference and MCP are authorised by the scope itself.
+    matches!(action, Action::Inference | Action::Mcp).then_some(Decision::Allow)
 }
 
 pub(crate) fn grant_allows(
@@ -662,7 +644,6 @@ fn role_allows(role: Role, me: Option<UserId>, action: &Action, target: &Target)
                 action,
                 Action::Inference
                     | Action::Mcp
-                    | Action::Write(AdminResource::GatedConfigs)
                     | Action::Read(AdminResource::ProviderConnections)
                     | Action::Write(AdminResource::ProviderConnections)
             ) && !(matches!(action, Action::McpMakePublic | Action::MakePublic(_))
@@ -673,7 +654,6 @@ fn role_allows(role: Role, me: Option<UserId>, action: &Action, target: &Target)
             Action::Read(r) if !matches!(
                 r,
                 AdminResource::Sessions
-                    | AdminResource::DeploymentIdentity
                     | AdminResource::McpUserCredentials
                     | AdminResource::OauthClients
                     | AdminResource::ProviderConnections
@@ -777,9 +757,6 @@ fn org_manages(resource: AdminResource) -> bool {
         | AdminResource::AuditLogs
         | AdminResource::RequestLogs
         | AdminResource::AuthSettings
-        | AdminResource::License
-        | AdminResource::DeploymentIdentity
-        | AdminResource::GatedConfigs
         | AdminResource::McpStdioSpecs
         | AdminResource::McpCatalog
         | AdminResource::OauthClients
@@ -839,7 +816,6 @@ fn within_owner_ceiling(action: &Action, target: &Target) -> bool {
         | Action::ApproveScimGuard
         | Action::MergeUsers
         | Action::ConfirmPlatformRoleMapping
-        | Action::ReadEntitlements
         | Action::DebugLogin
         | Action::ReviewGuardrail
         | Action::McpPin
@@ -887,7 +863,6 @@ fn org_admin_provider_allows(action: &Action, target: &Target) -> bool {
             | Action::ApproveEmailDomain
             | Action::MergeUsers
             | Action::ConfirmPlatformRoleMapping
-            | Action::ReadEntitlements
             | Action::DebugLogin
             | Action::ReviewGuardrail
             | Action::McpPin
@@ -920,7 +895,6 @@ fn org_admin_allows(action: &Action) -> bool {
                         | AdminResource::AuditLogs
                         | AdminResource::RequestLogs
                         | AdminResource::Organizations
-                        | AdminResource::GatedConfigs
                         // The built-in MCP catalog is read-only and global; an org admin reads it
                         // through the visible scope (§8.10.23, ruling 137), never writes it.
                         | AdminResource::McpCatalog
@@ -949,7 +923,6 @@ fn org_admin_allows(action: &Action) -> bool {
         | Action::ApproveScimGuard
         | Action::MergeUsers
         | Action::ConfirmPlatformRoleMapping
-        | Action::ReadEntitlements
         | Action::DebugLogin
         | Action::ReviewGuardrail
         | Action::McpMakePublic
@@ -1018,7 +991,6 @@ fn team_admin_allows(action: &Action) -> bool {
         | Action::ApproveScimGuard
         | Action::MergeUsers
         | Action::ConfirmPlatformRoleMapping
-        | Action::ReadEntitlements
         | Action::DebugLogin
         | Action::ReviewGuardrail
         | Action::McpPin
@@ -1059,7 +1031,6 @@ fn project_admin_allows(action: &Action) -> bool {
         | Action::ApproveScimGuard
         | Action::MergeUsers
         | Action::ConfirmPlatformRoleMapping
-        | Action::ReadEntitlements
         | Action::DebugLogin
         | Action::ReviewGuardrail
         | Action::McpSubmit
@@ -1111,7 +1082,6 @@ fn member_allows(action: &Action) -> bool {
         | Action::ApproveScimGuard
         | Action::MergeUsers
         | Action::ConfirmPlatformRoleMapping
-        | Action::ReadEntitlements
         | Action::DebugLogin
         | Action::ReviewGuardrail
         | Action::McpPin
@@ -1156,7 +1126,6 @@ fn viewer_allows(action: &Action) -> bool {
         | Action::ApproveScimGuard
         | Action::MergeUsers
         | Action::ConfirmPlatformRoleMapping
-        | Action::ReadEntitlements
         | Action::DebugLogin
         | Action::ReviewGuardrail
         | Action::McpSubmit

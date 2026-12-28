@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use futures_util::future::BoxFuture;
-use jiff::Timestamp;
 use litellm_api_http::admin::{cache, health, provider_connections, system};
 use litellm_app::admin::cache::{CacheAdminService, LayeredCacheAdmin};
 use litellm_app::admin::health::{HealthAdmin, HealthParts, PodLookup};
@@ -20,7 +19,6 @@ use litellm_app::admin::system::{
 use litellm_app::config::SnapshotHandle;
 use litellm_app::inference::CredentialResolver;
 use litellm_app::jobs::{ActiveProbe, ProbeServices};
-use litellm_app::license::LicenseHandle;
 use litellm_app::ops::ReadinessHandle;
 use litellm_app::secrets::CredentialService;
 use litellm_app::{SystemClock, UlidGen};
@@ -115,7 +113,6 @@ impl PodLookup for K8sPods {
 
 /// The in-process facts of this instance, from the bootstrap configuration and its handles.
 struct ServerProbe {
-    license: LicenseHandle,
     readiness: ReadinessHandle,
     repo: PgSystemRepo,
     redis: RedisClient,
@@ -135,10 +132,6 @@ fn millis(elapsed: Duration) -> Option<u64> {
 }
 
 impl SystemProbe for ServerProbe {
-    fn license_expires_at(&self) -> Option<Timestamp> {
-        self.license.load().expires_at
-    }
-
     fn redis_degraded(&self) -> bool {
         self.readiness.report().checks.get("redis") == Some(&"degraded")
     }
@@ -297,7 +290,6 @@ pub(crate) fn routes(parts: OpsParts<'_>) -> Result<Router, StartupError> {
             PgKekStore::new(pools),
             PgInstanceRegistry::new(pools),
             ServerProbe {
-                license: identity.license(),
                 readiness,
                 repo: PgSystemRepo::new(pools),
                 redis: redis.clone(),

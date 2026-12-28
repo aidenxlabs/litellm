@@ -109,7 +109,6 @@ fn no_production_crate_may_depend_on_test_support() {
         "litellm-sandbox-runner",
         "litellm-client",
         "litellm-cli",
-        "litellm-license-signer",
     ];
     for prod in production {
         let g = CrateGraph::from_edges(

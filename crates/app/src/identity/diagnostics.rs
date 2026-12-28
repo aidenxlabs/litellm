@@ -18,8 +18,6 @@ use litellm_domain::identity::provider::{
 };
 use litellm_domain::identity::webhook::AuthWebhookRequest;
 use litellm_domain::ids::{EventId, IdentityProviderId};
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::{Entitlement, entitled};
 use litellm_ports::identity::{
     AuthWebhookClient, IdentityRepo, IdpError, JwtProbe, OidcClient, OidcCredentials, OidcExchange,
     OidcProbe, ProviderRow, SamlVerifier, SsoWebhookClient, TokenIntrospector, scope_of,
@@ -37,7 +35,6 @@ use super::providers::{IdentityError, provider_target};
 use super::sessions::random_token;
 use super::sso::{OidcStarted, SsoError};
 use crate::admin::tenancy::audit_entry;
-use crate::license::LicenseHandle;
 
 const FLOW_TTL: Duration = Duration::from_secs(600);
 const MAX_STATE_CHARS: usize = 128;
@@ -173,7 +170,6 @@ enum Refusal {
     Unknown,
     NotOidc,
     Inactive,
-    LicenseRequired,
 }
 
 impl From<Refusal> for IdentityError {
@@ -186,9 +182,6 @@ impl From<Refusal> for IdentityError {
             Refusal::Inactive => {
                 IdentityError::Validation("the provider is not enabled and active".to_owned())
             }
-            Refusal::LicenseRequired => IdentityError::LicenseRequired {
-                feature: FeatureId::OrgIdp,
-            },
         }
     }
 }
@@ -197,7 +190,6 @@ impl From<Refusal> for SsoError {
     fn from(refusal: Refusal) -> SsoError {
         match refusal {
             Refusal::Unknown | Refusal::NotOidc | Refusal::Inactive => SsoError::UnknownState,
-            Refusal::LicenseRequired => SsoError::LicenseRequired(FeatureId::OrgIdp),
         }
     }
 }
@@ -211,7 +203,6 @@ pub struct ProviderDiagnostics<R, O, J, K, T, W, F> {
     webhook: W,
     saml: Arc<dyn SamlVerifier>,
     flows: F,
-    license: LicenseHandle,
     callback: Url,
 }
 
@@ -237,7 +228,6 @@ where
         webhook: W,
         saml: Arc<dyn SamlVerifier>,
         flows: F,
-        license: LicenseHandle,
         public_base_url: &Url,
     ) -> Result<Self, SsoError> {
         Ok(Self {
@@ -249,7 +239,6 @@ where
             webhook,
             saml,
             flows,
-            license,
             callback: endpoint(
                 public_base_url,
                 &["auth", "v1", "oidc", "debug", "callback"],
@@ -419,7 +408,7 @@ where
             .map_err(idp_kind)
     }
 
-    /// The enabled, active OIDC provider `id`; an organization's provider also needs `org_idp`.
+    /// The enabled, active OIDC provider `id`.
     fn debuggable(
         &self,
         id: IdentityProviderId,
@@ -435,14 +424,6 @@ where
             return Err(Refusal::NotOidc);
         };
         let cfg = cfg.clone();
-        if loaded.row.owner_org.is_some()
-            && !matches!(
-                entitled(&self.license.load(), FeatureId::OrgIdp),
-                Entitlement::Entitled
-            )
-        {
-            return Err(Refusal::LicenseRequired);
-        }
         Ok((loaded, cfg))
     }
 

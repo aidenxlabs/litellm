@@ -1969,22 +1969,17 @@ async fn full_browser_flow_with_keycloak_login_and_fake_upstream_oauth() {
     realm.delete().await.unwrap();
 }
 
-/// L-1: the authorization server's local-session path depends on no controlled feature. With no
-/// license installed (community) and no identity provider configured, a user signed in through
-/// the local password login authorizes a client and redeems the code for tokens.
+/// With no identity provider configured, a user signed in through the local password login
+/// authorizes a client and redeems the code for tokens.
 #[tokio::test]
-async fn unlicensed_or_missing_idp_does_not_block_local_login_based_authorization() {
+async fn a_local_login_authorizes_a_client_without_an_identity_provider() {
     use crate::app::oauth::admission::{admission, gateway};
     use crate::http_identity::{Base, PASSWORD, Req, cookie_named, edge};
     use litellm_api_http::auth_v1::{AuthV1State, router as auth_router};
     use litellm_app::auth::Selected;
     use litellm_app::mcp::session::McpAdmission;
-    use litellm_domain::state::license::LicenseState;
 
-    let base = Base::new("http_mcp_oauth_unlicensed_local").await;
-    let evaluation = base.license.load();
-    assert_eq!(evaluation.state, LicenseState::Community);
-    assert_eq!(evaluation.effective_license, None);
+    let base = Base::new("http_mcp_oauth_local_login").await;
     let user = base.user_with_password("erin@example.test", PASSWORD).await;
     let login_app = auth_router(AuthV1State {
         sso: base.sso(),
@@ -2142,18 +2137,6 @@ impl litellm_ports::sessions::ReplayGuard for Seen {
     }
 }
 
-struct Licensed;
-
-impl litellm_app::license::RuntimeGate for Licensed {
-    fn runtime(
-        &self,
-        _: litellm_domain::license::feature::FeatureId,
-        _: &str,
-    ) -> litellm_app::license::RuntimeDecision {
-        litellm_app::license::RuntimeDecision::Allowed
-    }
-}
-
 fn assertion_claims(client: &str, jti: &str) -> serde_json::Map<String, Value> {
     let Value::Object(claims) = json!({
         "iss": "https://idp.example.test", "sub": "alice", "aud": BASE, "exp": 1_900_000_000,
@@ -2211,7 +2194,6 @@ async fn exchange_app() -> (Router, String) {
         idp,
         Arc::new(principal),
         Seen::default(),
-        Arc::new(Licensed),
         vec![ExchangeApp {
             client_id: id.clone(),
             secret: Some(SecretValue::new(APP_SECRET)),

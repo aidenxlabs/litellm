@@ -13,8 +13,7 @@ use litellm_app::identity::sso::{OidcStarted, Sso, SsoError};
 use litellm_domain::authz::Role;
 use litellm_domain::identity::login::LoginDenied;
 use litellm_domain::identity::provider::{OidcConfig, ProviderKind};
-use litellm_domain::ids::{IdentityProviderId, LicenseId};
-use litellm_domain::license::feature::FeatureId;
+use litellm_domain::ids::IdentityProviderId;
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_identity::saml::{
     BergshamraSamlVerifier, ExtractedAssertion, to_verified_assertion,
@@ -176,12 +175,7 @@ async fn build_sso_with(
         local_issuer,
     };
     let flows = RedisFlowStore::new(client, KeySpace::new(rig._redis.prefix()));
-    let login = LoginOrchestrator::new(
-        Arc::clone(&rig.sessions),
-        rig.license.clone(),
-        UlidGen,
-        NoSsoWebhook,
-    );
+    let login = LoginOrchestrator::new(Arc::clone(&rig.sessions), UlidGen, NoSsoWebhook);
     Sso::new(
         Arc::clone(&rig.sessions),
         login,
@@ -190,7 +184,6 @@ async fn build_sso_with(
         Secret(secret),
         BergshamraSamlVerifier::new(),
         saml,
-        rig.license.clone(),
         &Url::parse("https://gw.example.test/").unwrap(),
     )
     .unwrap()
@@ -549,9 +542,9 @@ async fn an_invitation_is_consumed_through_the_whole_oidc_flow_only_for_a_verifi
 }
 
 #[tokio::test]
-async fn unlicensed_org_idp_blocks_login_but_platform_oidc_works() {
+async fn users_sign_in_through_platform_and_organization_providers() {
     bounded(async {
-        let s = SsoRig::new("sso_org_license").await;
+        let s = SsoRig::new("sso_platform_and_org").await;
         let org_provider = s
             .rig
             .provider(
@@ -563,14 +556,6 @@ async fn unlicensed_org_idp_blocks_login_but_platform_oidc_works() {
             .await;
         s.rig.verify_domain("example.test", s.rig.org()).await;
 
-        let unlicensed = s.sso.oidc_start(org_provider, None, &ctx()).await;
-        assert_eq!(
-            unlicensed.unwrap_err(),
-            SsoError::LicenseRequired(FeatureId::OrgIdp)
-        );
-
-        let license: LicenseId = s.rig.grant(&["org_idp"], json!({})).await;
-        let parked = s.sso.oidc_start(org_provider, None, &ctx()).await.unwrap();
         let (session, _) = s
             .login_at(
                 org_provider,
@@ -580,37 +565,8 @@ async fn unlicensed_org_idp_blocks_login_but_platform_oidc_works() {
             .unwrap();
         assert!(s.rig.authenticate(&session).await.is_ok());
 
-        s.rig
-            .service
-            .remove(&s.rig.fx.h.root, license)
-            .await
-            .unwrap();
-        s.rig.evaluator.evaluate_once().await.unwrap();
-
-        let stale_callback = s
-            .callback(&parked, &FakeUser::new("sub-org-2", "org2@example.test"))
-            .await;
-        assert_eq!(
-            stale_callback.unwrap_err(),
-            SsoError::LicenseRequired(FeatureId::OrgIdp),
-            "a flow started under the license stops with it"
-        );
-        let blocked = s
-            .login_at(
-                org_provider,
-                &FakeUser::new("sub-org-1", "org1@example.test"),
-            )
-            .await;
-        assert_eq!(
-            blocked.unwrap_err(),
-            SsoError::LicenseRequired(FeatureId::OrgIdp)
-        );
-
         let (platform, _) = s.login(&alice()).await.unwrap();
-        assert!(
-            s.rig.authenticate(&platform).await.is_ok(),
-            "platform OIDC is core"
-        );
+        assert!(s.rig.authenticate(&platform).await.is_ok());
     })
     .await;
 }
@@ -1145,7 +1101,6 @@ impl SamlRig {
 
     async fn with(case: &str, extra: Value, sp_keys: Option<SpKeys>) -> SamlRig {
         let rig = rig(case).await;
-        rig.grant(&["saml_sso", "org_idp"], json!({})).await;
         let client = connect(&rig._redis).await;
         let sso = build_sso_with(
             &rig,
@@ -1514,9 +1469,9 @@ async fn the_error_a_browser_sees_names_no_reason() {
 }
 
 #[tokio::test]
-async fn saml_requires_the_licensed_features() {
+async fn saml_logins_start_at_platform_and_organization_saml_providers_only() {
     bounded(async {
-        let rig = rig("sso_saml_license").await;
+        let rig = rig("sso_saml_owners").await;
         let client = connect(&rig._redis).await;
         let sso = build_sso_with(
             &rig,
@@ -1526,58 +1481,24 @@ async fn saml_requires_the_licensed_features() {
             client,
         )
         .await;
-        let platform = rig
-            .provider(
-                None,
-                ProviderKind::Saml,
-                saml_config(&[rsa_key()], json!({})),
-                Role::OrgAdmin,
-            )
-            .await;
-        let org_provider = rig
-            .provider(
-                Some(rig.org()),
-                ProviderKind::Saml,
-                saml_config(&[rsa_key()], json!({})),
-                Role::OrgAdmin,
-            )
-            .await;
-        for entry in [platform, org_provider] {
+        for owner in [None, Some(rig.org())] {
+            let provider = rig
+                .provider(
+                    owner,
+                    ProviderKind::Saml,
+                    saml_config(&[rsa_key()], json!({})),
+                    Role::OrgAdmin,
+                )
+                .await;
+            let started = sso.saml_start(provider, None, &ctx()).await;
+            assert!(started.is_ok(), "{owner:?}: {:?}", started.err());
+            let metadata = sso.saml_metadata(provider).await;
+            assert!(metadata.is_ok(), "{owner:?}: {:?}", metadata.err());
             assert_eq!(
-                sso.saml_start(entry, None, &ctx()).await.unwrap_err(),
-                SsoError::LicenseRequired(FeatureId::SamlSso)
-            );
-            assert_eq!(
-                sso.saml_metadata(entry).await.unwrap_err(),
-                SsoError::LicenseRequired(FeatureId::SamlSso)
+                sso.oidc_start(provider, None, &ctx()).await.unwrap_err(),
+                SsoError::UnknownProvider
             );
         }
-        let license = rig.grant(&["saml_sso"], json!({})).await;
-        assert!(sso.saml_start(platform, None, &ctx()).await.is_ok());
-        assert_eq!(
-            sso.saml_start(org_provider, None, &ctx())
-                .await
-                .unwrap_err(),
-            SsoError::LicenseRequired(FeatureId::OrgIdp)
-        );
-        rig.service.remove(&rig.fx.h.root, license).await.unwrap();
-        rig.evaluator.evaluate_once().await.unwrap();
-        let spec = Spec::at(litellm_ports::clock::Clock::now(&rig.fx.clock));
-        let blocked = sso
-            .saml_acs(
-                platform,
-                SecretValue::new(spec.b64(rsa_key())),
-                None,
-                None,
-                &ctx(),
-            )
-            .await;
-        assert_eq!(
-            blocked.unwrap_err(),
-            SsoError::LicenseRequired(FeatureId::SamlSso)
-        );
-        let oidc_only = sso.oidc_start(platform, None, &ctx()).await;
-        assert_eq!(oidc_only.unwrap_err(), SsoError::UnknownProvider);
         let unknown = IdentityProviderId::new(ulid::Ulid::new());
         assert_eq!(
             sso.saml_start(unknown, None, &ctx()).await.unwrap_err(),
@@ -1904,7 +1825,6 @@ async fn saml_end_to_end_keycloak() {
     let case = "sso_saml_keycloak";
     let s = bounded(async {
         let rig = rig(case).await;
-        rig.grant(&["saml_sso"], json!({})).await;
         let client_conn = connect(&rig._redis).await;
         let sso = build_sso_with(
             &rig,
@@ -2139,7 +2059,6 @@ async fn a_tenant_pinned_microsoft_login_enrolls_the_person_as_a_verified_subjec
             )
             .await;
         s.rig.verify_domain("example.test", s.rig.org()).await;
-        let _license: LicenseId = s.rig.grant(&["org_idp"], json!({})).await;
         let enrolled = |oid: &'static str| {
             let repo = repo.clone();
             async move {
@@ -2250,7 +2169,6 @@ async fn a_microsoft_login_whose_tenant_differs_from_the_pin_in_case_enrolls_nob
             )
             .await;
         s.rig.verify_domain("example.test", s.rig.org()).await;
-        let _license: LicenseId = s.rig.grant(&["org_idp"], json!({})).await;
         let mut user = entra_user("sub-upper", "upper@example.test", Some("upper-oid"));
         user.extra
             .insert("tid".to_owned(), json!(ENROLL_TENANT.to_uppercase()));
@@ -2266,37 +2184,6 @@ async fn a_microsoft_login_whose_tenant_differs_from_the_pin_in_case_enrolls_nob
             0,
             "a tenant that is not the exact pin enrolls nobody"
         );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_login_past_the_licensed_user_count_is_refused_as_a_license_limit() {
-    bounded(async {
-        let s = SsoRig::new("sso_oidc_license_limit").await;
-        // An org IdP login is a controlled JIT, a hard limit point; a platform OIDC login past
-        // the limit is let in and recorded as an overage.
-        let org_provider = s
-            .rig
-            .provider(
-                Some(s.rig.org()),
-                ProviderKind::Oidc,
-                oidc_config(json!({"client_id": CLIENT_ID})),
-                Role::OrgAdmin,
-            )
-            .await;
-        s.rig.verify_domain("example.test", s.rig.org()).await;
-        let counted = s.rig.usage("users").await;
-        s.rig
-            .grant(&["org_idp"], json!({"max_users": counted}))
-            .await;
-        let users = s.rig.users().await;
-
-        assert_eq!(
-            s.login_at(org_provider, &alice()).await.map(|_| ()),
-            Err(SsoError::LicenseLimit)
-        );
-        assert_eq!(s.rig.users().await, users, "no user was created");
     })
     .await;
 }

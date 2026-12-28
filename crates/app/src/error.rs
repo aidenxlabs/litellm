@@ -184,7 +184,6 @@ impl AppError {
                 | AuthError::Forbidden
                 | AuthError::Conflict
                 | AuthError::Validation(_)
-                | AuthError::LicenseRequired { .. }
                 | AuthError::CsrfFailed => true,
                 AuthError::NotReady | AuthError::Persistence(_) | AuthError::Unavailable => false,
             },
@@ -231,9 +230,6 @@ impl AppError {
 impl From<GuardrailBindError> for AppError {
     fn from(error: GuardrailBindError) -> AppError {
         match error {
-            GuardrailBindError::LicenseRequired { feature } => {
-                AppError::Auth(AuthError::LicenseRequired { feature })
-            }
             GuardrailBindError::ModificationForbidden(_) => {
                 AppError::GuardrailModificationForbidden
             }
@@ -267,7 +263,6 @@ impl AppError {
                 | AuthError::Forbidden
                 | AuthError::NotReady
                 | AuthError::Conflict
-                | AuthError::LicenseRequired { .. }
                 | AuthError::Unavailable
                 | AuthError::CsrfFailed => e.to_string(),
             },

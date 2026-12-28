@@ -11,7 +11,6 @@ mod gates;
 mod gen_guardrails;
 pub(crate) mod gen_integrations;
 pub(crate) mod guardrail_manifest;
-mod license;
 mod openapi_client;
 mod parity;
 mod release;

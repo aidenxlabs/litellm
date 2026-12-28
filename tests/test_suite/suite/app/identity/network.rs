@@ -1,50 +1,39 @@
 //! Layered IP allowlists and key route ACLs on the single API authentication entry (plan Task 25;
-//! design §8.21.9, §8.17.4 `scoped_ip_allowlist` and `key_route_acl`; D4, D44, L-3, R-16).
+//! design §8.21.9; D4, D44, L-3, R-16).
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use jiff::{SignedDuration, Timestamp};
 use litellm_app::admin::keys::{KeyRequest, KeyStores, Keys, OwnerRef};
 use litellm_app::auth::{AuthConfig, AuthError, Credentials, RequestContext};
 use litellm_app::identity::api_auth::{ApiAuthentication, ApiAuthenticator, IdentityAuth};
 use litellm_app::identity::directory::IdentityDirectory;
 use litellm_app::identity::local::{LocalLogin, LoginError, LoginResult};
 use litellm_app::identity::sessions::Sessions;
-use litellm_app::license::{
-    Gate, GateCounters, GatedConfigSource, GatedObject, LicenseError, LicenseEvaluator,
-    LicenseHandle, LicenseService,
-};
 use litellm_app::{OsSecretRng, UlidGen};
 use litellm_domain::authz::{Caller, KeyScope, Role, Subject};
 use litellm_domain::identity::AuthSettings;
 use litellm_domain::identity::mapping::RoleSync;
 use litellm_domain::identity::network::HARNESS_INFERENCE_ROUTES;
 use litellm_domain::identity::provider::ProviderKind;
-use litellm_domain::ids::{ApiKeyId, EventId, IdentityProviderId, LicenseId, UserId};
+use litellm_domain::ids::{ApiKeyId, EventId, IdentityProviderId, UserId};
 use litellm_domain::keys::RotationPolicy;
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::{GatedConfig, WriteClass};
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_identity::{Argon2Hasher, HibpClient, HttpWebhookClient};
-use litellm_infra_license::Ed25519Verifier;
 use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_postgres::identity::PgIdentityRepo;
-use litellm_infra_postgres::ids::{to_uuid, ts_from_micros};
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::keys::PgKeyRepo;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_redis::{KeySpace, RedisFlowStore, RedisLoginThrottle, RedisSessionStore};
-use litellm_license_signer::{sign_license, sign_srl};
 use litellm_ports::identity::ProviderMode;
 use litellm_ports::identity::{
     IdentityRepo, LoginRepo, NewProvider, PasswordHasher, ProviderDraft,
 };
 use litellm_ports::keys::{Issued, KeyError};
 use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry};
-use litellm_test_suite::license_keys::TestKeys as LicenseKeys;
 use litellm_test_suite::redis::TestRedis;
 use litellm_test_suite::webhook_peer::{Reply, WebhookPeer};
 use litellm_util::secret::SecretValue;
@@ -59,21 +48,13 @@ use crate::support::{LogBuf, bounded, capture_logs};
 
 const PROXY: [u8; 4] = [10, 0, 0, 2];
 const MASTER: &str = "bootstrap-master-key-for-tests-0001";
-const DAY: SignedDuration = SignedDuration::from_hours(24);
 
 type Ext =
     IdentityAuth<PgIdentityRepo, Redirected<StaticSecrets>, PgIdentityRepo, TestClock, UlidGen>;
 type Api =
     ApiAuthenticator<CountingRepo, litellm_infra_redis::RedisLimiter, TestClock, UlidGen, Ext>;
-pub(in crate::app) type NetKeys = Keys<
-    PgKeyRepo,
-    PgIdempotencyRepo,
-    PgTenancyRepo,
-    OsSecretRng,
-    TestClock,
-    UlidGen,
-    PgLicenseRepo,
->;
+pub(in crate::app) type NetKeys =
+    Keys<PgKeyRepo, PgIdempotencyRepo, PgTenancyRepo, OsSecretRng, TestClock, UlidGen>;
 
 fn at_route(client: IpAddr, route: &str) -> RequestContext {
     RequestContext {
@@ -116,13 +97,6 @@ fn audit() -> AuditEntry {
     }
 }
 
-struct Licensing {
-    keys: LicenseKeys,
-    handle: LicenseHandle,
-    evaluator: LicenseEvaluator<PgLicenseRepo, Ed25519Verifier>,
-    service: LicenseService<PgLicenseRepo, Ed25519Verifier, UlidGen>,
-}
-
 pub(in crate::app) struct Rig {
     pub(in crate::app) fx: Fx,
     run: Running,
@@ -130,8 +104,6 @@ pub(in crate::app) struct Rig {
     directory: IdentityDirectory<PgIdentityRepo>,
     api: Api,
     keys: NetKeys,
-    gate: Gate<PgLicenseRepo, UlidGen>,
-    licensing: Licensing,
     _peer: WebhookPeer,
 }
 
@@ -166,24 +138,6 @@ impl Rig {
             UlidGen,
         );
         let api = ApiAuthenticator::with_external(run.authenticator(), external);
-        let license_repo = PgLicenseRepo::new(&fx.h.pools, Arc::new(UlidGen));
-        let lic_keys = LicenseKeys::load().unwrap();
-        let (handle, writer) = LicenseHandle::new();
-        let verifier = || Ed25519Verifier::new(lic_keys.trusted().unwrap());
-        let counters = Arc::new(GateCounters::default());
-        let licensing = Licensing {
-            evaluator: LicenseEvaluator::new(license_repo.clone(), verifier(), writer),
-            service: LicenseService::new(
-                license_repo.clone(),
-                verifier(),
-                handle.clone(),
-                Arc::clone(&counters),
-                UlidGen,
-            ),
-            keys: lic_keys,
-            handle: handle.clone(),
-        };
-        let gate = Gate::new(handle, license_repo, UlidGen, counters);
         let keys = Keys::new(
             KeyStores {
                 repo: PgKeyRepo::new(&fx.h.pools),
@@ -194,7 +148,6 @@ impl Rig {
             fx.clock.clone(),
             UlidGen,
             RotationPolicy::default(),
-            gate.clone(),
         );
         Rig {
             fx,
@@ -203,8 +156,6 @@ impl Rig {
             directory,
             api,
             keys,
-            gate,
-            licensing,
             _peer: peer,
         }
     }
@@ -215,10 +166,6 @@ impl Rig {
 
     pub(in crate::app) fn keys(&self) -> &NetKeys {
         &self.keys
-    }
-
-    pub(in crate::app) fn gate(&self) -> &Gate<PgLicenseRepo, UlidGen> {
-        &self.gate
     }
 
     pub(in crate::app) async fn principal(
@@ -233,68 +180,6 @@ impl Rig {
 
     pub(in crate::app) async fn caught_up(&mut self) {
         self.run.caught_up(&self.fx).await;
-    }
-
-    async fn pg_now(&self) -> Timestamp {
-        let us = sqlx::query_scalar!(
-            r#"SELECT (extract(epoch from transaction_timestamp()) * 1000000)::bigint AS "us!""#
-        )
-        .fetch_one(&self.fx.h.pool)
-        .await
-        .unwrap();
-        ts_from_micros(us).unwrap()
-    }
-
-    pub(in crate::app) async fn grant(&self, features: &[&str]) -> LicenseId {
-        let now = self.pg_now().await;
-        let id = LicenseId::new(Ulid::new());
-        let key = self.licensing.keys.key("lic-test-a").unwrap();
-        let payload = serde_json::to_vec(&json!({
-            "license_id": id.to_string(),
-            "licensee": {"name": "Example Licensee", "contact": "ops@example.invalid"},
-            "issued_at": (now - DAY).to_string(),
-            "not_before": (now - DAY * 200).to_string(),
-            "expires_at": (now + DAY * 100).to_string(),
-            "grace_days": 14,
-            "features": features,
-            "limits": {},
-        }))
-        .unwrap();
-        let envelope = sign_license(&payload, &key.signer(), &key.trusted_key()).unwrap();
-        self.licensing
-            .service
-            .import(&self.fx.h.root, &[envelope], &Ulid::new().to_string())
-            .await
-            .unwrap();
-        self.licensing.evaluator.evaluate_once().await.unwrap();
-        id
-    }
-
-    pub(in crate::app) async fn revoke(&self, id: LicenseId) {
-        let key = self.licensing.keys.key("srl-test-a").unwrap();
-        let payload = serde_json::to_vec(&json!({
-            "srl_id": "srl-1",
-            "sequence": 1,
-            "issued_at": "2026-01-01T00:00:00Z",
-            "revoked": [{"license_id": id.to_string(), "revoked_at": "2026-01-01T00:00:00Z", "reason": "test"}],
-        }))
-        .unwrap();
-        let envelope = sign_srl(&payload, &key.signer(), &key.trusted_key()).unwrap();
-        self.licensing
-            .service
-            .import(&self.fx.h.root, &[envelope], &Ulid::new().to_string())
-            .await
-            .unwrap();
-        self.licensing.evaluator.evaluate_once().await.unwrap();
-        assert!(
-            self.licensing
-                .handle
-                .load()
-                .features
-                .iter()
-                .next()
-                .is_none()
-        );
     }
 
     async fn settings(&self, change: impl FnOnce(&mut AuthSettings)) {
@@ -387,13 +272,10 @@ impl Rig {
     }
 }
 
-const LICENSED: [&str; 2] = ["scoped_ip_allowlist", "key_route_acl"];
-
 #[tokio::test]
 async fn layers_are_intersected() {
     bounded(async {
         let rig = Rig::new("net_layers").await;
-        rig.grant(&LICENSED).await;
         let narrow = rig
             .create("narrow", Some(&["10.1.2.0/24"]), None)
             .await
@@ -444,93 +326,6 @@ async fn layers_are_intersected() {
             "the platform layer rejects what organization and key accept"
         );
         assert_eq!(rig.inference(&open, &from("10.9.9.9")).await, Ok(()));
-        rig.stop().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn existing_scoped_allowlist_keeps_enforcing_without_license() {
-    bounded(async {
-        let rig = Rig::new("net_license_removed").await;
-        let license = rig.grant(&LICENSED).await;
-        let restricted = rig
-            .create("restricted", Some(&["10.1.0.0/16"]), Some(&["/v1/chat/*"]))
-            .await
-            .unwrap();
-        let plain = rig.create("plain", None, None).await.unwrap();
-        rig.set_org_cidrs(&["10.0.0.0/8"]).await;
-        assert_eq!(rig.inference(&restricted, &from("10.1.2.9")).await, Ok(()));
-        assert_eq!(rig.inference(&plain, &from("10.7.7.7")).await, Ok(()));
-
-        rig.revoke(license).await;
-
-        assert_eq!(rig.inference(&restricted, &from("10.1.2.9")).await, Ok(()));
-        assert_eq!(
-            rig.inference(&restricted, &from("10.2.0.1")).await,
-            Err(AuthError::Forbidden),
-            "the key allowlist outlives the license"
-        );
-        assert_eq!(
-            rig.inference(&restricted, &route_at("10.1.2.9", "/v1/embeddings"))
-                .await,
-            Err(AuthError::Forbidden),
-            "the key route ACL outlives the license"
-        );
-        assert_eq!(
-            rig.inference(&plain, &from("192.0.2.1")).await,
-            Err(AuthError::Forbidden),
-            "the organization allowlist outlives the license"
-        );
-
-        assert!(matches!(
-            rig.create("new-cidrs", Some(&["10.1.0.0/16"]), None).await,
-            Err(KeyError::LicenseRequired {
-                feature: FeatureId::ScopedIpAllowlist
-            })
-        ));
-        assert!(matches!(
-            rig.create("new-routes", None, Some(&["/v1/chat/*"])).await,
-            Err(KeyError::LicenseRequired {
-                feature: FeatureId::KeyRouteAcl
-            })
-        ));
-        assert!(
-            rig.create("new-plain", None, None).await.is_ok(),
-            "a key without allowlist is core"
-        );
-
-        let cidrs = |list: &[&str]| GatedConfig::Cidrs(nets(list).into_iter().collect());
-        let object = GatedObject {
-            kind: "api_key",
-            id: restricted.key.to_string(),
-            org: Some(rig.fx.org),
-        };
-        assert_eq!(
-            rig.gate
-                .check_write(
-                    &rig.fx.admin,
-                    FeatureId::ScopedIpAllowlist,
-                    Some(&cidrs(&["10.1.0.0/16", "10.2.0.0/16"])),
-                    Some(&cidrs(&["10.1.0.0/16"])),
-                    &object
-                )
-                .await,
-            Ok(WriteClass::Narrow),
-            "narrowing an allowlist is allowed without the license"
-        );
-        assert!(matches!(
-            rig.gate
-                .check_write(
-                    &rig.fx.admin,
-                    FeatureId::ScopedIpAllowlist,
-                    Some(&cidrs(&["10.1.0.0/16"])),
-                    Some(&cidrs(&["10.1.0.0/16", "10.2.0.0/16"])),
-                    &object
-                )
-                .await,
-            Err(LicenseError::LicenseRequired { .. })
-        ));
         rig.stop().await;
     })
     .await;
@@ -609,7 +404,6 @@ async fn route_acl_and_admin_only_routes() {
             ..AuthConfig::default()
         };
         let rig = Rig::with_config("net_routes", cfg).await;
-        rig.grant(&LICENSED).await;
         let embeddings = rig
             .create("embed", None, Some(&["/v1/embeddings"]))
             .await
@@ -707,7 +501,6 @@ async fn route_acl_and_admin_only_routes() {
 async fn denials_count_toward_ip_throttle() {
     bounded(async {
         let rig = Rig::new("net_throttle").await;
-        rig.grant(&LICENSED).await;
         let key = rig
             .create("bound", Some(&["10.1.2.0/24"]), None)
             .await
@@ -814,7 +607,6 @@ async fn session_refusals_outside_the_platform_allowlist_count_toward_ip_throttl
 async fn rotation_copies_allowlist_and_routes() {
     bounded(async {
         let rig = Rig::new("net_rotation").await;
-        let license = rig.grant(&LICENSED).await;
         let first = rig
             .create(
                 "rotating",
@@ -831,7 +623,6 @@ async fn rotation_copies_allowlist_and_routes() {
                 Some(texts(&["/v1/chat/*"]))
             )
         );
-        rig.revoke(license).await;
 
         let successor = rig
             .keys
@@ -878,7 +669,6 @@ async fn rotation_copies_allowlist_and_routes() {
 async fn ipv4_mapped_clients_match_ipv4_allowlists() {
     bounded(async {
         let rig = Rig::new("net_mapped").await;
-        rig.grant(&LICENSED).await;
         let v4 = rig
             .create("v4", Some(&["10.1.2.0/24"]), None)
             .await
@@ -924,7 +714,6 @@ async fn ipv4_mapped_clients_match_ipv4_allowlists() {
 async fn key_writes_refuse_entries_that_can_never_match() {
     bounded(async {
         let rig = Rig::new("net_write_validation").await;
-        rig.grant(&LICENSED).await;
         for cidrs in [
             vec!["::ffff:10.0.0.0/104"],
             vec!["10.0.0.0/8", "::ffff:0:0/96"],
@@ -957,55 +746,6 @@ async fn key_writes_refuse_entries_that_can_never_match() {
             .await
             .unwrap();
         assert_eq!(rows, 0, "nothing was written");
-        rig.stop().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn gated_configs_list_key_allowlists_and_routes() {
-    bounded(async {
-        let rig = Rig::new("net_gated_configs").await;
-        let license = rig.grant(&LICENSED).await;
-        let cidrs = rig
-            .create("with-cidrs", Some(&["10.1.0.0/16"]), None)
-            .await
-            .unwrap();
-        let routes = rig
-            .create("with-routes", None, Some(&["/v1/embeddings"]))
-            .await
-            .unwrap();
-        rig.create("plain", None, None).await.unwrap();
-        assert!(rig.keys.gated_configs(None).await.unwrap().is_empty());
-
-        rig.revoke(license).await;
-
-        let listed: Vec<(FeatureId, String, &str)> = rig
-            .keys
-            .gated_configs(None)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|e| (e.feature, e.object_id, e.object_kind))
-            .collect();
-        assert_eq!(listed.len(), 2, "{listed:?}");
-        assert!(listed.contains(&(
-            FeatureId::ScopedIpAllowlist,
-            cidrs.key.to_string(),
-            "api_key"
-        )));
-        assert!(listed.contains(&(FeatureId::KeyRouteAcl, routes.key.to_string(), "api_key")));
-        let owner = rig.keys.gated_configs(Some(rig.fx.org)).await.unwrap();
-        assert!(owner.iter().all(|e| e.owner_org == Some(rig.fx.org)));
-        assert_eq!(owner.len(), 2);
-        let other = rig.fx.h.org("elsewhere").await;
-        assert!(
-            rig.keys
-                .gated_configs(Some(other))
-                .await
-                .unwrap()
-                .is_empty()
-        );
         rig.stop().await;
     })
     .await;
@@ -1202,7 +942,6 @@ async fn login_endpoint_allowlist() {
 async fn restricted_keys_issue_only_keys_within_their_own_controls() {
     bounded(async {
         let rig = Rig::new("net_confinement").await;
-        rig.grant(&LICENSED).await;
         let restricted = rig
             .create("restricted", Some(&["10.1.0.0/16"]), Some(&["/v1/chat/*"]))
             .await
@@ -1312,7 +1051,6 @@ async fn restricted_keys_issue_only_keys_within_their_own_controls() {
 async fn empty_key_allowlist_denies_everything() {
     bounded(async {
         let rig = Rig::new("net_empty_key_list").await;
-        rig.grant(&LICENSED).await;
         let key = rig.create("deny-all", Some(&[]), None).await.unwrap();
         for client in ["10.1.2.9", "192.0.2.1", "::ffff:10.1.2.9", "2001:db8::1"] {
             assert_eq!(
@@ -1416,7 +1154,6 @@ async fn route_denials_are_forbidden_and_name_the_route_control_that_refused() {
             ..AuthConfig::default()
         };
         let rig = Rig::with_config("net_route_reasons", cfg).await;
-        rig.grant(&LICENSED).await;
         rig.settings(|s| s.admin_only_routes = texts(&["/v1/fine_tuning/*"]))
             .await;
         let embeddings = rig

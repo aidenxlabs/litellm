@@ -93,7 +93,6 @@ fn an_ok_run_with_a_skipped_row_for_the_same_test_still_fails_parity() {
         id: RowId("A1:x".to_owned()),
         status: (RowStatus::Accepted, None),
         reason_cell: None,
-        enterprise: false,
         credentials_ready: None,
         marker: false,
         endpoints: Vec::new(),

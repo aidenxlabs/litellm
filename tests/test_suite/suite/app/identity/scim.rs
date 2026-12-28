@@ -1,13 +1,11 @@
-//! SCIM v2 server: provisioning, change guard, shadow mode, token and network rules, seats and
-//! tenant isolation (plan Task 26; design §8.21.7, §8.17.9, D37, D42, D43; E-T22-1) over
-//! PostgreSQL and Redis.
+//! SCIM v2 server: provisioning, change guard, shadow mode, token and network rules and tenant
+//! isolation (plan Task 26; design §8.21.7, D37, D42, D43; E-T22-1) over PostgreSQL and Redis.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use futures_util::future::join_all;
-use jiff::{SignedDuration, Timestamp};
+use jiff::SignedDuration;
 use litellm_app::auth::{AuthConfig, AuthError, Credentials, RequestContext};
 use litellm_app::identity::directory::IdentityDirectory;
 use litellm_app::identity::providers::{
@@ -18,32 +16,27 @@ use litellm_app::identity::scim::{
     ScimResource, ScimStores, TokenRequest,
 };
 use litellm_app::identity::sessions::Sessions;
-use litellm_app::license::{Gate, GateCounters, LicenseEvaluator, LicenseHandle, LicenseService};
 use litellm_app::{OsSecretRng, UlidGen};
 use litellm_domain::authz::{Role, RoleScope};
 use litellm_domain::identity::mapping::{MappingError, MappingMatch, MappingTarget, RoleSync};
 use litellm_domain::identity::provider::ProviderKind;
 use litellm_domain::identity::scim::{GROUP_SCHEMA, PATCH_SCHEMA, USER_SCHEMA};
 use litellm_domain::ids::{
-    ApiKeyId, EventId, IdentityProviderId, LicenseId, OrgId, RoleMappingId, ScimGroupId,
-    ScimTokenId, TeamId, UserId,
+    ApiKeyId, EventId, IdentityProviderId, OrgId, RoleMappingId, ScimGroupId, ScimTokenId, TeamId,
+    UserId,
 };
 use litellm_infra_identity::saml::BergshamraSamlVerifier;
-use litellm_infra_license::Ed25519Verifier;
 use litellm_infra_postgres::identity::{PgIdentityRepo, PgUserIdentityRepo};
-use litellm_infra_postgres::ids::{to_uuid, ts_from_micros};
-use litellm_infra_postgres::license::PgLicenseRepo;
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_postgres::scim::PgScimRepo;
 use litellm_infra_redis::{KeySpace, RedisSessionStore};
-use litellm_license_signer::sign_license;
 use litellm_ports::clock::{Clock, SecretRng};
 use litellm_ports::identity::{
     IdentityRepo, MappingRow, MergeRequest, NewProvider, ProviderDraft, ProviderMode,
     ProviderPatch, ScimRepoError, UserIdentityRepo,
 };
 use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
-use litellm_test_suite::license_keys::TestKeys;
 use litellm_test_suite::redis::TestRedis;
 use litellm_test_suite::tenant::{fixture_key_hash, fixture_key_prefix};
 use litellm_test_suite::{fixture_path, read_json};
@@ -59,9 +52,8 @@ use crate::support::bounded;
 use crate::support::scim_replay::{self, ScimTransport, batches};
 
 const DAY: SignedDuration = SignedDuration::from_hours(24);
-const FEATURES: [&str; 2] = ["scim", "org_idp"];
 
-type TestScim = Scim<PgScimRepo, PgIdentityRepo, PgLicenseRepo, UlidGen, TestClock, OsSecretRng>;
+type TestScim = Scim<PgScimRepo, PgIdentityRepo, UlidGen, TestClock, OsSecretRng>;
 type Sess = Sessions<PgLoginRepo, RedisSessionStore, TestClock, PgIdentityRepo>;
 type Reply = Result<litellm_app::identity::scim::ScimReply, ScimHttpError>;
 
@@ -159,10 +151,7 @@ struct Rig {
     directory: IdentityDirectory<PgIdentityRepo>,
     scim: TestScim,
     sessions: Sess,
-    admin: ProviderAdmin<PgIdentityRepo, PgLicenseRepo, UlidGen>,
-    keys: TestKeys,
-    service: LicenseService<PgLicenseRepo, Ed25519Verifier, UlidGen>,
-    evaluator: LicenseEvaluator<PgLicenseRepo, Ed25519Verifier>,
+    admin: ProviderAdmin<PgIdentityRepo, UlidGen>,
 }
 
 impl Rig {
@@ -171,27 +160,11 @@ impl Rig {
         let redis = TestRedis::new(case).unwrap();
         let identity = PgIdentityRepo::new(&fx.h.pools);
         let directory = IdentityDirectory::load(identity.clone()).await.unwrap();
-        let keys = TestKeys::load().unwrap();
-        let license_repo = PgLicenseRepo::new(&fx.h.pools, Arc::new(UlidGen));
-        let (handle, writer) = LicenseHandle::new();
-        let verifier = || Ed25519Verifier::new(keys.trusted().unwrap());
-        let evaluator = LicenseEvaluator::new(license_repo.clone(), verifier(), writer);
-        let counters = Arc::new(GateCounters::default());
-        let service = LicenseService::new(
-            license_repo.clone(),
-            verifier(),
-            handle.clone(),
-            Arc::clone(&counters),
-            UlidGen,
-        );
-        let gate = Gate::new(handle.clone(), license_repo, UlidGen, counters);
         let scim = Scim::new(
             ScimStores {
                 repo: PgScimRepo::new(&fx.h.pools, Arc::new(UlidGen)),
                 identity: identity.clone(),
                 directory: directory.clone(),
-                gate: gate.clone(),
-                license: handle.clone(),
             },
             UlidGen,
             fx.clock.clone(),
@@ -207,8 +180,6 @@ impl Rig {
         );
         let admin = ProviderAdmin::new(
             identity.clone(),
-            gate,
-            handle,
             UlidGen,
             Arc::new(BergshamraSamlVerifier::new()),
         );
@@ -220,46 +191,11 @@ impl Rig {
             scim,
             sessions,
             admin,
-            keys,
-            service,
-            evaluator,
         }
     }
 
     fn org(&self) -> OrgId {
         self.fx.org
-    }
-
-    async fn pg_now(&self) -> Timestamp {
-        let us = sqlx::query_scalar!(
-            r#"SELECT (extract(epoch from transaction_timestamp()) * 1000000)::bigint AS "us!""#
-        )
-        .fetch_one(&self.fx.h.pool)
-        .await
-        .unwrap();
-        ts_from_micros(us).unwrap()
-    }
-
-    async fn grant(&self, features: &[&str], limits: Value) {
-        let now = self.pg_now().await;
-        let key = self.keys.key("lic-test-a").unwrap();
-        let payload = serde_json::to_vec(&json!({
-            "license_id": LicenseId::new(Ulid::new()).to_string(),
-            "licensee": {"name": "Example Licensee", "contact": "ops@example.invalid"},
-            "issued_at": (now - DAY).to_string(),
-            "not_before": (now - DAY * 200).to_string(),
-            "expires_at": (now + DAY * 100).to_string(),
-            "grace_days": 14,
-            "features": features,
-            "limits": limits,
-        }))
-        .unwrap();
-        let envelope = sign_license(&payload, &key.signer(), &key.trusted_key()).unwrap();
-        self.service
-            .import(&self.fx.h.root, &[envelope], &Ulid::new().to_string())
-            .await
-            .unwrap();
-        self.evaluator.evaluate_once().await.unwrap();
     }
 
     async fn provider_with(
@@ -370,13 +306,6 @@ impl Rig {
         .fetch_one(&self.fx.h.pool)
         .await
         .unwrap()
-    }
-
-    async fn usage(&self, name: &str) -> i64 {
-        sqlx::query_scalar!("SELECT value FROM license_usage WHERE name = $1", name)
-            .fetch_one(&self.fx.h.pool)
-            .await
-            .unwrap()
     }
 
     async fn rows(&self, table: &str) -> i64 {
@@ -555,7 +484,6 @@ impl Rig {
             from,
             into,
             org: Some(self.org()),
-            limits: None,
             source_audit: EventId::new(Ulid::new()),
             foreign_links_allowed: true,
         };
@@ -570,7 +498,6 @@ impl Rig {
 async fn okta_and_entra_doc_requests_round_trip() {
     bounded(async {
         let rig = Rig::new("scim_vendor_docs").await;
-        rig.grant(&FEATURES, json!({})).await;
         for (vendor, domain) in [("okta_docs", "example.com"), ("entra_docs", "testuser.com")] {
             let provider = rig.org_provider_of(rig.org(), domain).await;
             let caller = rig.caller(provider).await;
@@ -673,7 +600,6 @@ async fn grant_revoked(rig: &Rig, id: uuid::Uuid) -> bool {
 async fn delete_user_without_a_prior_disable_revokes_the_users_oauth_grants() {
     bounded(async {
         let rig = Rig::new("scim_delete_user_grants").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let caller = rig.caller(provider).await;
         let user = rig.user(&caller, "kim@example.test").await;
@@ -715,7 +641,6 @@ async fn delete_user_without_a_prior_disable_revokes_the_users_oauth_grants() {
 async fn delete_user_deactivates_without_deleting() {
     bounded(async {
         let rig = Rig::new("scim_delete_user").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let caller = rig.caller(provider).await;
         let user = rig.user(&caller, "kim@example.test").await;
@@ -729,7 +654,7 @@ async fn delete_user_deactivates_without_deleting() {
                 .await
                 .is_ok()
         );
-        let (users_before, rows_before) = (rig.usage("users").await, rig.rows("users").await);
+        let rows_before = rig.rows("users").await;
         let epoch_before = sqlx::query_scalar!(
             "SELECT session_epoch FROM users WHERE id = $1",
             to_uuid(user.ulid())
@@ -752,11 +677,6 @@ async fn delete_user_deactivates_without_deleting() {
             rig.key_state(key).await,
             ("blocked".to_owned(), vec!["owner_disabled".to_owned()]),
             "the key is blocked, not revoked"
-        );
-        assert_eq!(
-            rig.usage("users").await,
-            users_before - 1,
-            "the seat is released"
         );
         let epoch_after = sqlx::query_scalar!(
             "SELECT session_epoch FROM users WHERE id = $1",
@@ -783,11 +703,6 @@ async fn delete_user_deactivates_without_deleting() {
             .await
             .unwrap();
         assert_eq!(again.status, 204);
-        assert_eq!(
-            rig.usage("users").await,
-            users_before - 1,
-            "deleting twice releases once"
-        );
 
         let back = rig
             .scim
@@ -795,11 +710,6 @@ async fn delete_user_deactivates_without_deleting() {
             .await;
         assert_eq!(body_of(back)["active"], true);
         assert_eq!(rig.status(user).await, "active");
-        assert_eq!(
-            rig.usage("users").await,
-            users_before,
-            "reactivation takes the seat again"
-        );
         assert_eq!(
             rig.key_state(key).await.0,
             "active",
@@ -813,7 +723,6 @@ async fn delete_user_deactivates_without_deleting() {
 async fn scim_never_reactivates_a_disabled_user() {
     bounded(async {
         let rig = Rig::new("scim_disabled_user").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let caller = rig.caller(provider).await;
         let source = rig
@@ -833,8 +742,7 @@ async fn scim_never_reactivates_a_disabled_user() {
             "disabled",
             "a merge disables the absorbed user"
         );
-        let (seats, users, audits) = (
-            rig.usage("users").await,
+        let (users, audits) = (
             rig.rows("users").await,
             rig.audits("scim.user.reactivate_denied").await,
         );
@@ -875,7 +783,6 @@ async fn scim_never_reactivates_a_disabled_user() {
             "active",
             "the target is untouched"
         );
-        assert_eq!(rig.usage("users").await, seats, "no seat is taken");
         assert_eq!(rig.rows("users").await, users);
         assert_eq!(
             rig.audits("scim.user.reactivate_denied").await,
@@ -933,7 +840,6 @@ async fn scim_never_reactivates_a_disabled_user() {
 async fn merged_in_foreign_accounts_are_beyond_scim_reach() {
     bounded(async {
         let rig = Rig::new("scim_merge_foreign").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig
             .provider_with(
                 Some(rig.org()),
@@ -1044,7 +950,6 @@ async fn merged_in_foreign_accounts_are_beyond_scim_reach() {
 async fn providers_and_organizations_are_isolated() {
     bounded(async {
         let rig = Rig::new("scim_isolation").await;
-        rig.grant(&FEATURES, json!({})).await;
         let globex = rig.fx.h.org("globex").await;
         let (acme_provider, globex_provider, platform) = (
             rig.org_provider().await,
@@ -1124,7 +1029,6 @@ async fn providers_and_organizations_are_isolated() {
 async fn placeholder_and_existing_addresses_are_never_taken_over() {
     bounded(async {
         let rig = Rig::new("scim_email_rules").await;
-        rig.grant(&FEATURES, json!({})).await;
         let platform = rig.platform_provider().await;
         let caller = rig.caller(platform).await;
 
@@ -1198,18 +1102,13 @@ async fn placeholder_and_existing_addresses_are_never_taken_over() {
 async fn external_ids_are_idempotent() {
     bounded(async {
         let rig = Rig::new("scim_external_ids").await;
-        rig.grant(&FEATURES, json!({})).await;
         let caller = rig.caller(rig.org_provider().await).await;
         let first = rig
             .scim
             .create_user(&caller, &user_body("one@example.test", Some("ext-1")))
             .await;
         assert_eq!(first.unwrap().status, 201);
-        let (users, seats, identities) = (
-            rig.rows("users").await,
-            rig.usage("users").await,
-            rig.rows("identities").await,
-        );
+        let (users, identities) = (rig.rows("users").await, rig.rows("identities").await);
 
         let again = rig
             .scim
@@ -1223,12 +1122,8 @@ async fn external_ids_are_idempotent() {
             .await;
         assert_eq!(failure(same_name).status, 409);
         assert_eq!(
-            (
-                rig.rows("users").await,
-                rig.usage("users").await,
-                rig.rows("identities").await
-            ),
-            (users, seats, identities),
+            (rig.rows("users").await, rig.rows("identities").await),
+            (users, identities),
             "a refused create leaves nothing behind"
         );
 
@@ -1267,155 +1162,24 @@ async fn external_ids_are_idempotent() {
     .await;
 }
 
+/// A token of an organization's or the platform's provider creates the users its directory sends.
 #[tokio::test]
-async fn fifty_concurrent_provisions_take_exactly_one_last_seat() {
+async fn a_scim_token_creates_a_user() {
     bounded(async {
-        let rig = Rig::new("scim_last_seat").await;
-        let provider = rig.org_provider().await;
-        let existing = rig.usage("users").await;
-        rig.grant(&FEATURES, json!({"max_users": existing + 1}))
-            .await;
-        let caller = rig.caller(provider).await;
-        let before = rig.rows("users").await;
-
-        let results = join_all((0..50).map(|i| {
-            let (rig, caller) = (&rig, &caller);
-            async move {
-                rig.scim
-                    .create_user(caller, &user_body(&format!("seat{i}@example.test"), None))
-                    .await
-            }
-        }))
-        .await;
-
-        let created = results
-            .iter()
-            .filter(|r| matches!(r, Ok(reply) if reply.status == 201))
-            .count();
-        let refused: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
-        assert_eq!(created, 1);
-        assert_eq!(refused.len(), 49);
-        assert!(
-            refused
-                .iter()
-                .all(|e| e.status == 403 && e.detail == "license_limit_exceeded")
-        );
-        assert_eq!(
-            rig.usage("users").await,
-            existing + 1,
-            "the counter equals the limit"
-        );
-        assert_eq!(rig.rows("users").await, before + 1, "49 rolled back");
-
-        let inactive = rig
-            .scim
-            .create_user(
-                &caller,
-                &json!({
-                    "schemas": [USER_SCHEMA], "userName": "parked@example.test", "active": false
-                }),
-            )
-            .await;
-        assert_eq!(
-            inactive.unwrap().status,
-            201,
-            "an inactive user takes no seat"
-        );
-        assert_eq!(rig.usage("users").await, existing + 1);
-        let late = rig
-            .scim
-            .create_user(&caller, &user_body("late@example.test", None))
-            .await;
-        assert_eq!(failure(late).detail, "license_limit_exceeded");
-        let parked = rig
-            .scim
-            .list_users(
-                &caller,
-                ListQuery {
-                    filter: Some(r#"userName eq "parked@example.test""#),
-                    ..ListQuery::default()
-                },
-            )
-            .await;
-        let parked = body_of(parked)["Resources"][0]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let activate = failure(
-            rig.scim
-                .patch_user(&caller, &parked, &set_active(true))
-                .await,
-        );
-        assert_eq!(
-            (activate.status, activate.detail.as_str()),
-            (403, "license_limit_exceeded"),
-            "reactivation is a seat too"
-        );
-        assert_eq!(
-            rig.status(parked.parse().unwrap()).await,
-            "scim_deactivated"
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unlicensed_scim_returns_403_and_changes_nothing() {
-    bounded(async {
-        let rig = Rig::new("scim_unlicensed").await;
+        let rig = Rig::new("scim_create_user").await;
         let org = rig.org_provider().await;
         let platform = rig.platform_provider().await;
-        let (org_token, platform_token) = (rig.token(org).await, rig.token(platform).await);
-        let counts = (
-            rig.rows("users").await,
-            rig.rows("teams").await,
-            rig.usage("users").await,
-            rig.usage("teams").await,
-            rig.rows("scim_groups").await,
-        );
+        let before = rig.rows("users").await;
 
-        for token in [&org_token, &platform_token] {
-            let blocked = rig.scim.authenticate(token, &ctx()).await.unwrap_err();
-            assert_eq!(
-                (blocked.status, blocked.detail.as_str()),
-                (403, "license_required")
-            );
-            assert_eq!(blocked.body()["status"], "403");
-            assert_eq!(
-                blocked.body()["schemas"],
-                json!(["urn:ietf:params:scim:api:messages:2.0:Error"])
-            );
+        for (provider, name) in [(org, "one@example.test"), (platform, "two@other.test")] {
+            let token = rig.token(provider).await;
+            let caller = rig.scim.authenticate(&token, &ctx()).await.unwrap();
+            assert_eq!(caller.provider, provider);
+            rig.user(&caller, name).await;
         }
-        assert_eq!(
-            counts,
-            (
-                rig.rows("users").await,
-                rig.rows("teams").await,
-                rig.usage("users").await,
-                rig.usage("teams").await,
-                rig.rows("scim_groups").await,
-            )
-        );
-        assert_eq!(rig.audits("scim.user.create").await, 0);
-    })
-    .await;
-}
 
-#[tokio::test]
-async fn org_scim_also_needs_org_idp() {
-    bounded(async {
-        let rig = Rig::new("scim_org_idp").await;
-        rig.grant(&["scim"], json!({})).await;
-        let org = rig.token(rig.org_provider().await).await;
-        let platform = rig.token(rig.platform_provider().await).await;
-
-        assert!(rig.scim.authenticate(&platform, &ctx()).await.is_ok());
-        let blocked = rig.scim.authenticate(&org, &ctx()).await.unwrap_err();
-        assert_eq!(
-            (blocked.status, blocked.detail.as_str()),
-            (403, "license_required"),
-            "an organization provider also needs org_idp"
-        );
+        assert_eq!(rig.rows("users").await, before + 2);
+        assert_eq!(rig.audits("scim.user.create").await, 2);
     })
     .await;
 }
@@ -1424,7 +1188,6 @@ async fn org_scim_also_needs_org_idp() {
 async fn token_rules() {
     bounded(async {
         let rig = Rig::new("scim_tokens").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
 
         let first = rig.scim.create_token(&rig.fx.h.root, provider, TokenRequest::default()).await.unwrap();
@@ -1510,7 +1273,6 @@ async fn token_rules() {
 async fn scim_guard_state_and_reset_are_refused_outside_the_providers_owner() {
     bounded(async {
         let rig = Rig::new("scim_guard_authz").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let platform = rig.platform_provider().await;
         let org_admin = session(rig.fx.owner, at(Role::OrgAdmin, RoleScope::Org(rig.org())));
@@ -1568,7 +1330,6 @@ async fn scim_guard_state_and_reset_are_refused_outside_the_providers_owner() {
 async fn token_allowlist_layers_intersect_with_platform_and_org_layers() {
     bounded(async {
         let rig = Rig::new("scim_token_cidrs").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let scoped = rig
             .scim
@@ -1695,7 +1456,6 @@ async fn token_allowlist_layers_intersect_with_platform_and_org_layers() {
 async fn destructive_burst_trips_guard_with_503_and_alert() {
     bounded(async {
         let rig = Rig::new("scim_guard_burst").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let caller = rig.caller(provider).await;
         let users = rig.users(&caller, 100).await;
@@ -1840,7 +1600,6 @@ async fn destructive_burst_trips_guard_with_503_and_alert() {
 async fn empty_member_replace_counts_every_removed_member() {
     bounded(async {
         let rig = Rig::new("scim_member_replace").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let caller = rig.caller(provider).await;
         let secret = rig.token(provider).await;
@@ -1908,12 +1667,10 @@ async fn empty_member_replace_counts_every_removed_member() {
 async fn shadow_provider_computes_differences_and_writes_no_entities() {
     bounded(async {
         let rig = Rig::new("scim_shadow").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let secret = rig.token(provider).await;
         let active = rig.scim.authenticate(&secret, &ctx()).await.unwrap();
         let user = rig.user(&active, "real@example.test").await;
-        let seats = rig.usage("users").await;
         rig.set_mode(provider, ProviderMode::Shadow).await;
         let caller = rig.scim.authenticate(&secret, &ctx()).await.unwrap();
         let (users, teams, groups, audits) = (
@@ -1980,7 +1737,6 @@ async fn shadow_provider_computes_differences_and_writes_no_entities() {
             (users, teams, groups)
         );
         assert_eq!(rig.status(user).await, "active");
-        assert_eq!(rig.usage("users").await, seats);
         assert_eq!(rig.audits("scim.shadow_diff").await, audits + 5);
         assert_eq!(rig.guard_alerts().await, 0);
     })
@@ -1991,7 +1747,6 @@ async fn shadow_provider_computes_differences_and_writes_no_entities() {
 async fn delete_group_detaches_without_deleting_team_or_keys() {
     bounded(async {
         let rig = Rig::new("scim_delete_group").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let caller = rig.caller(provider).await;
         let (a, b) = (
@@ -2104,7 +1859,6 @@ async fn delete_group_detaches_without_deleting_team_or_keys() {
 async fn platform_groups_reach_teams_only_through_links_or_auto_create() {
     bounded(async {
         let rig = Rig::new("scim_platform_groups").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.platform_provider().await;
         let caller = rig.caller(provider).await;
         let user = rig.user(&caller, "p@example.test").await;
@@ -2163,38 +1917,9 @@ async fn platform_groups_reach_teams_only_through_links_or_auto_create() {
 }
 
 #[tokio::test]
-async fn scim_created_teams_hit_the_team_limit() {
-    bounded(async {
-        let rig = Rig::new("scim_team_limit").await;
-        let provider = rig.org_provider().await;
-        let teams = rig.usage("teams").await;
-        rig.grant(&FEATURES, json!({"max_teams": teams})).await;
-        let caller = rig.caller(provider).await;
-        let (rows, groups) = (rig.rows("teams").await, rig.rows("scim_groups").await);
-
-        let refused = failure(
-            rig.scim
-                .create_group(&caller, &group_body("over", &[]))
-                .await,
-        );
-        assert_eq!(
-            (refused.status, refused.detail.as_str()),
-            (403, "license_limit_exceeded")
-        );
-        assert_eq!(
-            (rig.rows("teams").await, rig.rows("scim_groups").await),
-            (rows, groups)
-        );
-        assert_eq!(rig.usage("teams").await, teams);
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn admin_group_promotion_only_via_confirmed_platform_mapping() {
     bounded(async {
         let rig = Rig::new("scim_admin_promotion").await;
-        rig.grant(&FEATURES, json!({})).await;
         sqlx::query!("UPDATE users SET password_hash = 'x' WHERE email = 'root@example.test'")
             .execute(&rig.fx.h.pool)
             .await
@@ -2321,7 +2046,6 @@ async fn error_bodies_name_no_internals() {
         assert!(!leaked.body().to_string().contains("db.internal"));
 
         let rig = Rig::new("scim_error_bodies").await;
-        rig.grant(&FEATURES, json!({})).await;
         let caller = rig.caller(rig.org_provider().await).await;
         let secretish = "S3CRET-marker";
         let bad = rig
@@ -2438,7 +2162,6 @@ async fn replay(vendor: &str, domain: &str, test: &str) {
     assert!(!batches.is_empty(), "{vendor} has no batch to replay");
     for (n, batch) in batches.iter().enumerate() {
         let rig = Rig::new(&format!("{test}_{n}")).await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider_of(rig.org(), domain).await;
         let caller = rig.caller(provider).await;
         let transport = AppTransport {
@@ -2464,7 +2187,6 @@ async fn recorded_entra_requests_replay() {
 async fn merge_drops_provider_grants_and_scopes_scim_links() {
     bounded(async {
         let rig = Rig::new("scim_merge_scope").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig
             .provider_with(
                 Some(rig.org()),
@@ -2550,7 +2272,6 @@ async fn merge_drops_provider_grants_and_scopes_scim_links() {
 async fn reactivation_keeps_other_key_blocks() {
     bounded(async {
         let rig = Rig::new("scim_key_blocks").await;
-        rig.grant(&FEATURES, json!({})).await;
         let caller = rig.caller(rig.org_provider().await).await;
         let user = rig.user(&caller, "k@example.test").await;
         let (held, plain) = (
@@ -2589,58 +2310,9 @@ async fn reactivation_keeps_other_key_blocks() {
 }
 
 #[tokio::test]
-async fn concurrent_reactivations_take_exactly_one_seat() {
-    bounded(async {
-        let rig = Rig::new("scim_reactivation_seat").await;
-        let provider = rig.org_provider().await;
-        let mut parked = Vec::new();
-        for i in 0..5 {
-            let id = UserId::new(Ulid::new());
-            sqlx::query!(
-                "INSERT INTO users (id, email, status, home_org_id, managed_by_provider_id)
-                 VALUES ($1, $2, 'scim_deactivated', $3, $4)",
-                to_uuid(id.ulid()),
-                format!("parked{i}@example.test"),
-                to_uuid(rig.org().ulid()),
-                to_uuid(provider.ulid())
-            )
-            .execute(&rig.fx.h.pool)
-            .await
-            .unwrap();
-            parked.push(id);
-        }
-        let seats = rig.usage("users").await;
-        rig.grant(&FEATURES, json!({"max_users": seats + 1})).await;
-        let caller = rig.caller(provider).await;
-
-        let results = join_all(parked.iter().map(|user| {
-            let (rig, caller) = (&rig, &caller);
-            async move {
-                rig.scim
-                    .patch_user(caller, &user.to_string(), &set_active(true))
-                    .await
-            }
-        }))
-        .await;
-
-        let ok = results.iter().filter(|r| r.is_ok()).count();
-        let refused: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
-        assert_eq!((ok, refused.len()), (1, 4));
-        assert!(
-            refused
-                .iter()
-                .all(|e| e.status == 403 && e.detail == "license_limit_exceeded")
-        );
-        assert_eq!(rig.usage("users").await, seats + 1);
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn put_without_active_keeps_the_current_state() {
     bounded(async {
         let rig = Rig::new("scim_put_active").await;
-        rig.grant(&FEATURES, json!({})).await;
         let caller = rig.caller(rig.org_provider().await).await;
         let without_active = |name: &str| json!({"schemas": [USER_SCHEMA], "userName": name});
         let (active, parked, disabled) = (
@@ -2659,7 +2331,6 @@ async fn put_without_active_keeps_the_current_state() {
         .execute(&rig.fx.h.pool)
         .await
         .unwrap();
-        let seats = rig.usage("users").await;
 
         for (user, name, expected) in [
             (active, "a@example.test", "active"),
@@ -2673,7 +2344,6 @@ async fn put_without_active_keeps_the_current_state() {
             assert_eq!(reply.unwrap().status, 200, "{name}");
             assert_eq!(rig.status(user).await, expected, "{name}");
         }
-        assert_eq!(rig.usage("users").await, seats, "no seat moved");
         let explicit = rig
             .scim
             .replace_user(
@@ -2695,7 +2365,6 @@ async fn put_without_active_keeps_the_current_state() {
 async fn shadow_group_delete_noop_replace_and_group_filter_rules() {
     bounded(async {
         let rig = Rig::new("scim_shadow_group_delete").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let secret = rig.token(provider).await;
         let active = rig.scim.authenticate(&secret, &ctx()).await.unwrap();
@@ -2771,7 +2440,6 @@ async fn shadow_group_delete_noop_replace_and_group_filter_rules() {
 async fn a_token_request_with_an_unusable_idempotency_key_issues_nothing() {
     bounded(async {
         let rig = Rig::new("scim_token_bad_idem").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
 
         for key in [String::new(), "k".repeat(256)] {
@@ -2812,27 +2480,18 @@ impl SecretRng for RejectedBytes {
     }
 }
 
-/// The rig's SCIM service over `repo` and `identity` with `rng`, unlicensed.
+/// The rig's SCIM service over `repo` and `identity` with `rng`.
 fn scim_over<S: SecretRng>(
     rig: &Rig,
     repo: PgScimRepo,
     identity: PgIdentityRepo,
     rng: S,
-) -> Scim<PgScimRepo, PgIdentityRepo, PgLicenseRepo, UlidGen, TestClock, S> {
-    let (handle, _writer) = LicenseHandle::new();
-    let gate = Gate::new(
-        handle.clone(),
-        PgLicenseRepo::new(&rig.fx.h.pools, Arc::new(UlidGen)),
-        UlidGen,
-        Arc::new(GateCounters::default()),
-    );
+) -> Scim<PgScimRepo, PgIdentityRepo, UlidGen, TestClock, S> {
     Scim::new(
         ScimStores {
             repo,
             identity,
             directory: rig.directory.clone(),
-            gate,
-            license: handle,
         },
         UlidGen,
         rig.fx.clock.clone(),
@@ -2845,7 +2504,6 @@ fn scim_over<S: SecretRng>(
 async fn scim_store_outage_fails_every_administration_call_as_persistence() {
     bounded(async {
         let rig = Rig::new("scim_admin_store_down").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let closed = own_pools(&rig.fx, 1, false).await;
         closed.close().await.unwrap();
@@ -2904,7 +2562,6 @@ async fn scim_store_outage_fails_every_administration_call_as_persistence() {
 async fn revoking_an_unknown_token_or_resetting_a_vanished_provider_is_not_found() {
     bounded(async {
         let rig = Rig::new("scim_admin_not_found").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let root = &rig.fx.h.root;
 
@@ -2936,7 +2593,6 @@ async fn revoking_an_unknown_token_or_resetting_a_vanished_provider_is_not_found
 async fn token_issue_without_usable_randomness_fails_and_stores_nothing() {
     bounded(async {
         let rig = Rig::new("scim_token_entropy").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let starved = scim_over(
             &rig,
@@ -2966,7 +2622,6 @@ async fn token_issue_without_usable_randomness_fails_and_stores_nothing() {
 async fn removing_the_last_password_platform_admin_from_its_group_is_refused() {
     bounded(async {
         let rig = Rig::new("scim_last_platform_admin").await;
-        rig.grant(&FEATURES, json!({})).await;
         let platform = rig
             .provider_with(None, json!({}), Role::PlatformAdmin, ProviderMode::Active)
             .await;
@@ -3022,7 +2677,6 @@ async fn removing_the_last_password_platform_admin_from_its_group_is_refused() {
 async fn shadow_provider_reports_an_inactive_new_user_as_inactive() {
     bounded(async {
         let rig = Rig::new("scim_shadow_inactive").await;
-        rig.grant(&FEATURES, json!({})).await;
         let provider = rig.org_provider().await;
         let secret = rig.token(provider).await;
         rig.set_mode(provider, ProviderMode::Shadow).await;

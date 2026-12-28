@@ -1,5 +1,5 @@
-//! Collecting the policies of a request over the real snapshot loader, the real policy repository
-//! and the real license machinery (plan P9 Task 11; design §8.23.2): attachments, direct
+//! Collecting the policies of a request over the real snapshot loader and the real policy
+//! repository (plan P9 Task 11; design §8.23.2): attachments, direct
 //! attachments, request-named policies, inheritance, conditions, organization boundaries and the
 //! fail-closed paths.
 
@@ -19,7 +19,6 @@ use litellm_domain::guardrails::mounts::{
     MountSource, RequestGuardrailFields, ResolveOptions, TeamGuardrailFlags,
 };
 use litellm_domain::ids::{GuardrailId, OrgId, PolicyId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::platform::policy::condition::NoCel;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::policies::PgPolicyRepo;
@@ -57,7 +56,6 @@ fn source_over<R: PolicyRepo + 'static>(
     let resolver = PolicyResolver::new(
         repo,
         Arc::new(NoCel),
-        w.kit.runtime_gate(),
         DraftCache {
             capacity: 64,
             ttl: Duration::from_secs(60),
@@ -388,7 +386,6 @@ async fn production_resolution_adds_no_pg_round_trip() {
         PolicyFixture::set_team(&w.pool, w.a.team.ulid(), &strings(&["p"]))
             .await
             .unwrap();
-        w.kit.grant(&["scoped_policies"]).await;
         w.publish().await;
         let engine = engine(&w);
         w.pool.close().await;
@@ -451,9 +448,9 @@ async fn draft_lru_miss_does_one_pg_read_then_hits() {
 }
 
 #[tokio::test]
-async fn direct_attachment_unlicensed_is_403_license_required() {
+async fn a_policy_attached_to_a_key_applies() {
     bounded(async {
-        let mut w = GuardrailWorld::new("pol_direct_license").await;
+        let mut w = GuardrailWorld::new("pol_direct").await;
         own_guard(&w, "g").await;
         policy(
             &w,
@@ -465,28 +462,11 @@ async fn direct_attachment_unlicensed_is_403_license_required() {
         let mut ctx = w.a.ctx();
         ctx.policy.direct = strings(&["direct-pol"]);
 
-        let refused = resolve_err(&engine, &ctx).await;
-        assert_eq!(
-            refused,
-            GuardrailBindError::LicenseRequired {
-                feature: FeatureId::ScopedPolicies
-            }
-        );
-        assert_eq!(
-            (refused.status(), refused.code()),
-            (403, "license_required")
-        );
-        assert_eq!(w.kit.counters().blocked_total(FeatureId::ScopedPolicies), 1);
+        let resolved = engine.resolve(&ask(&ctx)).await.unwrap();
+        assert_eq!(names(&resolved), ["g"]);
+        assert_eq!(applied(&resolved), [pair("direct-pol", "direct")]);
         let plain = engine.resolve(&ask(&w.a.ctx())).await.unwrap();
-        assert!(
-            plain.policies.is_empty(),
-            "a request with no direct policy never asks"
-        );
-
-        w.kit.grant(&["scoped_policies"]).await;
-        let licensed = engine.resolve(&ask(&ctx)).await.unwrap();
-        assert_eq!(names(&licensed), ["g"]);
-        assert_eq!(applied(&licensed), [pair("direct-pol", "direct")]);
+        assert!(plain.policies.is_empty(), "nothing is attached to it");
         w.close().await;
     })
     .await;
@@ -496,7 +476,6 @@ async fn direct_attachment_unlicensed_is_403_license_required() {
 async fn key_policy_list_cannot_name_another_orgs_policy() {
     bounded(async {
         let mut w = GuardrailWorld::new("pol_key_foreign").await;
-        w.kit.grant(&["scoped_policies"]).await;
         guard(&w, "b-guard", Some(w.b.org)).await;
         policy(
             &w,
@@ -640,7 +619,6 @@ async fn policy_snapshot_updates_on_config_revision_notify() {
 async fn sources_combine_in_order_and_a_policy_applies_once() {
     bounded(async {
         let mut w = GuardrailWorld::new("pol_order").await;
-        w.kit.grant(&["scoped_policies"]).await;
         own_guard(&w, "g").await;
         for name in ["attached", "direct-only", "requested-only"] {
             policy(&w, PolicySpec::production(name, Some(w.a.org), &["g"])).await;
@@ -1063,7 +1041,6 @@ async fn policy_resolutions_are_counted_by_outcome_under_closed_labels() {
         let resolver = PolicyResolver::new(
             PgPolicyRepo::new(&w.pools),
             Arc::new(NoCel),
-            w.kit.runtime_gate(),
             DraftCache {
                 capacity: 64,
                 ttl: Duration::from_secs(60),
@@ -1088,9 +1065,7 @@ async fn policy_resolutions_are_counted_by_outcome_under_closed_labels() {
                 "{outcome}: {text}"
             );
         }
-        for outcome in ["unresolvable", "license_required"] {
-            assert_eq!(resolutions_counted(&text, outcome), 0.0, "{outcome}");
-        }
+        assert_eq!(resolutions_counted(&text, "unresolvable"), 0.0);
         let closed: BTreeSet<&str> = PolicyResolutionOutcome::ALL
             .iter()
             .map(|outcome| outcome.name())

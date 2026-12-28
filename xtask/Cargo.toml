@@ -35,7 +35,4 @@ bytes.workspace = true
 futures-util.workspace = true
 tokio-tungstenite.workspace = true
 litellm-util.workspace = true
-litellm-infra-license.workspace = true
-litellm-license-signer.workspace = true
-ed25519-dalek.workspace = true
 jiff.workspace = true

@@ -8,7 +8,6 @@ use litellm_app::UlidGen;
 use litellm_app::admin::credentials::{CredentialDraft, CredentialsAdmin};
 use litellm_app::admin::failure::AdminFailure;
 use litellm_app::admin::tenancy::Tenancy;
-use litellm_app::license::LicenseHandle;
 use litellm_app::secrets::{CredentialService, PlaintextCache};
 use litellm_domain::credential::CredentialKind;
 use litellm_infra_postgres::admin_models::PgModelAdminRepo;
@@ -280,7 +279,6 @@ impl KekStore for LaggingKekStore {
 #[tokio::test]
 async fn stale_kek_is_503_kek_rotating() {
     let rig = Rig::new("credentials_stale_kek", false).await;
-    let (license, _writer) = LicenseHandle::new();
     let ring = key_ring_of(ACTIVE_KEK)
         .merge(key_ring_of("kek-next"))
         .unwrap();
@@ -295,7 +293,7 @@ async fn stale_kek_is_503_kek_rotating() {
             inner: PgKekStore::new(&rig.pools),
             reported: KekId(ACTIVE_KEK.to_owned()),
         },
-        Tenancy::new(PgTenancyRepo::new(&rig.pools), UlidGen, license),
+        Tenancy::new(PgTenancyRepo::new(&rig.pools), UlidGen),
         UlidGen,
         Arc::new(super::model_rig::Directory),
     );

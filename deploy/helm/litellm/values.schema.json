@@ -81,14 +81,13 @@
     "secrets": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["pgUrl", "pgListenUrl", "redisUrl", "kek", "masterKey", "license", "drainToken"],
+      "required": ["pgUrl", "pgListenUrl", "redisUrl", "kek", "masterKey", "drainToken"],
       "properties": {
         "pgUrl": { "$ref": "#/definitions/secretRef" },
         "pgListenUrl": { "$ref": "#/definitions/secretRef" },
         "redisUrl": { "$ref": "#/definitions/secretRef" },
         "kek": { "$ref": "#/definitions/secretRef" },
         "masterKey": { "$ref": "#/definitions/secretRef" },
-        "license": { "$ref": "#/definitions/secretRef" },
         "drainToken": { "$ref": "#/definitions/secretRef" }
       }
     },

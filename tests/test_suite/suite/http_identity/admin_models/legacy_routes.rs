@@ -1,10 +1,7 @@
 //! The legacy model, credential, access group, fallback, router-settings and Kubernetes pod
 //! routes of appendix A.2 (g28, g29, g31, g32), requested at the routes they were mapped to
-//! (fixtures `g28-models`, `g28-access-groups`, `g32-routing`). Organization-private models,
-//! fallbacks and access groups are core (design 8.17.2): every route answers alike with no
-//! license, a lapsed one and a licensed one.
+//! (fixtures `g28-models`, `g28-access-groups`, `g32-routing`).
 
-use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,7 +35,6 @@ use serde_json::json;
 use super::super::admin_identity::{AdminRig, code};
 use super::super::{Base, Req};
 use super::{CANARY, call, cast, deployment_body, ensure_kek, get, group_body, id, post};
-use crate::support::license_kit::Condition;
 
 const POD: &str = "10.0.0.7";
 
@@ -172,39 +168,6 @@ pub(in crate::http_identity) fn health_routes<Au: AdminAuthority>(
     litellm_api_http::admin::health::router(auth, Arc::new(service), edge)
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Setup {
-    Community,
-    Lapsed,
-    Licensed,
-}
-
-const SETUPS: [Setup; 3] = [Setup::Community, Setup::Lapsed, Setup::Licensed];
-
-async fn apply(rig: &AdminRig, setup: Setup) {
-    match setup {
-        Setup::Community => {}
-        Setup::Lapsed => {
-            rig.base
-                .condition(Condition::Lapsed, &["scim", "saml_sso"])
-                .await
-        }
-        Setup::Licensed => rig.base.grant(&["scim", "saml_sso"]).await,
-    }
-}
-
-/// Runs `body` on a fresh rig under every license situation.
-async fn under_every_license<F, Fut>(case: &str, body: F)
-where
-    F: Fn(AdminRig, Setup) -> Fut,
-    Fut: Future<Output = ()>,
-{
-    for setup in SETUPS {
-        let rig = AdminRig::new(&format!("{case}_{setup:?}").to_lowercase()).await;
-        body(rig, setup).await;
-    }
-}
-
 fn etag(version: u64) -> String {
     format!("\"{version}\"")
 }
@@ -214,168 +177,151 @@ fn etag(version: u64) -> String {
 /// `GET /credentials/by_model/{model_id}`, `POST /model_group/make_public`,
 /// `GET /model/settings` at their routes, for an organization's private model.
 #[tokio::test]
-async fn organization_model_lifecycle_answers_alike_unlicensed_lapsed_and_licensed() {
-    under_every_license("legacy_model_life", |rig, setup| async move {
-        ensure_kek(&rig).await;
-        let c = cast(&rig).await;
-        apply(&rig, setup).await;
-        let group = post(
-            &rig,
-            &c.org_admin,
-            "/admin/v1/model-groups",
-            &group_body(Some(&c.org), "private"),
-        )
-        .await;
-        assert_eq!(group.status, StatusCode::CREATED, "{setup:?}");
-        let group_id = id(&group);
-        let credential = post(
-            &rig,
-            &c.org_admin,
-            "/admin/v1/credentials",
-            &json!({"owner_org_id": c.org, "name": "k", "kind": "api_key",
-                    "payload": {"api_key": CANARY}}),
-        )
-        .await;
-        assert_eq!(credential.status, StatusCode::CREATED, "{setup:?}");
-        let credential_id = id(&credential);
-        // POST /model/new
-        let mut body = deployment_body(&group_id, "https://api.example.com");
-        body["credential_id"] = json!(credential_id);
-        let created = post(&rig, &c.org_admin, "/admin/v1/deployments", &body).await;
-        assert_eq!(created.status, StatusCode::CREATED, "{setup:?}");
-        assert_eq!(created.body["state"], "enabled");
-        let uri = format!("/admin/v1/deployments/{}", id(&created));
-        let version = created.body["version"].as_u64().unwrap();
-        // GET /credentials/by_model/{model_id}: the deployment names its credential.
-        let read = get(&rig, &c.org_admin, &uri).await;
-        assert_eq!(
-            read.body["credential_id"],
-            json!(credential_id),
-            "{setup:?}"
-        );
-        // POST /model/update
-        let updated = call(
-            &rig,
-            &c.org_admin,
-            Method::PATCH,
-            &uri,
-            Some(&json!({"weight": 3})),
-            Some(&etag(version)),
-        )
-        .await;
-        assert_eq!(updated.status, StatusCode::OK, "{setup:?}");
-        assert_eq!(updated.body["weight"], 3);
-        assert_eq!(updated.body["version"], json!(version + 1));
-        // PATCH /model/{model_id}/update: a stale version is a conflict, none is required.
-        let stale = call(
-            &rig,
-            &c.org_admin,
-            Method::PATCH,
-            &uri,
-            Some(&json!({"tags": ["t"]})),
-            Some(&etag(version)),
-        )
-        .await;
-        assert_eq!(
-            (stale.status, code(&stale.body)),
-            (StatusCode::CONFLICT, "version_conflict"),
-            "{setup:?}"
-        );
-        let missing = call(
-            &rig,
-            &c.org_admin,
-            Method::PATCH,
-            &uri,
-            Some(&json!({"tags": ["t"]})),
-            None,
-        )
-        .await;
-        assert_eq!(
-            missing.status,
-            StatusCode::PRECONDITION_REQUIRED,
-            "{setup:?}"
-        );
-        let tagged = call(
-            &rig,
-            &c.org_admin,
-            Method::PATCH,
-            &uri,
-            Some(&json!({"tags": ["t"]})),
-            Some(&etag(version + 1)),
-        )
-        .await;
-        assert_eq!(tagged.body["tags"], json!(["t"]), "{setup:?}");
-        // POST /model/block and POST /model/unblock
-        let blocked = post(&rig, &c.org_admin, &format!("{uri}/disable"), &json!({})).await;
-        assert_eq!(blocked.status, StatusCode::OK, "{setup:?}");
-        assert_eq!(blocked.body["state"], "disabled");
-        let unblocked = post(&rig, &c.org_admin, &format!("{uri}/enable"), &json!({})).await;
-        assert_eq!(unblocked.body["state"], "enabled", "{setup:?}");
-        // A member writes none of it.
-        for (method, suffix) in [
-            (Method::POST, "/disable"),
-            (Method::POST, "/enable"),
-            (Method::DELETE, ""),
-        ] {
-            let denied = call(
-                &rig,
-                &c.member,
-                method.clone(),
-                &format!("{uri}{suffix}"),
-                None,
-                None,
-            )
-            .await;
-            assert_eq!(
-                denied.status,
-                StatusCode::FORBIDDEN,
-                "{setup:?} {method} {suffix}"
-            );
-        }
-        // POST /model_group/make_public: only a gateway-wide group can be public (design §8.23.17),
-        // so the platform publishes a global group; a member cannot.
-        let global = post(
-            &rig,
-            &c.platform,
-            "/admin/v1/model-groups",
-            &group_body(None, "hub-visible"),
-        )
-        .await;
-        assert_eq!(global.status, StatusCode::CREATED, "{setup:?}");
-        let group_uri = format!("/admin/v1/model-groups/{}/visibility", id(&global));
+async fn an_organization_model_is_created_changed_blocked_and_deleted() {
+    let rig = AdminRig::new("legacy_model_life").await;
+    ensure_kek(&rig).await;
+    let c = cast(&rig).await;
+    let group = post(
+        &rig,
+        &c.org_admin,
+        "/admin/v1/model-groups",
+        &group_body(Some(&c.org), "private"),
+    )
+    .await;
+    assert_eq!(group.status, StatusCode::CREATED);
+    let group_id = id(&group);
+    let credential = post(
+        &rig,
+        &c.org_admin,
+        "/admin/v1/credentials",
+        &json!({"owner_org_id": c.org, "name": "k", "kind": "api_key",
+                "payload": {"api_key": CANARY}}),
+    )
+    .await;
+    assert_eq!(credential.status, StatusCode::CREATED);
+    let credential_id = id(&credential);
+    // POST /model/new
+    let mut body = deployment_body(&group_id, "https://api.example.com");
+    body["credential_id"] = json!(credential_id);
+    let created = post(&rig, &c.org_admin, "/admin/v1/deployments", &body).await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    assert_eq!(created.body["state"], "enabled");
+    let uri = format!("/admin/v1/deployments/{}", id(&created));
+    let version = created.body["version"].as_u64().unwrap();
+    // GET /credentials/by_model/{model_id}: the deployment names its credential.
+    let read = get(&rig, &c.org_admin, &uri).await;
+    assert_eq!(read.body["credential_id"], json!(credential_id));
+    // POST /model/update
+    let updated = call(
+        &rig,
+        &c.org_admin,
+        Method::PATCH,
+        &uri,
+        Some(&json!({"weight": 3})),
+        Some(&etag(version)),
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK);
+    assert_eq!(updated.body["weight"], 3);
+    assert_eq!(updated.body["version"], json!(version + 1));
+    // PATCH /model/{model_id}/update: a stale version is a conflict, none is required.
+    let stale = call(
+        &rig,
+        &c.org_admin,
+        Method::PATCH,
+        &uri,
+        Some(&json!({"tags": ["t"]})),
+        Some(&etag(version)),
+    )
+    .await;
+    assert_eq!(
+        (stale.status, code(&stale.body)),
+        (StatusCode::CONFLICT, "version_conflict")
+    );
+    let missing = call(
+        &rig,
+        &c.org_admin,
+        Method::PATCH,
+        &uri,
+        Some(&json!({"tags": ["t"]})),
+        None,
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::PRECONDITION_REQUIRED);
+    let tagged = call(
+        &rig,
+        &c.org_admin,
+        Method::PATCH,
+        &uri,
+        Some(&json!({"tags": ["t"]})),
+        Some(&etag(version + 1)),
+    )
+    .await;
+    assert_eq!(tagged.body["tags"], json!(["t"]));
+    // POST /model/block and POST /model/unblock
+    let blocked = post(&rig, &c.org_admin, &format!("{uri}/disable"), &json!({})).await;
+    assert_eq!(blocked.status, StatusCode::OK);
+    assert_eq!(blocked.body["state"], "disabled");
+    let unblocked = post(&rig, &c.org_admin, &format!("{uri}/enable"), &json!({})).await;
+    assert_eq!(unblocked.body["state"], "enabled");
+    // A member writes none of it.
+    for (method, suffix) in [
+        (Method::POST, "/disable"),
+        (Method::POST, "/enable"),
+        (Method::DELETE, ""),
+    ] {
         let denied = call(
             &rig,
             &c.member,
-            Method::PUT,
-            &group_uri,
-            Some(&json!({"visibility": "public"})),
-            Some(&etag(1)),
+            method.clone(),
+            &format!("{uri}{suffix}"),
+            None,
+            None,
         )
         .await;
-        assert_eq!(denied.status, StatusCode::FORBIDDEN, "{setup:?}");
-        let public = call(
-            &rig,
-            &c.platform,
-            Method::PUT,
-            &group_uri,
-            Some(&json!({"visibility": "public"})),
-            Some(&etag(1)),
-        )
-        .await;
-        assert_eq!(public.body["visibility"], "public", "{setup:?}");
-        // GET /model/settings: any signed-in caller lists the providers.
-        let providers = get(&rig, &c.member, "/admin/v1/meta/providers").await;
-        assert_eq!(providers.status, StatusCode::OK, "{setup:?}");
-        // POST /model/delete
-        let deleted = call(&rig, &c.org_admin, Method::DELETE, &uri, None, None).await;
-        assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{setup:?}");
-        assert_eq!(
-            get(&rig, &c.org_admin, &uri).await.status,
-            StatusCode::NOT_FOUND,
-            "{setup:?}"
-        );
-    })
+        assert_eq!(denied.status, StatusCode::FORBIDDEN, "{method} {suffix}");
+    }
+    // POST /model_group/make_public: only a gateway-wide group can be public (design §8.23.17),
+    // so the platform publishes a global group; a member cannot.
+    let global = post(
+        &rig,
+        &c.platform,
+        "/admin/v1/model-groups",
+        &group_body(None, "hub-visible"),
+    )
     .await;
+    assert_eq!(global.status, StatusCode::CREATED);
+    let group_uri = format!("/admin/v1/model-groups/{}/visibility", id(&global));
+    let denied = call(
+        &rig,
+        &c.member,
+        Method::PUT,
+        &group_uri,
+        Some(&json!({"visibility": "public"})),
+        Some(&etag(1)),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let public = call(
+        &rig,
+        &c.platform,
+        Method::PUT,
+        &group_uri,
+        Some(&json!({"visibility": "public"})),
+        Some(&etag(1)),
+    )
+    .await;
+    assert_eq!(public.body["visibility"], "public");
+    // GET /model/settings: any signed-in caller lists the providers.
+    let providers = get(&rig, &c.member, "/admin/v1/meta/providers").await;
+    assert_eq!(providers.status, StatusCode::OK);
+    // POST /model/delete
+    let deleted = call(&rig, &c.org_admin, Method::DELETE, &uri, None, None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        get(&rig, &c.org_admin, &uri).await.status,
+        StatusCode::NOT_FOUND
+    );
 }
 
 /// `PATCH /credentials/{credential_name:path}` and `DELETE /credentials/{credential_name:path}`
@@ -433,96 +379,93 @@ async fn credential_rename_and_delete_follow_ownership_and_versions() {
 /// each family renames with the version last read and deletes the same way.
 #[tokio::test]
 async fn access_group_rename_and_delete_serve_every_legacy_family() {
-    under_every_license("legacy_access_group", |rig, setup| async move {
-        let c = cast(&rig).await;
-        apply(&rig, setup).await;
-        for family in ["v1-access-group", "access-group-update", "unified"] {
-            let created = post(
-                &rig,
-                &c.platform,
-                "/admin/v1/access-groups",
-                &json!({"name": family}),
-            )
-            .await;
-            assert_eq!(created.status, StatusCode::CREATED, "{setup:?} {family}");
-            let uri = format!("/admin/v1/access-groups/{}", id(&created));
-            let version = get(&rig, &c.platform, &uri).await.body["version"]
-                .as_u64()
-                .unwrap();
-            let missing = call(
-                &rig,
-                &c.platform,
-                Method::PATCH,
-                &uri,
-                Some(&json!({"name": "renamed"})),
-                None,
-            )
-            .await;
-            assert_eq!(
-                missing.status,
-                StatusCode::PRECONDITION_REQUIRED,
-                "{family}"
-            );
-            let unknown = call(
-                &rig,
-                &c.platform,
-                Method::PATCH,
-                &uri,
-                Some(&json!({"nope": 1})),
-                Some(&etag(version)),
-            )
-            .await;
-            assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{family}");
-            let denied = call(
-                &rig,
-                &c.member,
-                Method::PATCH,
-                &uri,
-                Some(&json!({"name": "renamed"})),
-                Some(&etag(version)),
-            )
-            .await;
-            assert_eq!(denied.status, StatusCode::FORBIDDEN, "{family}");
-            let renamed = call(
-                &rig,
-                &c.platform,
-                Method::PATCH,
-                &uri,
-                Some(&json!({"name": format!("{family}-renamed"), "description": "d"})),
-                Some(&etag(version)),
-            )
-            .await;
-            assert_eq!(renamed.status, StatusCode::OK, "{setup:?} {family}");
-            let stale = call(
-                &rig,
-                &c.platform,
-                Method::PATCH,
-                &uri,
-                Some(&json!({"name": "again"})),
-                Some(&etag(version)),
-            )
-            .await;
-            assert_eq!(
-                (stale.status, code(&stale.body)),
-                (StatusCode::CONFLICT, "version_conflict"),
-                "{family}"
-            );
-            assert_eq!(
-                get(&rig, &c.platform, &uri).await.body["name"],
-                json!(format!("{family}-renamed"))
-            );
-            let denied = call(&rig, &c.member, Method::DELETE, &uri, None, None).await;
-            assert_eq!(denied.status, StatusCode::FORBIDDEN, "{family}");
-            let deleted = call(&rig, &c.platform, Method::DELETE, &uri, None, None).await;
-            assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{setup:?} {family}");
-            assert_eq!(
-                get(&rig, &c.platform, &uri).await.status,
-                StatusCode::NOT_FOUND,
-                "{family}"
-            );
-        }
-    })
-    .await;
+    let rig = AdminRig::new("legacy_access_group").await;
+    let c = cast(&rig).await;
+    for family in ["v1-access-group", "access-group-update", "unified"] {
+        let created = post(
+            &rig,
+            &c.platform,
+            "/admin/v1/access-groups",
+            &json!({"name": family}),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{family}");
+        let uri = format!("/admin/v1/access-groups/{}", id(&created));
+        let version = get(&rig, &c.platform, &uri).await.body["version"]
+            .as_u64()
+            .unwrap();
+        let missing = call(
+            &rig,
+            &c.platform,
+            Method::PATCH,
+            &uri,
+            Some(&json!({"name": "renamed"})),
+            None,
+        )
+        .await;
+        assert_eq!(
+            missing.status,
+            StatusCode::PRECONDITION_REQUIRED,
+            "{family}"
+        );
+        let unknown = call(
+            &rig,
+            &c.platform,
+            Method::PATCH,
+            &uri,
+            Some(&json!({"nope": 1})),
+            Some(&etag(version)),
+        )
+        .await;
+        assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{family}");
+        let denied = call(
+            &rig,
+            &c.member,
+            Method::PATCH,
+            &uri,
+            Some(&json!({"name": "renamed"})),
+            Some(&etag(version)),
+        )
+        .await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN, "{family}");
+        let renamed = call(
+            &rig,
+            &c.platform,
+            Method::PATCH,
+            &uri,
+            Some(&json!({"name": format!("{family}-renamed"), "description": "d"})),
+            Some(&etag(version)),
+        )
+        .await;
+        assert_eq!(renamed.status, StatusCode::OK, "{family}");
+        let stale = call(
+            &rig,
+            &c.platform,
+            Method::PATCH,
+            &uri,
+            Some(&json!({"name": "again"})),
+            Some(&etag(version)),
+        )
+        .await;
+        assert_eq!(
+            (stale.status, code(&stale.body)),
+            (StatusCode::CONFLICT, "version_conflict"),
+            "{family}"
+        );
+        assert_eq!(
+            get(&rig, &c.platform, &uri).await.body["name"],
+            json!(format!("{family}-renamed"))
+        );
+        let denied = call(&rig, &c.member, Method::DELETE, &uri, None, None).await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN, "{family}");
+        let deleted = call(&rig, &c.platform, Method::DELETE, &uri, None, None).await;
+        assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{family}");
+        assert_eq!(
+            get(&rig, &c.platform, &uri).await.status,
+            StatusCode::NOT_FOUND,
+            "{family}"
+        );
+    }
 }
 
 /// `POST /model_hub/update_useful_links` at `PUT /admin/v1/hub-settings`: links are https only,
@@ -634,130 +577,118 @@ async fn model_group_reads_carry_the_catalog_deprecation_date() {
 /// `GET /router/settings` is the platform's routing defaults.
 #[tokio::test]
 async fn fallback_chains_are_set_read_cleared_and_bounded() {
-    under_every_license("legacy_fallbacks", |rig, setup| async move {
-        let c = cast(&rig).await;
-        apply(&rig, setup).await;
-        let mut backups = Vec::new();
-        for n in 0..6 {
-            backups.push(id(&post(
-                &rig,
-                &c.platform,
-                "/admin/v1/model-groups",
-                &group_body(None, &format!("backup{n}")),
-            )
-            .await));
-        }
-        let primary = id(&post(
+    let rig = AdminRig::new("legacy_fallbacks").await;
+    let c = cast(&rig).await;
+    let mut backups = Vec::new();
+    for n in 0..6 {
+        backups.push(id(&post(
             &rig,
             &c.platform,
             "/admin/v1/model-groups",
-            &group_body(None, "primary"),
+            &group_body(None, &format!("backup{n}")),
         )
-        .await);
-        let uri = format!("/admin/v1/model-groups/{primary}/fallbacks");
-        let chains = json!({"general": ["backup0"], "context_window": ["backup1"],
-                            "content_policy": ["backup2"]});
-        let missing = call(&rig, &c.platform, Method::PUT, &uri, Some(&chains), None).await;
-        assert_eq!(
-            missing.status,
-            StatusCode::PRECONDITION_REQUIRED,
-            "{setup:?}"
-        );
-        // POST /fallback
-        let set = call(
-            &rig,
-            &c.platform,
-            Method::PUT,
-            &uri,
-            Some(&chains),
-            Some(&etag(1)),
-        )
-        .await;
-        assert_eq!(set.status, StatusCode::OK, "{setup:?}");
-        assert_eq!(set.body["general"], json!([backups[0]]));
-        assert_eq!(set.body["context_window"], json!([backups[1]]));
-        assert_eq!(set.body["content_policy"], json!([backups[2]]));
-        // GET /fallback/{model}
-        let read = get(&rig, &c.platform, &uri).await;
-        assert_eq!(
-            read.body["context_window"],
-            json!([backups[1]]),
-            "{setup:?}"
-        );
-        assert_eq!(read.etag.as_deref(), Some("\"2\""));
-        // A chain over the limit of `GET /router/fields` is refused and changes nothing.
-        let fields = get(&rig, &c.member, "/admin/v1/meta/routing-fields").await;
-        let limit =
-            usize::try_from(fields.body["fallbacks"]["max_chain_len"].as_u64().unwrap()).unwrap();
-        assert!(
-            limit < backups.len(),
-            "the rig has more groups than the limit"
-        );
-        let names: Vec<String> = (0..=limit).map(|n| format!("backup{n}")).collect();
-        let long = call(
-            &rig,
-            &c.platform,
-            Method::PUT,
-            &uri,
-            Some(&json!({"general": names})),
-            Some(&etag(2)),
-        )
-        .await;
-        assert_eq!(
-            (long.status, code(&long.body)),
-            (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
-            "{setup:?}"
-        );
-        assert_eq!(
-            get(&rig, &c.platform, &uri).await.body["general"],
-            json!([backups[0]])
-        );
-        // A member cannot write; an organization administrator cannot write a global group.
-        for who in [&c.member, &c.org_admin] {
-            let denied = call(&rig, who, Method::PUT, &uri, Some(&chains), Some(&etag(2))).await;
-            assert_eq!(denied.status, StatusCode::FORBIDDEN, "{setup:?}");
-        }
-        // DELETE /fallback/{model}: an empty write clears all three chains.
-        let cleared = call(
-            &rig,
-            &c.platform,
-            Method::PUT,
-            &uri,
-            Some(&json!({})),
-            Some(&etag(2)),
-        )
-        .await;
-        assert_eq!(cleared.status, StatusCode::OK, "{setup:?}");
-        for chain in ["general", "context_window", "content_policy"] {
-            assert_eq!(
-                get(&rig, &c.platform, &uri).await.body[chain],
-                json!([]),
-                "{setup:?} {chain}"
-            );
-        }
-        // GET /router/settings: the platform reads the defaults; an organization does not.
-        // A setting never written is a 404 (design §8.11 settings), so the platform writes first.
-        let written = call(
-            &rig,
-            &c.platform,
-            Method::PUT,
-            "/admin/v1/routing-defaults",
-            Some(&json!({})),
-            None,
-        )
-        .await;
-        assert_eq!(written.status, StatusCode::OK, "{setup:?}");
-        let defaults = get(&rig, &c.platform, "/admin/v1/routing-defaults").await;
-        assert_eq!(defaults.status, StatusCode::OK, "{setup:?}");
-        assert_eq!(defaults.body["namespace"], "routing-defaults");
-        assert_eq!(
-            get(&rig, &c.org_admin, "/admin/v1/routing-defaults")
-                .await
-                .status,
-            StatusCode::FORBIDDEN
-        );
-    })
+        .await));
+    }
+    let primary = id(&post(
+        &rig,
+        &c.platform,
+        "/admin/v1/model-groups",
+        &group_body(None, "primary"),
+    )
+    .await);
+    let uri = format!("/admin/v1/model-groups/{primary}/fallbacks");
+    let chains = json!({"general": ["backup0"], "context_window": ["backup1"],
+                        "content_policy": ["backup2"]});
+    let missing = call(&rig, &c.platform, Method::PUT, &uri, Some(&chains), None).await;
+    assert_eq!(missing.status, StatusCode::PRECONDITION_REQUIRED);
+    // POST /fallback
+    let set = call(
+        &rig,
+        &c.platform,
+        Method::PUT,
+        &uri,
+        Some(&chains),
+        Some(&etag(1)),
+    )
     .await;
+    assert_eq!(set.status, StatusCode::OK);
+    assert_eq!(set.body["general"], json!([backups[0]]));
+    assert_eq!(set.body["context_window"], json!([backups[1]]));
+    assert_eq!(set.body["content_policy"], json!([backups[2]]));
+    // GET /fallback/{model}
+    let read = get(&rig, &c.platform, &uri).await;
+    assert_eq!(read.body["context_window"], json!([backups[1]]));
+    assert_eq!(read.etag.as_deref(), Some("\"2\""));
+    // A chain over the limit of `GET /router/fields` is refused and changes nothing.
+    let fields = get(&rig, &c.member, "/admin/v1/meta/routing-fields").await;
+    let limit =
+        usize::try_from(fields.body["fallbacks"]["max_chain_len"].as_u64().unwrap()).unwrap();
+    assert!(
+        limit < backups.len(),
+        "the rig has more groups than the limit"
+    );
+    let names: Vec<String> = (0..=limit).map(|n| format!("backup{n}")).collect();
+    let long = call(
+        &rig,
+        &c.platform,
+        Method::PUT,
+        &uri,
+        Some(&json!({"general": names})),
+        Some(&etag(2)),
+    )
+    .await;
+    assert_eq!(
+        (long.status, code(&long.body)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed")
+    );
+    assert_eq!(
+        get(&rig, &c.platform, &uri).await.body["general"],
+        json!([backups[0]])
+    );
+    // A member cannot write; an organization administrator cannot write a global group.
+    for who in [&c.member, &c.org_admin] {
+        let denied = call(&rig, who, Method::PUT, &uri, Some(&chains), Some(&etag(2))).await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    }
+    // DELETE /fallback/{model}: an empty write clears all three chains.
+    let cleared = call(
+        &rig,
+        &c.platform,
+        Method::PUT,
+        &uri,
+        Some(&json!({})),
+        Some(&etag(2)),
+    )
+    .await;
+    assert_eq!(cleared.status, StatusCode::OK);
+    for chain in ["general", "context_window", "content_policy"] {
+        assert_eq!(
+            get(&rig, &c.platform, &uri).await.body[chain],
+            json!([]),
+            "{chain}"
+        );
+    }
+    // GET /router/settings: the platform reads the defaults; an organization does not.
+    // A setting never written is a 404 (design §8.11 settings), so the platform writes first.
+    let written = call(
+        &rig,
+        &c.platform,
+        Method::PUT,
+        "/admin/v1/routing-defaults",
+        Some(&json!({})),
+        None,
+    )
+    .await;
+    assert_eq!(written.status, StatusCode::OK);
+    let defaults = get(&rig, &c.platform, "/admin/v1/routing-defaults").await;
+    assert_eq!(defaults.status, StatusCode::OK);
+    assert_eq!(defaults.body["namespace"], "routing-defaults");
+    assert_eq!(
+        get(&rig, &c.org_admin, "/admin/v1/routing-defaults")
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
 }
 
 /// `GET /model/{model_id}/kubernetes_pods` at `GET /admin/v1/deployments/{id}/k8s-pods`: platform

@@ -50,7 +50,6 @@ impl<R: PolicyRepo> SnapshotPolicySource<R> {
             Err(PolicyFailure::Unresolvable) => PolicyResolutionOutcome::Unresolvable,
             Err(PolicyFailure::UnknownPolicy) => PolicyResolutionOutcome::UnknownPolicy,
             Err(PolicyFailure::TestForbidden) => PolicyResolutionOutcome::TestForbidden,
-            Err(PolicyFailure::LicenseRequired { .. }) => PolicyResolutionOutcome::LicenseRequired,
         });
     }
 }

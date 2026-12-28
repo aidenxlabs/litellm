@@ -22,8 +22,6 @@ use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, COOKIE, HeaderName};
 use http::request::Parts;
 use http::{HeaderValue, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
-use litellm_app::license::{RuntimeDecision, RuntimeGate};
-use litellm_domain::license::feature::FeatureId;
 use rmcp::ErrorData;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -478,32 +476,16 @@ impl ServerHandler for AdminMcpHandler {
 
 struct AdminMcpState<Au> {
     auth: Au,
-    gate: Arc<dyn RuntimeGate>,
     config: AdminMcpConfig,
     backend: Arc<dyn Backend>,
 }
 
-fn license_refusal() -> Response {
-    let mut response = Response::new(Body::from(
-        json!({"error": "license_required", "feature_id": FeatureId::AdminMcp.id(), "mount": PATH})
-            .to_string(),
-    ));
-    *response.status_mut() = StatusCode::FORBIDDEN;
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    response
-}
-
-/// The checks before the protocol service: the license first, then host and origin, the protocol
-/// version, a credential header and its authentication.
+/// The checks before the protocol service: host and origin, the protocol version, a
+/// credential header and its authentication.
 async fn admitted<Au: AdminAuthority>(
     st: &AdminMcpState<Au>,
     parts: &mut Parts,
 ) -> Result<(), Box<Response>> {
-    if st.gate.runtime(FeatureId::AdminMcp, "platform") == RuntimeDecision::Block {
-        return Err(Box::new(license_refusal()));
-    }
     parts.headers.remove(COOKIE);
     parts.headers.remove(SESSION_HEADER);
     st.config
@@ -576,7 +558,6 @@ async fn serve<Au: AdminAuthority>(
 /// `allowed_tools` names a tool the management document lacks.
 pub fn router<Au: AdminAuthority>(
     auth: Au,
-    gate: Arc<dyn RuntimeGate>,
     management: Router,
     config: AdminMcpConfig,
 ) -> Result<Router, String> {
@@ -598,7 +579,6 @@ pub fn router<Au: AdminAuthority>(
         .route(PATH, post(serve::<Au>))
         .with_state(Arc::new(AdminMcpState {
             auth,
-            gate,
             config,
             backend,
         })))

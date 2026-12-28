@@ -526,60 +526,6 @@ async fn cursor_at_head_blocks_no_drop() {
     .await;
 }
 
-#[tokio::test]
-async fn deferred_cursor_never_triggers_integration_stalled() {
-    bounded(async {
-        let env = setup("retention_deferred_alert").await;
-        seeded_february(&env).await;
-        let id = add(&env, "deferred").await;
-        set_cursor(&env.pool, id, 3, "deferred_unlicensed").await;
-        job(&env.pools, Clk::at(ts(MARCH_5_NOON)), SEVEN_DAYS)
-            .run_once(&elect(&env.pool, 1).await)
-            .await
-            .unwrap();
-
-        assert_eq!(env.cursor(id).await.state, "deferred_unlicensed");
-        assert!(stalled_alerts(&env.pool).await.is_empty());
-        let stalled = sqlx::query_scalar!(
-            r#"SELECT count(*) AS "n!" FROM integration_cursors WHERE state = 'stalled'"#
-        )
-        .fetch_one(&env.pool)
-        .await
-        .unwrap();
-        assert_eq!(stalled, 0);
-        env.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn deferred_cursor_does_not_block_partition_drop_and_gap_reason_is_deferred_evicted() {
-    bounded(async {
-        let env = setup("retention_deferred_drop").await;
-        seeded_february(&env).await;
-        let id = add(&env, "deferred").await;
-        set_cursor(&env.pool, id, 3, "deferred_unlicensed").await;
-        job(&env.pools, Clk::at(ts(MARCH_5_NOON)), SEVEN_DAYS)
-            .run_once(&elect(&env.pool, 1).await)
-            .await
-            .unwrap();
-
-        let remaining = log_partitions(&env.pool).await;
-        assert_eq!(
-            remaining.first().map(String::as_str),
-            Some("event_log_p20260226")
-        );
-        let gaps = GapRepo::list(&env.repo(), id).await.unwrap();
-        assert_eq!(gaps.len(), 1);
-        assert_eq!(
-            (gaps[0].from_seq, gaps[0].to_seq, gaps[0].reason),
-            (4, 60, GapReason::DeferredEvicted)
-        );
-        env.close().await;
-    })
-    .await;
-}
-
 struct ZoneCase {
     now: &'static str,
     retention: Duration,

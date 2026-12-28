@@ -316,7 +316,6 @@ impl Retire {
             tenancy: litellm_app::admin::tenancy::Tenancy::new(
                 litellm_infra_postgres::tenancy::PgTenancyRepo::new(w.rig.pools()),
                 litellm_app::UlidGen,
-                litellm_app::license::LicenseHandle::new().0,
             ),
             root: crate::app::tenancy::session(
                 root,

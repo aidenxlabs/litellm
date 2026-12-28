@@ -90,9 +90,6 @@ fn error_response(error: &OnboardingError) -> Response {
         OnboardingError::AccountExists => error_reply(StatusCode::CONFLICT, "account_exists"),
         OnboardingError::SsoUnavailable => error_reply(StatusCode::CONFLICT, "sso_unavailable"),
         OnboardingError::PolicyRequiresSso => error_reply(StatusCode::FORBIDDEN, "sso_required"),
-        OnboardingError::LicenseLimit => {
-            error_reply(StatusCode::FORBIDDEN, "license_limit_exceeded")
-        }
         OnboardingError::Forbidden | OnboardingError::RoleAboveActor => {
             error_reply(StatusCode::FORBIDDEN, "forbidden")
         }

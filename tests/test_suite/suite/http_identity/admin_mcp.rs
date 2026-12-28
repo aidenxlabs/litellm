@@ -1,5 +1,5 @@
 //! The hosted admin MCP server, `POST /admin/v1/mcp` (design §8.17.4, ruling 53; Python
-//! `admin_mcp.py`): license first, a credential header only (never the session cookie), the
+//! `admin_mcp.py`): a credential header only (never the session cookie), the
 //! management operations as tools, and every tool call an in-process request to the route itself,
 //! which authorizes and audits it as a direct request.
 
@@ -66,10 +66,9 @@ async fn master(app: &Router, body: &Value) -> (StatusCode, Value) {
     (status, body_json(resp).await)
 }
 
-async fn licensed(case: &str) -> AdminRig {
+async fn bootstrapped(case: &str) -> AdminRig {
     let rig = AdminRig::new(case).await;
     rig.bootstrap().await;
-    rig.base.grant(&["admin_mcp"]).await;
     rig
 }
 
@@ -94,24 +93,19 @@ fn tool_names(listed: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn an_unlicensed_gateway_refuses_before_authentication() {
-    let rig = AdminRig::new("admin_mcp_unlicensed").await;
-    rig.bootstrap().await;
-    for credential in [None, Some(super::admin_identity::MASTER)] {
-        let resp = mcp(credential, &rpc("tools/list", json!({})))
-            .send(&rig.app)
-            .await;
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        assert_eq!(
-            body_json(resp).await,
-            json!({"error": "license_required", "feature_id": "admin_mcp", "mount": URI})
-        );
-    }
+async fn a_call_without_a_credential_is_refused() {
+    let rig = bootstrapped("admin_mcp_anonymous").await;
+    let anonymous = mcp(None, &rpc("tools/list", json!({})))
+        .send(&rig.app)
+        .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let (status, listed) = master(&rig.app, &rpc("tools/list", json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
 }
 
 #[tokio::test]
 async fn only_a_credential_header_is_accepted_never_the_session_cookie() {
-    let rig = licensed("admin_mcp_credentials").await;
+    let rig = bootstrapped("admin_mcp_credentials").await;
     let before = audit_rows(&rig).await;
     let none = mcp(None, &rpc("tools/list", json!({})))
         .send(&rig.app)
@@ -162,7 +156,7 @@ async fn only_a_credential_header_is_accepted_never_the_session_cookie() {
 
 #[tokio::test]
 async fn a_version_without_stateless_http_or_an_unreadable_body_is_refused_before_the_service() {
-    let rig = licensed("admin_mcp_transport").await;
+    let rig = bootstrapped("admin_mcp_transport").await;
     let initialize = rpc(
         "initialize",
         json!({
@@ -195,7 +189,7 @@ async fn a_version_without_stateless_http_or_an_unreadable_body_is_refused_befor
 
 #[tokio::test]
 async fn the_tools_are_the_management_operations_and_not_the_server_itself() {
-    let rig = licensed("admin_mcp_catalog").await;
+    let rig = bootstrapped("admin_mcp_catalog").await;
     let (status, listed) = master(&rig.app, &rpc("tools/list", json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     let names = tool_names(&listed);
@@ -224,7 +218,7 @@ async fn the_tools_are_the_management_operations_and_not_the_server_itself() {
 
 #[tokio::test]
 async fn a_write_tool_runs_the_route_and_writes_its_audit_row() {
-    let rig = licensed("admin_mcp_write").await;
+    let rig = bootstrapped("admin_mcp_write").await;
     let before = audit_rows(&rig).await;
     let (status, reply) = master(
         &rig.app,
@@ -260,7 +254,7 @@ async fn a_write_tool_runs_the_route_and_writes_its_audit_row() {
 
 #[tokio::test]
 async fn a_caller_the_route_refuses_gets_an_error_result_and_nothing_is_written() {
-    let rig = licensed("admin_mcp_forbidden").await;
+    let rig = bootstrapped("admin_mcp_forbidden").await;
     let viewer =
         super::admin_gateway_tokens::member(&rig, "mcp-viewer@example.test", Role::Viewer).await;
     let token = super::admin_gateway_tokens::cli_token(
@@ -285,7 +279,7 @@ async fn a_caller_the_route_refuses_gets_an_error_result_and_nothing_is_written(
 
 #[tokio::test]
 async fn unknown_tools_and_malformed_arguments_are_invalid_params_and_send_nothing() {
-    let rig = licensed("admin_mcp_invalid").await;
+    let rig = bootstrapped("admin_mcp_invalid").await;
     let before = audit_rows(&rig).await;
     for body in [
         call("post_admin_v1_unknown", json!({})),
@@ -315,7 +309,7 @@ async fn unknown_tools_and_malformed_arguments_are_invalid_params_and_send_nothi
 
 #[tokio::test]
 async fn read_only_and_allowed_tools_narrow_the_catalog_and_refuse_the_rest() {
-    let rig = licensed("admin_mcp_narrowed").await;
+    let rig = bootstrapped("admin_mcp_narrowed").await;
     let read_only = (rig.admin_mcp)(AdminMcpConfig {
         read_only: true,
         ..config()
@@ -364,7 +358,7 @@ async fn read_only_and_allowed_tools_narrow_the_catalog_and_refuse_the_rest() {
 
 #[tokio::test]
 async fn a_reply_past_the_result_limit_is_an_error_result_never_cut() {
-    let rig = licensed("admin_mcp_result_limit").await;
+    let rig = bootstrapped("admin_mcp_result_limit").await;
     let small = (rig.admin_mcp)(AdminMcpConfig {
         max_result_bytes: 16,
         ..config()

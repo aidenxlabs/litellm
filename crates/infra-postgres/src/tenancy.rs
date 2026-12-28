@@ -12,7 +12,6 @@ use litellm_domain::ids::{
     ApiKeyId, CredentialId, GrantId, MembershipId, ModelGroupId, OrgId, ProjectId,
     ServiceAccountId, TagId, TeamId, UserId,
 };
-use litellm_domain::license::limits::{LimitCounter, Limits};
 use litellm_domain::limits::{Budget, LimitPolicy, LimitScope, ScopeKind};
 use litellm_domain::resource::ResourceRef;
 use litellm_domain::state::api_key::{
@@ -20,7 +19,6 @@ use litellm_domain::state::api_key::{
 };
 use litellm_ports::config::{ConfigScope, Grantee};
 use litellm_ports::idempotency::IdempotencyKey;
-use litellm_ports::license::LimitContext;
 use litellm_ports::tenancy::{
     AuditEntry, CascadeEffects, CascadeMode, ConflictKind, GrantInfo, LimitTarget, NewGrant,
     NewMembership, NewOrg, NewProject, NewServiceAccount, NewTag, NewTeam, NewUser, TenancyError,
@@ -33,7 +31,6 @@ use crate::billing::{LimitCopy, refresh_limit_copies};
 use crate::end_users::notify_end_user;
 use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
-use crate::license::{UsageChange, adjust_usage};
 use crate::pools::PgPools;
 use crate::revision::bump;
 
@@ -347,7 +344,6 @@ impl TenancyRepo for PgTenancyRepo {
         o: &NewOrg,
         id: OrgId,
         system_team: TeamId,
-        limit: &LimitContext,
     ) -> Result<(), TenancyError> {
         let mut tx = self.pool.begin().await.map_err(persistence)?;
         sqlx::query!(
@@ -376,7 +372,6 @@ impl TenancyRepo for PgTenancyRepo {
             team: None,
         };
         record(&mut tx, audit, what).await?;
-        adjust_usage(&mut tx, UsageChange::Add(limit, audit)).await?;
         commit(tx).await
     }
 
@@ -385,7 +380,6 @@ impl TenancyRepo for PgTenancyRepo {
         audit: &AuditEntry,
         t: &NewTeam,
         id: TeamId,
-        limit: &LimitContext,
     ) -> Result<(), TenancyError> {
         let policy = policy_json(t.limit_policy.as_ref())?;
         let models: &[String] = t.allowed_models.as_deref().unwrap_or_default();
@@ -420,7 +414,6 @@ impl TenancyRepo for PgTenancyRepo {
             team: Some(id),
         };
         record(&mut tx, audit, what).await?;
-        adjust_usage(&mut tx, UsageChange::Add(limit, audit)).await?;
         commit(tx).await
     }
 
@@ -462,14 +455,13 @@ impl TenancyRepo for PgTenancyRepo {
         audit: &AuditEntry,
         u: &NewUser,
         id: UserId,
-        limit: &LimitContext,
         idem: Option<&IdempotencyKey>,
     ) -> Result<UserId, TenancyError> {
         let mut tx = self.pool.begin().await.map_err(persistence)?;
         if let Some(first) = create_slot(&mut tx, idem).await? {
             return Ok(first);
         }
-        insert_user(&mut tx, audit, u, id, limit).await?;
+        insert_user(&mut tx, audit, u, id).await?;
         finish_slot(&mut tx, idem, &id.to_string()).await?;
         commit(tx).await?;
         Ok(id)
@@ -887,7 +879,6 @@ impl TenancyRepo for PgTenancyRepo {
         audit: &AuditEntry,
         team: TeamId,
         mode: CascadeMode,
-        limits: Option<&Limits>,
     ) -> Result<CascadeEffects, TenancyError> {
         let id = to_uuid(team.ulid());
         let mut tx = self.pool.begin().await.map_err(persistence)?;
@@ -931,7 +922,6 @@ impl TenancyRepo for PgTenancyRepo {
             team: Some(team),
         };
         record(&mut tx, audit, what).await?;
-        release_usage(&mut tx, &[LimitCounter::Teams], limits).await?;
         commit(tx).await?;
         Ok(effects)
     }
@@ -995,7 +985,6 @@ impl TenancyRepo for PgTenancyRepo {
         &self,
         audit: &AuditEntry,
         org: OrgId,
-        limits: Option<&Limits>,
     ) -> Result<CascadeEffects, TenancyError> {
         let id = to_uuid(org.ulid());
         let mut tx = self.pool.begin().await.map_err(persistence)?;
@@ -1055,7 +1044,6 @@ impl TenancyRepo for PgTenancyRepo {
             team: None,
         };
         record(&mut tx, audit, what).await?;
-        release_usage(&mut tx, &[LimitCounter::Orgs], limits).await?;
         commit(tx).await?;
         Ok(effects)
     }
@@ -1150,7 +1138,6 @@ impl TenancyRepo for PgTenancyRepo {
         audit: &AuditEntry,
         user: UserId,
         authorized_orgs: Option<&BTreeSet<OrgId>>,
-        limits: Option<&Limits>,
     ) -> Result<Option<CascadeEffects>, TenancyError> {
         let id = to_uuid(user.ulid());
         let mut tx = self.pool.begin().await.map_err(persistence)?;
@@ -1220,10 +1207,6 @@ impl TenancyRepo for PgTenancyRepo {
             team: None,
         };
         record(&mut tx, audit, what).await?;
-        if status == "active" {
-            let counters = user_counters(&mut tx, id).await?;
-            release_usage(&mut tx, &counters, limits).await?;
-        }
         commit(tx).await?;
         Ok(Some(effects))
     }
@@ -1365,37 +1348,6 @@ impl TenancyRepo for PgTenancyRepo {
     }
 }
 
-/// Releases `counters` in the entity transaction of a deletion or deactivation.
-pub(crate) async fn release_usage(
-    conn: &mut PgConnection,
-    counters: &[LimitCounter],
-    limits: Option<&Limits>,
-) -> Result<(), TenancyError> {
-    adjust_usage(conn, UsageChange::Release { counters, limits }).await
-}
-
-/// The counters an active user holds: `users`, and `idp_users` with a controlled-channel
-/// identity link (the recount rules of `reconcile_usage`).
-pub(crate) async fn user_counters(
-    conn: &mut PgConnection,
-    user: Uuid,
-) -> Result<Vec<LimitCounter>, TenancyError> {
-    let controlled = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM user_identities
-                           WHERE user_id = $1
-                             AND channel IN ('saml','org_idp','scim','jwt','custom_sso')) AS "controlled!""#,
-        user
-    )
-    .fetch_one(conn)
-    .await
-    .map_err(persistence)?;
-    Ok(if controlled {
-        vec![LimitCounter::Users, LimitCounter::IdpUsers]
-    } else {
-        vec![LimitCounter::Users]
-    })
-}
-
 /// The live organizations where `user` holds a membership or owns a live key.
 pub(crate) async fn live_user_orgs(
     conn: &mut PgConnection,
@@ -1417,14 +1369,12 @@ pub(crate) async fn live_user_orgs(
     Ok(orgs.into_iter().map(org_id).collect())
 }
 
-/// Inserts a user, audits it and counts it against the license (one statement group in the
-/// caller's transaction).
+/// Inserts a user and audits it in the caller's transaction.
 pub(crate) async fn insert_user(
     conn: &mut PgConnection,
     audit: &AuditEntry,
     u: &NewUser,
     id: UserId,
-    limit: &LimitContext,
 ) -> Result<(), TenancyError> {
     sqlx::query!(
         "INSERT INTO users (id, email, platform_role) VALUES ($1, $2, $3)",
@@ -1442,8 +1392,7 @@ pub(crate) async fn insert_user(
         org: None,
         team: None,
     };
-    record(&mut *conn, audit, what).await?;
-    adjust_usage(&mut *conn, UsageChange::Add(limit, audit)).await
+    record(&mut *conn, audit, what).await
 }
 
 /// `CascadeConflict(LastPlatformAdmin)` when `user` is the only active platform administrator.

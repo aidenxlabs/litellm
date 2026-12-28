@@ -27,9 +27,9 @@ use litellm_ports::alerting::{OpsAlert, OpsAlertWriter};
 use litellm_ports::clock::Clock;
 use litellm_ports::egress::{DriverRegistry, EgressError, EgressProvider};
 use litellm_ports::integration::{
-    ClaimedCursor, CursorError, CursorRepo, DeliveryCx, DeliveryEntitlement, DlqEntry, DlqRepo,
-    EventLogRepo, FailureRecord, IntegrationDriver, IntegrationRecord, IntegrationRepo, LEASE_TTL,
-    RangeQuery, RepoError, ResolvedConfig,
+    ClaimedCursor, CursorError, CursorRepo, DeliveryCx, DlqEntry, DlqRepo, EventLogRepo,
+    FailureRecord, IntegrationDriver, IntegrationRecord, IntegrationRepo, LEASE_TTL, RangeQuery,
+    RepoError, ResolvedConfig,
 };
 use litellm_ports::telemetry::{DeliveryOutcome, ServiceMetrics};
 use rand::RngCore;
@@ -42,7 +42,6 @@ use ulid::Ulid;
 use uuid::Uuid;
 
 use super::bisect::{BisectOutcome, Probe, bisect};
-use super::entitlement::{permits, recheck_at, scope_key};
 use super::secret_opener::{IntegrationSecrets, SecretOpenError};
 
 /// The longest one destination keeps a slot in one round, bisection included (D25).
@@ -92,7 +91,6 @@ pub struct DeliveryServices {
     pub internal: Vec<Arc<dyn InternalConsumer>>,
     pub egress: Arc<dyn EgressProvider>,
     pub secrets: Arc<dyn IntegrationSecrets>,
-    pub entitlement: Arc<dyn DeliveryEntitlement>,
     pub ops: Arc<dyn OpsAlertWriter>,
     pub metrics: Arc<dyn ServiceMetrics>,
     pub clock: Arc<dyn Clock>,
@@ -113,8 +111,6 @@ pub enum ReplayError {
     NotFound,
     #[error("no driver serves the destination")]
     NoDriver,
-    #[error("the license does not cover the destination")]
-    Unlicensed,
     #[error("the destination did not take the event: {0}")]
     Delivery(DeliveryError),
     #[error("the dead letter store is unavailable")]
@@ -123,7 +119,7 @@ pub enum ReplayError {
 
 /// A consumer inside the gateway that reads the event log through the same cursor, lease and retry
 /// rules as a destination (design §8.22.1). It is never disabled by a request, never gated by a
-/// license or a consent, and sees content only after the request's masks were applied.
+/// consent, and sees content only after the request's masks were applied.
 pub trait InternalConsumer: Send + Sync {
     fn name(&self) -> &'static str;
 
@@ -366,13 +362,6 @@ where
             .await
             .map_err(store_failure)?
             .ok_or(ReplayError::NotFound)?;
-        if !permits(
-            self.svc.entitlement.as_ref(),
-            rec.kind,
-            &scope_key(&rec.scope),
-        ) {
-            return Err(ReplayError::Unlicensed);
-        }
         let target = self.target_of(&rec).ok_or(ReplayError::NoDriver)?;
         let entry = self
             .dlq
@@ -522,13 +511,6 @@ where
                 return Err(Stop::Yield);
             }
         };
-        if !permits(
-            self.svc.entitlement.as_ref(),
-            rec.kind,
-            &scope_key(&rec.scope),
-        ) {
-            return Err(self.defer(&claimed, &rec).await);
-        }
         let Some(target) = self.target_of(&rec) else {
             return Err(self
                 .pause(&claimed, claimed.breaker, &rec, "no_driver")
@@ -552,16 +534,6 @@ where
             breaker: claimed.breaker,
             worked: false,
         })
-    }
-
-    /// Parks a destination the license does not cover: no failure, no dead letter, the cursor
-    /// stays and the destination is looked at again shortly.
-    async fn defer(&self, claimed: &ClaimedCursor, rec: &IntegrationRecord) -> Stop {
-        let retry_at = recheck_at(self.svc.clock.now());
-        match self.cursors.defer_unlicensed(claimed, retry_at).await {
-            Ok(()) => Stop::Yield,
-            Err(error) => self.cursor_stop(rec, &error),
-        }
     }
 
     async fn consented(&self, rec: &IntegrationRecord) -> Result<BTreeSet<OrgId>, Stop> {

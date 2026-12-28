@@ -6,7 +6,6 @@ use std::future::Future;
 use litellm_domain::ids::TeamId;
 use litellm_ports::clock::{Clock, IdGen, SecretRng};
 use litellm_ports::idempotency::IdempotencyRepo;
-use litellm_ports::license::LicenseRepo;
 use litellm_ports::settings::SettingsRepo;
 use litellm_ports::tenancy::{Actor, TenancyRepo};
 
@@ -37,7 +36,7 @@ pub trait PlaygroundFlows: Send + Sync + 'static {
     ) -> impl Future<Output = Result<CliLoginKey, KeyError>> + Send;
 }
 
-impl<R, I, T, S, C, G, L> PlaygroundFlows for Keys<R, I, T, S, C, G, L>
+impl<R, I, T, S, C, G> PlaygroundFlows for Keys<R, I, T, S, C, G>
 where
     R: KeyRepo + 'static,
     I: IdempotencyRepo + 'static,
@@ -45,7 +44,6 @@ where
     S: SecretRng + 'static,
     C: Clock + 'static,
     G: IdGen + 'static,
-    L: LicenseRepo + 'static,
 {
     async fn issue_playground_key(
         &self,
@@ -84,12 +82,11 @@ pub struct ConsoleNavigation {
 const UI_SETTINGS_WRITE: &str = "ui_settings:write";
 
 /// What `GET /admin/v1/me` reports besides the caller and its grants (design §8.25.1; plan P10
-/// Task 14): the permission names the console may show, the licensed features, where the
-/// caller holds roles, and the page lists that bind it.
+/// Task 14): the permission names the console may show, where the caller holds roles, and
+/// the page lists that bind it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeProfile {
     pub permissions: std::collections::BTreeSet<&'static str>,
-    pub features: std::collections::BTreeMap<&'static str, bool>,
     pub orgs: Vec<litellm_domain::ids::OrgId>,
     pub teams: Vec<TeamId>,
     pub roles: Vec<litellm_domain::authz::RoleGrant>,
@@ -104,26 +101,20 @@ pub trait MeFlows: Send + Sync + 'static {
 }
 
 /// The profile of a caller built from its grants and the rows they point at.
-pub struct MeService<T, L, S> {
+pub struct MeService<T, S> {
     tenancy: T,
-    license: std::sync::Arc<L>,
     settings: S,
 }
 
-impl<T, L, S> MeService<T, L, S> {
-    pub fn new(tenancy: T, license: std::sync::Arc<L>, settings: S) -> MeService<T, L, S> {
-        MeService {
-            tenancy,
-            license,
-            settings,
-        }
+impl<T, S> MeService<T, S> {
+    pub fn new(tenancy: T, settings: S) -> MeService<T, S> {
+        MeService { tenancy, settings }
     }
 }
 
-impl<T, L, S> MeService<T, L, S>
+impl<T, S> MeService<T, S>
 where
     T: TenancyRepo,
-    L: crate::license::LicenseAdminFlows,
     S: SettingsRepo,
 {
     /// The page lists that bind a caller holding `permissions`: none for a holder of
@@ -197,10 +188,9 @@ where
     }
 }
 
-impl<T, L, S> MeFlows for MeService<T, L, S>
+impl<T, S> MeFlows for MeService<T, S>
 where
     T: TenancyRepo + 'static,
-    L: crate::license::LicenseAdminFlows,
     S: SettingsRepo + 'static,
 {
     async fn profile(&self, actor: &Actor) -> MeProfile {
@@ -234,14 +224,9 @@ where
                 _ => {}
             }
         }
-        let features = self.license.entitlements(actor).unwrap_or_else(|error| {
-            tracing::warn!(%error, "the entitlements could not be read; no feature is reported");
-            std::collections::BTreeMap::new()
-        });
         let navigation = self.navigation(&permissions).await;
         MeProfile {
             permissions,
-            features,
             orgs,
             teams,
             roles: actor.subject.grants.clone(),

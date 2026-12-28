@@ -3,7 +3,7 @@
 //! session manager with the ownership layer, the instance channel, and the drain on SIGTERM.
 //!
 //! Assembled in two steps because the identity side needs the login capture sink before it exists
-//! and the credential stack needs the identity side's license gate: [`credentials`] builds what
+//! and the credential stack needs the identity side: [`credentials`] builds what
 //! the login capture shares, [`gateway`] the rest.
 
 use std::collections::BTreeSet;
@@ -133,7 +133,7 @@ use tokio_util::task::TaskTracker;
 use zeroize::Zeroizing;
 
 use crate::config::BootstrapConfig;
-use crate::identity_wiring::{Identity, PgGate, public_base_url};
+use crate::identity_wiring::{Identity, public_base_url};
 use crate::mcp_adapters::{
     DirectoryIdpKinds, InstanceSink, LateDirectory, MetadataDiscovery, OidcAssertionRenewer,
     OptionalRunner, PgTeams, Shared, SnapshotIdJagDirectory, SnapshotServers, StoredSpecs,
@@ -569,8 +569,7 @@ macro_rules! user_stack {
 
         let kinds: Arc<dyn LoginIdpKinds> =
             Arc::new(DirectoryIdpKinds(Arc::clone(&$credentials.directory)));
-        let gate: PgGate = $identity.gate.clone();
-        let subjects = SubjectService::new(gate, Arc::clone(&$credentials.assertions), kinds);
+        let subjects = SubjectService::new(Arc::clone(&$credentials.assertions), kinds);
         let $upstream_credentials = ServerCredentialResolver::new(
             server_secrets(),
             McpUpstreamHeaders::new(),
@@ -1723,8 +1722,8 @@ struct ExchangeParts<'a, C, G> {
 }
 
 /// The ID-JAG and token exchange grants (design §8.10.12, §8.21.11): served only for the
-/// applications `oauth.idjag_apps` names, over the identity providers' JWT authentication, and
-/// gated by the licence at every use. Without an application the grants answer
+/// applications `oauth.idjag_apps` names, over the identity providers' JWT authentication.
+/// Without an application the grants answer
 /// `unsupported_grant_type`.
 async fn exchange_service<C, G, P>(
     parts: ExchangeParts<'_, C, G>,
@@ -1771,7 +1770,6 @@ where
             Arc::clone(&assertions) as Arc<dyn litellm_app::oauth::exchange::AssertionVerifier>,
             assertions as Arc<dyn litellm_app::oauth::exchange::PrincipalDirectory>,
             replay,
-            Arc::new(identity.gate.clone()),
             apps,
             clock,
             Arc::clone(oauth_cfg),

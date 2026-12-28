@@ -246,7 +246,7 @@ async fn upload<Au: AdminAuthority, S: SettingsFlows>(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-#[utoipa::path(put, path = "/admin/v1/ui-settings/logo", tag = "settings", request_body(content = Vec<u8>, content_type = "application/octet-stream"), responses((status = 204, description = "Stored"), (status = 413, body = crate::admin::openapi::ErrorEnvelope), (status = 415, description = "Not a bitmap", body = crate::admin::openapi::ErrorEnvelope), (status = 403, description = "forbidden or license_required", body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(put, path = "/admin/v1/ui-settings/logo", tag = "settings", request_body(content = Vec<u8>, content_type = "application/octet-stream"), responses((status = 204, description = "Stored"), (status = 413, body = crate::admin::openapi::ErrorEnvelope), (status = 415, description = "Not a bitmap", body = crate::admin::openapi::ErrorEnvelope), (status = 403, description = "forbidden", body = crate::admin::openapi::ErrorEnvelope)))]
 async fn upload_logo<Au: AdminAuthority, S: SettingsFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,

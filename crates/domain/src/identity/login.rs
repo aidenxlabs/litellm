@@ -299,20 +299,6 @@ persisted_names!(IdentityChannel, name, {
     AgentEnrollment => "agent_enrollment",
 });
 
-impl IdentityChannel {
-    /// Licensed channels whose users count as `idp_users` (§8.17.9, D41).
-    pub fn controlled(&self) -> bool {
-        match self {
-            IdentityChannel::OrgIdp
-            | IdentityChannel::Saml
-            | IdentityChannel::Scim
-            | IdentityChannel::Jwt
-            | IdentityChannel::CustomSso => true,
-            IdentityChannel::PlatformOidc | IdentityChannel::AgentEnrollment => false,
-        }
-    }
-}
-
 /// Longest login name considered, in characters: an e-mail address is at most 254.
 pub const MAX_LOGIN_NAME_CHARS: usize = 320;
 

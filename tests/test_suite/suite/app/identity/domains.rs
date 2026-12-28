@@ -22,7 +22,6 @@ use litellm_app::identity::domains::{
 };
 use litellm_app::identity::sessions::{IssuedSession, Sessions};
 use litellm_app::jobs::{Job, Schedule};
-use litellm_app::license::LicenseHandle;
 use litellm_domain::authz::{Role, RoleScope, role_rank};
 use litellm_domain::identity::login::{
     IdentityChannel, LoginPlan, MAX_PENDING_CLAIMS_PER_ORG, PENDING_CLAIM_TTL,
@@ -34,7 +33,6 @@ use litellm_domain::ids::{
     ApiKeyId, EmailDomainClaimId, EventId, IdentityProviderId, InstanceId, MembershipId, OrgId,
     TeamId, UserId, UserIdentityId,
 };
-use litellm_domain::license::limits::Limits;
 use litellm_infra_http::TxtResolver;
 use litellm_infra_postgres::identity::{PgDomainRepo, PgIdentityRepo, PgUserIdentityRepo};
 use litellm_infra_postgres::ids::to_uuid;
@@ -159,11 +157,7 @@ impl Rig {
                 repo: domain_repo,
                 resolver: dns.clone(),
             },
-            links: IdentityLinks::new(
-                PgUserIdentityRepo::new(&fx.h.pools),
-                UlidGen,
-                LicenseHandle::new().0,
-            ),
+            links: IdentityLinks::new(PgUserIdentityRepo::new(&fx.h.pools), UlidGen),
             fx,
             _redis: redis,
             dns,
@@ -330,24 +324,6 @@ impl Rig {
         .fetch_one(&self.fx.h.pool)
         .await
         .unwrap()
-    }
-
-    async fn usage(&self, name: &str) -> i64 {
-        sqlx::query_scalar!("SELECT value FROM license_usage WHERE name = $1", name)
-            .fetch_one(&self.fx.h.pool)
-            .await
-            .unwrap()
-    }
-
-    async fn set_usage(&self, name: &str, value: i64) {
-        sqlx::query!(
-            "UPDATE license_usage SET value = $2 WHERE name = $1",
-            name,
-            value
-        )
-        .execute(&self.fx.h.pool)
-        .await
-        .unwrap();
     }
 
     async fn identities_of(&self, user: UserId) -> i64 {
@@ -1127,8 +1103,6 @@ async fn merge_moves_links_memberships_and_keys_in_one_step() {
         rig.link(into, pa, "saml").await;
         let (k_from, k_into) = (rig.key(a, team, from).await, rig.key(a, team, into).await);
         let (s_from, s_into) = (rig.issue(from).await, rig.issue(into).await);
-        rig.set_usage("users", 10).await;
-        rig.set_usage("idp_users", 4).await;
         let (e_from, e_into) = (rig.epoch(from).await, rig.epoch(into).await);
         let revision = rig.fx.h.revision(a).await;
 
@@ -1170,12 +1144,6 @@ async fn merge_moves_links_memberships_and_keys_in_one_step() {
             "the surviving user's old session ends"
         );
         assert!(rig.alive(&s_admin).await);
-        assert_eq!(rig.usage("users").await, 9);
-        assert_eq!(
-            rig.usage("idp_users").await,
-            3,
-            "two counted users became one"
-        );
         assert_eq!(rig.fx.h.revision(a).await, revision + 1);
         assert_eq!(rig.audits("identity.merge").await, 1);
         assert_eq!(rig.audits("identity.merge_source").await, 1);
@@ -1352,55 +1320,6 @@ async fn merge_rules() {
 }
 
 #[tokio::test]
-async fn merge_releases_only_the_license_units_that_became_redundant() {
-    bounded(async {
-        let rig = Rig::new("domains_merge_units").await;
-        let (a, team) = (rig.fx.org, rig.fx.team);
-        let provider = rig.provider(Some(a)).await;
-        let cases = [
-            (true, true, 9, 3),
-            (true, false, 9, 4),
-            (false, true, 9, 4),
-            (false, false, 9, 4),
-        ];
-        for (from_controlled, into_controlled, users, idp) in cases {
-            let pair = rig.pair(a, team).await;
-            if from_controlled {
-                rig.link(pair.from, provider, "scim").await;
-            }
-            if into_controlled {
-                rig.link(pair.into, provider, "jwt").await;
-            }
-            rig.set_usage("users", 10).await;
-            rig.set_usage("idp_users", 4).await;
-            rig.links
-                .merge(rig.root(), pair.from, pair.into)
-                .await
-                .unwrap();
-            assert_eq!(
-                (rig.usage("users").await, rig.usage("idp_users").await),
-                (users, idp),
-                "from controlled {from_controlled}, into controlled {into_controlled}"
-            );
-        }
-        let pair = rig.pair(a, team).await;
-        rig.link(pair.from, provider, "scim").await;
-        rig.link(pair.into, provider, "scim").await;
-        rig.set_usage("users", 0).await;
-        rig.set_usage("idp_users", 0).await;
-        rig.links
-            .merge(rig.root(), pair.from, pair.into)
-            .await
-            .unwrap();
-        assert_eq!(
-            (rig.usage("users").await, rig.usage("idp_users").await),
-            (0, 0)
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn unlink_invalidates_sessions() {
     bounded(async {
         let rig = Rig::new("domains_unlink").await;
@@ -1414,7 +1333,6 @@ async fn unlink_invalidates_sessions() {
         let session_user = rig.issue(user).await;
         let link = rig.link(user, pa, "org_idp").await;
         let platform_link = rig.link(user, pp, "platform_oidc").await;
-        rig.set_usage("idp_users", 3).await;
         let epoch = rig.epoch(user).await;
 
         let own = session(user, vec![]);
@@ -1435,7 +1353,6 @@ async fn unlink_invalidates_sessions() {
         );
         assert_eq!(rig.epoch(user).await, epoch + 1);
         assert_eq!(rig.identities_of(user).await, 1);
-        assert_eq!(rig.usage("idp_users").await, 2);
         assert_eq!(rig.audits("identity.unlink").await, 1);
         assert_eq!(
             rig.links.unlink(&admin_a, link).await.unwrap_err(),
@@ -1447,58 +1364,6 @@ async fn unlink_invalidates_sessions() {
         );
 
         rig.links.unlink(rig.root(), platform_link).await.unwrap();
-        assert_eq!(
-            rig.usage("idp_users").await,
-            2,
-            "a platform link is not counted"
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unlink_counts_idp_users_without_underflow() {
-    bounded(async {
-        let rig = Rig::new("domains_unlink_units").await;
-        let (a, team) = (rig.fx.org, rig.fx.team);
-        let provider = rig.provider(Some(a)).await;
-
-        let two = rig.user("two@example.test", Some(a)).await;
-        rig.member(two, a, Some(team), "member").await;
-        let (first, second) = (
-            rig.link(two, provider, "scim").await,
-            rig.link(two, provider, "saml").await,
-        );
-        rig.set_usage("idp_users", 1).await;
-        rig.links.unlink(rig.root(), first).await.unwrap();
-        assert_eq!(
-            rig.usage("idp_users").await,
-            1,
-            "another controlled link remains"
-        );
-        rig.links.unlink(rig.root(), second).await.unwrap();
-        assert_eq!(rig.usage("idp_users").await, 0);
-
-        let zero = rig.user("zero@example.test", Some(a)).await;
-        let link = rig.link(zero, provider, "jwt").await;
-        rig.set_usage("idp_users", 0).await;
-        rig.links.unlink(rig.root(), link).await.unwrap();
-        assert_eq!(
-            rig.usage("idp_users").await,
-            0,
-            "the counter never goes below zero"
-        );
-
-        let off = rig.user("off@example.test", Some(a)).await;
-        let link = rig.link(off, provider, "scim").await;
-        rig.set_status(off, "disabled").await;
-        rig.set_usage("idp_users", 5).await;
-        rig.links.unlink(rig.root(), link).await.unwrap();
-        assert_eq!(
-            rig.usage("idp_users").await,
-            5,
-            "a disabled user was not counted"
-        );
     })
     .await;
 }
@@ -2013,7 +1878,6 @@ async fn unlinking_the_only_login_method_keeps_the_account_but_blocks_jit() {
             email: Some("only-link@example.test".to_owned()),
             display_name: None,
             diff: RoleDiff::default(),
-            limit: None,
             ids: LoginIds {
                 user: UserId::new(Ulid::new()),
                 identity: UserIdentityId::new(Ulid::new()),
@@ -2300,9 +2164,8 @@ impl UserIdentityRepo for SourceVanishes {
         audit: &AuditEntry,
         id: UserIdentityId,
         user: UserId,
-        limits: Option<&Limits>,
     ) -> Result<(), IdentityRepoError> {
-        self.inner.unlink(audit, id, user, limits).await
+        self.inner.unlink(audit, id, user).await
     }
 
     async fn merge_party(&self, user: UserId) -> Result<MergeParty, MergeError> {
@@ -2367,11 +2230,7 @@ async fn link_store_outage_is_persistence_for_listing_and_merging() {
         let pair = rig.pair(rig.fx.org, rig.fx.team).await;
         let closed = own_pools(&rig.fx, 1, false).await;
         closed.close().await.unwrap();
-        let down = IdentityLinks::new(
-            PgUserIdentityRepo::new(&closed),
-            UlidGen,
-            LicenseHandle::new().0,
-        );
+        let down = IdentityLinks::new(PgUserIdentityRepo::new(&closed), UlidGen);
 
         assert!(matches!(
             down.list(rig.root(), None, None, None, 10).await,
@@ -2397,7 +2256,6 @@ async fn merge_of_a_source_deleted_meanwhile_is_not_found() {
                 pool: rig.fx.h.pool.clone(),
             },
             UlidGen,
-            LicenseHandle::new().0,
         );
 
         assert!(matches!(

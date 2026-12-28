@@ -55,7 +55,7 @@ rows = [
 tests = [
   "app::keys::a_key_limit_policy_wider_than_its_team_or_organization_is_refused_on_every_write",
   "app::keys::a_key_lifetime_beyond_the_platform_or_member_cap_is_refused_on_issue_rotate_and_claim",
-  "app::admin::tenancy_orgs::a_team_admin_sets_the_member_key_lifetime_cap_which_is_licensed_and_audited",
+  "app::admin::tenancy_orgs::a_team_admin_sets_and_clears_the_member_key_lifetime_cap_and_is_audited",
 ]
 kind = "local"
 fresh = "hours72"
@@ -733,7 +733,7 @@ rows = [
   "A2-g24:GET /sso/get/ui_settings",
 ]
 tests = [
-  "http_identity::auth_v1::providers_lists_the_licensed_platform_providers_only",
+  "http_identity::auth_v1::providers_lists_the_platform_providers_only",
 ]
 kind = "local"
 fresh = "hours72"
@@ -759,7 +759,7 @@ rows = [
 tests = [
   "http_identity::auth_v1::saml_acs_body_limit",
   "http_identity::auth_v1::oidc_and_saml_full_browser_flows",
-  "http_identity::auth_v1::saml_routes_need_the_license_and_use_the_per_provider_acs",
+  "http_identity::auth_v1::saml_routes_use_the_per_provider_acs",
 ]
 kind = "local"
 fresh = "hours72"
@@ -771,7 +771,7 @@ rows = [
 ]
 tests = [
   "http_identity::auth_v1::oidc_and_saml_full_browser_flows",
-  "http_identity::auth_v1::saml_routes_need_the_license_and_use_the_per_provider_acs",
+  "http_identity::auth_v1::saml_routes_use_the_per_provider_acs",
 ]
 kind = "local"
 fresh = "hours72"
@@ -782,7 +782,7 @@ rows = [
   "A2-g24:GET /sso/saml/metadata",
 ]
 tests = [
-  "http_identity::auth_v1::saml_routes_need_the_license_and_use_the_per_provider_acs",
+  "http_identity::auth_v1::saml_routes_use_the_per_provider_acs",
 ]
 kind = "local"
 fresh = "hours72"
@@ -1376,18 +1376,6 @@ kind = "local"
 fresh = "hours72"
 
 [[evidence]]
-id = "g49-02"
-rows = [
-  "A2-g49:GET /health/license",
-]
-tests = [
-  "http_identity::admin_license::get_license_reports_state",
-  "http_identity::admin_license::entitlements_visible_to_any_admin_caller_without_licensee",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
 id = "g24-18"
 rows = [
   "A2-g24:GET /sso/debug/login",
@@ -1620,18 +1608,6 @@ rows = [
 tests = [
   "infra_redis::limiter_diff::d_p3",
   "app::admission::e2e::low_class_key_cannot_use_the_default_share",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "a3-3-1-19"
-rows = [
-  "A3.3.1:D-P4",
-]
-tests = [
-  "app::license::runtime_block_and_skip_responses_and_dedup",
-  "server::p6_wiring::license_evaluation_publishes_into_the_runtime_handle",
 ]
 kind = "local"
 fresh = "hours72"
@@ -4011,20 +3987,6 @@ fresh = "hours72"
 note = "S11 scenario bound to the case that exercises its core; the section 11 table has no status column, so the row stays open until the matrix gate reads this evidence"
 
 [[evidence]]
-id = "s11-24"
-rows = [
-  "S11:授权：到期前 30 天、到期、宽限期结束、吊销列表导入、时钟回拨 1 天、50 个 SCIM 开户争抢最后 1 个席位",
-]
-tests = [
-  "app::license::state_walks_valid_expiring_grace_lapsed",
-  "app::license::clock_rollback_keeps_t_eval_and_alerts",
-  "app::license::srl_import_revokes_without_grace",
-]
-kind = "local"
-fresh = "hours72"
-note = "S11 scenario bound to the case that exercises its core; the section 11 table has no status column, so the row stays open until the matrix gate reads this evidence"
-
-[[evidence]]
 id = "s11-25"
 rows = [
   "S11:CLI 登录：PKCE、device code、refresh token 复用、用户被禁用",
@@ -4100,12 +4062,11 @@ rows = [
   "A2-g24:PUT /scim/v2/Users/{user_id}",
 ]
 tests = [
-  "app::identity::scim::unlicensed_scim_returns_403_and_changes_nothing",
+  "http_identity::scim::all_legacy_routes_answer",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "the SCIM routes are enterprise rows: unlicensed SCIM answers 403 and changes nothing"
+note = "every SCIM route answers the token of an enabled provider"
 
 [[evidence]]
 id = "g13-01"
@@ -5807,12 +5768,10 @@ rows = [
   "A2-g26:POST /key/{key:path}/regenerate",
 ]
 tests = [
-  "http_identity::admin_legacy_management_routes::key_rotation_and_update_answer_alike_for_community_lapsed_and_licensed_gateways",
+  "http_identity::admin_legacy_management_routes::keys_are_rotated_and_updated_at_the_version_read",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "g26-07"
@@ -5858,12 +5817,10 @@ rows = [
   "A2-g27:POST /user/new",
 ]
 tests = [
-  "http_identity::admin_legacy_management_routes::user_routes_answer_alike_for_community_lapsed_and_licensed_gateways",
+  "http_identity::admin_legacy_management_routes::user_routes_serve_the_legacy_rows",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "g27-08"
@@ -5897,12 +5854,10 @@ rows = [
   "A2-g27:PATCH /v2/organization/{organization_id}",
 ]
 tests = [
-  "http_identity::admin_legacy_management_routes::organization_and_project_routes_answer_alike_for_community_lapsed_and_licensed_gateways",
+  "http_identity::admin_legacy_management_routes::organization_and_project_routes_serve_the_legacy_rows",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "g27-10"
@@ -5915,7 +5870,7 @@ rows = [
   "A2-g27:PATCH /team/{team_id}",
 ]
 tests = [
-  "http_identity::admin_legacy_management_routes::team_routes_answer_alike_for_community_lapsed_and_licensed_gateways",
+  "http_identity::admin_legacy_management_routes::team_routes_serve_the_legacy_rows",
 ]
 kind = "local"
 fresh = "hours72"
@@ -5929,12 +5884,10 @@ rows = [
   "A2-g27:POST /team/update",
 ]
 tests = [
-  "http_identity::admin_legacy_management_routes::team_routes_answer_alike_for_community_lapsed_and_licensed_gateways",
+  "http_identity::admin_legacy_management_routes::team_routes_serve_the_legacy_rows",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "g27-12"
@@ -5959,7 +5912,7 @@ rows = [
   "A2-g27:GET /v2/user/info",
 ]
 tests = [
-  "http_identity::admin_legacy_management_routes::user_routes_answer_alike_for_community_lapsed_and_licensed_gateways",
+  "http_identity::admin_legacy_management_routes::user_routes_serve_the_legacy_rows",
 ]
 kind = "local"
 fresh = "hours72"
@@ -5990,7 +5943,7 @@ rows = [
   "A2-g28:POST /model_group/make_public",
 ]
 tests = [
-  "http_identity::admin_models::legacy_routes::organization_model_lifecycle_answers_alike_unlicensed_lapsed_and_licensed",
+  "http_identity::admin_models::legacy_routes::an_organization_model_is_created_changed_blocked_and_deleted",
 ]
 kind = "local"
 fresh = "hours72"
@@ -6030,12 +5983,10 @@ rows = [
   "A2-g28:PATCH /model/{model_id}/update",
 ]
 tests = [
-  "http_identity::admin_models::legacy_routes::organization_model_lifecycle_answers_alike_unlicensed_lapsed_and_licensed",
+  "http_identity::admin_models::legacy_routes::an_organization_model_is_created_changed_blocked_and_deleted",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "g28-10"
@@ -6189,14 +6140,10 @@ rows = [
   "A2-g33:GET /audit/{id}",
 ]
 tests = [
-  "http_identity::admin_spend_legacy_routes::audit_list_and_read_work_and_writes_are_recorded_with_a_license",
-  "http_identity::admin_spend_legacy_routes::audit_list_and_read_work_and_writes_are_recorded_without_a_license",
-  "http_identity::admin_spend_legacy_routes::audit_list_and_read_work_and_writes_are_recorded_after_a_license_lapsed",
+  "http_identity::admin_spend_legacy_routes::a_write_is_recorded_listed_and_read_in_the_audit_trail",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "g33-15"
@@ -6446,12 +6393,10 @@ rows = [
   "A2-g41:GET /alerting/settings",
 ]
 tests = [
-  "api_http::alerting::settings_read::alerting_settings_read_is_scoped_and_not_gated_by_the_license",
+  "api_http::alerting::settings_read::alerting_settings_read_is_scoped_to_the_callers_organization",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "g41-02"
@@ -6460,12 +6405,10 @@ rows = [
   "A2-g41:PATCH /email/event_settings",
 ]
 tests = [
-  "api_http::alerting::email_event_template_needs_the_branding_license_and_switching_does_not",
+  "api_http::alerting::the_template_of_an_event_mail_is_saved_and_switching_keeps_it",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "g42-02"
@@ -6686,12 +6629,10 @@ rows = [
   "A2-g49:GET /robots.txt",
 ]
 tests = [
-  "server::probe_and_unserved_routes::robots_txt_forbids_crawling_for_everyone_with_or_without_a_license",
+  "server::probe_and_unserved_routes::robots_txt_forbids_crawling_for_everyone",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "g49-11"
@@ -6699,12 +6640,11 @@ rows = [
   "A2-g49:POST /health/test_connection",
 ]
 tests = [
-  "http_identity::admin_models::deployment_test_connection_answers_alike_licensed_and_unlicensed",
+  "http_identity::admin_models::a_draft_and_a_stored_deployment_are_tested_by_their_administrators",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row kept in the core: POST /admin/v1/deployments/{id}/test-connection and the draft route answer alike licensed, community and lapsed"
+note = "POST /admin/v1/deployments/{id}/test-connection and the draft route, for the administrators of the deployment"
 
 [[evidence]]
 id = "a3-1-01"
@@ -7117,12 +7057,10 @@ rows = [
 ]
 tests = [
   "infra_alerting::gated::pagerduty_trigger_and_resolve_use_the_same_dedup_key",
-  "infra_alerting::gated::each_controlled_channel_is_delivered_only_under_its_own_license_feature",
+  "infra_alerting::gated::pagerduty_sendgrid_and_resend_deliver",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-1-35"
@@ -7168,12 +7106,10 @@ rows = [
 ]
 tests = [
   "infra_alerting::gated::sendgrid_and_resend_request_shapes",
-  "infra_alerting::gated::each_controlled_channel_is_delivered_only_under_its_own_license_feature",
+  "infra_alerting::gated::pagerduty_sendgrid_and_resend_deliver",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-1-39"
@@ -7369,22 +7305,20 @@ tests = [
 ]
 kind = "local"
 fresh = "hours72"
-note = "passed in the full release-fast run at e4bbc59ed1 (12919 passed); the license gate is evidence a3-1-54-license (ruling 74, email_events)"
+note = "passed in the full release-fast run at e4bbc59ed1 (12919 passed); the event mails are evidence a3-1-54-event-mails"
 
 [[evidence]]
-id = "a3-1-54-license"
+id = "a3-1-54-event-mails"
 rows = [
   "A3.1:smtp_email",
 ]
 tests = [
-  "app::alerting::key_mail::the_smtp_event_mail_is_sent_only_while_the_license_grants_email_events",
-  "app::alerting::key_mail::an_smtp_event_mail_without_a_license_gate_is_not_sent",
-  "app::alerting::invitation::the_invitation_mail_is_sent_only_while_the_license_grants_email_events",
+  "app::alerting::key_mail::the_key_mail_is_sent_while_its_event_is_enabled",
+  "app::alerting::invitation::the_invitation_mail_is_sent_while_its_event_is_enabled",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "[用户裁定 2026-12-06：ruling 74] SMTP event mail is gated by email_events: licensed sends, unlicensed sends nothing with reason email_events_unlicensed, a license lapsing mid-run stops the next mail; written, not yet run"
+note = "the invitation and the key mail go out over SMTP while their event is enabled"
 
 [[evidence]]
 id = "a3-2-01"
@@ -7464,12 +7398,10 @@ rows = [
 ]
 tests = [
   "infra_guardrails::local_a::hide_secrets_masks_every_category_and_reports_count",
-  "infra_guardrails::local_a::d21_licensing::unlicensed_hide_secrets_blocks_in_scope_requests_with_403_and_recovers_on_uninstall_or_license",
+  "infra_guardrails::local_a::hide_secrets_in_scope::hide_secrets_runs_on_an_in_scope_request",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-2-08"
@@ -8222,12 +8154,10 @@ rows = [
 ]
 tests = [
   "infra_guardrails::cloud_c::google_text_threshold_default_and_per_category_override",
-  "infra_guardrails::cloud_c::google_text_license::unlicensed_google_text_moderation_blocks_in_scope_requests_with_403",
+  "infra_guardrails::cloud_c::google_text_in_scope::google_text_moderation_runs_on_an_in_scope_request",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-2-70"
@@ -8236,12 +8166,10 @@ rows = [
 ]
 tests = [
   "infra_guardrails::llm_a::llama_guard_reads_the_first_line_of_the_reply",
-  "infra_guardrails::llm_a::llama_guard_license::unlicensed_llama_guard_blocks_in_scope_requests_with_403",
+  "infra_guardrails::llm_a::llama_guard_in_scope::llama_guard_runs_on_an_in_scope_request",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-2-71"
@@ -8250,12 +8178,10 @@ rows = [
 ]
 tests = [
   "infra_guardrails::saas_s5::llm_guard_uses_the_endpoint_of_the_direction_and_blocks_or_sanitizes",
-  "infra_guardrails::saas_s5::llm_guard_license::unlicensed_llm_guard_blocks_in_scope_requests_with_403",
+  "infra_guardrails::saas_s5::llm_guard_in_scope::llm_guard_runs_on_an_in_scope_request",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-2-72"
@@ -8264,12 +8190,10 @@ rows = [
 ]
 tests = [
   "infra_guardrails::content_filter::driver::banned_keywords_preset_is_substring_case_insensitive_and_covers_streaming",
-  "infra_guardrails::content_filter::banned_keywords_license::unlicensed_banned_keywords_preset_blocks_in_scope_requests_with_403",
+  "infra_guardrails::content_filter::banned_keywords_in_scope::banned_keywords_runs_on_an_in_scope_request",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-2-73"
@@ -8278,12 +8202,10 @@ rows = [
 ]
 tests = [
   "infra_guardrails::saas_s7::moderation_sends_every_text_as_one_input_list_with_the_model_and_the_key",
-  "infra_guardrails::saas_s7::openai_moderations_license::unlicensed_openai_moderations_preset_blocks_in_scope_requests_with_403",
+  "infra_guardrails::saas_s7::openai_moderations_in_scope::openai_moderations_runs_on_an_in_scope_request",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-2-74"
@@ -8291,12 +8213,10 @@ rows = [
   "A3.2:secret_detection",
 ]
 tests = [
-  "infra_guardrails::local_a::d21_licensing::unlicensed_hide_secrets_blocks_in_scope_requests_with_403_and_recovers_on_uninstall_or_license",
+  "infra_guardrails::local_a::hide_secrets_in_scope::hide_secrets_runs_on_an_in_scope_request",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-3-02"
@@ -8332,7 +8252,7 @@ rows = [
   "A3.3:dynamic_rate_limiter_v3",
 ]
 tests = [
-  "app::admission::d_p4_unlicensed_priority_reservation_falls_back_to_fair_share",
+  "app::admission::a_group_with_reserved_shares_holds_each_class_to_its_share",
 ]
 kind = "local"
 fresh = "hours72"
@@ -9032,7 +8952,7 @@ rows = [
   "A3.7:IP 白名单与 trusted proxy",
 ]
 tests = [
-  "app::identity::network::existing_scoped_allowlist_keeps_enforcing_without_license",
+  "app::identity::network::layers_are_intersected",
   "app::identity::network::platform_allowlist_is_core",
   "app::identity::local::login_ip_allowlist_refuses_other_addresses",
 ]
@@ -9046,7 +8966,7 @@ rows = [
 ]
 tests = [
   "app::identity::network::route_acl_and_admin_only_routes",
-  "http_identity::admin_keys::key_route_acl_write_is_gated_narrowing_allowed",
+  "http_identity::admin_keys::an_administrator_widens_and_narrows_the_routes_of_a_key",
 ]
 kind = "local"
 fresh = "hours72"
@@ -9069,7 +8989,7 @@ rows = [
 ]
 tests = [
   "http_mcp::oauth::idjag_and_token_exchange_issue_gateway_credentials_through_the_token_route",
-  "app::mcp::credentials::unlicensed_token_exchange_is_blocked_not_downgraded",
+  "app::mcp::credentials::sso::a_token_exchange_uses_the_callers_own_identity",
 ]
 kind = "local"
 fresh = "hours72"
@@ -9244,62 +9164,6 @@ kind = "local"
 fresh = "hours72"
 
 [[evidence]]
-id = "a3-8-15"
-rows = [
-  "A3.8:license_expiring",
-  "A3.8:license_grace",
-]
-tests = [
-  "app::license::daily_alerts_are_deduplicated_per_day",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "a3-8-16"
-rows = [
-  "A3.8:license_over_limit",
-]
-tests = [
-  "app::license::over_limit_alerts",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "a3-8-17"
-rows = [
-  "A3.8:license_lapsed",
-]
-tests = [
-  "app::license::entering_lapsed_alerts_once",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "a3-8-18"
-rows = [
-  "A3.8:license_clock_rollback",
-]
-tests = [
-  "app::license::clock_rollback_keeps_t_eval_and_alerts",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "a3-8-19"
-rows = [
-  "A3.8:license_feature_blocked",
-]
-tests = [
-  "app::license::gate_write_and_runtime_semantics",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
 id = "a3-8-20"
 rows = [
   "A3.8:scim_change_guard_tripped",
@@ -9339,29 +9203,6 @@ rows = [
 ]
 tests = [
   "app::admission::e2e::backlog_blocked_is_503_before_pg",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "a3-8-24"
-rows = [
-  "A3.8:license_feature_skipped",
-]
-tests = [
-  "app::license::gate_write_and_runtime_semantics",
-  "app::admission::d_p4_unlicensed_priority_reservation_falls_back_to_fair_share",
-]
-kind = "local"
-fresh = "hours72"
-
-[[evidence]]
-id = "a3-8-25"
-rows = [
-  "A3.8:license_usage_drift",
-]
-tests = [
-  "app::license::usage_reconcile_alerts_on_drift",
 ]
 kind = "local"
 fresh = "hours72"
@@ -10079,14 +9920,10 @@ rows = [
   "A3.12:审计日志接口",
 ]
 tests = [
-  "http_identity::admin_spend_legacy_routes::audit_list_and_read_work_and_writes_are_recorded_with_a_license",
-  "http_identity::admin_spend_legacy_routes::audit_list_and_read_work_and_writes_are_recorded_without_a_license",
-  "http_identity::admin_spend_legacy_routes::audit_list_and_read_work_and_writes_are_recorded_after_a_license_lapsed",
+  "http_identity::admin_spend_legacy_routes::a_write_is_recorded_listed_and_read_in_the_audit_trail",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-12-02"
@@ -10094,12 +9931,10 @@ rows = [
   "A3.12:项目（project）与项目模型配额",
 ]
 tests = [
-  "http_identity::admin_legacy_management_routes::organization_and_project_routes_answer_alike_for_community_lapsed_and_licensed_gateways",
+  "http_identity::admin_legacy_management_routes::organization_and_project_routes_serve_the_legacy_rows",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-12-03"
@@ -10107,13 +9942,11 @@ rows = [
   "A3.12:internal user / key 管理增强",
 ]
 tests = [
-  "http_identity::admin_legacy_management_routes::user_routes_answer_alike_for_community_lapsed_and_licensed_gateways",
-  "http_identity::admin_legacy_management_routes::key_rotation_and_update_answer_alike_for_community_lapsed_and_licensed_gateways",
+  "http_identity::admin_legacy_management_routes::user_routes_serve_the_legacy_rows",
+  "http_identity::admin_legacy_management_routes::keys_are_rotated_and_updated_at_the_version_read",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-12-04"
@@ -10121,12 +9954,10 @@ rows = [
   "A3.12:route checks",
 ]
 tests = [
-  "http_identity::admin_keys::key_route_acl_write_is_gated_narrowing_allowed",
+  "http_identity::admin_keys::an_administrator_widens_and_narrows_the_routes_of_a_key",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-12-05"
@@ -10134,12 +9965,10 @@ rows = [
   "A3.12:邮件事件设置",
 ]
 tests = [
-  "api_http::alerting::email_event_template_needs_the_branding_license_and_switching_does_not",
+  "api_http::alerting::the_template_of_an_event_mail_is_saved_and_switching_keeps_it",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the test covers the licensed and the unlicensed case"
 
 [[evidence]]
 id = "a3-13-1-01"
@@ -10676,12 +10505,11 @@ rows = [
 ]
 tests = [
   "server::p4_wiring::job_routes_authenticate_list_refuse_bad_bodies_and_answer_unknown_ids_alike",
-  "server::p4_wiring::fine_tuning_routes_are_core_and_an_unlicensed_server_never_answers_license_required",
+  "server::p4_wiring::fine_tuning_routes_reach_their_handlers",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise rows kept in the core (design 8.17.2): the license test runs list, create, read and cancel on a server with no license and requires that none answers a license refusal; the licensed behaviour is the job route test"
+note = "list, create, read and cancel reach their handlers on a real server"
 
 [[evidence]]
 id = "g06-provider-prefixed-batches"
@@ -10777,20 +10605,6 @@ fresh = "hours72"
 note = "new path POST /admin/v1/policies/resolve"
 
 [[evidence]]
-id = "g31-router-availability"
-rows = [
-  "A2-g31:POST /auto_router/availability",
-]
-tests = [
-  "http_identity::admin_routing_subscriptions::availability_lists_the_gated_capabilities_and_needs_a_writer",
-  "http_identity::admin_routing_subscriptions::licensed_router_capabilities_need_auto_router_and_defaults_and_narrowing_pass",
-]
-kind = "local"
-fresh = "hours72"
-license_gate = true
-note = "enterprise row: the availability test reads the unlicensed allowances (one per gated capability); the license test covers the auto_router feature those allowances report, unlicensed, licensed and lapsed"
-
-[[evidence]]
 id = "g31-classifier-default-prompt"
 rows = [
   "A2-g31:GET /auto_router/classifier/default_prompt",
@@ -10860,8 +10674,7 @@ tests = [
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row: the reset is called while the license decision is Block and still restores the defaults (204), so the reset is not license gated; the branded template write in the same test is refused with license_required"
+note = "the reset restores the defaults (204)"
 
 [[evidence]]
 id = "g43-public-agent-fields"
@@ -10950,72 +10763,55 @@ kind = "local"
 fresh = "hours72"
 
 [[evidence]]
-id = "g24-local-login-license"
+id = "g24-local-login"
 rows = [
   "A2-g24:POST /login",
   "A2-g24:POST /v2/login",
   "A2-g24:POST /v3/login",
 ]
 tests = [
-  "http_identity::admin_legacy_login_license::local_login_signs_in_and_refuses_a_wrong_password_licensed_and_unlicensed",
+  "http_identity::admin_legacy_login::local_login_signs_in_and_refuses_a_wrong_password",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise rows kept in the core (design 8.17.2): POST /auth/v1/local/login under a license with scim and saml_sso, under community and after a lapse, with the same answers"
+note = "POST /auth/v1/local/login"
 
 [[evidence]]
-id = "g24-identity-link-merge-license"
+id = "g24-identity-link-merge"
 rows = [
   "A2-g24:GET /scim/v2/placeholders",
   "A2-g24:POST /scim/v2/placeholders/{user_id}/merge",
 ]
 tests = [
-  "http_identity::admin_legacy_login_license::identity_link_list_and_account_merge_work_licensed_and_unlicensed",
+  "http_identity::admin_legacy_login::identity_links_are_listed_and_accounts_merge_once",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise rows kept in the core (design 8.17.2): GET /admin/v1/user-identities and POST /admin/v1/user-identities/merge licensed, community and lapsed, with the same answers"
+note = "GET /admin/v1/user-identities and POST /admin/v1/user-identities/merge"
 
 [[evidence]]
-id = "g24-debug-login-license"
+id = "g24-debug-login"
 rows = [
   "A2-g24:GET /sso/debug/login",
 ]
 tests = [
-  "http_identity::admin_legacy_login_license::debug_login_starts_for_platform_admins_only_licensed_and_unlicensed",
+  "http_identity::admin_legacy_login::debug_login_starts_for_platform_admins_only",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row kept in the core (design 8.17.2): GET /admin/v1/identity-providers/{id}/debug-login licensed, community and lapsed"
+note = "GET /admin/v1/identity-providers/{id}/debug-login"
 
 [[evidence]]
-id = "g25-onboarding-token-license"
+id = "g25-onboarding-token"
 rows = [
   "A2-g25:GET /onboarding/get_token",
 ]
 tests = [
-  "http_identity::admin_legacy_login_license::onboarding_token_is_issued_once_per_link_licensed_and_unlicensed",
+  "http_identity::admin_legacy_login::onboarding_token_is_issued_for_a_known_link_only",
 ]
 kind = "local"
 fresh = "hours72"
-license_gate = true
-note = "enterprise row kept in the core (design 8.17.2): GET /onboarding/get_token licensed, community and lapsed"
-
-[[evidence]]
-id = "g49-license-status-license"
-rows = [
-  "A2-g49:GET /health/license",
-]
-tests = [
-  "http_identity::admin_legacy_login_license::license_status_is_readable_by_every_administrator_licensed_and_unlicensed",
-]
-kind = "local"
-fresh = "hours72"
-license_gate = true
-note = "enterprise row kept in the core (design 8.17.2): GET /admin/v1/license readable by every administrator licensed, community and lapsed"
+note = "GET /onboarding/get_token"
 
 [[evidence]]
 id = "g11-azure-passthrough"
@@ -11986,7 +11782,7 @@ kind = "local"
 fresh = "hours72"
 
 [[evidence]]
-id = "closure-a3-2-a3-3-core-without-license"
+id = "closure-a3-2-a3-3-core"
 rows = [
   "A3.2:blocked_user_list",
   "A3.2:aporia_ai [ENT]（企业 hook 版本）",
@@ -11994,12 +11790,13 @@ rows = [
   "A3.3:managed_vector_stores",
 ]
 tests = [
-  "domain::license::blocked_users_aporia_and_managed_resources_are_core_and_name_no_license_feature",
-  "app::admission::e2e::without_a_license_an_end_user_on_the_blocked_list_is_still_refused_at_admission",
+  "infra_guardrails::saas_s1::aporia_validates_prompts_and_responses_under_the_project_with_its_own_key_header",
+  "app::resources::vector_stores::every_vector_store_entry_point_enforces_ownership",
+  "app::admission::e2e::an_end_user_on_the_blocked_list_is_refused_at_admission",
 ]
 kind = "local"
 fresh = "hours72"
-note = "the design classes all four as core (no license gate); the tests pin that they work unlicensed"
+note = "the blocked list refuses at admission; the Aporia driver checks prompts and responses; managed files and vector stores hold their owner"
 
 [[evidence]]
 id = "closure-a3-13-1-control-effects"
@@ -12029,12 +11826,12 @@ fresh = "hours72"
 note = "fails until the pipeline checks HeaderControls.agent_id against the team and key allowlist (crates/domain/src/controls/mod.rs:121 is read nowhere)"
 
 [[evidence]]
-id = "closure-a3-13-5-licensed-opt-out"
+id = "closure-a3-13-5-opt-out"
 rows = [
   "A3.13.5:disable_global_guardrails、opted_out_global_guardrails",
 ]
 tests = [
-  "app::guardrails::resolver::licensed_opt_out_removes_the_default_on_guardrail_keeps_the_enforced_one_and_audits_each_use",
+  "app::guardrails::resolver::an_opt_out_removes_the_default_on_guardrail_keeps_the_enforced_one_and_audits_each_use",
 ]
 kind = "local"
 fresh = "hours72"
@@ -12150,7 +11947,7 @@ rows = [
   "A3.1:dynamic_rate_limiter_v3",
 ]
 tests = [
-  "app::admission::d_p4_unlicensed_priority_reservation_falls_back_to_fair_share",
+  "app::admission::a_group_with_reserved_shares_holds_each_class_to_its_share",
   "app::admission::e2e::ptu_and_priority_shares_are_enforced_by_admission",
   "app::admission::e2e::low_class_key_cannot_use_the_default_share",
 ]
@@ -13234,7 +13031,7 @@ rows = [
 tests = [
   "domain::alerting::route_matching_honours_type_scope_level_and_filter",
   "app::alerting::router::two_routes_to_one_channel_deliver_once",
-  "e2e::p8_exit::twenty_seven_alert_types_reach_a_webhook_channel_without_a_license",
+  "e2e::p8_exit::twenty_seven_alert_types_reach_a_webhook_channel",
 ]
 kind = "local"
 fresh = "hours72"
@@ -13274,7 +13071,7 @@ rows = [
 tests = [
   "infra_alerting::basic::slack_and_teams_channels_send_to_their_credentials_url_and_fail_closed_without_it",
   "infra_alerting::basic::smtp_channel_sends_nothing_without_recipients_or_for_other_alert_types",
-  "e2e::p8_exit::twenty_seven_alert_types_reach_a_webhook_channel_without_a_license",
+  "e2e::p8_exit::twenty_seven_alert_types_reach_a_webhook_channel",
   "api_http::alerting::platform_channel_is_platform_admin_only",
 ]
 kind = "local"
@@ -13408,7 +13205,7 @@ rows = [
 tests = [
   "app::identity::network::route_acl_and_admin_only_routes",
   "domain::identity::route_acl_is_exact_or_slash_star_prefix",
-  "http_identity::admin_keys::key_route_acl_write_is_gated_narrowing_allowed",
+  "http_identity::admin_keys::an_administrator_widens_and_narrows_the_routes_of_a_key",
 ]
 kind = "local"
 fresh = "hours72"
@@ -13460,11 +13257,11 @@ rows = [
   "A3.14:general_settings.block_robots",
 ]
 tests = [
-  "server::probe_and_unserved_routes::robots_txt_forbids_crawling_for_everyone_with_or_without_a_license",
+  "server::probe_and_unserved_routes::robots_txt_forbids_crawling_for_everyone",
 ]
 kind = "local"
 fresh = "hours72"
-note = "真实 server 进程 /robots.txt 对匿名与认证调用、有无 license 都恒返回 \"User-agent: *\\nDisallow: /\"。"
+note = "真实 server 进程 /robots.txt 对匿名与认证调用都恒返回 \"User-agent: *\\nDisallow: /\"。"
 
 [[evidence]]
 id = "a3-14-blocked-file-extensions"
@@ -13925,12 +13722,12 @@ rows = [
 ]
 tests = [
   "app::identity::api_auth::jwt_principal_is_keyless_with_team_limits",
-  "app::identity::api_auth::unlicensed_jwt_auth_blocks_but_virtual_keys_work",
+  "app::identity::api_auth::provider_tokens_mapped_tokens_and_keys_all_authenticate",
   "app::identity::api_auth::shadow_jwt_provider_never_authenticates",
 ]
 kind = "local"
 fresh = "hours72"
-note = "启用的 jwt provider 让 JWT 认证推理请求（keyless principal），未授权 jwt_auth 时被阻断、shadow provider 不认证"
+note = "启用的 jwt provider 让 JWT 认证推理请求（keyless principal），shadow provider 不认证"
 
 [[evidence]]
 id = "a3-14-enable-mcp-registry"
@@ -14035,11 +13832,11 @@ rows = [
 tests = [
   "app::inference::request_control_effects::a_request_missing_a_parameter_its_team_enforces_is_400_and_reaches_no_upstream",
   "app::inference::request_control_effects::a_request_missing_a_parameter_its_key_or_team_enforces_is_400_and_reaches_no_upstream",
-  "app::admin::tenancy_orgs::enforced_params_are_validated_and_need_the_license_and_clearing_them_does_not",
+  "app::admin::tenancy_orgs::a_team_patch_validates_sets_and_clears_enforced_params",
 ]
 kind = "local"
 fresh = "hours72"
-note = "缺少 team/key 强制参数的请求 400 且不达上游；写入非空列表需许可"
+note = "缺少 team/key 强制参数的请求 400 且不达上游；写入经校验，清空即取消"
 
 [[evidence]]
 id = "a3-14-fail-closed-budget-enforcement"
@@ -14258,19 +14055,6 @@ tests = [
 kind = "local"
 fresh = "hours72"
 note = "jwt provider config 的 claim/role/scope 映射作用于认证结果，JWKS 校验与缓存刷新"
-
-[[evidence]]
-id = "a3-14-litellm-license"
-rows = [
-  "A3.14:general_settings.litellm_license",
-]
-tests = [
-  "server::p6_wiring::license_failure_only_warns_and_ready_stays_true",
-  "server::p6_wiring::one_time_license_import_is_deduplicated",
-]
-kind = "local"
-fresh = "hours72"
-note = "license.import_file 启动时导入（不可信证书只告警不生效），一次性导入去重、重启不重复"
 
 [[evidence]]
 id = "a3-14-master-key"
@@ -15877,12 +15661,12 @@ rows = [
 tests = [
   "app::admission::e2e::low_class_key_cannot_use_the_default_share",
   "infra_redis::limiter_diff::d_p1",
-  "app::admin::models_admin::admission_write_is_gated_narrowing_allowed",
-  "app::admission::d_p4_unlicensed_priority_reservation_falls_back_to_fair_share",
+  "app::admin::models_admin::an_administrator_sets_and_clears_the_reserved_shares",
+  "app::admission::a_group_with_reserved_shares_holds_each_class_to_its_share",
 ]
 kind = "local"
 fresh = "hours72"
-note = "group admission.priority_reservation 按类别份额准入（低类别超份额返回 PriorityShare 限流），写入需授权，无授权回退公平份额"
+note = "group admission.priority_reservation 按类别份额准入（低类别超份额返回 PriorityShare 限流），写入由管理员设置与清空"
 
 [[evidence]]
 id = "a3-14-prometheus-deployment-and-latency-caller-identity"
@@ -16043,7 +15827,6 @@ rows = [
 tests = [
   "app::identity::scim::okta_and_entra_doc_requests_round_trip",
   "app::identity::scim::external_ids_are_idempotent",
-  "app::identity::scim::fifty_concurrent_provisions_take_exactly_one_last_seat",
 ]
 kind = "local"
 fresh = "hours72"
@@ -16056,11 +15839,11 @@ rows = [
 ]
 tests = [
   "p10_closure::every_write_route_writes_one_audit_row",
-  "http_identity::admin_spend_legacy_routes::audit_list_and_read_work_and_writes_are_recorded_without_a_license",
+  "http_identity::admin_spend_legacy_routes::a_write_is_recorded_listed_and_read_in_the_audit_trail",
 ]
 kind = "local"
 fresh = "hours72"
-note = "每个管理面写路由恒写一条 audit_log，无授权也记录，不可关闭"
+note = "每个管理面写路由恒写一条 audit_log，不可关闭"
 
 [[evidence]]
 id = "a3-14-success-callback"

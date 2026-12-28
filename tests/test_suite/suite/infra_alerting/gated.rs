@@ -1,28 +1,23 @@
 //! The controlled channels and the event mail settings (plan Task 64, design §8.22.3, §8.22.5):
-//! PagerDuty, SendGrid and Resend request shapes, the reroute of an alert whose channel the
-//! license does not cover, and the per-event mail switches.
+//! PagerDuty, SendGrid and Resend request shapes and delivery, and the per-event mail switches.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::future::BoxFuture;
 use litellm_app::alerting::{
-    ChannelEnv, ChannelResources, ChannelSender, DELIVERED, EMAIL_EVENT_DISABLED,
-    REROUTED_UNLICENSED, RetryPolicy, channel_feature,
+    ChannelEnv, ChannelResources, ChannelSender, DELIVERED, EMAIL_EVENT_DISABLED, RetryPolicy,
 };
-use litellm_app::license::{RuntimeDecision, RuntimeGate};
 use litellm_domain::alerting::{AlertType, Level, PagerDutyArgs, pagerduty_presets, preset_fires};
 use litellm_domain::ids::{ChannelId, OrgId};
 use litellm_domain::integrations::DeliveryError;
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_alerting::{
     PagerDutyChannel, ResendChannel, SendGridChannel, SlackChannel, WebhookChannel,
 };
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::integrations::PgOpsAlertWriter;
 use litellm_ports::alerting::{
-    AlertChannel, ChannelKind, ChannelRow, EmailEventSettings, EmailEventSettingsStore,
+    AlertChannel, ChannelRow, EmailEventSettings, EmailEventSettingsStore,
 };
 use litellm_ports::clock::Clock;
 use litellm_test_suite::tenant::TenantFixture;
@@ -160,51 +155,6 @@ async fn sendgrid_and_resend_request_shapes() {
     );
 }
 
-#[test]
-fn only_the_controlled_kinds_need_a_license_feature() {
-    assert_eq!(
-        channel_feature(ChannelKind::PagerDuty),
-        Some(FeatureId::AlertPagerduty)
-    );
-    assert_eq!(
-        channel_feature(ChannelKind::SendGrid),
-        Some(FeatureId::AlertEmailSendgrid)
-    );
-    assert_eq!(
-        channel_feature(ChannelKind::Resend),
-        Some(FeatureId::AlertEmailResend)
-    );
-    for kind in [
-        ChannelKind::Slack,
-        ChannelKind::Teams,
-        ChannelKind::Webhook,
-        ChannelKind::Smtp,
-    ] {
-        assert_eq!(channel_feature(kind), None);
-    }
-}
-
-struct StubGate {
-    decision: RuntimeDecision,
-    calls: AtomicUsize,
-}
-
-impl StubGate {
-    fn new(decision: RuntimeDecision) -> Arc<StubGate> {
-        Arc::new(StubGate {
-            decision,
-            calls: AtomicUsize::new(0),
-        })
-    }
-}
-
-impl RuntimeGate for StubGate {
-    fn runtime(&self, _f: FeatureId, _scope_key: &str) -> RuntimeDecision {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.decision
-    }
-}
-
 struct PerChannel(HashMap<ChannelId, Arc<Capture>>);
 
 impl ChannelEnv for PerChannel {
@@ -278,21 +228,7 @@ fn mail_config() -> Value {
     json!({ "endpoint": HOOK, "from": "a@example.com", "to": ["x@example.com"] })
 }
 
-async fn rig(
-    case: &str,
-    decision: RuntimeDecision,
-    kinds: &[(&str, Value, Option<&str>)],
-) -> (Rig, Vec<ChannelId>, Arc<StubGate>) {
-    let gate = StubGate::new(decision);
-    let (rig, ids) = rig_with_gate(case, gate.clone(), kinds).await;
-    (rig, ids, gate)
-}
-
-async fn rig_with_gate(
-    case: &str,
-    gate: Arc<dyn RuntimeGate>,
-    kinds: &[(&str, Value, Option<&str>)],
-) -> (Rig, Vec<ChannelId>) {
+async fn rig(case: &str, kinds: &[(&str, Value, Option<&str>)]) -> (Rig, Vec<ChannelId>) {
     let db = Db::open(case).await;
     let mut ids = Vec::new();
     let mut captures = HashMap::new();
@@ -319,7 +255,6 @@ async fn rig_with_gate(
             wait_scale: 0.0,
         },
     )
-    .with_license(gate, db.repo.clone())
     .with_email_events(db.repo.clone());
     (
         Rig {
@@ -347,134 +282,6 @@ async fn results(db: &Db, channel: ChannelId) -> Vec<String> {
     .fetch_all(&db.pool)
     .await
     .unwrap()
-}
-
-#[tokio::test]
-async fn unlicensed_gated_route_also_reaches_core_channel() {
-    bounded(async {
-        let (rig, ids, _gate) = rig(
-            "alert_reroute",
-            RuntimeDecision::Skip,
-            &[
-                ("pagerduty", pd_config(), Some("low")),
-                ("webhook", hook_config(), Some("low")),
-            ],
-        )
-        .await;
-        let (pd, core) = (ids[0], ids[1]);
-        let outcome = rig
-            .sender
-            .send(pd, &message(AlertType::OutageAlerts))
-            .await
-            .unwrap();
-        assert_eq!(outcome, REROUTED_UNLICENSED);
-        assert!(rig.captures[&pd].requests().is_empty());
-        assert_eq!(rig.captures[&core].requests().len(), 1);
-        assert_eq!(results(&rig.db, pd).await, [REROUTED_UNLICENSED]);
-        assert_eq!(results(&rig.db, core).await, [DELIVERED]);
-        rig.db.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn rerouted_alert_is_delivered_once_per_core_channel() {
-    bounded(async {
-        let (rig, ids, _gate) = rig(
-            "alert_reroute_once",
-            RuntimeDecision::Skip,
-            &[
-                ("pagerduty", pd_config(), Some("low")),
-                ("sendgrid", mail_config(), Some("low")),
-                ("webhook", hook_config(), Some("low")),
-                ("slack", json!({}), None),
-            ],
-        )
-        .await;
-        let msg = message(AlertType::OutageAlerts);
-        rig.sender.send(ids[0], &msg).await.unwrap();
-        rig.sender.send(ids[1], &msg).await.unwrap();
-        assert_eq!(rig.captures[&ids[2]].requests().len(), 1);
-        assert!(rig.captures[&ids[3]].requests().is_empty());
-        assert!(rig.captures[&ids[0]].requests().is_empty());
-        assert!(rig.captures[&ids[1]].requests().is_empty());
-        rig.db.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn reroute_uses_every_core_channel_when_no_route_reaches_the_level() {
-    bounded(async {
-        let (rig, ids, _gate) = rig(
-            "alert_reroute_fallback",
-            RuntimeDecision::Skip,
-            &[
-                ("pagerduty", pd_config(), Some("low")),
-                ("webhook", hook_config(), Some("high")),
-                ("slack", json!({}), None),
-            ],
-        )
-        .await;
-        let mut msg = message(AlertType::LlmTooSlow);
-        msg.level = Level::Low;
-        rig.sender.send(ids[0], &msg).await.unwrap();
-        assert_eq!(rig.captures[&ids[1]].requests().len(), 1);
-        assert_eq!(rig.captures[&ids[2]].requests().len(), 1);
-        rig.db.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn licensed_gated_route_delivers_to_the_gated_channel_and_not_also_to_core_twice() {
-    bounded(async {
-        let (rig, ids, _gate) = rig(
-            "alert_licensed",
-            RuntimeDecision::Allowed,
-            &[
-                ("pagerduty", pd_config(), Some("low")),
-                ("webhook", hook_config(), Some("low")),
-            ],
-        )
-        .await;
-        let outcome = rig
-            .sender
-            .send(ids[0], &message(AlertType::OutageAlerts))
-            .await
-            .unwrap();
-        assert_eq!(outcome, DELIVERED);
-        assert_eq!(rig.captures[&ids[0]].requests().len(), 1);
-        assert!(rig.captures[&ids[1]].requests().is_empty());
-        rig.db.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn basic_channels_are_unaffected_by_license_state() {
-    bounded(async {
-        let (rig, ids, gate) = rig(
-            "alert_basic_unlicensed",
-            RuntimeDecision::Block,
-            &[
-                ("webhook", hook_config(), Some("low")),
-                ("slack", json!({}), Some("low")),
-            ],
-        )
-        .await;
-        for id in &ids {
-            let outcome = rig
-                .sender
-                .send(*id, &message(AlertType::BudgetAlerts))
-                .await
-                .unwrap();
-            assert_eq!(outcome, DELIVERED);
-        }
-        assert_eq!(gate.calls.load(Ordering::SeqCst), 0);
-        rig.db.close().await;
-    })
-    .await;
 }
 
 #[tokio::test]
@@ -515,9 +322,8 @@ async fn event_email_settings_default_on_and_reset() {
 #[tokio::test]
 async fn disabled_event_email_is_not_sent_and_budget_alerts_still_route() {
     bounded(async {
-        let (rig, ids, _gate) = rig(
+        let (rig, ids) = rig(
             "alert_email_event_off",
-            RuntimeDecision::Allowed,
             &[
                 ("sendgrid", mail_config(), Some("low")),
                 ("webhook", hook_config(), Some("low")),
@@ -551,9 +357,8 @@ async fn disabled_event_email_is_not_sent_and_budget_alerts_still_route() {
 #[tokio::test]
 async fn the_key_rotated_mail_is_on_until_switched_off_and_switched_off_sends_none() {
     bounded(async {
-        let (rig, ids, _gate) = rig(
+        let (rig, ids) = rig(
             "alert_key_rotated_setting",
-            RuntimeDecision::Allowed,
             &[("sendgrid", mail_config(), Some("low"))],
         )
         .await;
@@ -578,65 +383,26 @@ async fn the_key_rotated_mail_is_on_until_switched_off_and_switched_off_sends_no
     .await;
 }
 
-struct OnlyFeature(FeatureId);
-
-impl RuntimeGate for OnlyFeature {
-    fn runtime(&self, feature: FeatureId, _scope_key: &str) -> RuntimeDecision {
-        if feature == self.0 {
-            RuntimeDecision::Allowed
-        } else {
-            RuntimeDecision::Skip
-        }
-    }
-}
-
 #[tokio::test]
-async fn each_controlled_channel_is_delivered_only_under_its_own_license_feature() {
+async fn pagerduty_sendgrid_and_resend_deliver() {
     bounded(async {
-        let cases = [
-            ("pagerduty", FeatureId::AlertPagerduty, pd_config()),
-            ("sendgrid", FeatureId::AlertEmailSendgrid, mail_config()),
-            ("resend", FeatureId::AlertEmailResend, mail_config()),
-        ];
-        let all = [
-            FeatureId::AlertPagerduty,
-            FeatureId::AlertEmailSendgrid,
-            FeatureId::AlertEmailResend,
-        ];
-        for (kind, own, config) in cases {
-            for licensed in all {
-                let (rig, ids) = rig_with_gate(
-                    "alert_own_feature",
-                    Arc::new(OnlyFeature(licensed)),
-                    &[
-                        (kind, config.clone(), Some("low")),
-                        ("webhook", hook_config(), Some("low")),
-                    ],
-                )
-                .await;
-                let outcome = rig
-                    .sender
-                    .send(ids[0], &message(AlertType::OutageAlerts))
-                    .await
-                    .unwrap();
-                let (gated, core) = (
-                    rig.captures[&ids[0]].requests(),
-                    rig.captures[&ids[1]].requests(),
-                );
-                if licensed == own {
-                    assert_eq!(outcome, DELIVERED, "{kind} licensed");
-                    assert_eq!((gated.len(), core.len()), (1, 0), "{kind} licensed");
-                } else {
-                    assert_eq!(outcome, REROUTED_UNLICENSED, "{kind} under {licensed:?}");
-                    assert_eq!(
-                        (gated.len(), core.len()),
-                        (0, 1),
-                        "{kind} under {licensed:?}"
-                    );
-                }
-                rig.db.close().await;
-            }
+        let (rig, ids) = rig(
+            "alert_controlled_kinds",
+            &[
+                ("pagerduty", pd_config(), Some("low")),
+                ("sendgrid", mail_config(), Some("low")),
+                ("resend", mail_config(), Some("low")),
+                ("webhook", hook_config(), Some("low")),
+            ],
+        )
+        .await;
+        for id in &ids {
+            let alert = message(AlertType::OutageAlerts);
+            assert_eq!(rig.sender.send(*id, &alert).await.unwrap(), DELIVERED);
+            assert_eq!(rig.captures[id].requests().len(), 1);
+            assert_eq!(results(&rig.db, *id).await, [DELIVERED]);
         }
+        rig.db.close().await;
     })
     .await;
 }

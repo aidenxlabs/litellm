@@ -1,5 +1,5 @@
 //! SSO login orchestration: identity links, just-in-time users, invitations, role sync,
-//! organization policy and license limits (plan Task 19; design §8.21.4–§8.21.6, §8.17.9, D38)
+//! and organization policy (plan Task 19; design §8.21.4–§8.21.6, D38)
 //! over PostgreSQL and Redis. `VerifiedAssertion` is the value the protocol layer hands over, so
 //! the cases build it from its fields.
 
@@ -8,37 +8,29 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use futures_util::future::join_all;
-use jiff::{SignedDuration, Timestamp};
 use litellm_app::UlidGen;
 use litellm_app::auth::{AuthError, RequestContext};
 use litellm_app::identity::directory::IdentityDirectory;
 use litellm_app::identity::login::{LoginFailure, LoginOrchestrator, NoSsoWebhook};
 use litellm_app::identity::sessions::{IssuedSession, Sessions};
-use litellm_app::license::{GateCounters, LicenseEvaluator, LicenseHandle, LicenseService};
 use litellm_domain::authz::{Role, RoleGrant, RoleScope};
 use litellm_domain::identity::login::{LoginDenied, OrgAuthPolicy, VerifiedAssertion};
 use litellm_domain::identity::mapping::{MappingMatch, MappingTarget, RoleSync};
 use litellm_domain::identity::provider::{ProviderKind, SsoWebhookConfig};
 use litellm_domain::identity::webhook::SsoWebhookResponse;
-use litellm_domain::ids::{
-    EventId, IdentityProviderId, LicenseId, OrgId, RoleMappingId, TeamId, UserId,
-};
+use litellm_domain::ids::{EventId, IdentityProviderId, OrgId, RoleMappingId, TeamId, UserId};
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_identity::HttpWebhookClient;
-use litellm_infra_license::Ed25519Verifier;
 use litellm_infra_postgres::identity::PgIdentityRepo;
-use litellm_infra_postgres::ids::{to_uuid, ts_from_micros};
-use litellm_infra_postgres::license::PgLicenseRepo;
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_redis::{KeySpace, RedisSessionStore};
-use litellm_license_signer::sign_license;
 use litellm_ports::identity::{
     AppliedPlan, IdentityRepo, IdentityRepoError, IdpError, LocalCredential, LoginApplied,
     LoginLookup, LoginRepo, LoginRepoError, MappingRow, NewProvider, ProviderDraft, ProviderMode,
     ProviderRow, SessionSubject, SsoWebhookClient,
 };
 use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
-use litellm_test_suite::license_keys::TestKeys;
 use litellm_test_suite::redis::TestRedis;
 use litellm_test_suite::webhook_peer::{Reply, WebhookPeer};
 use litellm_util::secret::SecretValue;
@@ -52,8 +44,6 @@ use crate::app::keys::{Fx, TestClock, fixture};
 use crate::infra_identity::webhook::{Redirected, SECRET, StaticSecrets, loopback_policy};
 use crate::infra_redis::limiter::connect;
 use crate::support::bounded;
-
-const DAY: SignedDuration = SignedDuration::from_hours(24);
 
 pub(super) type Sess = Sessions<PgLoginRepo, RedisSessionStore, TestClock, PgIdentityRepo>;
 pub(super) type Orchestrator<W> =
@@ -144,10 +134,6 @@ pub(super) struct Rig<W> {
     pub(super) directory: IdentityDirectory<PgIdentityRepo>,
     pub(super) sessions: Arc<Sess>,
     pub(super) login: Orchestrator<W>,
-    pub(super) keys: TestKeys,
-    pub(super) service: LicenseService<PgLicenseRepo, Ed25519Verifier, UlidGen>,
-    pub(super) evaluator: LicenseEvaluator<PgLicenseRepo, Ed25519Verifier>,
-    pub(super) license: LicenseHandle,
 }
 
 impl<W: SsoWebhookClient> Rig<W> {
@@ -165,19 +151,7 @@ impl<W: SsoWebhookClient> Rig<W> {
             fx.clock.clone(),
             Arc::new(litellm_infra_postgres::audit::PgAuditSink::new(&fx.h.pools)),
         ));
-        let keys = TestKeys::load().unwrap();
-        let license_repo = PgLicenseRepo::new(&fx.h.pools, Arc::new(UlidGen));
-        let (handle, writer) = LicenseHandle::new();
-        let verifier = || Ed25519Verifier::new(keys.trusted().unwrap());
-        let evaluator = LicenseEvaluator::new(license_repo.clone(), verifier(), writer);
-        let service = LicenseService::new(
-            license_repo,
-            verifier(),
-            handle.clone(),
-            Arc::new(GateCounters::default()),
-            UlidGen,
-        );
-        let login = LoginOrchestrator::new(Arc::clone(&sessions), handle.clone(), UlidGen, webhook);
+        let login = LoginOrchestrator::new(Arc::clone(&sessions), UlidGen, webhook);
         Rig {
             fx,
             _redis: redis,
@@ -185,10 +159,6 @@ impl<W: SsoWebhookClient> Rig<W> {
             directory,
             sessions,
             login,
-            keys,
-            service,
-            evaluator,
-            license: handle,
         }
     }
 
@@ -378,20 +348,6 @@ impl<W: SsoWebhookClient> Rig<W> {
             .unwrap()
     }
 
-    pub(super) async fn usage(&self, name: &str) -> i64 {
-        sqlx::query_scalar!("SELECT value FROM license_usage WHERE name = $1", name)
-            .fetch_one(&self.fx.h.pool)
-            .await
-            .unwrap()
-    }
-
-    pub(super) async fn license_events(&self) -> i64 {
-        sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM event_outbox WHERE kind = 'license'"#)
-            .fetch_one(&self.fx.h.pool)
-            .await
-            .unwrap()
-    }
-
     pub(super) async fn audits(&self, action: &str) -> i64 {
         sqlx::query_scalar!(
             r#"SELECT count(*) AS "n!" FROM audit_log WHERE action = $1"#,
@@ -424,40 +380,6 @@ impl<W: SsoWebhookClient> Rig<W> {
         .fetch_one(&self.fx.h.pool)
         .await
         .unwrap()
-    }
-
-    pub(super) async fn pg_now(&self) -> Timestamp {
-        let us = sqlx::query_scalar!(
-            r#"SELECT (extract(epoch from transaction_timestamp()) * 1000000)::bigint AS "us!""#
-        )
-        .fetch_one(&self.fx.h.pool)
-        .await
-        .unwrap();
-        ts_from_micros(us).unwrap()
-    }
-
-    pub(super) async fn grant(&self, features: &[&str], limits: Value) -> LicenseId {
-        let now = self.pg_now().await;
-        let id = LicenseId::new(Ulid::new());
-        let key = self.keys.key("lic-test-a").unwrap();
-        let payload = serde_json::to_vec(&json!({
-            "license_id": id.to_string(),
-            "licensee": {"name": "Example Licensee", "contact": "ops@example.invalid"},
-            "issued_at": (now - DAY).to_string(),
-            "not_before": (now - DAY * 200).to_string(),
-            "expires_at": (now + DAY * 100).to_string(),
-            "grace_days": 14,
-            "features": features,
-            "limits": limits,
-        }))
-        .unwrap();
-        let envelope = sign_license(&payload, &key.signer(), &key.trusted_key()).unwrap();
-        self.service
-            .import(&self.fx.h.root, &[envelope], &Ulid::new().to_string())
-            .await
-            .unwrap();
-        self.evaluator.evaluate_once().await.unwrap();
-        id
     }
 }
 
@@ -618,7 +540,6 @@ async fn org_jit_requires_verified_domain_and_trusted_email() {
         .await
         .unwrap();
         assert_eq!(home, Some(to_uuid(rig.org().ulid())));
-        assert_eq!(rig.usage("idp_users").await, 1);
         assert_eq!(rig.users().await, users + 1);
     })
     .await;
@@ -672,7 +593,6 @@ async fn concurrent_first_logins_create_one_user_and_one_link() {
         let rig = rig("login_first_race").await;
         let provider = rig.platform_oidc().await;
         let users = rig.users().await;
-        let counted = rig.usage("users").await;
 
         let results = join_all((0..4).map(|_| {
             rig.complete(assertion(
@@ -688,11 +608,6 @@ async fn concurrent_first_logins_create_one_user_and_one_link() {
         assert!(results.iter().all(Result::is_ok), "{results:?}");
         assert_eq!(rig.users().await, users + 1);
         assert_eq!(rig.identities().await, 1);
-        assert_eq!(
-            rig.usage("users").await,
-            counted + 1,
-            "the counter moves once"
-        );
     })
     .await;
 }
@@ -927,38 +842,6 @@ async fn mapping_above_provider_max_role_is_not_applied() {
 }
 
 #[tokio::test]
-async fn controlled_jit_hits_license_limit() {
-    bounded(async {
-        let rig = rig("login_license_limit").await;
-        rig.grant(&["org_idp"], json!({"max_idp_users": 1})).await;
-        let provider = rig.org_oidc(json!({}), Role::OrgAdmin).await;
-        rig.verify_domain("acme.test", rig.org()).await;
-        rig.ok(assertion(provider, "s1", "kim@acme.test", true, &[]))
-            .await;
-        let (users, identities) = (rig.users().await, rig.identities().await);
-        assert_eq!(rig.usage("idp_users").await, 1);
-
-        let over = rig
-            .complete(assertion(provider, "s2", "lee@acme.test", true, &[]))
-            .await;
-
-        assert_eq!(over, Err(LoginFailure::LicenseLimit));
-        assert_eq!(rig.users().await, users, "no user row");
-        assert_eq!(rig.identities().await, identities, "no link row");
-        assert_eq!(rig.usage("idp_users").await, 1);
-
-        let kim_again = rig
-            .complete(assertion(provider, "s1", "kim@acme.test", true, &[]))
-            .await;
-        assert!(
-            kim_again.is_ok(),
-            "an existing user keeps logging in at the limit"
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn required_groups_and_allowed_domains_enforced() {
     bounded(async {
         let rig = rig("login_admission").await;
@@ -1058,15 +941,10 @@ async fn configured_sso_webhook_without_client_fails_closed() {
         .await;
         let users = rig.users().await;
 
-        let unlicensed = rig
-            .complete(assertion(provider, "s1", "nora@example.test", true, &[]))
-            .await;
-        rig.grant(&["custom_sso_webhook"], json!({})).await;
         let unregistered = rig
             .complete(assertion(provider, "s1", "nora@example.test", true, &[]))
             .await;
 
-        assert_eq!(unlicensed, Err(LoginFailure::WebhookFailed));
         assert_eq!(unregistered, Err(LoginFailure::WebhookFailed));
         assert_eq!(rig.users().await, users);
         assert_eq!(rig.identities().await, 0);
@@ -1082,7 +960,6 @@ async fn sso_webhook_selects_groups_only_through_mappings() {
             Groups(vec!["admins".to_owned(), "unmapped".to_owned()]),
         )
         .await;
-        rig.grant(&["custom_sso_webhook"], json!({})).await;
         rig.provider(
             None,
             ProviderKind::CustomSsoWebhook,
@@ -1146,19 +1023,7 @@ async fn custom_sso_webhook_only_selects_mapped_groups() {
             false,
         )
         .await;
-        let users = rig.users().await;
 
-        let unlicensed = rig
-            .complete(assertion(provider, "s1", "omar@example.test", true, &[]))
-            .await;
-        assert_eq!(unlicensed, Err(LoginFailure::WebhookFailed));
-        assert_eq!(rig.users().await, users, "a blocked login creates nobody");
-        assert!(
-            peer.calls().is_empty(),
-            "an unlicensed webhook is not called"
-        );
-
-        rig.grant(&["custom_sso_webhook"], json!({})).await;
         rig.ok(assertion(
             provider,
             "s1",
@@ -1309,25 +1174,6 @@ async fn untrusted_email_never_takes_a_users_email() {
 }
 
 #[tokio::test]
-async fn soft_limit_login_succeeds_and_records_the_overage() {
-    bounded(async {
-        let rig = rig("login_soft_limit").await;
-        let provider = rig.platform_oidc().await;
-        let counted = rig.usage("users").await;
-        rig.grant(&[], json!({"max_users": counted})).await;
-        let audits = rig.audits("license.limit_exceeded").await;
-        let alerts = rig.license_events().await;
-
-        rig.ok(assertion(provider, "s1", "zoe@example.test", true, &[]))
-            .await;
-
-        assert_eq!(rig.audits("license.limit_exceeded").await, audits + 1);
-        assert_eq!(rig.license_events().await, alerts + 1);
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn shadow_sso_webhook_is_not_called_and_enriches_nothing() {
     bounded(async {
         let peer = WebhookPeer::start(SECRET, |_| {
@@ -1368,7 +1214,6 @@ async fn shadow_sso_webhook_is_not_called_and_enriches_nothing() {
             false,
         )
         .await;
-        rig.grant(&["custom_sso_webhook"], json!({})).await;
 
         rig.ok(assertion(provider, "s1", "sam@example.test", true, &[]))
             .await;
@@ -1479,8 +1324,6 @@ async fn first_sso_login_of_an_invited_address_creates_the_invited_member() {
                 3600,
             )
             .await;
-        let counted = rig.usage("users").await;
-        let idp_counted = rig.usage("idp_users").await;
         let users = rig.users().await;
 
         let session = rig
@@ -1503,12 +1346,6 @@ async fn first_sso_login_of_an_invited_address_creates_the_invited_member() {
             "the invited role, not provider-granted"
         );
         assert_eq!(rig.identities().await, 1, "the subject is linked");
-        assert_eq!(rig.usage("users").await, counted + 1);
-        assert_eq!(
-            rig.usage("idp_users").await,
-            idp_counted + 1,
-            "an organization IdP user is a controlled user"
-        );
         assert_eq!(rig.audits("identity.login_invited").await, 1);
         let grants = rig.authenticate(&session).await.unwrap();
         assert!(grants.contains(&RoleGrant {
@@ -1796,30 +1633,6 @@ async fn organization_policy_keeps_a_refused_invitation_pending() {
 }
 
 #[tokio::test]
-async fn invited_login_at_the_user_limit_is_refused_and_leaves_the_invitation_pending() {
-    bounded(async {
-        let rig = rig("login_invited_limit").await;
-        rig.verify_domain("acme.test", rig.org()).await;
-        let provider = rig.org_oidc(json!({}), Role::OrgAdmin).await;
-        let counted = rig.usage("users").await;
-        rig.grant(&["org_idp"], json!({"max_users": counted})).await;
-        let invitation = rig
-            .invite("max@acme.test", rig.org(), None, "org_admin", 3600)
-            .await;
-        let users = rig.users().await;
-
-        let over = rig
-            .complete(assertion(provider, "s-max", "max@acme.test", true, &[]))
-            .await;
-
-        assert_eq!(over, Err(LoginFailure::LicenseLimit));
-        assert_eq!(rig.users().await, users);
-        assert!(!rig.accepted(invitation).await, "rolled back with the user");
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn one_invitation_is_consumed_once_by_concurrent_logins() {
     bounded(async {
         let rig = rig("login_invited_race").await;
@@ -1828,7 +1641,6 @@ async fn one_invitation_is_consumed_once_by_concurrent_logins() {
         let invitation = rig
             .invite("race@acme.test", rig.org(), None, "org_admin", 3600)
             .await;
-        let counted = rig.usage("users").await;
 
         let results = join_all((0..4).map(|n| {
             rig.complete(assertion(
@@ -1856,7 +1668,6 @@ async fn one_invitation_is_consumed_once_by_concurrent_logins() {
         assert!(rig.accepted(invitation).await);
         assert_eq!(rig.users_with_email("race@acme.test").await, 1);
         assert_eq!(rig.identities().await, 1);
-        assert_eq!(rig.usage("users").await, counted + 1);
         assert_eq!(rig.audits("identity.login_invited").await, 1);
     })
     .await;
@@ -2036,12 +1847,7 @@ async fn repository_failures_during_a_login_are_unavailable_and_create_nobody() 
                 &rig.fx.h.pools,
             )),
         ));
-        let login = LoginOrchestrator::new(
-            Arc::clone(&sessions),
-            rig.license.clone(),
-            UlidGen,
-            NoSsoWebhook,
-        );
+        let login = LoginOrchestrator::new(Arc::clone(&sessions), UlidGen, NoSsoWebhook);
         let fay = || assertion(provider, "sub-fay", "fay@example.test", true, &[]);
         let users = rig.users().await;
         let identities = rig.identities().await;
@@ -2174,7 +1980,7 @@ async fn an_account_disabled_while_the_login_is_decided_gets_no_session() {
                 &rig.fx.h.pools,
             )),
         ));
-        let login = LoginOrchestrator::new(sessions, rig.license.clone(), UlidGen, NoSsoWebhook);
+        let login = LoginOrchestrator::new(sessions, UlidGen, NoSsoWebhook);
 
         assert_eq!(
             login
@@ -2263,7 +2069,6 @@ async fn sso_webhook_ignores_claim_value_mappings_when_choosing_groups() {
             Groups(vec!["admins".to_owned()]),
         )
         .await;
-        rig.grant(&["custom_sso_webhook"], json!({})).await;
         rig.provider(
             None,
             ProviderKind::CustomSsoWebhook,

@@ -108,8 +108,6 @@ pub struct DependencyStatus {
 /// The in-process facts of this instance. Backends are reached only at the addresses of the
 /// bootstrap configuration; nothing here takes a target from a request.
 pub trait SystemProbe: Send + Sync {
-    fn license_expires_at(&self) -> Option<Timestamp>;
-
     /// Redis is not reachable and the instance serves degraded.
     fn redis_degraded(&self) -> bool;
 

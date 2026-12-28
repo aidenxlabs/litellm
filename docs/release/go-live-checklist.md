@@ -16,7 +16,7 @@ Draft. The parity freeze is 2026-12-31 and the cut-over day is 2027-01-29 (rulin
 
 ## Environment and people
 
-10. Organizations, teams, models, credentials and license files exist in the new system and the internal gray period is done. Evidence is the audit rows of the setup steps.
+10. Organizations, teams, models and credentials exist in the new system and the internal gray period is done. Evidence is the audit rows of the setup steps.
 11. The approver list is filled in `docs/parity/approvers.toml`. A strict run fails while it is empty. Since 2026-12-05 it names the user alone (ruling 57). Evidence is a non-empty file reviewed by the project owner.
 12. The recorder, the reviewer and the approver of each batch and each waiver are listed people. With one listed approver that person may hold every role (ruling 57, adr_050 decision 7). With two or more listed approvers the three roles are three different people. Evidence is the batch manifests and `waivers.toml`.
 13. The maintenance window and the notification channel are agreed with the user. Evidence is the posted announcement.

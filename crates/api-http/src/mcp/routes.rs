@@ -277,9 +277,7 @@ fn auth_refusal(config: &McpHttpConfig, parts: &Parts, error: &AuthError) -> Res
             }
             response
         }
-        AuthError::Forbidden | AuthError::CsrfFailed | AuthError::LicenseRequired { .. } => {
-            refusal(StatusCode::FORBIDDEN, "forbidden")
-        }
+        AuthError::Forbidden | AuthError::CsrfFailed => refusal(StatusCode::FORBIDDEN, "forbidden"),
         AuthError::NotReady | AuthError::Unavailable | AuthError::Persistence(_) => {
             // The same log line every other surface writes for a storage failure (reaudit S13).
             crate::error::log_internal(&litellm_app::error::AppError::Auth(error.clone()));

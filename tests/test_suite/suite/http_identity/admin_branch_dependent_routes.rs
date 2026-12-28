@@ -249,9 +249,8 @@ async fn global_group(rig: &AdminRig, name: &str) {
 /// `POST /auto_router/validate_complexity_router_config` at
 /// `POST /admin/v1/router-profiles/validate` for a complexity profile: broken rules are listed, a
 /// good document is valid, nothing is stored, and a caller who may not write a gateway-wide
-/// profile is refused. The other `/auto_router/*` rows and `/adaptive_router/state` have no served
-/// route yet (fixture `g31-router-profiles`); `/auto_router/availability` [ENT] is among them, so
-/// its licensed and unlicensed case waits for its route.
+/// profile is refused. The other `/auto_router/*` rows and `/adaptive_router/state` are in the
+/// fixture `g31-router-profiles`.
 #[tokio::test]
 async fn complexity_validation_itemizes_rules_stores_nothing_and_needs_a_writer() {
     let rig = AdminRig::new("validate_complexity").await;

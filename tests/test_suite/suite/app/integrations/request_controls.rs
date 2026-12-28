@@ -1,18 +1,16 @@
 //! Request-level integration controls (plan Task 16b, design §8.19.5, §8.19.8): the controls a
-//! request carries are honored only under the key or team policy and the licence, ride in the usage
+//! request carries are honored only under the key or team policy, ride in the usage
 //! event written with the settlement, and the delivery worker leaves the named destinations out.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use litellm_app::auth::Principal;
 use litellm_app::integrations::{LoggingPolicySource, LoggingSettings, PolicyEventControls};
-use litellm_app::license::{RuntimeDecision, RuntimeGate};
 use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::ids::IntegrationId;
 use litellm_domain::integrations::policy::LoggingPolicy;
 use litellm_domain::integrations::{EventBody, EventContent, EventKind, IntegrationEvent};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::usage::event::EventControls;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_test_suite::fake_destination::FakeDestination;
@@ -37,37 +35,6 @@ impl LoggingPolicySource for Allowing {
     }
 }
 
-struct Licence {
-    decision: RuntimeDecision,
-    asked: Mutex<Vec<FeatureId>>,
-}
-
-impl Licence {
-    fn new(decision: RuntimeDecision) -> Arc<Licence> {
-        Arc::new(Licence {
-            decision,
-            asked: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn asked(&self) -> Vec<FeatureId> {
-        self.asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-impl RuntimeGate for Licence {
-    fn runtime(&self, f: FeatureId, _: &str) -> RuntimeDecision {
-        self.asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(f);
-        self.decision
-    }
-}
-
 fn id(n: u64) -> IntegrationId {
     IntegrationId::new(Ulid::from_parts(n, u128::from(n)))
 }
@@ -82,17 +49,14 @@ async fn rig(name: &str) -> Rig {
     rig
 }
 
-fn install(rig: &Rig, allow: bool, decision: RuntimeDecision, ignore_no_log: bool) -> Arc<Licence> {
-    let licence = Licence::new(decision);
+fn install(rig: &Rig, allow: bool, ignore_no_log: bool) {
     rig.event_controls
         .install(Arc::new(PolicyEventControls::from_logging(
             Arc::new(Allowing(allow)),
-            licence.clone(),
             &LoggingSettings {
                 global_disable_no_log_param: ignore_no_log,
             },
         )));
-    licence
 }
 
 fn chat(litellm: Value) -> Value {
@@ -120,51 +84,24 @@ async fn settled_controls(rig: &Rig, body: Value, headers: &[(&str, &str)]) -> O
 }
 
 #[tokio::test]
-async fn disable_header_needs_policy_and_feature() {
+async fn a_request_header_disables_a_callback_only_where_the_policy_allows_it() {
     bounded(async {
-        let rig = rig("req_ctl_policy_feature").await;
+        let rig = rig("req_ctl_policy").await;
         let value = format!("{},no-log", id(1));
         let header = [("x-litellm-disable-integrations", value.as_str())];
 
-        install(&rig, false, RuntimeDecision::Allowed, false);
+        install(&rig, false, false);
         assert_eq!(
             settled_controls(&rig, chat(json!({})), &header).await,
             None,
             "the policy does not allow it"
         );
 
-        install(&rig, true, RuntimeDecision::Allowed, false);
+        install(&rig, true, false);
         assert_eq!(
             settled_controls(&rig, chat(json!({})), &header).await,
             Some(json!({ "no_log": true, "disabled": [id(1).to_string()] })),
         );
-        rig.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unlicensed_override_is_ignored_with_an_alert() {
-    bounded(async {
-        let rig = rig("req_ctl_unlicensed").await;
-        let value = id(1).to_string();
-        let header = [("x-litellm-disable-integrations", value.as_str())];
-
-        let licence = install(&rig, true, RuntimeDecision::Skip, false);
-        assert_eq!(
-            settled_controls(&rig, chat(json!({})), &header).await,
-            None,
-            "without the licence the request is ignored and the call still logs"
-        );
-        assert_eq!(
-            licence.asked(),
-            vec![FeatureId::RequestCallbackOverride],
-            "the gate is asked, which is where the alert is raised"
-        );
-
-        let licence = install(&rig, false, RuntimeDecision::Skip, false);
-        settled_controls(&rig, chat(json!({})), &header).await;
-        assert!(licence.asked().is_empty(), "no policy, no licence check");
         rig.close().await;
     })
     .await;
@@ -176,7 +113,7 @@ async fn the_global_switch_turns_the_no_log_shorthand_off() {
         let rig = rig("req_ctl_global_switch").await;
         let value = format!("no-log,{}", id(2));
         let header = [("x-litellm-disable-integrations", value.as_str())];
-        install(&rig, true, RuntimeDecision::Allowed, true);
+        install(&rig, true, true);
         assert_eq!(
             settled_controls(&rig, chat(json!({})), &header).await,
             Some(json!({ "disabled": [id(2).to_string()] })),
@@ -191,7 +128,7 @@ async fn the_global_switch_turns_the_no_log_shorthand_off() {
 async fn the_masks_travel_with_the_event_without_any_policy() {
     bounded(async {
         let rig = rig("req_ctl_masks").await;
-        install(&rig, false, RuntimeDecision::Allowed, false);
+        install(&rig, false, false);
         let body = chat(json!({ "trace": { "mask_input": true, "mask_output": true } }));
         assert_eq!(
             settled_controls(&rig, body, &[]).await,
@@ -233,7 +170,7 @@ async fn spend_metadata_rides_the_usage_event_with_its_secrets_masked() {
 async fn trace_naming_travels_with_the_event_without_any_policy() {
     bounded(async {
         let rig = rig("req_ctl_trace").await;
-        install(&rig, false, RuntimeDecision::Allowed, false);
+        install(&rig, false, false);
         let body = chat(json!({ "trace": {
             "name": "checkout",
             "user_id": "u-7",
@@ -599,7 +536,7 @@ async fn request_ends(rig: &Rig) -> Vec<litellm_domain::usage::event::RequestEnd
 async fn the_request_end_carries_the_key_and_the_controls_and_no_log_writes_none() {
     bounded(async {
         let rig = rig("req_ctl_request_end").await;
-        install(&rig, true, RuntimeDecision::Allowed, false);
+        install(&rig, true, false);
         *rig.stub.fail.lock().unwrap() = Some(litellm_ports::provider::UpstreamError {
             class: litellm_domain::router::UpstreamErrorClass::Overloaded,
             status: None,

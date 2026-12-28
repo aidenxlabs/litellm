@@ -171,7 +171,6 @@ fn real_workspace_has_no_violations() {
 #[case("litellm-sandbox-runner")]
 #[case("litellm-client")]
 #[case("litellm-cli")]
-#[case("litellm-license-signer")]
 fn production_crates_must_not_depend_on_test_or_tool_crates(#[case] prod: &str) {
     for dev_only in ["litellm-test-suite", "xtask"] {
         let g = CrateGraph::from_edges(&[prod, dev_only], &[(prod, dev_only)]);

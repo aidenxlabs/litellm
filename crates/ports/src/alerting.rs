@@ -236,8 +236,8 @@ pub fn address_sha256(address: &str) -> String {
     hex::encode(Sha256::digest(address.trim().to_lowercase().as_bytes()))
 }
 
-/// The platform-level channels of the license-free kinds (Slack, Teams, webhook, SMTP) that an
-/// alert aimed at an unlicensed channel is delivered to instead.
+/// The platform-level channels of the core kinds (Slack, Teams, webhook, SMTP), which the
+/// `db_exceptions` sidecar delivers to while PostgreSQL is down.
 pub trait CoreChannelRepo: Send + Sync {
     /// Active platform channels with an enabled global route reaching down to `level`; every
     /// active platform core channel when no route qualifies.

@@ -175,8 +175,8 @@ pub trait BearerAuthentication: Send + Sync {
     /// later method, whatever the verdict.
     fn recognizes(&self, creds: &Credentials) -> bool;
 
-    /// The entity the credential stands for. A refusal is `Unauthenticated`, a missing license
-    /// `LicenseRequired`, and a provider that cannot answer `Unavailable`.
+    /// The entity the credential stands for. A refusal is `Unauthenticated` and a provider that
+    /// cannot answer `Unavailable`.
     fn select(
         &self,
         creds: &Credentials,
@@ -456,8 +456,6 @@ impl<
     /// The network controls of an authenticated caller (§8.21.9): the platform, organization and
     /// key allowlists must all contain the client IP, then the key's route ACL and the platform's
     /// admin-only routes must allow the route. A refusal counts as one failure of the client IP.
-    /// Whether a feature is licensed is not asked here: an unlicensed `deny_new_config` feature
-    /// keeps enforcing what is already configured (L-3).
     async fn admit(
         &self,
         ctx: &RequestContext,

@@ -48,7 +48,6 @@ use litellm_domain::ids::{
 };
 use litellm_domain::integrations::policy::LoggingPolicy;
 use litellm_domain::keys::{KeyHash, KeyPrefix, ParsedKey, hash_matches, hash_token, parse_key};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::limits::{LimitPolicy, LimitScope, ScopeKind};
 use litellm_domain::platform::agent::record::ModelGroupRef;
 use litellm_domain::platform::prompt::allowance::PromptAllowance;
@@ -152,7 +151,7 @@ impl Principal {
     }
 }
 
-/// A key's own network controls (§8.21.9, §8.17.4): `None` is an unconfigured layer. A harness
+/// A key's own network controls (§8.21.9): `None` is an unconfigured layer. A harness
 /// session key is confined to the harness inference routes whatever its route ACL says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyNetwork {
@@ -336,7 +335,7 @@ pub struct KeyAdmission {
     pub priority_class: Option<String>,
     /// The key lineage's own logging policy (§8.19.8).
     pub logging_policy: Option<LoggingPolicy>,
-    /// The key opts out of every `default_on` global guardrail (license `guardrail_opt_out`).
+    /// The key opts out of every `default_on` global guardrail.
     pub disable_global_guardrails: bool,
     /// The cache controls a request through the key may set (`cache_control_check`); `None`: no
     /// list, every cache control is allowed. An empty set allows none.
@@ -473,9 +472,6 @@ pub enum AuthError {
     Validation(String),
     #[error("persistence failed: {0}")]
     Persistence(String),
-    /// 403 `license_required`: the authentication method needs an unlicensed feature.
-    #[error("license required")]
-    LicenseRequired { feature: FeatureId },
     /// 503: an external authentication dependency failed; the request is refused (fail closed).
     #[error("authentication unavailable")]
     Unavailable,

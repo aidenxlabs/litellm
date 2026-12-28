@@ -2,8 +2,8 @@
 //! Task 28, D12, D30, E-T20-1, E-T21-2).
 //!
 //! Browser flows (`oidc`, `saml`) end in a redirect: to the path the user asked for on success,
-//! to `/ui/login?error=<code>` on failure, where the code is one of `login_failed` and
-//! `license_required` and says no more than the sign-in page may show. A flow's binding secret
+//! to `/ui/login?error=login_failed` on failure, which says no more than the sign-in page may
+//! show. A flow's binding secret
 //! travels in a cookie of its own (`HttpOnly`, path-limited, ten minutes) and is cleared when the
 //! flow ends. The SAML response reaches the ACS by a cross-site POST, which a `SameSite=Lax`
 //! cookie does not accompany, so that one cookie is `SameSite=None; Secure`. Local logins and
@@ -92,20 +92,6 @@ where
         .merge(local)
         .merge(logout)
         .route_layer(axum::middleware::from_fn(crate::inbound::public_body))
-}
-
-fn sso_code(error: &SsoError) -> &'static str {
-    match error {
-        SsoError::LicenseRequired(_) | SsoError::LicenseLimit => "license_required",
-        SsoError::UnknownProvider
-        | SsoError::InvalidReturnTo
-        | SsoError::AddressNotAllowed
-        | SsoError::UnknownState
-        | SsoError::Idp(_)
-        | SsoError::Refused
-        | SsoError::Saml(_)
-        | SsoError::Unavailable => "login_failed",
-    }
 }
 
 fn failure_target(code: &str) -> String {
@@ -236,7 +222,7 @@ async fn oidc_login<A: SsoFlows>(
             &binding,
             &st.edge,
         ),
-        Err(error) => ended_with_error(StatusCode::FOUND, sso_code(&error), &binding, &st.edge),
+        Err(_) => ended_with_error(StatusCode::FOUND, "login_failed", &binding, &st.edge),
     }
 }
 
@@ -276,7 +262,7 @@ async fn oidc_callback<A: SsoFlows>(State(st): State<Surface<A>>, parts: Parts) 
         Ok((issued, return_to)) => {
             ended_with_session(StatusCode::FOUND, &return_to, &issued, &binding, &st.edge)
         }
-        Err(error) => ended_with_error(StatusCode::FOUND, sso_code(&error), &binding, &st.edge),
+        Err(_) => ended_with_error(StatusCode::FOUND, "login_failed", &binding, &st.edge),
     }
 }
 
@@ -305,7 +291,7 @@ async fn saml_login<A: SsoFlows>(
             &binding,
             &st.edge,
         ),
-        Err(error) => ended_with_error(StatusCode::FOUND, sso_code(&error), &binding, &st.edge),
+        Err(_) => ended_with_error(StatusCode::FOUND, "login_failed", &binding, &st.edge),
     }
 }
 
@@ -358,7 +344,7 @@ async fn saml_acs<A: SsoFlows>(
             &binding,
             &st.edge,
         ),
-        Err(error) => ended_with_error(StatusCode::SEE_OTHER, sso_code(&error), &binding, &st.edge),
+        Err(_) => ended_with_error(StatusCode::SEE_OTHER, "login_failed", &binding, &st.edge),
     }
 }
 
@@ -379,7 +365,6 @@ async fn saml_metadata<A: SsoFlows>(
             resp
         }
         Err(SsoError::UnknownProvider) => error_reply(StatusCode::NOT_FOUND, "not_found"),
-        Err(SsoError::LicenseRequired(_)) => error_reply(StatusCode::FORBIDDEN, "license_required"),
         Err(error) => {
             tracing::warn!(event = "saml_metadata_unavailable", %error);
             error_reply(StatusCode::SERVICE_UNAVAILABLE, "unavailable")

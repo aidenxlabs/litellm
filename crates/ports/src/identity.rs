@@ -38,7 +38,6 @@ use litellm_domain::ids::{
     UserIdentityId,
 };
 
-use litellm_domain::license::limits::Limits;
 use litellm_util::secret::SecretValue;
 use url::Url;
 
@@ -46,7 +45,6 @@ pub use litellm_domain::identity::provider::ProviderMode;
 
 use crate::idempotency::IdempotencyKey;
 use crate::jobs::{JobError, LeaderLease};
-use crate::license::{LimitContext, LimitRejected};
 use crate::tenancy::AuditEntry;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -592,8 +590,7 @@ pub struct LoginIds {
     pub alert: EventId,
 }
 
-/// A decided login, ready to be written in one transaction. `email` is the normalized form;
-/// `limit` is set for the plans that add to a license counter.
+/// A decided login, ready to be written in one transaction. `email` is the normalized form.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppliedPlan {
     pub plan: LoginPlan,
@@ -604,7 +601,6 @@ pub struct AppliedPlan {
     /// The sanitized display name of the verified assertion; written to the user when present.
     pub display_name: Option<String>,
     pub diff: RoleDiff,
-    pub limit: Option<LimitContext>,
     pub ids: LoginIds,
 }
 
@@ -619,8 +615,6 @@ pub enum LoginRepoError {
     /// A just-in-time user would take an e-mail another live user holds (D38).
     #[error("e-mail already in use")]
     EmailInUse,
-    #[error("license limit reached")]
-    LicenseLimit(LimitRejected),
     /// The sync would remove the last platform_admin that can still sign in locally; nothing was
     /// written and an `identity` alert was queued.
     #[error("the last platform admin cannot be removed by a role sync")]
@@ -768,8 +762,7 @@ pub trait LoginRepo: Send + Sync {
     /// One transaction, serialized per `(provider, subject)`: creates the user of a JIT plan, or of an
     /// invited plan together with the consumption of its invitation (exactly once, granting its
     /// membership), writes the
-    /// `user_identities` row, counts the license counters of
-    /// `plan.limit`, applies `plan.diff` to the memberships and platform role the provider
+    /// `user_identities` row, applies `plan.diff` to the memberships and platform role the provider
     /// granted, raises `session_epoch` by one when anything was removed, stamps `last_login_at`,
     /// bumps the revision of the organizations touched and audits `identity.login_jit` under `audit` and `identity.role_sync` under `plan.ids.sync_audit`.
     fn apply_login(
@@ -960,7 +953,6 @@ pub struct MergeRequest {
     pub from: UserId,
     pub into: UserId,
     pub org: Option<OrgId>,
-    pub limits: Option<Limits>,
     pub source_audit: EventId,
     /// Whether the initiator may move links of providers other than the merge organization's
     /// (platform administrators only, like unlinking them).
@@ -1011,15 +1003,13 @@ pub trait UserIdentityRepo: Send + Sync {
         id: UserIdentityId,
     ) -> impl Future<Output = Result<UserIdentityRow, IdentityRepoError>> + Send;
 
-    /// One transaction: deletes the link of `id` while it still belongs to `user`, raises the
-    /// user's `session_epoch` by one and, when it was the last controlled-channel link of an
-    /// active user, releases one `idp_users` unit under `limits`.
+    /// One transaction: deletes the link of `id` while it still belongs to `user` and raises the
+    /// user's `session_epoch` by one.
     fn unlink(
         &self,
         audit: &AuditEntry,
         id: UserIdentityId,
         user: UserId,
-        limits: Option<&Limits>,
     ) -> impl Future<Output = Result<(), IdentityRepoError>> + Send;
 
     fn merge_party(
@@ -1029,8 +1019,7 @@ pub trait UserIdentityRepo: Send + Sync {
 
     /// One transaction: moves the links, the memberships (the higher role where both hold the
     /// same one) and the keys of `req.from` to `req.into`, deactivates `req.from`, raises both
-    /// users' `session_epoch` by one, releases the license units the two accounts no longer
-    /// need and audits both users. Every rule is checked again inside the transaction.
+    /// users' `session_epoch` by one and audits both users. Every rule is checked again inside the transaction.
     fn merge(
         &self,
         audit: &AuditEntry,
@@ -1204,8 +1193,6 @@ pub enum ScimRepoError {
     /// SCIM never reactivates a user an administrator disabled or a merge absorbed.
     #[error("user is disabled")]
     Disabled,
-    #[error("license limit reached")]
-    LicenseLimit(LimitRejected),
     #[error("change guard tripped")]
     GuardTripped { retry_after_s: u64 },
     #[error("the last platform admin cannot be removed by a role sync")]
@@ -1309,13 +1296,12 @@ pub trait ScimRepo: Send + Sync {
         external_group: &str,
     ) -> impl Future<Output = Result<(), GroupLinkError>> + Send;
 
-    /// Creates a user managed by the provider. `limit` is counted only for an active user.
+    /// Creates a user managed by the provider.
     fn create_user(
         &self,
         audit: &AuditEntry,
         ctx: &ScimContext,
         new: &NewScimUser,
-        limit: &LimitContext,
     ) -> impl Future<Output = Result<ScimUserRow, ScimRepoError>> + Send;
 
     fn get_user(
@@ -1334,8 +1320,8 @@ pub trait ScimRepo: Send + Sync {
     ) -> impl Future<Output = Result<(Vec<ScimUserRow>, u64), ScimRepoError>> + Send;
 
     /// Applies `change`. Deactivating (`active = false`) sets `scim_deactivated`, blocks the
-    /// user's keys (`owner_disabled`), raises `session_epoch` and releases the license units; it
-    /// is guarded. `active = true` reactivates only a `scim_deactivated` user, counting `limit`;
+    /// user's keys (`owner_disabled`), and raises `session_epoch`; it
+    /// is guarded. `active = true` reactivates only a `scim_deactivated` user;
     /// a `disabled` user is `Disabled` and the refusal is audited.
     fn update_user(
         &self,
@@ -1343,7 +1329,6 @@ pub trait ScimRepo: Send + Sync {
         ctx: &ScimContext,
         id: UserId,
         change: &ScimUserChange,
-        limit: &LimitContext,
         guard: &GuardRequest,
     ) -> impl Future<Output = Result<ScimUserRow, ScimRepoError>> + Send;
 
@@ -1354,18 +1339,16 @@ pub trait ScimRepo: Send + Sync {
         audit: &AuditEntry,
         ctx: &ScimContext,
         id: UserId,
-        limit: &LimitContext,
         guard: &GuardRequest,
     ) -> impl Future<Output = Result<(), ScimRepoError>> + Send;
 
     /// Creates the group and, per the context, its team: the linked team, a new team managed
-    /// by the provider (`limit` counts it), or none.
+    /// by the provider, or none.
     fn create_group(
         &self,
         audit: &AuditEntry,
         ctx: &ScimContext,
         new: &NewScimGroup,
-        limit: &LimitContext,
     ) -> impl Future<Output = Result<ScimGroupRow, ScimRepoError>> + Send;
 
     fn get_group(
@@ -1486,9 +1469,6 @@ pub enum ClaimError {
     /// A live account already holds the invitation's address; nothing was written.
     #[error("an account already holds the address")]
     AccountExists,
-    /// A hard license limit would be crossed by the new user; nothing was written.
-    #[error("license limit exceeded: {} would be {}, the limit is {}", .0.counter, .0.value, .0.limit)]
-    LicenseLimit(LimitRejected),
     #[error("persistence failed: {0}")]
     Persistence(String),
 }
@@ -1611,7 +1591,6 @@ pub trait InvitationRepo: Send + Sync {
         now: Timestamp,
         claim: &InvitationClaim,
         phc: &str,
-        limit: &LimitContext,
     ) -> impl Future<Output = Result<(), ClaimError>> + Send;
 }
 

@@ -9,10 +9,8 @@ use futures_util::future::BoxFuture;
 use litellm_app::UlidGen;
 use litellm_app::alerting::EmailInvitationDelivery;
 use litellm_app::identity::onboarding::{InviteRequest, Onboarding, OnboardingError};
-use litellm_app::license::{RuntimeDecision, RuntimeGate};
 use litellm_domain::authz::Role;
 use litellm_domain::ids::OrgId;
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_alerting::{SmtpSender, SmtpSettings, TlsMode};
 use litellm_infra_identity::{Argon2Hasher, HibpClient};
 use litellm_infra_postgres::invitations::PgInvitationRepo;
@@ -38,23 +36,6 @@ impl EmailEventSettings for Switch {
     ) -> BoxFuture<'a, Result<bool, RepoError>> {
         Box::pin(async move { Ok(self.0.load(Ordering::SeqCst)) })
     }
-}
-
-/// The license as far as the invitation mail asks it: `email_events` granted or not (ruling 74).
-struct EventMailLicense(AtomicBool);
-
-impl RuntimeGate for EventMailLicense {
-    fn runtime(&self, feature: FeatureId, _scope_key: &str) -> RuntimeDecision {
-        if feature == FeatureId::EmailEvents && self.0.load(Ordering::SeqCst) {
-            RuntimeDecision::Allowed
-        } else {
-            RuntimeDecision::Skip
-        }
-    }
-}
-
-fn licensed() -> Arc<EventMailLicense> {
-    Arc::new(EventMailLicense(AtomicBool::new(true)))
 }
 
 struct NoMail;
@@ -128,7 +109,6 @@ async fn invite(
         subkeys: subkeys(&rig.keys, &kek_state("kek-a", None, RewrapPhase::Idle)),
         clock: rig.fx.clock.clone(),
         ids: UlidGen,
-        license: rig.license.clone(),
         invite_throttle: Arc::clone(&rig.invite_throttle),
         public_base_url: Url::parse(BASE).unwrap(),
     };
@@ -195,11 +175,8 @@ async fn invitation_link_is_never_stored_or_returned() {
         let rig = Rig::new("invitation_mail_link").await;
         let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
         let (logs, _guard) = capture_logs();
-        let delivery = EmailInvitationDelivery::new(
-            sender(&smtp),
-            Arc::new(Switch(AtomicBool::new(true))),
-            licensed(),
-        );
+        let delivery =
+            EmailInvitationDelivery::new(sender(&smtp), Arc::new(Switch(AtomicBool::new(true))));
         let created = invite(&rig, delivery, "new.hire@example.com")
             .await
             .unwrap();
@@ -227,11 +204,8 @@ async fn smtp_failure_rolls_back_the_invitation() {
             Stage::RcptTo,
             "550 no such user".to_owned(),
         )));
-        let delivery = EmailInvitationDelivery::new(
-            sender(&smtp),
-            Arc::new(Switch(AtomicBool::new(true))),
-            licensed(),
-        );
+        let delivery =
+            EmailInvitationDelivery::new(sender(&smtp), Arc::new(Switch(AtomicBool::new(true))));
         let outcome = invite(&rig, delivery, "lost@example.com").await;
         assert_eq!(outcome.unwrap_err(), OnboardingError::DeliveryFailed);
         assert_eq!(invitation_rows(&rig, "lost@example.com").await, 0);
@@ -244,11 +218,8 @@ async fn smtp_failure_rolls_back_the_invitation() {
 async fn no_email_channel_means_invite_fails_closed() {
     bounded(async {
         let rig = Rig::new("invitation_mail_no_channel").await;
-        let delivery = EmailInvitationDelivery::new(
-            NoMail,
-            Arc::new(Switch(AtomicBool::new(true))),
-            licensed(),
-        );
+        let delivery =
+            EmailInvitationDelivery::new(NoMail, Arc::new(Switch(AtomicBool::new(true))));
         let outcome = invite(&rig, delivery, "nobody@example.com").await;
         assert_eq!(outcome.unwrap_err(), OnboardingError::DeliveryFailed);
         assert_eq!(invitation_rows(&rig, "nobody@example.com").await, 0);
@@ -261,11 +232,8 @@ async fn link_goes_only_to_the_invited_address() {
     bounded(async {
         let rig = Rig::new("invitation_mail_recipient").await;
         let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
-        let delivery = EmailInvitationDelivery::new(
-            sender(&smtp),
-            Arc::new(Switch(AtomicBool::new(true))),
-            licensed(),
-        );
+        let delivery =
+            EmailInvitationDelivery::new(sender(&smtp), Arc::new(Switch(AtomicBool::new(true))));
         invite(&rig, delivery, "Alice@Example.com").await.unwrap();
         let sent = smtp.messages();
         assert_eq!(sent.len(), 1);
@@ -276,58 +244,20 @@ async fn link_goes_only_to_the_invited_address() {
 }
 
 #[tokio::test]
-async fn disabled_user_invited_setting_fails_the_invite_instead_of_dropping_it() {
+async fn the_invitation_mail_is_sent_while_its_event_is_enabled() {
     bounded(async {
         let rig = Rig::new("invitation_mail_switched_off").await;
         let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
         let switch = Arc::new(Switch(AtomicBool::new(false)));
-        let delivery = EmailInvitationDelivery::new(sender(&smtp), switch.clone(), licensed());
+        let delivery = EmailInvitationDelivery::new(sender(&smtp), switch.clone());
         let outcome = invite(&rig, delivery, "quiet@example.com").await;
         assert_eq!(outcome.unwrap_err(), OnboardingError::DeliveryFailed);
         assert_eq!(invitation_rows(&rig, "quiet@example.com").await, 0);
         assert!(smtp.messages().is_empty());
         switch.0.store(true, Ordering::SeqCst);
-        let delivery = EmailInvitationDelivery::new(sender(&smtp), switch, licensed());
+        let delivery = EmailInvitationDelivery::new(sender(&smtp), switch);
         invite(&rig, delivery, "quiet@example.com").await.unwrap();
         assert_eq!(smtp.messages().len(), 1);
-    })
-    .await;
-}
-
-/// Ruling 74: the invitation mail is an event mail. Without `email_events` no mail is sent and the
-/// invitation fails with the reason logged; with it the mail goes; a license that lapses while the
-/// gateway runs stops the next invitation mail.
-#[tokio::test]
-async fn the_invitation_mail_is_sent_only_while_the_license_grants_email_events() {
-    bounded(async {
-        let rig = Rig::new("invitation_mail_email_events").await;
-        let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
-        let license = Arc::new(EventMailLicense(AtomicBool::new(false)));
-        let delivery = || {
-            EmailInvitationDelivery::new(
-                sender(&smtp),
-                Arc::new(Switch(AtomicBool::new(true))),
-                license.clone(),
-            )
-        };
-        let (logs, _guard) = capture_logs();
-
-        let unlicensed = invite(&rig, delivery(), "first@example.com").await;
-        assert_eq!(unlicensed.unwrap_err(), OnboardingError::DeliveryFailed);
-        assert!(smtp.messages().is_empty(), "no mail without the feature");
-        assert_eq!(invitation_rows(&rig, "first@example.com").await, 0);
-        let log = logs.text();
-        assert!(log.contains("email_events_unlicensed"), "{log}");
-
-        license.0.store(true, Ordering::SeqCst);
-        invite(&rig, delivery(), "first@example.com").await.unwrap();
-        assert_eq!(smtp.messages().len(), 1);
-
-        license.0.store(false, Ordering::SeqCst);
-        let lapsed = invite(&rig, delivery(), "second@example.com").await;
-        assert_eq!(lapsed.unwrap_err(), OnboardingError::DeliveryFailed);
-        assert_eq!(smtp.messages().len(), 1, "the lapsed license sends nothing");
-        assert_eq!(invitation_rows(&rig, "second@example.com").await, 0);
     })
     .await;
 }
@@ -348,7 +278,7 @@ impl EmailEventSettings for UnreadableSettings {
 #[tokio::test]
 async fn unreadable_email_settings_fail_the_delivery_before_any_mail_is_sent() {
     let (logs, _guard) = capture_logs();
-    let delivery = EmailInvitationDelivery::new(NoMail, Arc::new(UnreadableSettings), licensed());
+    let delivery = EmailInvitationDelivery::new(NoMail, Arc::new(UnreadableSettings));
     let failed = delivery
         .deliver(
             "invited@example.com",

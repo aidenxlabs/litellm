@@ -59,7 +59,6 @@ use litellm_app::jobs::{
     ModelInfoCache, ModelInfoRefresh, PartitionMaintenance, PlatformRetention,
     PlatformRetentionDays, PriceBackfill, ProbeServices, PtuAccrual, partitions_ahead,
 };
-use litellm_app::license::{GateCounters, LicenseHandle, LicenseSource, RuntimeGate};
 use litellm_app::mcp::semantic_filter::{
     FilterLimits, Late, LogAlerts, McpToolSource, SemanticFilterAttached, ToolEmbedder,
     UnbookedEmbedder,
@@ -229,7 +228,7 @@ use crate::config::{
 };
 use crate::console_assets;
 use crate::hot_reload::ConfigWatcher;
-use crate::identity_wiring::{self, Api, Identity, IdentityParts, PgAdminAuth, PgGate};
+use crate::identity_wiring::{self, Api, Identity, IdentityParts, PgAdminAuth};
 use crate::mcp_gateway;
 use crate::mcp_wiring;
 use crate::models_wiring;
@@ -249,7 +248,7 @@ const REDIS: &str = "redis";
 const LISTEN: &str = "listen";
 const SNAPSHOT_LOAD: &str = "snapshot_load";
 const BACKLOG_DRAIN: &str = "backlog_drain";
-pub(crate) const LICENSE_EVALUATION: &str = "license_evaluation";
+pub(crate) const IDENTITY: &str = "identity";
 pub(crate) const SCHEDULER: &str = "scheduler";
 const HTTP_LISTEN: &str = "http_listen";
 const READY: &str = "ready";
@@ -850,15 +849,6 @@ async fn start(
             CREDENTIAL_PLAINTEXT_CAPACITY,
         )),
     ));
-    let (license, license_writer) = LicenseHandle::new();
-    let gate_counters = Arc::new(GateCounters::default());
-    metrics.register_source(
-        "license",
-        Arc::new(LicenseSource::new(
-            license.clone(),
-            Arc::clone(&gate_counters),
-        )),
-    );
     let p8_core = p8_wiring::core(CoreParts {
         cfg,
         http: &boot.http,
@@ -890,15 +880,12 @@ async fn start(
             keys: &keys,
             credentials: &credential_service,
             authenticator: &auth,
-            license,
-            counters: gate_counters,
             login_capture: Some(mcp_credentials.capture()),
             instance,
             logout_hook: mcp_credentials.logout_hook(),
             aliases: &boot.aliases,
         },
-        license_writer,
-        |gate| p8_core.invitation_delivery(gate),
+        p8_core.invitation_delivery(),
     )
     .await?;
     mcp_credentials.attach(&identity);
@@ -914,11 +901,7 @@ async fn start(
         &reloader,
         life.tasks(),
     );
-    identity.follow(
-        &snapshot,
-        Arc::clone(&metrics) as Arc<dyn LoopMetrics>,
-        life.tasks(),
-    );
+    identity.follow(&snapshot, life.tasks());
     let stop = life.background_stop.clone();
     life.task_names.extend([spawn_supervised(
         &mut life.background,
@@ -926,8 +909,7 @@ async fn start(
         cfg.server.fault_end_task.as_deref(),
         reloader.run(stop),
     )]);
-    identity.license_evaluation(cfg, &secrets.resolver).await;
-    life.completed(LICENSE_EVALUATION);
+    life.completed(IDENTITY);
     record_maintenance_trail(cfg, &pools, instance).await?;
     let readiness = readiness(cfg, &heartbeat, &snapshot);
     life.readiness = Some(Arc::clone(&readiness.writer));
@@ -1100,7 +1082,6 @@ async fn start(
             redis: &redis,
             keys: &keys,
             snapshot: &snapshot,
-            gate: identity.gate.clone(),
             admin_auth: identity.admin_auth(),
             metrics: Arc::clone(&metrics),
             instance,
@@ -1215,7 +1196,6 @@ async fn start(
                 active_kek,
                 snapshot: snapshot.clone(),
                 api: Arc::clone(&identity.api),
-                gate: identity.gate.clone(),
                 auth_headers: identity.auth_headers(),
                 redis: redis.clone(),
                 keys,
@@ -1344,7 +1324,6 @@ async fn start(
             cfg,
             identity: &identity,
             snapshot: &snapshot,
-            gate: Arc::new(identity.gate.clone()),
             runner: p8.runner(),
             guardrail_timeout: p8.default_timeout(),
         };
@@ -1482,7 +1461,6 @@ async fn start(
     life.completed(SCHEDULER);
     let admin_mcp = cfg.admin_mcp.enabled.then(|| AdminMcpMount {
         auth: identity.admin_auth(),
-        gate: Arc::new(identity.gate.clone()),
     });
     life.http = Some(
         http_listen(
@@ -1588,7 +1566,6 @@ struct InferenceParts<'a> {
     active_kek: KekId,
     snapshot: SnapshotHandle,
     api: Arc<Api>,
-    gate: PgGate,
     auth_headers: Arc<dyn AuthHeaderNames>,
     redis: RedisClient,
     keys: KeySpace,
@@ -1910,7 +1887,6 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
         active_kek,
         snapshot,
         api,
-        gate,
         auth_headers,
         redis,
         keys,
@@ -2048,7 +2024,6 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
         )),
         None => Arc::new(litellm_app::cache::semantic::NoSemantic),
     };
-    let gate: Arc<dyn RuntimeGate> = Arc::new(gate);
     let admission = AdmissionService::new(
         AdmissionParts {
             repo: billing.clone(),
@@ -2060,7 +2035,6 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
             snapshot: snapshot.clone(),
             clock: SystemClock,
             ids: UlidGen,
-            gate: Arc::clone(&gate),
         },
         AdmissionConfig {
             config_deadline: cfg.config_sync.deadline,
@@ -2097,7 +2071,6 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
     ));
     let event_controls = Arc::new(PolicyEventControls::from_logging(
         Arc::new(SnapshotPolicies::new(snapshot.clone())),
-        Arc::clone(&gate),
         &cfg.logging,
     ));
     // The calls' shutdown token (`edge.shutdown`), created here so the background settlements
@@ -2225,7 +2198,6 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
             pools,
             http: &boot.http,
             cfg,
-            gate: Arc::clone(&gate),
             snapshot: &snapshot,
             credentials: credential_service,
             resolver: &secrets.resolver,
@@ -3838,7 +3810,6 @@ fn switched(routes: Router, endpoints: &EndpointsSection) -> Router {
 /// only when `[admin_mcp] enabled`.
 struct AdminMcpMount {
     auth: PgAdminAuth,
-    gate: Arc<dyn RuntimeGate>,
 }
 
 impl AdminMcpMount {
@@ -3854,7 +3825,6 @@ impl AdminMcpMount {
         let section = &cfg.admin_mcp;
         let mounted = litellm_api_http::admin_mcp::router(
             self.auth,
-            self.gate,
             routes.clone(),
             litellm_api_http::admin_mcp::AdminMcpConfig {
                 read_only: section.read_only,
@@ -4840,7 +4810,7 @@ async fn delete_through_repo(
     let tenancy = PgTenancyRepo::new(pools);
     match record {
         GateRecord::TeamDeleted { team_id } => tenancy
-            .delete_team(audit, *team_id, CascadeMode::Revoke, None)
+            .delete_team(audit, *team_id, CascadeMode::Revoke)
             .await
             .map(drop)
             .map_err(|error| error.to_string()),

@@ -16,7 +16,6 @@ use litellm_domain::integrations::{
     DeliveryError, EventBody, EventKind, IntegrationEvent, IntegrationKind, IntegrationScope,
     LegacyTarget, legacy_target,
 };
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_integrations_core::{CloudTokens, DriverDeps, TokenError};
 use litellm_infra_integrations_sinks::SdkTokens;
 use litellm_infra_integrations_sinks::azure_storage::AzureStorageDriver;
@@ -513,36 +512,12 @@ async fn sentinel_413_is_split_by_the_framework_down_to_the_bad_event() {
     );
 }
 
-#[test]
-fn unlicensed_callback_features_defer_instead_of_failing() {
-    let expected = [
-        (
-            IntegrationKind::GcsBucket,
-            Some(FeatureId::CallbackGcsBucket),
-        ),
-        (
-            IntegrationKind::GcsPubsub,
-            Some(FeatureId::CallbackGcsPubsub),
-        ),
-        (
-            IntegrationKind::AzureBlob,
-            Some(FeatureId::CallbackAzureBlob),
-        ),
-        (IntegrationKind::AzureSentinel, None),
-    ];
-    let manifest = super::rest_support::manifest();
-    for (kind, feature) in expected {
-        assert_eq!(kind.feature(), feature, "{kind:?}");
-        let entry = manifest
-            .integration
-            .iter()
-            .find(|entry| entry.id == kind.id())
-            .unwrap();
-        assert_eq!(
-            entry.feature.as_str(),
-            feature.map_or("core", |feature| feature.id()),
-            "{kind:?}"
-        );
+#[tokio::test]
+async fn gcs_azure_blob_and_pubsub_deliver() {
+    for sink in Sink::ALL {
+        let rig = Rig::open(sink).await;
+        rig.send(&[dated("2026-11-03T10:00:00Z", 1)]).await.unwrap();
+        assert!(!rig.received().is_empty(), "{sink:?}");
     }
 }
 

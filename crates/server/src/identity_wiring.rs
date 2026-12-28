@@ -1,6 +1,5 @@
-//! The identity and license half of the composition root (plan Task 31; design §8.12, §8.16,
-//! §8.17.6, §8.21): the license evaluation and its loop, the identity directory, the API
-//! authentication chain shared by the inference pipeline and the management API, the leader-elected
+//! The identity half of the composition root (plan Task 31; design §8.12, §8.16, §8.21): the
+//! identity directory, the API authentication chain shared by the inference pipeline and the management API, the leader-elected
 //! jobs and the public and management routes (admin and all roles).
 
 use std::sync::Arc;
@@ -49,10 +48,6 @@ use litellm_app::identity::scim::{Scim, ScimStores};
 use litellm_app::identity::sessions::Sessions;
 use litellm_app::identity::sso::Sso;
 use litellm_app::jobs::DynJob;
-use litellm_app::license::{
-    Gate, GateCounters, LicenseApi, LicenseClockTick, LicenseEvaluator, LicenseHandle,
-    LicenseService, LicenseStateRecord, LicenseUsageReconcile, LicenseWriter, RuntimeGate,
-};
 use litellm_app::oauth::authorize::UserTeams;
 use litellm_app::oauth::exchange::IdentityAssertions;
 use litellm_app::secrets::CredentialService;
@@ -65,7 +60,6 @@ use litellm_infra_identity::{
     Argon2Hasher, HibpClient, HttpIntrospector, HttpWebhookClient, IntrospectionSettings,
     JwtSettings, JwtVerifier, OidcSettings, OpenIdClient,
 };
-use litellm_infra_license::{Ed25519Verifier, TrustedKeys};
 use litellm_infra_postgres::admin_audit::PgAuditReadRepo;
 use litellm_infra_postgres::admin_grants::PgGrantAdminRepo;
 use litellm_infra_postgres::admin_keys::PgKeyAdminRepo;
@@ -87,7 +81,6 @@ use litellm_infra_postgres::instances::PgInstanceRegistry;
 use litellm_infra_postgres::invitations::PgInvitationRepo;
 use litellm_infra_postgres::kek::PgKekStore;
 use litellm_infra_postgres::keys::PgKeyRepo;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_postgres::pools::PgPools;
 use litellm_infra_postgres::scim::PgScimRepo;
@@ -101,8 +94,7 @@ use litellm_infra_redis::{
 use litellm_infra_secrets::{KeyRing, KeyRingSubkeys, Resolver};
 use litellm_ports::auth::BootstrapState;
 use litellm_ports::identity::SamlVerifier;
-use litellm_ports::license::LicenseRepo;
-use litellm_ports::secrets::{KekStore, SecretResolver};
+use litellm_ports::secrets::KekStore;
 use litellm_ports::settings::{AssetKind, SettingsRepo};
 use litellm_util::redaction::{DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH, SecretRedactor};
 use tokio_util::sync::CancellationToken;
@@ -110,9 +102,8 @@ use url::Url;
 
 use crate::config::BootstrapConfig;
 use crate::p8_wiring::MailDelivery;
-use crate::startup::{Exit, LICENSE_EVALUATION, PgAuthenticator, StartupError, Tasks, fail};
+use crate::startup::{Exit, IDENTITY, PgAuthenticator, StartupError, Tasks, fail};
 
-pub(crate) type PgGate = Gate<PgLicenseRepo, UlidGen>;
 type Secrets = ProviderSecrets<PgCredentialRepo, Arc<KeyRing>, Arc<Resolver>>;
 type Webhooks = HttpWebhookClient<Secrets>;
 pub(crate) type PgSessions = Sessions<PgLoginRepo, RedisSessionStore, SystemClock, PgIdentityRepo>;
@@ -126,15 +117,8 @@ type Orchestrator = LoginOrchestrator<
     UlidGen,
     Webhooks,
 >;
-type Tokens = TokenAuth<
-    PgIdentityRepo,
-    JwtVerifier,
-    HttpIntrospector,
-    Orchestrator,
-    Secrets,
-    PgGate,
-    SystemClock,
->;
+type Tokens =
+    TokenAuth<PgIdentityRepo, JwtVerifier, HttpIntrospector, Orchestrator, Secrets, SystemClock>;
 type External = IdentityAuth<PgIdentityRepo, Webhooks, PgIdentityRepo, SystemClock, UlidGen>;
 
 /// The authentication chain of every API request (§8.21.8): virtual keys, trusted proxy headers,
@@ -171,8 +155,6 @@ pub(crate) struct IdentityParts<'a> {
     pub(crate) keys: &'a KeySpace,
     pub(crate) credentials: &'a Arc<CredentialService<PgCredentialRepo, Arc<KeyRing>>>,
     pub(crate) authenticator: &'a Arc<PgAuthenticator>,
-    pub(crate) license: LicenseHandle,
-    pub(crate) counters: Arc<GateCounters>,
     /// Told about every completed OIDC login, so a login assertion can be kept for ID-JAG servers.
     pub(crate) login_capture: Option<Arc<dyn litellm_ports::mcp::LoginCaptureSink>>,
     pub(crate) instance: InstanceId,
@@ -185,7 +167,6 @@ pub(crate) struct IdentityParts<'a> {
 /// Everything the identity side contributes to the running gateway.
 pub(crate) struct Identity {
     pub(crate) api: Arc<Api>,
-    pub(crate) gate: PgGate,
     surfaces: Router,
     admin_auth: PgAdminAuth,
     sessions: Arc<PgSessions>,
@@ -193,10 +174,6 @@ pub(crate) struct Identity {
     /// The one per client address window of every route of the public catalog.
     public_limiter: Arc<litellm_api_http::mcp::public::IpLimiter>,
     pub(crate) directory: IdentityDirectory<PgIdentityRepo>,
-    evaluator: Arc<LicenseEvaluator<PgLicenseRepo, Ed25519Verifier>>,
-    service: Arc<LicenseService<PgLicenseRepo, Ed25519Verifier, UlidGen>>,
-    license_repo: PgLicenseRepo,
-    license: LicenseHandle,
     subkeys: Arc<KeyRingSubkeys>,
     kek: PgKekStore,
     jwt: JwtVerifier,
@@ -248,7 +225,7 @@ pub(crate) fn public_base_url(cfg: &BootstrapConfig) -> Result<Url, StartupError
                 "public_base_url_unset: sign-in callbacks and links use the listen address"
             );
             Url::parse(&format!("http://127.0.0.1:{}/", cfg.server.listen.port())).map_err(fail(
-                LICENSE_EVALUATION,
+                IDENTITY,
                 Exit::Config,
                 "public_base_url_invalid",
             ))
@@ -256,39 +233,17 @@ pub(crate) fn public_base_url(cfg: &BootstrapConfig) -> Result<Url, StartupError
     }
 }
 
-/// Builds the identity side; `writer` is the only way an evaluation is published into
-/// `parts.license`, and it belongs to the evaluator this builds.
+/// Builds the identity side; `delivery` sends the invitation mails.
 pub(crate) async fn build(
     parts: IdentityParts<'_>,
-    writer: LicenseWriter,
-    delivery: impl FnOnce(Arc<dyn RuntimeGate>) -> MailDelivery,
+    delivery: MailDelivery,
 ) -> Result<Identity, StartupError> {
     let cfg = parts.cfg;
     let policy = cfg.http.global_url_policy();
     let identity_repo = PgIdentityRepo::new(parts.pools);
     let directory = IdentityDirectory::load(identity_repo.clone())
         .await
-        .map_err(fail(LICENSE_EVALUATION, Exit::Dependency, "postgres_error"))?;
-    let license_repo = PgLicenseRepo::new(parts.pools, Arc::new(UlidGen));
-    let verifier = || Ed25519Verifier::new(TrustedKeys::embedded());
-    let gate = Gate::new(
-        parts.license.clone(),
-        license_repo.clone(),
-        UlidGen,
-        Arc::clone(&parts.counters),
-    );
-    let evaluator = Arc::new(LicenseEvaluator::new(
-        license_repo.clone(),
-        verifier(),
-        writer,
-    ));
-    let service = Arc::new(LicenseService::new(
-        license_repo.clone(),
-        verifier(),
-        parts.license.clone(),
-        Arc::clone(&parts.counters),
-        UlidGen,
-    ));
+        .map_err(fail(IDENTITY, Exit::Dependency, "postgres_error"))?;
     let edge = PublicEdge {
         trusted_proxies: cfg.server.trusted_proxies(),
         cookies: cfg.session.cookies(),
@@ -306,12 +261,7 @@ pub(crate) async fn build(
         .with_ip_failures(Arc::<PgAuthenticator>::clone(parts.authenticator)),
     );
     let orchestrator = |sessions: &Arc<PgSessions>| {
-        LoginOrchestrator::new(
-            Arc::clone(sessions),
-            parts.license.clone(),
-            UlidGen,
-            webhooks(&parts, &policy),
-        )
+        LoginOrchestrator::new(Arc::clone(sessions), UlidGen, webhooks(&parts, &policy))
     };
     let oidc = OpenIdClient::with_settings(
         parts.http.clone(),
@@ -350,7 +300,6 @@ pub(crate) async fn build(
         introspector.clone(),
         orchestrator(&sessions),
         secrets(&parts),
-        gate.clone(),
         SystemClock,
     ));
     // A token whose application is bound to an agent is that agent's identity, never a user's
@@ -367,8 +316,6 @@ pub(crate) async fn build(
     let saml: Arc<dyn SamlVerifier> = Arc::new(BergshamraSamlVerifier::new());
     let providers = Arc::new(ProviderAdmin::new(
         identity_repo.clone(),
-        gate.clone(),
-        parts.license.clone(),
         UlidGen,
         Arc::clone(&saml),
     ));
@@ -381,11 +328,10 @@ pub(crate) async fn build(
         secrets(&parts),
         BergshamraSamlVerifier::new(),
         secrets(&parts),
-        parts.license.clone(),
         &base_url,
     )
     .and_then(|sso| sso.with_default_return_to(&cfg.identity.login_return_default))
-    .map_err(fail(LICENSE_EVALUATION, Exit::Config, "sso_config_invalid"))?;
+    .map_err(fail(IDENTITY, Exit::Config, "sso_config_invalid"))?;
     let sso = match &parts.login_capture {
         Some(sink) => sso.with_login_capture(Arc::clone(sink)),
         None => sso,
@@ -400,10 +346,10 @@ pub(crate) async fn build(
         UlidGen,
     ));
     let kek = PgKekStore::new(parts.pools);
-    let state =
-        kek.state()
-            .await
-            .map_err(fail(LICENSE_EVALUATION, Exit::Dependency, "postgres_error"))?;
+    let state = kek
+        .state()
+        .await
+        .map_err(fail(IDENTITY, Exit::Dependency, "postgres_error"))?;
     let subkeys = Arc::new(KeyRingSubkeys::new(Arc::clone(parts.keyring), &state));
     // The management throttle only counts windowed calls; the permit lifetime of this limiter is
     // never used.
@@ -423,7 +369,7 @@ pub(crate) async fn build(
     ));
     let invitations = Arc::new(Onboarding {
         invitations: PgInvitationRepo::new(parts.pools),
-        delivery: delivery(Arc::new(gate.clone())),
+        delivery,
         tenancy: PgTenancyRepo::new(parts.pools),
         hasher: Argon2Hasher::new(),
         breached: HibpClient::new(parts.http),
@@ -431,7 +377,6 @@ pub(crate) async fn build(
         subkeys: Arc::clone(&subkeys),
         clock: SystemClock,
         ids: UlidGen,
-        license: parts.license.clone(),
         invite_throttle: Arc::clone(&admin_throttle) as Arc<dyn AdminRateGate>,
         public_base_url: base_url.clone(),
     });
@@ -440,8 +385,6 @@ pub(crate) async fn build(
             repo: PgScimRepo::new(parts.pools, Arc::new(UlidGen)),
             identity: identity_repo.clone(),
             directory: directory.clone(),
-            gate: gate.clone(),
-            license: parts.license.clone(),
         },
         UlidGen,
         SystemClock,
@@ -452,23 +395,14 @@ pub(crate) async fn build(
         RedisLoginThrottle::new(parts.redis.clone(), parts.keys.clone()),
         directory.clone(),
     ));
-    let txt = TxtResolver::system().map_err(fail(
-        LICENSE_EVALUATION,
-        Exit::Other,
-        "dns_resolver_invalid",
-    ))?;
+    let txt = TxtResolver::system().map_err(fail(IDENTITY, Exit::Other, "dns_resolver_invalid"))?;
     let admin_auth = AdminAuth::new(Arc::clone(&api), Arc::clone(&sessions), edge.clone())
         .with_throttle(admin_throttle)
         .with_header_names(Arc::new(DirectoryHeaders(directory.clone())));
-    let license_api = Arc::new(LicenseApi::new(
-        Arc::clone(&service),
-        Arc::clone(&providers),
-    ));
     let me_routes = admin::me::profile_router(
         admin_auth.clone(),
         Arc::new(MeService::new(
             PgTenancyRepo::new(parts.pools),
-            Arc::clone(&license_api),
             PgSettingsRepo::new(parts.pools),
         )),
         edge.clone(),
@@ -479,7 +413,6 @@ pub(crate) async fn build(
             Arc::clone(parts.authenticator),
             Argon2Hasher::new(),
         )),
-        license: Arc::clone(&license_api),
         providers,
         scim: Arc::clone(&scim),
         domains: Arc::new(EmailDomains::new(
@@ -490,7 +423,6 @@ pub(crate) async fn build(
         identities: Arc::new(IdentityLinks::new(
             PgUserIdentityRepo::new(parts.pools),
             UlidGen,
-            parts.license.clone(),
         )),
         sessions: Arc::clone(&sessions),
         invitations: Arc::clone(&invitations),
@@ -505,10 +437,9 @@ pub(crate) async fn build(
                 webhooks(&parts, &policy),
                 saml,
                 flows(),
-                parts.license.clone(),
                 &base_url,
             )
-            .map_err(fail(LICENSE_EVALUATION, Exit::Config, "sso_config_invalid"))?,
+            .map_err(fail(IDENTITY, Exit::Config, "sso_config_invalid"))?,
         ),
         invitation_creation: InvitationCreation::Mounted,
         edge: edge.clone(),
@@ -524,12 +455,11 @@ pub(crate) async fn build(
             SystemClock,
             UlidGen,
             cfg.keys.rotation_policy(),
-            gate.clone(),
         )
         .with_name_pattern(cfg.keys.name_pattern.clone())
         .with_max_duration(cfg.keys.max_duration)
         .with_cli_login_ttl(cfg.keys.cli_login_ttl)
-        .map_err(fail(LICENSE_EVALUATION, Exit::Config, "config_invalid"))?,
+        .map_err(fail(IDENTITY, Exit::Config, "config_invalid"))?,
     );
     let key_views = Arc::new(
         KeyViews::new(
@@ -539,7 +469,6 @@ pub(crate) async fn build(
             PgTenancyRepo::new(parts.pools),
             SystemClock,
             UlidGen,
-            gate.clone(),
         )
         .with_name_pattern(cfg.keys.name_pattern.clone()),
     );
@@ -552,13 +481,8 @@ pub(crate) async fn build(
                 edge.clone(),
             ));
     let tenancy_admin = Arc::new(TenancyAdmin::new(
-        Tenancy::new(
-            PgTenancyRepo::new(parts.pools),
-            UlidGen,
-            parts.license.clone(),
-        ),
+        Tenancy::new(PgTenancyRepo::new(parts.pools), UlidGen),
         PgTenancyAdminRepo::new(parts.pools),
-        gate.clone(),
     ));
     let tenancy_a_routes =
         admin::teams::router(admin_auth.clone(), Arc::clone(&tenancy_admin), edge.clone())
@@ -577,13 +501,7 @@ pub(crate) async fn build(
                 tenancy_admin,
                 edge.clone(),
             ));
-    let tenancy_of = || {
-        Tenancy::new(
-            PgTenancyRepo::new(parts.pools),
-            UlidGen,
-            parts.license.clone(),
-        )
-    };
+    let tenancy_of = || Tenancy::new(PgTenancyRepo::new(parts.pools), UlidGen);
     let user_admin = Arc::new(UserAdmin::new(
         tenancy_of(),
         PgUserAdminRepo::new(parts.pools),
@@ -650,7 +568,7 @@ pub(crate) async fn build(
         PgIdempotencyRepo::new(parts.pools),
         UlidGen,
         SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).map_err(fail(
-            LICENSE_EVALUATION,
+            IDENTITY,
             Exit::Config,
             "redactor_invalid",
         ))?,
@@ -684,7 +602,6 @@ pub(crate) async fn build(
         SettingsAdmin::new(
             PgSettingsRepo::new(parts.pools),
             UlidGen,
-            gate.clone(),
             cfg.retention.body_retention_cap_days,
             cfg.request_log.pattern_limits(),
         )
@@ -804,31 +721,24 @@ pub(crate) async fn build(
         &parts,
         &admin_auth,
         &public_edge,
-        &gate,
         &*subkeys,
     ))
     .merge(crate::passthrough_wiring::routes(
         &parts,
         &admin_auth,
         &public_edge,
-        &gate,
         (&subkeys, &api),
     ))
     .merge(ui_config_routes)
     .merge(model_hub_routes);
     Ok(Identity {
         api,
-        gate,
         surfaces,
         admin_auth,
         sessions: Arc::clone(&sessions),
         edge: public_edge,
         public_limiter,
         directory,
-        evaluator,
-        service,
-        license_repo,
-        license: parts.license.clone(),
         subkeys,
         kek,
         jwt,
@@ -849,7 +759,6 @@ impl Identity {
             self.jwt.clone(),
             Arc::clone(&self.resolver),
             teams,
-            Arc::new(self.gate.clone()),
         ))
     }
 
@@ -873,11 +782,6 @@ impl Identity {
         self.surfaces.clone()
     }
 
-    /// The license handle, for the groups other phases mount and the system warnings.
-    pub(crate) fn license(&self) -> LicenseHandle {
-        self.license.clone()
-    }
-
     /// The login sessions, which the authorization server authenticates its browser steps with.
     pub(crate) fn sessions(&self) -> Arc<PgSessions> {
         Arc::clone(&self.sessions)
@@ -898,109 +802,29 @@ impl Identity {
         Arc::clone(&self.public_limiter)
     }
 
-    /// The leader-elected jobs of the license and the identity domain claims (§8.16, D35), on
-    /// every role.
+    /// The leader-elected job of the identity domain claims (§8.16, D35), on every role.
     pub(crate) fn jobs(&self, pools: &PgPools) -> Result<Vec<Box<dyn DynJob>>, StartupError> {
-        let resolver = TxtResolver::system().map_err(fail(
-            LICENSE_EVALUATION,
-            Exit::Other,
-            "dns_resolver_invalid",
-        ))?;
-        Ok(vec![
-            Box::new(LicenseClockTick {
-                repo: self.license_repo.clone(),
-            }),
-            Box::new(LicenseStateRecord {
-                repo: self.license_repo.clone(),
-                handle: self.license.clone(),
-            }),
-            Box::new(LicenseUsageReconcile {
-                repo: self.license_repo.clone(),
-                handle: self.license.clone(),
-            }),
-            Box::new(DomainClaimVerify {
-                repo: PgDomainRepo::new(pools, Arc::new(UlidGen)),
-                resolver,
-            }),
-        ])
+        let resolver =
+            TxtResolver::system().map_err(fail(IDENTITY, Exit::Other, "dns_resolver_invalid"))?;
+        Ok(vec![Box::new(DomainClaimVerify {
+            repo: PgDomainRepo::new(pools, Arc::new(UlidGen)),
+            resolver,
+        })])
     }
 
-    /// Starts what follows the configuration: the identity directory and the license evaluation
-    /// follow its invalidations, and the onboarding keys follow the KEK rotation state. The
-    /// license evaluations are reported to `loops` (§8.9).
-    pub(crate) fn follow(
-        &self,
-        snapshot: &SnapshotHandle,
-        loops: Arc<dyn litellm_ports::telemetry::LoopMetrics>,
-        tasks: Tasks<'_>,
-    ) {
+    /// Starts what follows the configuration: the identity directory follows its invalidations,
+    /// and the onboarding keys follow the KEK rotation state.
+    pub(crate) fn follow(&self, snapshot: &SnapshotHandle, tasks: Tasks<'_>) {
         let Tasks { stop, set } = tasks;
         let directory = self.directory.clone();
         let directory_snapshot = snapshot.clone();
         let directory_stop = stop.clone();
         set.spawn(async move { directory.run(directory_snapshot, directory_stop).await });
-        let evaluator = Arc::clone(&self.evaluator);
-        let evaluator_snapshot = snapshot.clone();
-        let evaluator_stop = stop.clone();
-        set.spawn(async move {
-            evaluator
-                .run(evaluator_snapshot, loops, evaluator_stop)
-                .await
-        });
         let subkeys = Arc::clone(&self.subkeys);
         let kek = self.kek.clone();
         let kek_snapshot = snapshot.clone();
         let kek_stop = stop.clone();
         set.spawn(async move { follow_kek_state(subkeys, kek, kek_snapshot, kek_stop).await });
-    }
-
-    /// The `license_evaluation` step (§8.12): the clock's high-water mark, the one-time import of
-    /// the configured file, and the first evaluation. A license that cannot be read, verified or
-    /// evaluated is a warning: the instance serves with the community entitlements (L-1).
-    pub(crate) async fn license_evaluation(&self, cfg: &BootstrapConfig, resolver: &Resolver) {
-        if let Err(error) = self.license_repo.startup_high_water().await {
-            tracing::warn!(%error, "license_clock_unavailable: the high-water mark was not raised");
-        }
-        self.import_once(cfg, resolver).await;
-        match self.evaluator.evaluate_once().await {
-            Ok(evaluation) => {
-                tracing::info!(state = evaluation.state.name(), "license_evaluated");
-            }
-            Err(error) => {
-                tracing::warn!(%error, "license_evaluation_failed: the community entitlements are in force");
-            }
-        }
-    }
-
-    async fn import_once(&self, cfg: &BootstrapConfig, resolver: &Resolver) {
-        let envelope = match (&cfg.license.import_file, &cfg.license.import_secret_ref) {
-            (Some(path), _) => match tokio::fs::read(path).await {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    tracing::warn!(kind = ?error.kind(), "license_import_unreadable: the import file was not read");
-                    return;
-                }
-            },
-            (None, Some(reference)) => match resolver.resolve(reference).await {
-                Ok(secret) => secret.expose().as_bytes().to_vec(),
-                Err(error) => {
-                    tracing::warn!(%error, "license_import_unreadable: the import reference was not resolved");
-                    return;
-                }
-            },
-            (None, None) => return,
-        };
-        match self.service.import_bootstrap(&envelope).await {
-            Ok(report) => {
-                tracing::info!(licenses = report.licenses.len(), "license_import_done");
-            }
-            Err(litellm_app::license::LicenseError::Rejected(rejection)) => {
-                tracing::warn!(event = "license.rejected", %rejection, "the import file was refused");
-            }
-            Err(error) => {
-                tracing::warn!(%error, "license_import_failed: the import file was not stored");
-            }
-        }
     }
 }
 

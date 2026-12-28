@@ -12,7 +12,6 @@ use litellm_domain::ids::{
     PassthroughEndpointId, ProjectId, ScimTokenId, TeamId, UserId,
 };
 use litellm_domain::integrations::DeliveryError;
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::mcp::session::SessionId;
 use litellm_domain::passthrough::headers::UpstreamHeaders;
 use litellm_domain::passthrough::route::HttpMethod;
@@ -23,7 +22,6 @@ use litellm_ports::egress::EgressError;
 use litellm_ports::event_payloads::{PayloadRef, SealedPayload, StoredPayload};
 use litellm_ports::identity::{LocalCredential, NewScimToken, ScimTokenRow};
 use litellm_ports::keys::KeyError;
-use litellm_ports::license::{LicenseImport, SrlImport};
 use litellm_ports::mcp::{
     CredentialSource, InstanceMsg, SigningKeyState, StdioLaunch, SubjectToken, UserOAuthError,
 };
@@ -286,14 +284,6 @@ fn stored_names_round_trip_and_an_unknown_name_is_refused() {
         assert_eq!(HealthErrorClass::from_name(class.name()), Some(class));
     }
     assert_eq!(HealthErrorClass::from_name("teapot"), None);
-    for outcome in [SrlImport::Imported, SrlImport::AlreadyImported] {
-        assert_eq!(SrlImport::from_name(outcome.name()), Some(outcome));
-    }
-    assert_eq!(SrlImport::from_name("inserted"), None);
-    for outcome in [LicenseImport::Inserted, LicenseImport::Restored] {
-        assert_eq!(LicenseImport::from_name(outcome.name()), Some(outcome));
-    }
-    assert_eq!(LicenseImport::from_name("imported"), None);
     for state in [SigningKeyState::Next, SigningKeyState::Retired] {
         assert_eq!(SigningKeyState::parse(state.name()), Some(state));
     }
@@ -331,14 +321,6 @@ fn a_tenancy_failure_keeps_its_class_as_a_key_failure() {
     assert!(matches!(
         KeyError::from(TenancyError::Persistence("disk".to_owned())),
         KeyError::Persistence(why) if why == "disk"
-    ));
-    assert!(matches!(
-        KeyError::from(TenancyError::LicenseRequired {
-            feature: FeatureId::Scim
-        }),
-        KeyError::LicenseRequired {
-            feature: FeatureId::Scim
-        }
     ));
     assert!(matches!(
         KeyError::from(TenancyError::IdempotencyMismatch),

@@ -14,8 +14,7 @@ use litellm_domain::smart_routing::profile::{RouterKind, RouterProfileConfig};
 use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::jobs::LeaderLease;
 use litellm_ports::router_profiles::{
-    CapabilityClaims, ProfileDraft, ProfileRow, ProfileVisibility, RouterProfileAdminRepo,
-    RouterProfileStoreError,
+    ProfileDraft, ProfileRow, ProfileVisibility, RouterProfileAdminRepo, RouterProfileStoreError,
 };
 use litellm_ports::shadow_evals::{
     ActiveLeg, LegFunnel, NewAttempt, ShadowEvalRunRepo, ShadowEvalStoreError, Target, TargetKind,
@@ -100,7 +99,6 @@ pub(super) fn profile_row(
 struct ProfilesState {
     rows: Vec<ProfileRow>,
     groups: Vec<(String, ModelGroupKind)>,
-    usage: BTreeMap<String, u64>,
     failures: BTreeMap<&'static str, RouterProfileStoreError>,
     mismatch: bool,
     list_calls: u32,
@@ -127,10 +125,6 @@ impl Profiles {
 
     pub(super) fn usable(&self, name: &str, kind: ModelGroupKind) {
         self.state().groups.push((name.to_owned(), kind));
-    }
-
-    pub(super) fn set_usage(&self, capability: &str, held: u64) {
-        self.state().usage.insert(capability.to_owned(), held);
     }
 
     /// Every create answers that the idempotency key belongs to another request.
@@ -205,7 +199,6 @@ impl RouterProfileAdminRepo for Profiles {
         id: RouterProfileId,
         draft: &ProfileDraft,
         _: &IdempotencyKey,
-        _: &CapabilityClaims,
     ) -> Result<Guarded<ProfileRow>, RouterProfileStoreError> {
         self.check("create")?;
         if self.state().mismatch {
@@ -226,7 +219,6 @@ impl RouterProfileAdminRepo for Profiles {
         id: RouterProfileId,
         expected_version: u64,
         draft: &ProfileDraft,
-        _: &CapabilityClaims,
     ) -> Result<ProfileRow, RouterProfileStoreError> {
         self.check("update")?;
         let mut state = self.state();
@@ -249,16 +241,10 @@ impl RouterProfileAdminRepo for Profiles {
         id: RouterProfileId,
         _: Option<OrgId>,
         _: u64,
-        _: &CapabilityClaims,
     ) -> Result<(), RouterProfileStoreError> {
         self.check("delete")?;
         self.state().rows.retain(|row| row.id != id);
         Ok(())
-    }
-
-    async fn capability_usage(&self) -> Result<BTreeMap<String, u64>, RouterProfileStoreError> {
-        self.check("capability_usage")?;
-        Ok(self.state().usage.clone())
     }
 }
 

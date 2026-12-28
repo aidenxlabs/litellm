@@ -2,8 +2,8 @@
 //! manifests and the P8 source guards hold; the legacy callback and guardrail names are all
 //! accounted for; the outbox sequencer, the delivery loop and the retention job hold together
 //! over one log; the guardrail modes act at their hooks and the MCP guardrails through the tool
-//! call pipeline of the gateway process; the 27 designed alert types reach a webhook channel
-//! without a license; the metrics port carries no tenant text after a mixed workload.
+//! call pipeline of the gateway process; the 27 designed alert types reach a webhook
+//! channel; the metrics port carries no tenant text after a mixed workload.
 //!
 //! The gateway-process cases run `litellm-server` over a real PostgreSQL and Redis. The only
 //! doubles are at the vendor boundary: a scripted OpenAI-compatible endpoint and an MCP upstream.
@@ -45,7 +45,7 @@ use crate::app::integrations::retention::{
 use crate::app::integrations::sequencer::{
     ELECTION_INTERVAL, assert_dense, high, outbox_len, seed, start_instance, wait_for_high,
 };
-use crate::infra_alerting::basic::every_designed_alert_type_reaches_a_webhook_without_a_license;
+use crate::infra_alerting::basic::every_designed_alert_type_reaches_a_webhook;
 use crate::server::metrics_port::{
     PRIVATE_GROUP, gateway_with_private_group_over, metrics_after_private_request,
 };
@@ -931,16 +931,15 @@ async fn mcp_guardrail_modes_through_the_tool_call_pipeline() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Alerts without a license
+// Alerts
 // ---------------------------------------------------------------------------------------------
 
-/// Every designed alert type reaches a webhook channel of a database without a license, on the
-/// real channel sender, alert table and ops writer. No gateway process raises all 27 types on
+/// Every designed alert type reaches a webhook channel, on the real channel sender, alert table and ops writer. No gateway process raises all 27 types on
 /// demand, so the sender is driven directly.
 #[tokio::test]
-async fn twenty_seven_alert_types_reach_a_webhook_channel_without_a_license() {
+async fn twenty_seven_alert_types_reach_a_webhook_channel() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
-    bounded(every_designed_alert_type_reaches_a_webhook_without_a_license()).await;
+    bounded(every_designed_alert_type_reaches_a_webhook()).await;
 }
 
 // ---------------------------------------------------------------------------------------------

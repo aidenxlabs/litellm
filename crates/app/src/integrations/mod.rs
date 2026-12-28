@@ -4,7 +4,6 @@ mod admin;
 mod bisect;
 mod config;
 mod delivery;
-mod entitlement;
 mod export;
 mod payloads;
 mod retention;
@@ -29,7 +28,6 @@ pub use delivery::{
     InternalConsumer, LEASE_RENEW_EVERY, POLL_INTERVAL, ROUND_BUDGET, ReplayError, ReplayOutcome,
     ensure_internal_consumer, internal_consumer_id,
 };
-pub use entitlement::{DEFERRED_RECHECK, EntitlementSweeper, resume_entitled};
 pub use export::{EXPORT_CHECK_EVERY, EXPORT_JOB, ExportJob, ExportServices, QueuedExportRunner};
 pub use litellm_ports::integration::{
     Consent, CursorState, ExportCursor, ExportRun, IntegrationRecord, IntegrationStatus, PolicyRef,

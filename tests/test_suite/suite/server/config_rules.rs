@@ -894,11 +894,6 @@ async fn section_rules_without_a_refusal_test_before_are_refused_naming_the_key(
             "at most 10 minutes",
         ),
         refusal(
-            "integrations.deferred_capacity",
-            vec![edit("integrations.deferred_capacity", "2TiB")],
-            "at most 1TiB",
-        ),
-        refusal(
             "integrations.allowed_hosts",
             vec![edit(
                 "integrations.allowed_hosts.generic_api",

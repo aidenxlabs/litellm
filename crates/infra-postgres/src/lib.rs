@@ -51,7 +51,6 @@ pub mod jobs;
 pub mod kek;
 pub mod key_storage;
 pub mod keys;
-pub mod license;
 pub mod listener;
 pub mod logins;
 pub mod mcp;

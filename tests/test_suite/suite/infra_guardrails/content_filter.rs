@@ -2083,14 +2083,13 @@ mod driver {
     }
 }
 
-mod banned_keywords_license {
+mod banned_keywords_in_scope {
     use litellm_app::guardrails::resolver::{
         GuardrailBindError, ResolveRequest, ResolveStage, ResolvedGuardrails,
     };
     use litellm_domain::guardrails::mounts::{
         RequestGuardrailFields, ResolveOptions, TeamGuardrailFlags,
     };
-    use litellm_domain::license::feature::FeatureId;
     use litellm_ports::guardrail::ResolveCtx;
     use litellm_test_suite::tenant::{GuardrailFixture, InstanceSpec};
 
@@ -2126,9 +2125,9 @@ mod banned_keywords_license {
     }
 
     #[tokio::test]
-    async fn unlicensed_banned_keywords_preset_blocks_in_scope_requests_with_403() {
+    async fn banned_keywords_runs_on_an_in_scope_request() {
         bounded(async {
-            let mut w = GuardrailWorld::new("gr_banned_keywords_license").await;
+            let mut w = GuardrailWorld::new("gr_banned_keywords_in_scope").await;
             let mut preset = InstanceSpec::new("platform-banned", "banned_keywords", None);
             preset.default_on = true;
             let preset = GuardrailFixture::instance(&w.pool, &preset).await.unwrap();
@@ -2143,41 +2142,6 @@ mod banned_keywords_license {
                 .unwrap();
             w.publish().await;
 
-            let refused = resolve(&w, &w.a.ctx()).await.unwrap_err();
-            assert_eq!(
-                refused,
-                GuardrailBindError::LicenseRequired {
-                    feature: FeatureId::EntGuardrailBannedKeywords
-                }
-            );
-            assert_eq!(
-                (refused.status(), refused.code()),
-                (403, "license_required")
-            );
-
-            sqlx::query!(
-                "UPDATE guardrail_configs SET default_on = false WHERE id = $1",
-                litellm_infra_postgres::ids::to_uuid(preset.ulid())
-            )
-            .execute(&w.pool)
-            .await
-            .unwrap();
-            w.publish().await;
-            assert_eq!(
-                names(&resolve(&w, &w.a.ctx()).await.unwrap()),
-                ["platform-filter"],
-                "the content filter itself needs no license"
-            );
-
-            sqlx::query!(
-                "UPDATE guardrail_configs SET default_on = true WHERE id = $1",
-                litellm_infra_postgres::ids::to_uuid(preset.ulid())
-            )
-            .execute(&w.pool)
-            .await
-            .unwrap();
-            w.publish().await;
-            w.kit.grant(&["ent_guardrail.banned_keywords"]).await;
             let mut both = names(&resolve(&w, &w.a.ctx()).await.unwrap())
                 .into_iter()
                 .map(str::to_owned)

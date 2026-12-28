@@ -442,7 +442,7 @@ async fn oidc_callback_without_the_binding_of_this_browser_ends_at_the_login_pag
 }
 
 #[tokio::test]
-async fn providers_lists_the_licensed_platform_providers_only() {
+async fn providers_lists_the_platform_providers_only() {
     bounded(async {
         let base = Base::new("http_providers").await;
         let idp = oidc_idp().await;
@@ -473,16 +473,20 @@ async fn providers_lists_the_licensed_platform_providers_only() {
                 .collect()
         };
 
-        let unlicensed = body_json(Req::get("/auth/v1/providers").send(&app).await).await;
-        assert_eq!(ids(&unlicensed), vec![oidc.to_string()]);
-        assert_eq!(unlicensed["providers"][0]["kind"], "oidc");
-        assert!(unlicensed["providers"][0]["name"].is_string());
-
-        base.grant(&["saml_sso"]).await;
-        let licensed = body_json(Req::get("/auth/v1/providers").send(&app).await).await;
-        let mut expected = vec![oidc.to_string(), saml.to_string()];
+        let listed = body_json(Req::get("/auth/v1/providers").send(&app).await).await;
+        let mut expected = [(oidc.to_string(), "oidc"), (saml.to_string(), "saml")];
         expected.sort();
-        assert_eq!(ids(&licensed), expected);
+        assert_eq!(
+            ids(&listed),
+            expected
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>()
+        );
+        for (entry, (_, kind)) in expected.iter().enumerate() {
+            assert_eq!(listed["providers"][entry]["kind"], *kind);
+            assert!(listed["providers"][entry]["name"].is_string());
+        }
     })
     .await;
 }
@@ -587,40 +591,15 @@ async fn refused_local_logins_carry_account_disabled_sso_required_and_ip_not_all
 }
 
 #[tokio::test]
-async fn saml_routes_need_the_license_and_use_the_per_provider_acs() {
+async fn saml_routes_use_the_per_provider_acs() {
     bounded(async {
-        let base = Base::new("http_saml_license").await;
+        let base = Base::new("http_saml_routes").await;
         let provider = IdentityProviderId::new(Ulid::new());
         base.provider(provider, None, ProviderKind::Saml, saml_config())
             .await;
         let app = app(&base, edge(&[], true, None));
         let acs = format!("/auth/v1/saml/{provider}/acs");
 
-        let start = Req::get(&format!("/auth/v1/saml/{provider}/login"))
-            .send(&app)
-            .await;
-        assert_eq!(
-            header(&start, "location").as_deref(),
-            Some("/ui/login?error=license_required")
-        );
-        let posted = Req::post(&acs)
-            .raw(
-                "application/x-www-form-urlencoded",
-                b"SAMLResponse=AAAA".to_vec(),
-            )
-            .send(&app)
-            .await;
-        assert_eq!(posted.status(), StatusCode::SEE_OTHER);
-        assert_eq!(
-            header(&posted, "location").as_deref(),
-            Some("/ui/login?error=license_required")
-        );
-        let metadata = Req::get(&format!("/auth/v1/saml/{provider}/metadata"))
-            .send(&app)
-            .await;
-        assert_eq!(metadata.status(), StatusCode::FORBIDDEN);
-
-        base.grant(&["saml_sso"]).await;
         let metadata = Req::get(&format!("/auth/v1/saml/{provider}/metadata"))
             .send(&app)
             .await;
@@ -881,7 +860,6 @@ async fn oidc_and_saml_full_browser_flows() {
     );
     realm.delete().await.unwrap();
 
-    base.grant(&["saml_sso"]).await;
     let saml_realm = admin.create_realm().await.unwrap();
     let saml = IdentityProviderId::new(Ulid::new());
     let saml_client = saml_realm

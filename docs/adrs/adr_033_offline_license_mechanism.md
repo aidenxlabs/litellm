@@ -1,6 +1,6 @@
 # ADR 033: 授权为 Ed25519 签名的离线授权文件，FeatureId 注册表是受控能力的唯一清单
 
-Status: Accepted **[设计方决定]**
+Status: Superseded by ADR 056
 
 ## Context
 

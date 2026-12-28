@@ -1,6 +1,6 @@
 //! The prompts a key and a team are bound to (plan P9 Task 8 step 0, design §8.23.1): the
 //! allowlist is fail closed, every layer must list a prompt, and a binding change goes through the
-//! role check, the license gate and an audit that holds hashes only.
+//! role check and an audit that holds hashes only.
 
 use std::collections::BTreeSet;
 
@@ -9,7 +9,6 @@ use litellm_app::admin::keys::{KeyRequest, OwnerRef};
 use litellm_app::prompts::{BindingError, PromptBindings};
 use litellm_domain::authz::Role;
 use litellm_domain::ids::{TeamId, UserId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::prompts::PgPromptRepo;
 use litellm_ports::keys::{Issued, KeyError};
@@ -21,20 +20,12 @@ use crate::app::identity::network::Rig;
 use crate::app::keys::request;
 use crate::support::bounded;
 
-const LICENSED: [&str; 1] = ["scoped_prompts"];
-
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|name| (*name).to_owned()).collect()
 }
 
-fn bindings(
-    rig: &Rig,
-) -> PromptBindings<PgPromptRepo, litellm_infra_postgres::license::PgLicenseRepo, UlidGen> {
-    PromptBindings::new(
-        PgPromptRepo::new(&rig.fx.h.pools),
-        rig.gate().clone(),
-        UlidGen,
-    )
+fn bindings(rig: &Rig) -> PromptBindings<PgPromptRepo, UlidGen> {
+    PromptBindings::new(PgPromptRepo::new(&rig.fx.h.pools), UlidGen)
 }
 
 fn key_request(rig: &Rig, prompts: &[&str]) -> KeyRequest {
@@ -79,7 +70,6 @@ async fn stored_binding(rig: &Rig, team: TeamId) -> BTreeSet<String> {
 async fn a_prompt_is_allowed_only_when_the_key_and_the_team_both_list_it() {
     bounded(async {
         let mut rig = Rig::new("prompt_bind_layers").await;
-        rig.grant(&LICENSED).await;
         let svc = bindings(&rig);
         let admin = org_admin(&rig, "admin@example.test").await;
         svc.set(&admin, rig.fx.team, names(&["a", "b"]))
@@ -101,7 +91,6 @@ async fn a_prompt_is_allowed_only_when_the_key_and_the_team_both_list_it() {
 async fn a_key_or_a_team_with_no_binding_may_use_no_prompt() {
     bounded(async {
         let mut rig = Rig::new("prompt_bind_fail_closed").await;
-        rig.grant(&LICENSED).await;
         let svc = bindings(&rig);
         let admin = org_admin(&rig, "admin@example.test").await;
         let unbound_key = issue(&rig, "unbound-key", &[]).await.unwrap();
@@ -132,34 +121,20 @@ async fn a_key_or_a_team_with_no_binding_may_use_no_prompt() {
 }
 
 #[tokio::test]
-async fn binding_a_key_to_prompts_needs_the_scoped_prompts_license() {
+async fn a_key_stores_the_prompts_it_is_issued_with() {
     bounded(async {
-        let rig = Rig::new("prompt_bind_key_license").await;
-        let refused = issue(&rig, "licensed-only", &["a"]).await;
-        assert!(matches!(
-            refused,
-            Err(KeyError::LicenseRequired {
-                feature: FeatureId::ScopedPrompts
-            })
-        ));
-        let keys = sqlx::query_scalar!(
-            r#"SELECT count(*) AS "n!" FROM api_keys WHERE name = 'licensed-only'"#
-        )
-        .fetch_one(&rig.fx.h.pool)
-        .await
-        .unwrap();
-        assert_eq!(keys, 0, "a refused key is not stored");
-        issue(&rig, "core", &[]).await.unwrap();
-        rig.grant(&LICENSED).await;
-        let issued = issue(&rig, "licensed", &["a"]).await.unwrap();
-        let stored = sqlx::query_scalar!(
-            "SELECT allowed_prompts FROM api_keys WHERE id = $1",
-            to_uuid(issued.key.ulid())
-        )
-        .fetch_one(&rig.fx.h.pool)
-        .await
-        .unwrap();
-        assert_eq!(stored, names(&["a"]));
+        let rig = Rig::new("prompt_bind_key_stored").await;
+        for (name, prompts) in [("unbound", &[][..]), ("bound", &["a"])] {
+            let issued = issue(&rig, name, prompts).await.unwrap();
+            let stored = sqlx::query_scalar!(
+                "SELECT allowed_prompts FROM api_keys WHERE id = $1",
+                to_uuid(issued.key.ulid())
+            )
+            .fetch_one(&rig.fx.h.pool)
+            .await
+            .unwrap();
+            assert_eq!(stored, names(prompts));
+        }
         rig.stop().await;
     })
     .await;
@@ -169,7 +144,6 @@ async fn binding_a_key_to_prompts_needs_the_scoped_prompts_license() {
 async fn a_rotated_key_keeps_the_prompts_of_its_predecessor() {
     bounded(async {
         let rig = Rig::new("prompt_bind_rotation").await;
-        rig.grant(&LICENSED).await;
         let key = issue(&rig, "rotating", &["a", "b"]).await.unwrap();
         let successor = rig
             .keys()
@@ -193,7 +167,6 @@ async fn a_rotated_key_keeps_the_prompts_of_its_predecessor() {
 async fn a_key_refuses_prompt_names_that_a_request_could_not_use() {
     bounded(async {
         let rig = Rig::new("prompt_bind_key_names").await;
-        rig.grant(&LICENSED).await;
         for bad in ["", "a.v2", "bad\nname"] {
             let refused = issue(&rig, "bad-name", &[bad]).await;
             assert!(matches!(refused, Err(KeyError::Validation(_))), "{bad:?}");
@@ -222,7 +195,6 @@ async fn a_key_refuses_prompt_names_that_a_request_could_not_use() {
 async fn only_an_org_admin_of_the_team_changes_its_binding() {
     bounded(async {
         let rig = Rig::new("prompt_bind_roles").await;
-        rig.grant(&LICENSED).await;
         let svc = bindings(&rig);
         let team = rig.fx.team;
         let other_org = rig.fx.h.org("other").await;
@@ -270,44 +242,9 @@ async fn only_an_org_admin_of_the_team_changes_its_binding() {
 }
 
 #[tokio::test]
-async fn a_team_binding_is_gated_by_license_and_only_narrowing_is_free() {
-    bounded(async {
-        let rig = Rig::new("prompt_bind_team_gate").await;
-        let svc = bindings(&rig);
-        let admin = org_admin(&rig, "admin@example.test").await;
-        let team = rig.fx.team;
-        assert_eq!(
-            svc.set(&admin, team, names(&["a"])).await,
-            Err(BindingError::LicenseRequired {
-                feature: FeatureId::ScopedPrompts
-            })
-        );
-        assert!(stored_binding(&rig, team).await.is_empty());
-        svc.set(&admin, team, Vec::new()).await.unwrap();
-
-        let license = rig.grant(&LICENSED).await;
-        svc.set(&admin, team, names(&["a", "b"])).await.unwrap();
-        rig.revoke(license).await;
-        assert_eq!(
-            svc.set(&admin, team, names(&["a", "z"])).await,
-            Err(BindingError::LicenseRequired {
-                feature: FeatureId::ScopedPrompts
-            }),
-            "adding a name widens the binding"
-        );
-        svc.set(&admin, team, names(&["a"])).await.unwrap();
-        svc.set(&admin, team, Vec::new()).await.unwrap();
-        assert!(stored_binding(&rig, team).await.is_empty());
-        rig.stop().await;
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn invalid_or_excessive_names_are_refused_and_change_nothing() {
     bounded(async {
         let rig = Rig::new("prompt_bind_team_names").await;
-        rig.grant(&LICENSED).await;
         let svc = bindings(&rig);
         let admin = org_admin(&rig, "admin@example.test").await;
         let team = rig.fx.team;
@@ -333,7 +270,6 @@ async fn invalid_or_excessive_names_are_refused_and_change_nothing() {
 async fn a_stale_expectation_is_a_conflict_and_the_audit_holds_hashes_only() {
     bounded(async {
         let rig = Rig::new("prompt_bind_team_audit").await;
-        rig.grant(&LICENSED).await;
         let svc = bindings(&rig);
         let admin = org_admin(&rig, "admin@example.test").await;
         let team = rig.fx.team;
@@ -399,7 +335,6 @@ impl PromptBindingRepo for FailingWrites {
 async fn a_binding_write_the_store_refuses_is_a_conflict_a_missing_team_or_unavailable() {
     bounded(async {
         let rig = Rig::new("prompt_bind_store_refusals").await;
-        rig.grant(&LICENSED).await;
         let admin = org_admin(&rig, "admin@example.test").await;
         let team = rig.fx.team;
         for (error, expected) in [
@@ -412,7 +347,6 @@ async fn a_binding_write_the_store_refuses_is_a_conflict_a_missing_team_or_unava
         ] {
             let svc = PromptBindings::new(
                 FailingWrites(PgPromptRepo::new(&rig.fx.h.pools), error.clone()),
-                rig.gate().clone(),
                 UlidGen,
             );
             assert_eq!(

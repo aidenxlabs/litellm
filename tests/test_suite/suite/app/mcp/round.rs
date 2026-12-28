@@ -625,8 +625,6 @@ pub(crate) async fn guard_key(rig: &mut Rig) {
     GuardrailFixture::mount(rig.pg(), "key", rig.stack.key.key.ulid(), id)
         .await
         .unwrap();
-    // A guardrail mounted on a key is a scoped one: the license grants it.
-    rig.stack.licensing.grant(&["scoped_guardrails"]).await;
     publish_all(rig).await;
     wire_with(
         rig,

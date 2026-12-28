@@ -13,7 +13,6 @@ use ::xtask::gen_integrations::{
 };
 use ::xtask::p8_guards::{self, SourceFile};
 use litellm_domain::integrations::{IntegrationKind, LegacyTarget, legacy_target};
-use litellm_domain::license::feature::FeatureId;
 use litellm_test_suite::{dist_dir, workspace_root};
 
 const BLOCK: &str = r#"
@@ -25,7 +24,6 @@ delivery = "event"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["org"]
-feature = "core"
 config_schema = "FakeSinkConfig"
 legacy_names = ["fake_legacy"]
 
@@ -44,7 +42,6 @@ delivery = "event"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["org"]
-feature = "core"
 config_schema = "FakeSinkConfig"
 
 [integration.schema]
@@ -60,7 +57,6 @@ delivery = "event"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["org"]
-feature = "core"
 config_schema = "IdleSinkConfig"
 
 [integration.schema]
@@ -358,28 +354,11 @@ fn aliases_resolve_to_one_id_and_duplicates_are_rejected() {
 }
 
 #[test]
-fn feature_must_be_a_known_feature_id() {
+fn a_feature_key_is_refused() {
     assert!(parse_integration_manifest(&with_block(BLOCK)).is_ok());
-    let known = BLOCK.replace("feature = \"core\"", "feature = \"callback.gcs_bucket\"");
-    assert!(parse_integration_manifest(&with_block(&known)).is_ok());
-    for unknown in ["callback.nope", "Core", ""] {
-        let block = BLOCK.replace("feature = \"core\"", &format!("feature = \"{unknown}\""));
-        let why = rejection(&with_block(&block));
-        assert!(why.contains("known feature id"), "{unknown}: {why}");
-    }
-    assert_eq!(IntegrationKind::GenericApi.feature(), None);
-    assert_eq!(
-        IntegrationKind::GcsBucket.feature(),
-        Some(FeatureId::CallbackGcsBucket)
-    );
-    assert_eq!(
-        IntegrationKind::CONTROLLED,
-        [
-            IntegrationKind::GcsBucket,
-            IntegrationKind::AzureBlob,
-            IntegrationKind::GcsPubsub
-        ]
-    );
+    let block = BLOCK.replace("family = ", "feature = \"core\"\nfamily = ");
+    let why = rejection(&with_block(&block));
+    assert!(why.contains("feature"), "{why}");
 }
 
 #[test]

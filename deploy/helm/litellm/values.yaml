@@ -64,9 +64,6 @@ secrets:
   masterKey:
     existingSecret: ""
     key: master-key
-  license:
-    existingSecret: ""
-    key: license
   drainToken:
     existingSecret: ""
     key: drain-token

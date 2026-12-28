@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use litellm_domain::ids::{OrgId, PolicyId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::platform::policy::condition::CelRunner;
 use litellm_domain::platform::policy::inherit::{
     InheritanceGraph, PolicyNode, applies, resolve_guardrails,
@@ -24,7 +23,6 @@ use litellm_ports::platform::PolicyRepo;
 use moka::future::Cache;
 
 use crate::config::Snapshot;
-use crate::license::{RuntimeDecision, RuntimeGate};
 
 const VIA_DIRECT: &str = "direct";
 const VIA_REQUEST: &str = "request";
@@ -56,7 +54,6 @@ pub struct ResolvedPolicies {
 pub struct PolicyResolver<R> {
     repo: R,
     cel: Arc<dyn CelRunner>,
-    gate: Arc<dyn RuntimeGate>,
     drafts: Cache<PolicyId, Arc<PolicyRow>>,
 }
 
@@ -199,16 +196,10 @@ impl Conditions<'_> {
 }
 
 impl<R: PolicyRepo> PolicyResolver<R> {
-    pub fn new(
-        repo: R,
-        cel: Arc<dyn CelRunner>,
-        gate: Arc<dyn RuntimeGate>,
-        drafts: DraftCache,
-    ) -> PolicyResolver<R> {
+    pub fn new(repo: R, cel: Arc<dyn CelRunner>, drafts: DraftCache) -> PolicyResolver<R> {
         PolicyResolver {
             repo,
             cel,
-            gate,
             drafts: Cache::builder()
                 .max_capacity(drafts.capacity)
                 .time_to_live(drafts.ttl)
@@ -236,29 +227,14 @@ impl<R: PolicyRepo> PolicyResolver<R> {
             config,
             global: &snapshot.global.policies,
         };
-        let direct = self.direct(org, &ctx.policy.direct)?;
         let mut book = Book::of(&view);
         let requested = self.requested(&mut book, org, ctx).await?;
         self.select(
             &view,
             &book,
             &match_ctx(ctx, config),
-            (direct, requested.as_slice()),
+            (ctx.policy.direct.as_slice(), requested.as_slice()),
         )
-    }
-
-    fn direct<'a>(&self, org: OrgId, names: &'a [String]) -> Result<&'a [String], PolicyFailure> {
-        if names.is_empty() {
-            return Ok(names);
-        }
-        let scope = format!("policy_direct:{org}");
-        match self.gate.runtime(FeatureId::ScopedPolicies, &scope) {
-            RuntimeDecision::Allowed => Ok(names),
-            RuntimeDecision::Skip => Ok(&[]),
-            RuntimeDecision::Block => Err(PolicyFailure::LicenseRequired {
-                feature: FeatureId::ScopedPolicies,
-            }),
-        }
     }
 
     /// The names the request's `policies` resolve to; a version named by id is laid over the

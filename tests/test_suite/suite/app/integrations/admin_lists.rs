@@ -18,13 +18,12 @@ use litellm_domain::authz::{Caller, KeyScope, Role, RoleGrant, RoleScope, Subjec
 use litellm_domain::ids::{ApiKeyId, IntegrationId, OrgId, ProjectId, TeamId, UserId};
 use litellm_domain::integrations::policy::ContentMode;
 use litellm_domain::integrations::{BatchPolicy, IntegrationKind, IntegrationScope};
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_integrations_core::schema::ManifestSchemas;
 use litellm_infra_integrations_core::{EgressConfig, EgressFactory};
 use litellm_infra_postgres::integrations::PgIntegrations;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
-use litellm_ports::integration::{DeliveryEntitlement, IntegrationRecord, IntegrationRepo};
+use litellm_ports::integration::{IntegrationRecord, IntegrationRepo};
 use litellm_test_suite::fake_destination::{FakeDestinationDriver, FakeRegistry};
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::tenant::{FixtureOrg, FixtureTeam, TenantFixture};
@@ -51,12 +50,6 @@ impl IntegrationSecrets for Refusing {
         _rec: &'a IntegrationRecord,
     ) -> BoxFuture<'a, Result<BTreeMap<String, SecretValue>, SecretOpenError>> {
         Box::pin(async { Err(SecretOpenError::OriginNotAllowed) })
-    }
-}
-
-impl DeliveryEntitlement for Refusing {
-    fn entitled(&self, _feature: FeatureId, _scope_key: &str) -> bool {
-        false
     }
 }
 
@@ -236,7 +229,6 @@ fn admin(pools: &PgPools) -> IntegrationAdmin<PgIntegrations> {
             validator: ConfigValidator::new(schemas.clone(), egress.clone(), BTreeMap::new()),
             schemas,
             secrets: Arc::new(Refusing),
-            entitlement: Arc::new(Refusing),
             replay: Arc::new(Refusing),
             exports: Arc::new(Refusing),
             clock: Arc::new(SystemClock),
@@ -250,7 +242,6 @@ fn admin(pools: &PgPools) -> IntegrationAdmin<PgIntegrations> {
             }))),
             egress,
             secrets: Arc::new(Refusing),
-            entitlement: Arc::new(Refusing),
             clock: Arc::new(SystemClock),
             ids: Arc::new(UlidGen),
             redactor: SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap(),

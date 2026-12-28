@@ -1,5 +1,5 @@
-//! SSO login after the protocol check (design §8.21.4 post-callback steps, §8.21.5, §8.21.6,
-//! §8.17.9; plan Task 19, D38).
+//! SSO login after the protocol check (design §8.21.4 post-callback steps, §8.21.5, §8.21.6;
+//! plan Task 19, D38).
 //!
 //! `complete` reads the facts about an assertion, lets `decide_login` choose between the linked
 //! user, an invited user and just-in-time creation, optionally asks the `custom_sso_webhook` for
@@ -23,15 +23,11 @@ use litellm_domain::identity::provider::{
 };
 use litellm_domain::identity::webhook::SsoWebhookResponse;
 use litellm_domain::ids::{EventId, MembershipId, OrgId, UserId, UserIdentityId};
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::{Entitlement, entitled};
-use litellm_domain::license::limits::LimitPoint;
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::identity::{
     AppliedPlan, IdentityRepo, IdpError, LoginIds, LoginLookup, LoginRepo, LoginRepoError,
     ProviderRow, SsoWebhookClient,
 };
-use litellm_ports::license::LimitContext;
 use litellm_ports::sessions::SessionStore;
 use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
 use litellm_util::secret::SecretValue;
@@ -40,7 +36,6 @@ use super::directory::LoadedProvider;
 use super::local::LoginError;
 use super::sessions::{IssuedSession, Sessions};
 use crate::auth::RequestContext;
-use crate::license::LicenseHandle;
 
 /// A decided login is re-decided once when a concurrent login moved the facts under it.
 const ATTEMPTS: usize = 2;
@@ -52,8 +47,6 @@ pub enum LoginFailure {
     /// The e-mail belongs to another user and is never linked automatically (D38).
     #[error("e-mail already in use")]
     EmailInUse,
-    #[error("license limit reached")]
-    LicenseLimit,
     /// The role sync would have removed the last platform_admin that can still sign in locally.
     #[error("the last platform admin cannot be removed by a role sync")]
     LastPlatformAdmin,
@@ -178,26 +171,10 @@ fn normalized(a: VerifiedAssertion) -> VerifiedAssertion {
     VerifiedAssertion { email, ..a }
 }
 
-fn limit_point(plan: &LoginPlan, channel: IdentityChannel) -> Option<LimitPoint> {
-    match (plan, channel.controlled()) {
-        (LoginPlan::Existing(_), _) => None,
-        _ if channel == IdentityChannel::Jwt => Some(LimitPoint::JwtUpsert),
-        (LoginPlan::InvitedJit { .. }, false) => Some(LimitPoint::InviteUser),
-        (LoginPlan::InvitedJit { .. } | LoginPlan::JitPlatform | LoginPlan::JitOrg(_), true) => {
-            Some(LimitPoint::ControlledJit)
-        }
-        (LoginPlan::JitPlatform | LoginPlan::JitOrg(_), false) => Some(LimitPoint::PlatformOidcJit),
-    }
-}
-
 fn repo_failure(error: LoginRepoError) -> Step {
     match error {
         LoginRepoError::Raced => Step::Retry,
         LoginRepoError::EmailInUse => LoginFailure::EmailInUse.into(),
-        LoginRepoError::LicenseLimit(rejected) => {
-            tracing::warn!(counter = %rejected.counter, "login refused by a license limit");
-            LoginFailure::LicenseLimit.into()
-        }
         LoginRepoError::LastPlatformAdmin => {
             tracing::error!(
                 event = "last_platform_admin_protected",
@@ -214,7 +191,6 @@ fn repo_failure(error: LoginRepoError) -> Step {
 
 pub struct LoginOrchestrator<L, S, C, I, G, W> {
     sessions: Arc<Sessions<L, S, C, I>>,
-    license: LicenseHandle,
     ids: G,
     webhook: W,
 }
@@ -228,15 +204,9 @@ where
     G: IdGen,
     W: SsoWebhookClient,
 {
-    pub fn new(
-        sessions: Arc<Sessions<L, S, C, I>>,
-        license: LicenseHandle,
-        ids: G,
-        webhook: W,
-    ) -> Self {
+    pub fn new(sessions: Arc<Sessions<L, S, C, I>>, ids: G, webhook: W) -> Self {
         Self {
             sessions,
-            license,
             ids,
             webhook,
         }
@@ -395,7 +365,6 @@ where
         let ids = self.login_ids(diff.add.len());
         let stored_email = stored_email(creates, trusted, assertion, ids.user);
         let applied = AppliedPlan {
-            limit: limit_point(&plan, settings.channel).map(|point| self.limit_context(point)),
             ids,
             plan,
             provider: p.row.id,
@@ -460,7 +429,7 @@ where
     /// Step 3: takes the `display_name` and adds the groups the platform `custom_sso_webhook`
     /// returns, but only those the provider's mapping table names, so the webhook can select
     /// among configured mappings and never grant anything of its own. A configured webhook that
-    /// is unlicensed, unregistered or failing refuses the login (`block_request`, §8.17.4).
+    /// is unregistered or failing refuses the login.
     async fn enrich(
         &self,
         p: &LoadedProvider,
@@ -476,13 +445,6 @@ where
             tracing::error!(%error, provider = %hook.row.id, "sso webhook failed; the login was refused");
             LoginFailure::WebhookFailed
         };
-        if !matches!(
-            entitled(&self.license.load(), FeatureId::CustomSsoWebhook),
-            Entitlement::Entitled
-        ) {
-            tracing::error!(provider = %hook.row.id, "sso webhook is configured but not licensed; the login was refused");
-            return Err(LoginFailure::WebhookFailed);
-        }
         let key = self.webhook.hmac_key(&hook.row).await.map_err(failed)?;
         let response = self
             .webhook
@@ -510,16 +472,6 @@ where
                 .or_else(|| assertion.display_name.clone()),
             ..assertion.clone()
         })
-    }
-
-    fn limit_context(&self, point: LimitPoint) -> LimitContext {
-        let evaluation = self.license.load();
-        LimitContext {
-            point,
-            limits: evaluation.effective_license.map(|_| evaluation.limits),
-            audit_id: EventId::new(self.ids.ulid()),
-            alert_id: EventId::new(self.ids.ulid()),
-        }
     }
 
     /// Ids for the rows a login may write: the invitation's membership and one per added grant.

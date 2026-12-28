@@ -18,7 +18,6 @@ use litellm_domain::integrations::policy::{
     ContentMode, LoggingPolicy, RedactionRule, RequestOverride, effective_content,
     header_permitted, merge,
 };
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::usage::event::{EventControls, EventTrace};
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::event_payloads::{PayloadRef, PayloadRepo, PayloadRepoError, SealedPayload};
@@ -28,7 +27,6 @@ use serde_json::{Map, Value, json};
 
 use crate::auth::Principal;
 use crate::config::SnapshotHandle;
-use crate::license::{RuntimeDecision, RuntimeGate};
 use crate::secrets::TeamSealer;
 
 /// Written into `event_payloads.redaction_version`: bumped when the redaction output changes.
@@ -545,8 +543,8 @@ impl<E: Envelope, R: TeamDekRepo, P: PayloadRepo> CallContent for ContentRecorde
     }
 }
 
-/// What a request asks of the destinations that receive its events, once the policy and the
-/// licence allow it (§8.19.5, §8.19.8).
+/// What a request asks of the destinations that receive its events, once the policy
+/// allows it (§8.19.5, §8.19.8).
 pub trait RequestEventControls: Send + Sync {
     fn resolve(&self, principal: &Principal, controls: &RequestControls) -> EventControls;
 }
@@ -596,12 +594,10 @@ impl RequestEventControls for NoEventControls {
 }
 
 /// A request may leave destinations out only when the key or team policy allows it
-/// (`allow_request_disable`) and the licence covers `request_callback_override`; without the
-/// licence the request is ignored and the gate alerts. `no-log` is ignored altogether when
+/// (`allow_request_disable`). `no-log` is ignored altogether when
 /// `[logging] global_disable_no_log_param` is set.
 pub struct PolicyEventControls {
     policies: Arc<dyn LoggingPolicySource>,
-    gate: Arc<dyn RuntimeGate>,
     ignore_no_log: bool,
 }
 
@@ -616,12 +612,10 @@ pub struct LoggingSettings {
 impl PolicyEventControls {
     pub fn from_logging(
         policies: Arc<dyn LoggingPolicySource>,
-        gate: Arc<dyn RuntimeGate>,
         logging: &LoggingSettings,
     ) -> PolicyEventControls {
         PolicyEventControls {
             policies,
-            gate,
             ignore_no_log: logging.global_disable_no_log_param,
         }
     }
@@ -632,14 +626,6 @@ impl RequestEventControls for PolicyEventControls {
         let ungated = ungated_of(controls);
         let requested = &controls.disable_integrations;
         if requested.is_empty() || !self.policies.policy(principal).allow_request_disable {
-            return ungated;
-        }
-        let scope = format!("request_callback_override:{}", principal.org);
-        if self
-            .gate
-            .runtime(FeatureId::RequestCallbackOverride, &scope)
-            != RuntimeDecision::Allowed
-        {
             return ungated;
         }
         EventControls {

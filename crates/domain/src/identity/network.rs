@@ -1,4 +1,4 @@
-//! Client IP allowlist layers and route ACLs (§8.21.9, §8.17.4 `key_route_acl`).
+//! Client IP allowlist layers and route ACLs (§8.21.9).
 
 use std::net::IpAddr;
 

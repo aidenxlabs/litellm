@@ -281,8 +281,6 @@ impl ServiceMetrics for DepthRecorder {
 
     fn integration_dlq(&self, _kind: &'static str) {}
 
-    fn license_deferred_events(&self, _kind: &'static str, _evicted: u64) {}
-
     fn guardrail(
         &self,
         _driver: &'static str,

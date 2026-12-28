@@ -3,8 +3,7 @@
 //! per input: any result with `flagged: true` blocks. A result list that is not as long as the
 //! input, or a result without a boolean `flagged`, is a failure, never an allow. The driver and
 //! its enterprise preset (`openai_moderations`, the old hook's behaviour: HTTP 403 with
-//! "Violated content safety policy", gated by `ent_guardrail.openai_moderation`) share this
-//! code and differ only in how a block is presented.
+//! "Violated content safety policy") share this code and differ only in how a block is presented.
 //!
 //! The call is from the public API reference (https://developers.openai.com/api/reference/
 //! resources/moderations/methods/create, read 2026-11-21): `Authorization: Bearer`, `input`, an

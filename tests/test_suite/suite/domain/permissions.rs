@@ -35,7 +35,6 @@ fn privileged_actions() -> Vec<Action> {
         Action::ApproveScimGuard,
         Action::MergeUsers,
         Action::ConfirmPlatformRoleMapping,
-        Action::ReadEntitlements,
         Action::DebugLogin,
         Action::ReviewGuardrail,
         Action::McpPin,

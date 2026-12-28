@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use litellm_domain::ids::{IdentityProviderId, McpServerId, UserId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::mcp::auth::{SubjectSource, UpstreamAuth};
 use litellm_domain::mcp::server::McpServerDef;
 use litellm_domain::mcp::variable::{McpVariable, Resolved, VarScope, merge};
@@ -24,8 +23,6 @@ use litellm_ports::tenancy::AuditEntry;
 use litellm_util::secret::SecretValue;
 use moka::future::Cache;
 use url::Url;
-
-use crate::license::{RuntimeDecision, RuntimeGate};
 
 const MAX_BYOK_KEY_LEN: usize = 8192;
 
@@ -777,8 +774,6 @@ where
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SubjectError {
-    #[error("the token exchange feature is not licensed")]
-    LicenseRequired,
     #[error("there is no subject token to exchange")]
     MissingSubject,
     #[error("the assertion store or the identity provider is unavailable")]
@@ -796,68 +791,36 @@ pub enum SubjectError {
 
 #[derive(Debug, Clone, Copy)]
 pub struct SubjectRequest<'a> {
-    pub server_id: McpServerId,
     pub server: &'a McpServerDef,
     pub user: UserId,
     pub idp: Option<IdentityProviderId>,
     pub downstream: Option<&'a SecretValue>,
 }
 
-/// Decides which subject token an upstream token exchange presents, after the license gate.
-pub struct SubjectService<G, S, R, L, D> {
-    gate: G,
+/// Decides which subject token an upstream token exchange presents.
+pub struct SubjectService<S, R, L, D> {
     assertions: Arc<SsoAssertions<S, R, L, D>>,
     kinds: Arc<dyn LoginIdpKinds>,
 }
 
-fn is_exchange(auth: &UpstreamAuth) -> bool {
-    matches!(
-        auth,
-        UpstreamAuth::Oauth2TokenExchange { .. } | UpstreamAuth::Oauth2IdJag { .. }
-    )
-}
-
-impl<G, S, R, L, D> SubjectService<G, S, R, L, D>
+impl<S, R, L, D> SubjectService<S, R, L, D>
 where
-    G: RuntimeGate,
     S: SsoAssertionStore,
     R: AssertionRenewer,
     L: TokenLock,
     D: IdJagDirectory,
 {
     pub fn new(
-        gate: G,
         assertions: Arc<SsoAssertions<S, R, L, D>>,
         kinds: Arc<dyn LoginIdpKinds>,
-    ) -> SubjectService<G, S, R, L, D> {
-        SubjectService {
-            gate,
-            assertions,
-            kinds,
-        }
-    }
-
-    /// Servers that do not exchange tokens are never affected by the license.
-    pub fn ensure_licensed(
-        &self,
-        server_id: McpServerId,
-        server: &McpServerDef,
-    ) -> Result<(), SubjectError> {
-        if !is_exchange(&server.auth) {
-            return Ok(());
-        }
-        let scope = format!("mcp_server:{server_id}");
-        match self.gate.runtime(FeatureId::McpIdpTokenExchange, &scope) {
-            RuntimeDecision::Allowed => Ok(()),
-            RuntimeDecision::Skip | RuntimeDecision::Block => Err(SubjectError::LicenseRequired),
-        }
+    ) -> SubjectService<S, R, L, D> {
+        SubjectService { assertions, kinds }
     }
 
     pub async fn subject(
         &self,
         request: &SubjectRequest<'_>,
     ) -> Result<SubjectToken, SubjectError> {
-        self.ensure_licensed(request.server_id, request.server)?;
         match &request.server.auth {
             UpstreamAuth::Oauth2TokenExchange {
                 subject_token_type, ..
@@ -997,9 +960,8 @@ pub trait ExchangeSubjects: Send + Sync {
     ) -> impl Future<Output = Result<SubjectToken, SubjectError>> + Send;
 }
 
-impl<G, S, R, L, D> ExchangeSubjects for SubjectService<G, S, R, L, D>
+impl<S, R, L, D> ExchangeSubjects for SubjectService<S, R, L, D>
 where
-    G: RuntimeGate,
     S: SsoAssertionStore,
     R: AssertionRenewer,
     L: TokenLock,

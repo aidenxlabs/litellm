@@ -5,8 +5,7 @@
 # is one audit row (`policy.create`, `.status`, `policy_attachment.*`, `policy.bind`, and the
 # policy edit, delete and all-versions delete). The previews, the validation and the impact estimate
 # write none. `If-Match` is the
-# `version` of the row the previous step answered. Binding a policy directly to a team, a project or
-# a user is the `scoped_policies` license feature, so the rig grants it.
+# `version` of the row the previous step answered.
 #
 # The previews read the published configuration snapshot of the rig, which was loaded before this
 # file ran and is not reloaded while it runs. `resolve` is therefore sent before any policy exists

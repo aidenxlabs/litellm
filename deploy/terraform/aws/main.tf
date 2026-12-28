@@ -12,7 +12,6 @@ locals {
     LITELLM_KEK_K1        = var.kek_k1_secret_arn
     LITELLM_MASTER_KEY    = var.master_key_secret_arn
     LITELLM_DRAIN_TOKEN   = var.drain_token_secret_arn
-    LITELLM_LICENSE       = var.license_secret_arn
   } : name => arn if arn != null }
 
   bootstrap_toml = join("\n", concat(
@@ -57,11 +56,6 @@ locals {
       "",
       "[auth]",
       "master_key = \"secret://env/LITELLM_MASTER_KEY\"",
-    ],
-    var.license_secret_arn == null ? [] : [
-      "",
-      "[license]",
-      "import_secret_ref = \"secret://env/LITELLM_LICENSE\"",
     ],
     [""],
   ))

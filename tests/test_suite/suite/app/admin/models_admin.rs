@@ -563,51 +563,42 @@ fn reserving(classes: &[(&str, i64)]) -> GroupAdmission {
 }
 
 #[tokio::test]
-async fn admission_write_is_gated_narrowing_allowed() {
-    let rig = Rig::new("models_admission_gate", false).await;
-    // Without the license a first reservation is refused.
+async fn an_administrator_sets_and_clears_the_reserved_shares() {
+    let rig = Rig::new("models_reserved_shares", false).await;
     let mut draft = group_draft(None, "reserved");
     draft.admission = reserving(&[("gold", 4)]);
-    assert!(matches!(
-        rig.models.create_group(&rig.root, draft).await.unwrap_err(),
-        AdminFailure::LicenseRequired { .. }
-    ));
-    // A group that already holds reservations (stored while a license was in force).
-    let group = rig.group(&rig.root, None, "reserved").await;
-    sqlx::query!(
-        "UPDATE model_groups SET admission = $2 WHERE id = $1",
-        litellm_infra_postgres::ids::to_uuid(group.id.ulid()),
-        serde_json::to_value(reserving(&[("gold", 4), ("silver", 2)])).unwrap()
-    )
-    .execute(&rig.pool)
-    .await
-    .unwrap();
+    let group = rig.models.create_group(&rig.root, draft).await.unwrap();
+    assert_eq!(group.admission, reserving(&[("gold", 4)]));
     let patch = |admission| GroupPatch {
         admission: Some(admission),
         ..GroupPatch::default()
     };
-    // Widening is refused, narrowing and removing pass.
-    assert!(matches!(
-        rig.models
-            .update_group(
-                &rig.root,
-                group.id,
-                1,
-                patch(reserving(&[("gold", 4), ("silver", 2), ("bronze", 1)]))
-            )
-            .await
-            .unwrap_err(),
-        AdminFailure::LicenseRequired { .. }
-    ));
-    let narrowed = rig
+    let wider = reserving(&[("gold", 4), ("silver", 2), ("bronze", 1)]);
+    let widened = rig
         .models
-        .update_group(&rig.root, group.id, 1, patch(reserving(&[("gold", 4)])))
+        .update_group(&rig.root, group.id, group.version, patch(wider.clone()))
         .await
         .unwrap();
-    assert_eq!(narrowed.version, 2);
+    assert_eq!(widened.admission, wider);
+    let narrowed = rig
+        .models
+        .update_group(
+            &rig.root,
+            group.id,
+            widened.version,
+            patch(reserving(&[("gold", 4)])),
+        )
+        .await
+        .unwrap();
+    assert_eq!(narrowed.admission, reserving(&[("gold", 4)]));
     let removed = rig
         .models
-        .update_group(&rig.root, group.id, 2, patch(GroupAdmission::default()))
+        .update_group(
+            &rig.root,
+            group.id,
+            narrowed.version,
+            patch(GroupAdmission::default()),
+        )
         .await
         .unwrap();
     assert!(removed.admission.priority_reservation.is_empty());

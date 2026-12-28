@@ -400,7 +400,6 @@ async fn every_preset_resolves_to_the_otlp_driver() {
         assert_eq!(driver.kind(), kind, "{}", case.id);
         assert_eq!(case.kind(), kind, "{}", case.id);
         assert_eq!(kind.family(), IntegrationFamily::Tracing, "{}", case.id);
-        assert_eq!(kind.feature(), None, "{}", case.id);
         let entry = manifest_entry(case.id);
         assert_eq!(
             entry.crate_name.as_deref(),

@@ -92,7 +92,7 @@ struct CreateBody {
     #[serde(default)]
     allowed_cache_controls: Option<Vec<String>>,
     /// The body parameters every inference request through the key must carry, on top of its
-    /// team's: `name` or `name.field`. A non-empty list needs the `enforced_params` license.
+    /// team's: `name` or `name.field`.
     #[serde(default)]
     enforced_params: Vec<String>,
 }
@@ -446,8 +446,7 @@ struct PatchBody {
     #[serde(default, deserialize_with = "nullable_list")]
     #[schema(value_type = Option<Vec<String>>)]
     allowed_vector_stores: Option<Option<Vec<String>>>,
-    /// Absent: unchanged; a list (empty requires none): the body parameters the key requires. A
-    /// non-empty list needs the `enforced_params` license.
+    /// Absent: unchanged; a list (empty requires none): the body parameters the key requires.
     enforced_params: Option<Vec<String>>,
 }
 

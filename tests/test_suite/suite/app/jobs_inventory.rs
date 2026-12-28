@@ -59,7 +59,7 @@ const A3_10: [(u8, Backing); 22] = [
 
 /// Every `JobName` of the code base with the words of the design row that owns it (a part of the
 /// first cell of a section 8.16 table row, or the section that defines it).
-const OWNERSHIP: [(&str, &str); 56] = [
+const OWNERSHIP: [(&str, &str); 52] = [
     ("partition_maintenance", "分区预创建"),
     ("partition_maintenance", "分区清理"),
     ("billing_archive", "billing 归档"),
@@ -74,7 +74,6 @@ const OWNERSHIP: [(&str, &str); 56] = [
     ("spend_export_cleanup", "导出产物清理"),
     ("outbox_sequencer", "outbox 排序器"),
     ("event_log_retention", "`event_log` 保留"),
-    ("entitlement_sweeper", "8.17.13"),
     ("finops_export", "FinOps 导出"),
     ("alert_detector_outage", "告警检测器"),
     ("alert_detector_slow", "告警检测器"),
@@ -99,9 +98,6 @@ const OWNERSHIP: [(&str, &str); 56] = [
     ("kek_rewrap", "KEK rewrap"),
     ("dek_crypto_shred", "延迟 crypto-shred"),
     ("heartbeat_cleanup", "实例心跳清理"),
-    ("license_clock_tick", "授权时钟"),
-    ("license_state_record", "授权状态记录"),
-    ("license_usage_reconcile", "授权计数对账"),
     ("domain_claim_verify", "域名认领验证"),
     ("harness_reaper", "harness 会话回收"),
     ("router_embeddings", "router profile embedding"),

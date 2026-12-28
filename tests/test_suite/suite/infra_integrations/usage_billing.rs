@@ -647,6 +647,5 @@ fn the_manifest_schema_the_registry_and_the_driver_agree() {
         assert_eq!(driver.batch_policy().max_events, batch.max_events as usize);
         assert_eq!(entry.consumes, ["usage"], "{id}");
         assert_eq!(entry.secrets, ["api_key"], "{id}");
-        assert_eq!(entry.feature, "core", "{id}");
     }
 }

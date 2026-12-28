@@ -1,5 +1,5 @@
-//! Mount resolution over the real snapshot loader and the real license machinery (plan Task 39;
-//! design §8.20.3; D21, D34, OD-1, OD-11).
+//! Mount resolution over the real snapshot loader (plan Task 39; design §8.20.3; D21, D34, OD-1,
+//! OD-11).
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::future::BoxFuture;
 use litellm_app::OsRandom;
 use litellm_app::guardrails::resolver::{
-    DriverFacts, DriverRule, GuardrailBindError, ManifestDrivers, NoPolicySource, ResolveRequest,
-    ResolveStage, ResolvedGuardrails,
+    DriverFacts, DriverRule, GuardrailBindError, GuardrailResolver, ManifestDrivers,
+    NoPolicySource, ResolveRequest, ResolveStage, ResolvedGuardrails,
 };
 use litellm_domain::authz::JwtSubject;
 use litellm_domain::guardrails::mounts::{
@@ -17,8 +17,7 @@ use litellm_domain::guardrails::mounts::{
 };
 use litellm_domain::ids::{GuardrailId, IdentityProviderId};
 use litellm_domain::integrations::consent::DataCategory;
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::{GatedConfig, WriteClass};
+use litellm_ports::audit::{AuditEntry, AuditError, AuditSink};
 use litellm_ports::clock::RandomDraw;
 use litellm_ports::guardrail::{PolicyAttachment, PolicyFailure, PolicySource, ResolveCtx};
 use litellm_test_suite::tenant::{GuardrailFixture, InstanceSpec};
@@ -26,7 +25,6 @@ use serde_json::{Map, Value, json};
 
 use crate::support::bounded;
 use crate::support::guardrail_world::GuardrailWorld;
-use litellm_app::license::GatedObject;
 
 const DRIVER: &str = "block_code_execution";
 
@@ -95,7 +93,6 @@ impl RandomDraw for FixedDraw {
 async fn enforced_and_default_on_and_entity_mounts_merge_in_hierarchy_order() {
     bounded(async {
         let mut w = GuardrailWorld::new("gr_resolver_merge").await;
-        w.kit.grant(&["scoped_guardrails"]).await;
         let mut enforced = spec(&w, "enforced", false);
         enforced.enforced = true;
         let enforced = insert(&w, enforced).await;
@@ -241,7 +238,6 @@ async fn categories_an_instance_declares_need_the_consent_too() {
 async fn org_private_instance_never_applies_to_another_org() {
     bounded(async {
         let mut w = GuardrailWorld::new("gr_resolver_private").await;
-        w.kit.grant(&["scoped_guardrails"]).await;
         let mut private = spec(&w, "private", true);
         private.default_on = true;
         let private = insert(&w, private).await;
@@ -369,7 +365,6 @@ async fn request_cannot_disable_enforced_or_default_on() {
                 .unwrap();
         }
         w.publish().await;
-        w.kit.grant(&["guardrail_opt_out"]).await;
 
         let ctx = w.a.ctx();
         let mut ask = request(&ctx, &[]);
@@ -465,7 +460,6 @@ async fn instance_group_picks_by_weight() {
 async fn instance_group_never_picks_a_zero_weight_member_and_inherits_every_source() {
     bounded(async {
         let mut w = GuardrailWorld::new("gr_resolver_group_zero").await;
-        w.kit.grant(&["scoped_guardrails"]).await;
         let mut idle = spec(&w, "idle", true);
         idle.default_on = true;
         idle.group_name = Some("replicas".to_owned());
@@ -575,7 +569,6 @@ async fn deployment_mounts_apply_only_after_the_serving_deployment_is_known() {
 async fn resolution_adds_no_pg_round_trip_per_request() {
     bounded(async {
         let mut w = GuardrailWorld::new("gr_resolver_no_pg").await;
-        w.kit.grant(&["scoped_guardrails"]).await;
         let mut default_on = spec(&w, "default-on", true);
         default_on.default_on = true;
         insert(&w, default_on).await;
@@ -601,7 +594,6 @@ async fn resolution_adds_no_pg_round_trip_per_request() {
 async fn resolved_set_equals_the_preview_for_equal_inputs() {
     bounded(async {
         let mut w = GuardrailWorld::new("gr_resolver_preview").await;
-        w.kit.grant(&["scoped_guardrails"]).await;
         for (name, priority) in [("a", 3), ("b", 1), ("c", 2)] {
             let mut member = spec(&w, name, true);
             member.default_on = true;
@@ -698,9 +690,9 @@ async fn policy_source_returns_empty_in_p8_and_p9_can_plug_in() {
 }
 
 #[tokio::test]
-async fn unlicensed_scoped_guardrails_block_in_scope_requests_with_403_license_required() {
+async fn a_guardrail_mounted_on_a_team_or_key_runs() {
     bounded(async {
-        let mut w = GuardrailWorld::new("gr_resolver_unlicensed_scoped").await;
+        let mut w = GuardrailWorld::new("gr_resolver_scoped").await;
         let on_team = insert(&w, spec(&w, "on-team", true)).await;
         GuardrailFixture::mount(&w.pool, "team", w.a.team.ulid(), on_team)
             .await
@@ -732,25 +724,15 @@ async fn unlicensed_scoped_guardrails_block_in_scope_requests_with_403_license_r
         by_org.project = None;
         by_org.key = None;
 
-        for scoped in [&by_team, &by_project, &by_key] {
-            let refused = resolver.resolve(&request(scoped, &[])).await.unwrap_err();
-            assert_eq!(
-                refused,
-                GuardrailBindError::LicenseRequired {
-                    feature: FeatureId::ScopedGuardrails
-                }
-            );
-            assert_eq!(
-                (refused.status(), refused.code()),
-                (403, "license_required")
-            );
+        for (scope, expected) in [
+            (&by_team, vec!["on-key", "on-org", "on-project", "on-team"]),
+            (&by_project, vec!["on-org", "on-project"]),
+            (&by_key, vec!["on-key", "on-org"]),
+            (&by_org, vec!["on-org"]),
+        ] {
+            let resolved = resolver.resolve(&request(scope, &[])).await.unwrap();
+            assert_eq!(sorted(names(&resolved)), expected);
         }
-        assert_eq!(
-            w.kit.counters().blocked_total(FeatureId::ScopedGuardrails),
-            3
-        );
-        let unscoped = resolver.resolve(&request(&by_org, &[])).await.unwrap();
-        assert_eq!(names(&unscoped), ["on-org"]);
         let other_org = resolver.resolve(&request(&w.b.ctx(), &[])).await.unwrap();
         assert!(names(&other_org).is_empty());
         w.close().await;
@@ -758,18 +740,8 @@ async fn unlicensed_scoped_guardrails_block_in_scope_requests_with_403_license_r
     .await;
 }
 
-async fn audit_count(w: &GuardrailWorld, action: &str) -> i64 {
-    sqlx::query_scalar!(
-        r#"SELECT count(*) AS "n!" FROM audit_log WHERE action = $1"#,
-        action
-    )
-    .fetch_one(&w.pool)
-    .await
-    .unwrap()
-}
-
 #[tokio::test]
-async fn uninstalling_a_scoped_mount_is_audited_and_allowed_then_requests_recover() {
+async fn a_guardrail_taken_off_its_team_no_longer_runs() {
     bounded(async {
         let mut w = GuardrailWorld::new("gr_resolver_uninstall").await;
         let on_team = insert(&w, spec(&w, "on-team", true)).await;
@@ -779,103 +751,27 @@ async fn uninstalling_a_scoped_mount_is_audited_and_allowed_then_requests_recove
         w.publish().await;
         let ctx = w.a.ctx();
         let resolver = w.resolver();
-        assert!(resolver.resolve(&request(&ctx, &[])).await.is_err());
-
-        let team = w.a.team.to_string();
-        let before = GatedConfig::Mounts(BTreeSet::from([team.clone()]));
-        let object = GatedObject {
-            kind: "team",
-            id: team.clone(),
-            org: Some(w.a.org),
-        };
-        let class = w
-            .kit
-            .gate()
-            .check_write(
-                &w.root,
-                FeatureId::ScopedGuardrails,
-                Some(&before),
-                None,
-                &object,
-            )
-            .await;
-        assert_eq!(class, Ok(WriteClass::Delete));
-        assert_eq!(audit_count(&w, "license.gated_config_narrowed").await, 1);
+        let mounted = resolver.resolve(&request(&ctx, &[])).await.unwrap();
+        assert_eq!(names(&mounted), ["on-team"]);
 
         GuardrailFixture::unmount(&w.pool, "team", w.a.team.ulid(), on_team)
             .await
             .unwrap();
         w.publish().await;
-        let recovered = resolver.resolve(&request(&ctx, &[])).await.unwrap();
-        assert!(names(&recovered).is_empty());
+        let after = resolver.resolve(&request(&ctx, &[])).await.unwrap();
+        assert!(names(&after).is_empty());
         w.close().await;
     })
     .await;
 }
 
+/// Design A.3.13.5 `disable_global_guardrails` / `opted_out_global_guardrails`: a key or team
+/// opt-out removes the default-on global guardrail it names (an enforced one survives), and every
+/// use writes an audit row.
 #[tokio::test]
-async fn licensed_state_restores_scoped_mounts_without_reconfiguration() {
+async fn an_opt_out_removes_the_default_on_guardrail_keeps_the_enforced_one_and_audits_each_use() {
     bounded(async {
-        let mut w = GuardrailWorld::new("gr_resolver_relicensed").await;
-        let on_team = insert(&w, spec(&w, "on-team", true)).await;
-        GuardrailFixture::mount(&w.pool, "team", w.a.team.ulid(), on_team)
-            .await
-            .unwrap();
-        w.publish().await;
-        let ctx = w.a.ctx();
-        let resolver = w.resolver();
-        assert!(resolver.resolve(&request(&ctx, &[])).await.is_err());
-
-        w.kit.grant(&["scoped_guardrails"]).await;
-        let restored = resolver.resolve(&request(&ctx, &[])).await.unwrap();
-        assert_eq!(names(&restored), ["on-team"]);
-        w.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unlicensed_opt_out_and_dynamic_params_are_ignored_with_an_alert_not_rejected() {
-    bounded(async {
-        let mut w = GuardrailWorld::new("gr_resolver_skip").await;
-        let mut default_on = spec(&w, "default-on", true);
-        default_on.default_on = true;
-        let default_on = insert(&w, default_on).await;
-        let asked = insert(&w, spec(&w, "asked", true)).await;
-        w.publish().await;
-
-        let ctx = w.a.ctx();
-        let body = Map::from_iter([("threshold".to_owned(), json!(1))]);
-        let named = [RequestedGuardrail {
-            name: "asked".to_owned(),
-            extra_body: Some(body),
-        }];
-        let mut ask = request(&ctx, &named);
-        ask.opts = ResolveOptions {
-            disable_global: false,
-            opted_out: BTreeSet::from([default_on]),
-        };
-        let resolved = w.resolver().resolve(&ask).await.unwrap();
-        assert_eq!(sorted(names(&resolved)), ["asked", "default-on"]);
-        assert!(resolved.overrides.is_empty());
-        assert!(resolved.instances.contains_key(&asked));
-        let counters = w.kit.counters();
-        assert_eq!(counters.skipped_total(FeatureId::GuardrailOptOut), 1);
-        assert_eq!(counters.skipped_total(FeatureId::GuardrailDynamicParams), 1);
-        w.close().await;
-    })
-    .await;
-}
-
-/// Design A.3.13.5 `disable_global_guardrails` / `opted_out_global_guardrails` and §8.17.4
-/// `guardrail_opt_out`: under the license, a key or team opt-out removes the default-on global
-/// guardrail it names (an enforced one survives), and every use writes an audit row.
-#[tokio::test]
-async fn licensed_opt_out_removes_the_default_on_guardrail_keeps_the_enforced_one_and_audits_each_use()
- {
-    bounded(async {
-        let mut w = GuardrailWorld::new("gr_resolver_opt_out_licensed").await;
-        w.kit.grant(&["guardrail_opt_out"]).await;
+        let mut w = GuardrailWorld::new("gr_resolver_opt_out").await;
         let mut default_on = spec(&w, "default-on", true);
         default_on.default_on = true;
         let default_on = insert(&w, default_on).await;
@@ -926,11 +822,6 @@ async fn licensed_opt_out_removes_the_default_on_guardrail_keeps_the_enforced_on
                 "each use of the opt-out writes one audit row naming the guardrail"
             );
         }
-        assert_eq!(
-            w.kit.counters().skipped_total(FeatureId::GuardrailOptOut),
-            0,
-            "a licensed opt-out is not skipped"
-        );
         let plain = w.resolver().resolve(&request(&ctx, &[])).await.unwrap();
         assert_eq!(sorted(names(&plain)), ["default-on", "enforced"]);
         assert_eq!(
@@ -949,7 +840,6 @@ async fn licensed_opt_out_removes_the_default_on_guardrail_keeps_the_enforced_on
 async fn an_opt_out_through_a_jwt_mapped_key_names_the_jwt_subject_in_its_audit_row() {
     bounded(async {
         let mut w = GuardrailWorld::new("gr_resolver_opt_out_jwt_subject").await;
-        w.kit.grant(&["guardrail_opt_out"]).await;
         let mut default_on = spec(&w, "default-on", true);
         default_on.default_on = true;
         let default_on = insert(&w, default_on).await;
@@ -997,16 +887,14 @@ impl DriverFacts for Overridable {
         (driver == DRIVER).then_some(DriverRule {
             data_categories: CONTENT,
             request_overridable: THRESHOLD,
-            license_feature: None,
         })
     }
 }
 
 #[tokio::test]
-async fn licensed_dynamic_params_reach_only_declared_keys_and_follow_the_group_pick() {
+async fn dynamic_params_reach_only_declared_keys_and_follow_the_group_pick() {
     bounded(async {
         let mut w = GuardrailWorld::new("gr_resolver_dynamic").await;
-        w.kit.grant(&["guardrail_dynamic_params"]).await;
         let mut asked = spec(&w, "asked", true);
         asked.group_name = Some("replicas".to_owned());
         asked.weight = 0;
@@ -1060,6 +948,82 @@ async fn licensed_dynamic_params_reach_only_declared_keys_and_follow_the_group_p
             (refused.status(), refused.code()),
             (400, "guardrail_param_not_overridable")
         );
+        w.close().await;
+    })
+    .await;
+}
+
+/// What a request may set on a guardrail is bounded twice: the team must let its requests modify
+/// guardrails (403), and the driver must declare the key (400).
+#[tokio::test]
+async fn a_parameter_outside_the_declared_keys_is_refused() {
+    bounded(async {
+        let mut w = GuardrailWorld::new("gr_resolver_undeclared_param").await;
+        insert(&w, spec(&w, "asked", true)).await;
+        w.publish().await;
+        let ctx = w.a.ctx();
+        let resolver = w.resolver_with(
+            Arc::new(NoPolicySource),
+            Arc::new(Overridable),
+            Arc::new(OsRandom),
+        );
+        let named = [RequestedGuardrail {
+            name: "asked".to_owned(),
+            extra_body: Some(Map::from_iter([("endpoint".to_owned(), json!("x"))])),
+        }];
+        let mut ask = request(&ctx, &named);
+        ask.fields.guardrails = true;
+
+        let refused = resolver.resolve(&ask).await.unwrap_err();
+        assert_eq!(
+            (refused.status(), refused.code()),
+            (403, "guardrail_modification_forbidden")
+        );
+
+        ask.team.allow_request_modification = true;
+        let refused = resolver.resolve(&ask).await.unwrap_err();
+        assert_eq!(
+            (refused.status(), refused.code()),
+            (400, "guardrail_param_not_overridable")
+        );
+        w.close().await;
+    })
+    .await;
+}
+
+/// An audit log that takes no entry.
+struct NoAudit;
+
+impl AuditSink for NoAudit {
+    fn record(&self, _entry: AuditEntry) -> BoxFuture<'_, Result<(), AuditError>> {
+        Box::pin(std::future::ready(Err(AuditError::Persistence)))
+    }
+}
+
+/// Ruling 138: an opt-out that cannot be audited is not honored.
+#[tokio::test]
+async fn an_opt_out_that_cannot_be_audited_leaves_the_guardrail_running() {
+    bounded(async {
+        let mut w = GuardrailWorld::new("gr_resolver_opt_out_no_audit").await;
+        let mut default_on = spec(&w, "default-on", true);
+        default_on.default_on = true;
+        let default_on = insert(&w, default_on).await;
+        w.publish().await;
+        let ctx = w.a.ctx();
+        let mut ask = request(&ctx, &[]);
+        ask.opts.opted_out = BTreeSet::from([default_on]);
+        let honored = w.resolver().resolve(&ask).await.unwrap();
+        assert!(names(&honored).is_empty());
+
+        let unaudited = GuardrailResolver::new(
+            w.handle.clone(),
+            Arc::new(NoPolicySource),
+            Arc::new(ManifestDrivers),
+            Arc::new(OsRandom),
+            Arc::new(NoAudit),
+        );
+        let kept = unaudited.resolve(&ask).await.unwrap();
+        assert_eq!(names(&kept), ["default-on"]);
         w.close().await;
     })
     .await;
@@ -1136,7 +1100,6 @@ async fn team_and_key_controls_come_from_the_snapshot_and_remove_only_default_on
                 .await
                 .unwrap();
         }
-        w.kit.grant(&["guardrail_opt_out"]).await;
         w.publish().await;
 
         let org = w.a.org;

@@ -177,7 +177,6 @@ impl DriverFacts for AnyDriver {
         Some(DriverRule {
             data_categories: &[],
             request_overridable: &[],
-            license_feature: None,
         })
     }
 }
@@ -247,7 +246,6 @@ async fn fixture(case: &str, setup: Setup, modes: &[&str], priced: bool) -> Fixt
     ));
     let resolver = Arc::new(GuardrailResolver::new(
         rig.svc.snapshot.clone(),
-        Arc::clone(&rig.stack.gate),
         Arc::new(NoPolicySource),
         Arc::new(AnyDriver),
         Arc::new(OsRandom),

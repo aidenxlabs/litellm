@@ -1,6 +1,6 @@
 //! System resources (plan P10 Task 22; design §8.11.8, §8.26.6, §8.13) over PostgreSQL: the
 //! warnings and their acknowledgements, the instances and the KEK rotation. The in-process facts
-//! (license, Redis, configuration) come from a probe the test sets.
+//! (Redis, configuration) come from a probe the test sets.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -40,7 +40,6 @@ fn now() -> Timestamp {
 fn snapshot() -> OpsSnapshot {
     OpsSnapshot {
         now: now(),
-        license_expires_at: None,
         redis_degraded: false,
         kek_undistributed: vec![],
         default_partition_rows: vec![],
@@ -59,13 +58,6 @@ fn warnings_cover_each_documented_condition() {
         kinds(&snapshot()).is_empty(),
         "a healthy system warns of nothing"
     );
-    let expiring = |days: i64| OpsSnapshot {
-        license_expires_at: Some(now() + SignedDuration::from_hours(24 * days)),
-        ..snapshot()
-    };
-    assert_eq!(kinds(&expiring(29)), ["license_expires_30d"]);
-    assert_eq!(kinds(&expiring(6)), ["license_expires_7d"]);
-    assert!(kinds(&expiring(31)).is_empty());
     assert_eq!(
         kinds(&OpsSnapshot {
             redis_degraded: true,
@@ -166,10 +158,6 @@ impl Probe {
 }
 
 impl SystemProbe for Probe {
-    fn license_expires_at(&self) -> Option<Timestamp> {
-        None
-    }
-
     fn redis_degraded(&self) -> bool {
         false
     }

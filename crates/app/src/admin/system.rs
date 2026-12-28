@@ -31,8 +31,6 @@ pub use litellm_ports::system_admin::{AckKind, DependencyStatus, JobRunRow};
 
 /// The longest an acknowledgement silences a warning.
 pub const MAX_ACK: SignedDuration = SignedDuration::from_hours(30 * 24);
-const LICENSE_EXPIRY_SOON: SignedDuration = SignedDuration::from_hours(30 * 24);
-const LICENSE_EXPIRY_IMMINENT: SignedDuration = SignedDuration::from_hours(7 * 24);
 const ACK_SCOPE: &str = "platform";
 
 /// Turns the cumulative drop count into the drops of the last `window` (design §8.26.6, "request
@@ -145,7 +143,6 @@ pub async fn probe_secret_backends<P: SecretProbe>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpsSnapshot {
     pub now: Timestamp,
-    pub license_expires_at: Option<Timestamp>,
     pub redis_degraded: bool,
     /// KEKs of the rotation target that some live instance does not hold yet.
     pub kek_undistributed: Vec<KekId>,
@@ -199,24 +196,6 @@ fn warning(
 /// Every condition that holds in `s`.
 pub fn compute_warnings(s: &OpsSnapshot) -> Vec<SystemWarning> {
     let mut out = Vec::new();
-    if let Some(expires) = s.license_expires_at {
-        let left = expires.duration_since(s.now);
-        if left <= LICENSE_EXPIRY_IMMINENT {
-            out.push(warning(
-                "license_expires_7d",
-                "license",
-                Severity::Critical,
-                "the license expires within 7 days".to_owned(),
-            ));
-        } else if left <= LICENSE_EXPIRY_SOON {
-            out.push(warning(
-                "license_expires_30d",
-                "license",
-                Severity::Warning,
-                "the license expires within 30 days".to_owned(),
-            ));
-        }
-    }
     if s.redis_degraded {
         out.push(warning(
             "redis_degraded",
@@ -409,7 +388,6 @@ where
             .collect();
         Ok(OpsSnapshot {
             now: self.clock.now(),
-            license_expires_at: self.probe.license_expires_at(),
             redis_degraded: self.probe.redis_degraded(),
             kek_undistributed,
             default_partition_rows: self

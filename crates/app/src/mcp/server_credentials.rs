@@ -397,7 +397,6 @@ fn token_issue(row: &McpServerRow, error: UpstreamTokenError) -> AccessIssue {
 fn subject_issue(row: &McpServerRow, error: SubjectError) -> AccessIssue {
     match error {
         SubjectError::MissingSubject => AccessIssue::AuthRequired,
-        SubjectError::LicenseRequired => internal(row, "token exchange is not licensed"),
         SubjectError::Unavailable => internal(row, "the subject token is unavailable"),
         SubjectError::NotExchange => internal(row, "the server does not exchange tokens"),
         SubjectError::NoLoginProvider => {
@@ -488,7 +487,6 @@ where
         let user = principal.user.ok_or(AccessIssue::AuthRequired)?;
         self.subjects
             .subject(&SubjectRequest {
-                server_id: row.id,
                 server: &row.def,
                 user,
                 idp: principal.idp,

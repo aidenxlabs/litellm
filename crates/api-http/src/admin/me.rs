@@ -36,8 +36,8 @@ where
         })
 }
 
-/// `GET /admin/v1/me`: the caller, its grants, permissions, licensed features and the console page
-/// lists that bind it (session only; never in the public `/ui/v1/config`, user ruling 83).
+/// `GET /admin/v1/me`: the caller, its grants, permissions and the console page lists that
+/// bind it (session only; never in the public `/ui/v1/config`, user ruling 83).
 pub fn profile_router<Au, P>(auth: Au, service: Arc<P>, edge: PublicEdge) -> Router
 where
     Au: AdminAuthority,
@@ -88,7 +88,6 @@ async fn me<Au: AdminAuthority, P: MeFlows>(
         "user_id": own_user(actor),
         "grants": grants,
         "permissions": profile.permissions,
-        "features": profile.features,
         "orgs": profile.orgs,
         "teams": profile.teams,
         "roles": profile.roles.iter()
@@ -164,7 +163,6 @@ impl From<KeyError> for AdminError {
                 "network_exceeds_caller",
                 "the key's network controls exceed those of the issuing key",
             ),
-            KeyError::LicenseRequired { feature } => AdminError::license_required(feature),
             KeyError::Fenced(_) | KeyError::Persistence(_) => AdminError::internal(&error),
         }
     }

@@ -14,8 +14,6 @@ use litellm_app::identity::onboarding::OnboardingError;
 use litellm_app::identity::providers::IdentityError;
 use litellm_app::identity::scim::ScimAdminError;
 use litellm_app::identity::sessions::SessionError;
-use litellm_app::license::LicenseError;
-use litellm_domain::license::feature::FeatureId;
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,15 +94,6 @@ impl AdminError {
             Some(wait) => refusal.with_retry_after(wait.as_secs().max(1)),
             None => refusal,
         }
-    }
-
-    pub(crate) fn license_required(feature: FeatureId) -> AdminError {
-        AdminError::new(
-            StatusCode::FORBIDDEN,
-            "license_required",
-            "the feature requires a license",
-        )
-        .with_details(json!({"feature_id": feature.id()}))
     }
 
     pub(crate) fn version_conflict() -> AdminError {
@@ -200,10 +189,6 @@ impl From<AuthError> for AdminError {
                 tracing::error!(%error, "a management request failed");
                 AdminError::new(status, code, "the service is unavailable")
             }
-            AuthError::LicenseRequired { feature } => {
-                AdminError::new(status, code, "the feature requires a license")
-                    .with_details(json!({"feature_id": feature.id()}))
-            }
             AuthError::Unavailable => AdminError::new(status, code, "the service is unavailable"),
             AuthError::CsrfFailed => {
                 AdminError::new(status, code, "the CSRF token is missing or wrong")
@@ -228,7 +213,6 @@ impl From<IdentityError> for AdminError {
                 client_ip,
                 allowlist,
             } => AdminError::lockout(&client_ip, &allowlist),
-            IdentityError::LicenseRequired { feature } => AdminError::license_required(feature),
             IdentityError::Config(error) => AdminError::bad_request(&error.to_string()),
             IdentityError::Mapping(error) => AdminError::bad_request(&error.to_string()),
             IdentityError::Credential(error) => AdminError::bad_request(&error.to_string()),
@@ -349,11 +333,6 @@ impl From<OnboardingError> for AdminError {
                 "sso_required",
                 "the organization requires single sign-on",
             ),
-            OnboardingError::LicenseLimit => AdminError::new(
-                StatusCode::FORBIDDEN,
-                "license_limit_exceeded",
-                "the license user limit is reached",
-            ),
             OnboardingError::PasswordRejected(rejection) => AdminError::new(
                 StatusCode::BAD_REQUEST,
                 "password_rejected",
@@ -383,35 +362,6 @@ impl From<SessionError> for AdminError {
             SessionError::Forbidden => AdminError::forbidden(),
             SessionError::NotFound => AdminError::not_found(),
             SessionError::Unavailable => AdminError::unavailable(),
-        }
-    }
-}
-
-impl From<LicenseError> for AdminError {
-    fn from(error: LicenseError) -> AdminError {
-        match error {
-            LicenseError::Forbidden => AdminError::forbidden(),
-            LicenseError::LicenseRequired { feature } => AdminError::license_required(feature),
-            LicenseError::Rejected(rejection) => AdminError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "license_rejected",
-                &rejection.to_string(),
-            ),
-            LicenseError::Duplicate => AdminError::new(
-                StatusCode::CONFLICT,
-                "license_id_conflict",
-                "the license id belongs to a different envelope",
-            ),
-            LicenseError::SrlRollback { stored, offered } => AdminError::new(
-                StatusCode::CONFLICT,
-                "srl_rollback",
-                "the revocation list is not newer than the stored one",
-            )
-            .with_details(json!({"stored": stored, "offered": offered})),
-            LicenseError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
-            LicenseError::NotFound => AdminError::not_found(),
-            LicenseError::Validation(message) => AdminError::bad_request(&message),
-            LicenseError::Persistence(error) => AdminError::internal(&error),
         }
     }
 }
@@ -529,12 +479,6 @@ impl From<litellm_app::admin::failure::AdminFailure> for AdminError {
                 "payload_too_large",
                 "the request body is too large",
             ),
-            F::LicenseRequired { feature } => AdminError::new(
-                StatusCode::FORBIDDEN,
-                "license_required",
-                "the feature requires a license",
-            )
-            .with_details(json!({"feature_id": feature})),
             F::IdempotencyInProgress => AdminError::new(
                 StatusCode::CONFLICT,
                 "idempotency_in_progress",

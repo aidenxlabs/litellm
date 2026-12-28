@@ -324,12 +324,19 @@ async fn update_needs_if_match_checks_the_version_and_refuses_other_members_keys
     .await
     .unwrap();
     assert_eq!(name, "renamed");
-    // Putting a policy on a key is the licensed scoped_policies feature.
-    let gated = patch(&alice.browser, Some("\"2\""), json!({"policies": ["p1"]}))
+    // A policy on the key is one more change of it.
+    let bound = patch(&alice.browser, Some("\"2\""), json!({"policies": ["p1"]}))
         .send(&rig.app)
         .await;
-    assert_eq!(gated.status(), StatusCode::FORBIDDEN);
-    assert_eq!(code(&body_json(gated).await), "license_required");
+    assert_eq!(bound.status(), StatusCode::OK);
+    let policies = sqlx::query_scalar!(
+        "SELECT policies FROM api_keys WHERE id = $1",
+        to_uuid(id.parse::<litellm_domain::ids::ApiKeyId>().unwrap().ulid())
+    )
+    .fetch_one(&rig.base.pool)
+    .await
+    .unwrap();
+    assert_eq!(policies, ["p1"]);
 }
 
 #[tokio::test]
@@ -455,7 +462,6 @@ async fn replay_revalidates_current_permission() {
 async fn a_restricted_key_issuing_a_wider_network_is_refused_as_network_exceeds_caller() {
     let rig = AdminRig::new("keys_network_exceeds_caller").await;
     rig.bootstrap().await;
-    rig.base.grant(&["scoped_ip_allowlist"]).await;
     let org_admin = rig.browser_with("oa@example.test", None, true).await;
     let team = rig.base.team.to_string();
     let (status, restricted) = send(
@@ -516,7 +522,6 @@ async fn a_restricted_key_issuing_a_wider_network_is_refused_as_network_exceeds_
 async fn admin_key_route_acl_judges_the_raw_path_so_query_or_trailing_slash_cannot_widen_it() {
     let rig = AdminRig::new("keys_admin_route_acl_raw_path").await;
     rig.bootstrap().await;
-    rig.base.grant(&["key_route_acl"]).await;
     let org_admin = rig.browser_with("oa@example.test", None, true).await;
     let team = rig.base.team.to_string();
     let (status, made) = send(
@@ -542,8 +547,8 @@ async fn admin_key_route_acl_judges_the_raw_path_so_query_or_trailing_slash_cann
     );
     let key_path = format!("/admin/v1/keys/{}", made["key_id"].as_str().unwrap());
     for uri in [
-        "/admin/v1/license?route=/admin/v1/keys",
-        "/admin/v1/license?/admin/v1/keys",
+        "/admin/v1/teams?route=/admin/v1/keys",
+        "/admin/v1/teams?/admin/v1/keys",
         key_path.as_str(),
     ] {
         let (status, refused) = send(&rig, call(uri)).await;
@@ -598,85 +603,61 @@ async fn bulk_update_whose_key_is_still_running_is_refused_as_idempotency_in_pro
     assert_eq!(stored["name"], "ci", "the held request applied nothing");
 }
 
-/// The passthrough route ACL is a licensed feature: without the license a first or wider list is
-/// refused, narrowing it and clearing it back to the default pass, and each write is audited.
+/// The administrator of the key's organization widens, narrows and clears its passthrough route
+/// ACL, and a member of another team cannot.
 #[tokio::test]
-async fn key_route_acl_write_is_gated_narrowing_allowed() {
+async fn an_administrator_widens_and_narrows_the_routes_of_a_key() {
     let rig = AdminRig::new("keys_route_acl").await;
     let alice = member(&rig, "alice@example.test").await;
+    let boss = rig.browser_with("oa@example.test", None, true).await;
+    let outsider = rig.browser_with("out@example.test", None, false).await;
     let (_, made) = create(&rig, &alice, "acl-1", &create_body(rig.base.team)).await;
     let id = made["key_id"].as_str().unwrap().to_owned();
-    let patch = |version: u64, body: Value| {
-        alice
-            .browser
+    let patch = |browser: &Browser, version: u64, body: Value| {
+        browser
             .write(Method::PATCH, &format!("/admin/v1/keys/{id}"))
             .header("if-match", &format!("\"{version}\""))
             .json(&body)
     };
-    // No license: a first list is refused and nothing is stored.
+    let stored = || async {
+        let row = sqlx::query!(
+            "SELECT allowed_passthrough_routes, denied_passthrough_routes FROM api_keys WHERE id = $1",
+            to_uuid(id.parse::<litellm_domain::ids::ApiKeyId>().unwrap().ulid())
+        )
+        .fetch_one(&rig.base.pool)
+        .await
+        .unwrap();
+        json!({
+            "allowed_passthrough_routes": row.allowed_passthrough_routes,
+            "denied_passthrough_routes": row.denied_passthrough_routes,
+        })
+    };
+    let before = stored().await;
     let (status, body) = send(
         &rig,
-        patch(1, json!({"allowed_passthrough_routes": ["/a", "/b"]})),
+        patch(&outsider, 1, json!({"allowed_passthrough_routes": ["/a"]})),
     )
     .await;
-    assert_eq!(
-        (status, code(&body)),
-        (StatusCode::FORBIDDEN, "license_required")
-    );
-    let (status, _) = send(&rig, patch(1, json!({"denied_passthrough_routes": ["/x"]}))).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let stored = sqlx::query_scalar!(
-        "SELECT allowed_passthrough_routes FROM api_keys WHERE id = $1",
-        to_uuid(id.parse::<litellm_domain::ids::ApiKeyId>().unwrap().ulid())
-    )
-    .fetch_one(&rig.base.pool)
-    .await
-    .unwrap();
-    assert_eq!(stored, None);
-    // A list stored while a license was in force: widening is refused, narrowing and clearing pass.
-    sqlx::query!(
-        "UPDATE api_keys SET allowed_passthrough_routes = '{/a,/b}'::text[] WHERE id = $1",
-        to_uuid(id.parse::<litellm_domain::ids::ApiKeyId>().unwrap().ulid())
-    )
-    .execute(&rig.base.pool)
-    .await
-    .unwrap();
-    let (status, _) = send(
-        &rig,
-        patch(1, json!({"allowed_passthrough_routes": ["/a", "/b", "/c"]})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, narrowed) = send(
-        &rig,
-        patch(1, json!({"allowed_passthrough_routes": ["/a"]})),
-    )
-    .await;
-    assert_eq!(
-        (status, narrowed["version"].clone()),
-        (StatusCode::OK, json!(2))
-    );
-    let (status, cleared) = send(&rig, patch(2, json!({"allowed_passthrough_routes": null}))).await;
-    assert_eq!(
-        (status, cleared["version"].clone()),
-        (StatusCode::OK, json!(3))
-    );
-    let stored = sqlx::query_scalar!(
-        "SELECT allowed_passthrough_routes FROM api_keys WHERE id = $1",
-        to_uuid(id.parse::<litellm_domain::ids::ApiKeyId>().unwrap().ulid())
-    )
-    .fetch_one(&rig.base.pool)
-    .await
-    .unwrap();
-    assert_eq!(stored, None, "cleared back to the default");
-    // With the license a first list is accepted.
-    rig.base.grant(&["passthrough_route_acl"]).await;
-    let (status, set) = send(
-        &rig,
-        patch(3, json!({"allowed_passthrough_routes": ["/a", "/b"]})),
-    )
-    .await;
-    assert_eq!((status, set["version"].clone()), (StatusCode::OK, json!(4)));
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(stored().await, before, "the refused write stored nothing");
+    for (version, change) in [
+        (1, json!({"allowed_passthrough_routes": ["/a", "/b"]})),
+        (2, json!({"allowed_passthrough_routes": ["/a", "/b", "/c"]})),
+        (3, json!({"denied_passthrough_routes": ["/x"]})),
+        (4, json!({"allowed_passthrough_routes": ["/a"]})),
+        (5, json!({"allowed_passthrough_routes": null})),
+    ] {
+        let (status, body) = send(&rig, patch(&boss, version, change.clone())).await;
+        assert_eq!(
+            (status, body["version"].clone()),
+            (StatusCode::OK, json!(version + 1)),
+            "{change}: {body}"
+        );
+        let row = stored().await;
+        for (field, value) in change.as_object().unwrap() {
+            assert_eq!(&row[field], value, "{change}");
+        }
+    }
 }
 
 async fn send(rig: &AdminRig, req: super::Req) -> (StatusCode, Value) {

@@ -1,19 +1,15 @@
-//! The prompts a team is bound to (design §8.23.1): who may change the binding, what the license
-//! gate says about it, and what the audit holds.
+//! The prompts a team is bound to (design §8.23.1): who may change the binding
+//! and what the audit holds.
 
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
 use litellm_domain::ids::{EventId, TeamId};
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::GatedConfig;
 use litellm_domain::platform::limits::MAX_BOUND_PROMPTS;
 use litellm_domain::platform::prompt::template::valid_name;
 use litellm_ports::clock::IdGen;
-use litellm_ports::license::LicenseRepo;
 use litellm_ports::platform::{PromptBindingRepo, PromptRepoError, TeamBinding};
 use litellm_ports::tenancy::Actor;
 
 use crate::admin::tenancy::audit_entry;
-use crate::license::{Gate, GatedObject, LicenseError};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BindingError {
@@ -23,8 +19,6 @@ pub enum BindingError {
     Forbidden,
     #[error("a prompt name is not valid, or too many are listed")]
     Invalid,
-    #[error("the feature {feature:?} needs a license")]
-    LicenseRequired { feature: FeatureId },
     #[error("the binding changed since it was read")]
     Conflict,
     #[error("the service is unavailable")]
@@ -44,9 +38,8 @@ impl From<PromptRepoError> for BindingError {
     }
 }
 
-pub struct PromptBindings<R, L, G> {
+pub struct PromptBindings<R, G> {
     repo: R,
-    gate: Gate<L, G>,
     ids: G,
 }
 
@@ -54,14 +47,13 @@ fn decision(actor: &Actor, action: Action, target: &Target) -> bool {
     matches!(authorize(&actor.subject, &action, target), Decision::Allow)
 }
 
-impl<R, L, G> PromptBindings<R, L, G>
+impl<R, G> PromptBindings<R, G>
 where
     R: PromptBindingRepo,
-    L: LicenseRepo + 'static,
     G: IdGen + 'static,
 {
-    pub fn new(repo: R, gate: Gate<L, G>, ids: G) -> PromptBindings<R, L, G> {
-        PromptBindings { repo, gate, ids }
+    pub fn new(repo: R, ids: G) -> PromptBindings<R, G> {
+        PromptBindings { repo, ids }
     }
 
     async fn load(
@@ -90,8 +82,7 @@ where
         Ok(self.load(actor, team).await?.0.allowed_prompts)
     }
 
-    /// Replaces the binding of `team`. Binding the first prompts or listing more than before needs
-    /// the `scoped_prompts` license; narrowing and clearing never do.
+    /// Replaces the binding of `team`.
     pub async fn set(
         &self,
         actor: &Actor,
@@ -108,32 +99,6 @@ where
         if names.len() > MAX_BOUND_PROMPTS || names.iter().any(|name| !valid_name(name)) {
             return Err(BindingError::Invalid);
         }
-        let as_config = |list: &[String]| {
-            (!list.is_empty()).then(|| GatedConfig::Names(list.iter().cloned().collect()))
-        };
-        let object = GatedObject {
-            kind: "team",
-            id: team.to_string(),
-            org: Some(current.org),
-        };
-        self.gate
-            .check_write(
-                actor,
-                FeatureId::ScopedPrompts,
-                as_config(&current.allowed_prompts).as_ref(),
-                as_config(&names).as_ref(),
-                &object,
-            )
-            .await
-            .map_err(|error| match error {
-                LicenseError::LicenseRequired { feature } => {
-                    BindingError::LicenseRequired { feature }
-                }
-                other => {
-                    tracing::error!(event = "prompt_binding_gate_failed", detail = %other);
-                    BindingError::Unavailable
-                }
-            })?;
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
         Ok(self
             .repo

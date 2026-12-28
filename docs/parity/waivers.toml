@@ -453,7 +453,7 @@ anchor = "design appendix A.3.14 row `general_settings.custom_auth_run_common_ch
 
 [[waiver]]
 row = "A3.14:general_settings.custom_key_generate"
-reason = "§2.4 不执行用户 Python；key 生成的约束由角色权限、授权特性（`key_route_acl`、`key_duration_policy`）与上级限额包含规则承担（§6.2、§8.17.4 design:3444），无外部钩子 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+reason = "§2.4 不执行用户 Python；key 生成的约束由角色权限与上级限额包含规则承担（§6.2），无外部钩子 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
 proposer = "aidenpan"
 approver = "aidenpan"
 anchor = "design appendix A.3.14 row `general_settings.custom_key_generate`; `crates/app/src/admin/keys.rs:794`"
@@ -474,10 +474,10 @@ anchor = "design appendix A.3.14 row `general_settings.custom_key_update`; `crat
 
 [[waiver]]
 row = "A3.14:general_settings.custom_team_metadata_validate"
-reason = "team 是类型化字段，没有自由格式元数据可校验（design 8.11.2，与 `GET /team/metadata_schema` 的不适用 waiver 同一理由，design:9180）；FeatureId `team_metadata_validation_hook` 仅存在于注册表 [协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
+reason = "team 是类型化字段，没有自由格式元数据可校验（design 8.11.2，与 `GET /team/metadata_schema` 的不适用 waiver 同一理由，design:9180）[协调方按推荐裁定 2026-12-07：ruling 143] [用户裁定 2026-12-07：ruling 156，用户批准]"
 proposer = "aidenpan"
 approver = "aidenpan"
-anchor = "design appendix A.3.14 row `general_settings.custom_team_metadata_validate`; `crates/domain/src/license/feature.rs:30`"
+anchor = "design appendix A.3.14 row `general_settings.custom_team_metadata_validate`"
 
 [[waiver]]
 row = "A3.14:general_settings.dangerously_permit_weak_or_unset_master_key"

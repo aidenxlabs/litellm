@@ -826,8 +826,7 @@ fn table_routes_document_the_headers_their_handlers_read_and_write() {
     let doc = document();
     let operation = |method: &str, path: &str| doc["paths"][path][method].clone();
     let required = |parameter: Option<&Value>| parameter.map(|p| p["required"] == true);
-    // A version-checked update must carry If-Match; a create may carry an idempotency key, the
-    // import of licenses must.
+    // A version-checked update must carry If-Match; a create may carry an idempotency key.
     for (method, path) in [
         ("put", "/admin/v1/agents/{id}"),
         ("post", "/admin/v1/agents/{id}/make-public"),
@@ -848,13 +847,6 @@ fn table_routes_document_the_headers_their_handlers_read_and_write() {
         )),
         Some(false),
         "the first write has no version"
-    );
-    assert_eq!(
-        required(header_parameter(
-            &operation("post", "/admin/v1/licenses"),
-            "Idempotency-Key"
-        )),
-        Some(true)
     );
     assert_eq!(
         required(header_parameter(

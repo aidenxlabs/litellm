@@ -31,7 +31,6 @@ pub enum ParityRule {
     R7CredentialsNotReady,
     R8Ratchet,
     R9Counts,
-    R10EnterpriseGate,
     R11SelectorNotAllowed,
 }
 
@@ -320,13 +319,6 @@ fn accepted_findings(
             ParityRule::R7CredentialsNotReady,
             id,
             "accepted provider row whose credentials are not ready",
-        ));
-    }
-    if row.enterprise && !evidence.iter().any(|item| item.license_gate) {
-        out.push(finding(
-            ParityRule::R10EnterpriseGate,
-            id,
-            "enterprise row has no license gate evidence",
         ));
     }
     out

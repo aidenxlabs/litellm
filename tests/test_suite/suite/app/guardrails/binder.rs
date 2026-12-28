@@ -135,7 +135,6 @@ impl DriverFacts for AnyDriver {
         Some(DriverRule {
             data_categories: &[],
             request_overridable: &[],
-            license_feature: None,
         })
     }
 }
@@ -292,7 +291,6 @@ fn wire_policies(
     );
     let resolver = GuardrailResolver::new(
         rig.svc.snapshot.clone(),
-        Arc::clone(&rig.stack.gate),
         policies,
         Arc::new(AnyDriver),
         Arc::new(OsRandom),
@@ -1763,7 +1761,6 @@ async fn pipeline_in(rig: &mut Rig, mode: &str, step: Value, driver: Arc<dyn Gua
         PolicyResolver::new(
             PgPolicyRepo::new(&rig.stack.fx.h.pools),
             Arc::new(NoCel),
-            Arc::clone(&rig.stack.gate),
             DraftCache {
                 capacity: 16,
                 ttl: Duration::from_secs(30),
@@ -1846,7 +1843,6 @@ async fn a_route_condition_binds_its_policy_on_that_route_only() {
             PolicyResolver::new(
                 PgPolicyRepo::new(&rig.stack.fx.h.pools),
                 Arc::new(PolicyCelRunner::new(PolicyCelConfig::default())),
-                Arc::clone(&rig.stack.gate),
                 DraftCache {
                     capacity: 16,
                     ttl: Duration::from_secs(30),

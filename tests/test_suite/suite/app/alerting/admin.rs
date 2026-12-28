@@ -1,6 +1,6 @@
 //! The alert management use cases on the real alert tables (plan Task 69, design §8.22.6):
-//! who may write which channel, route and silence, what a route may point at, the audit record
-//! of every write and the license check of the controlled channel kinds.
+//! who may write which channel, route and silence, what a route may point at, and the audit
+//! record of every write.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,12 +13,10 @@ use litellm_app::alerting::{
     AlertAdmin, AlertAdminError, AlertAdminParts, AlertInvalidReason, ChannelPatch, ChannelTester,
     NewChannel, NewSilence, TestResult,
 };
-use litellm_app::license::{RuntimeDecision, RuntimeGate};
 use litellm_domain::alerting::{AlertPattern, AlertRoute, AlertType, Level, RouteScope};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{ChannelId, CredentialId, OrgId, UserId};
 use litellm_domain::integrations::DeliveryError;
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_guardrails_local::cel::CelAlertFilter;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::alerting::{
@@ -31,14 +29,6 @@ use ulid::Ulid;
 
 use super::router::World;
 use crate::support::bounded;
-
-struct Licence(RuntimeDecision);
-
-impl RuntimeGate for Licence {
-    fn runtime(&self, _: FeatureId, _: &str) -> RuntimeDecision {
-        self.0
-    }
-}
 
 fn actor(role: Role, scope: RoleScope) -> Actor {
     Actor {
@@ -101,21 +91,20 @@ impl ChannelTester for Probe {
     }
 }
 
-fn service_with(w: &World, gate: RuntimeDecision, probe: Arc<Probe>) -> AlertAdmin {
+fn service_with(w: &World, probe: Arc<Probe>) -> AlertAdmin {
     AlertAdmin::new(AlertAdminParts {
         repo: w.repo.clone(),
         extra: w.repo.clone(),
         alerts: w.repo.clone(),
         filter: Arc::new(CelAlertFilter::new()),
-        gate: Arc::new(Licence(gate)),
         tester: probe,
         clock: w.clock.clone(),
         ids: Arc::new(UlidGen),
     })
 }
 
-fn service(w: &World, gate: RuntimeDecision) -> AlertAdmin {
-    service_with(w, gate, Probe::new())
+fn service(w: &World) -> AlertAdmin {
+    service_with(w, Probe::new())
 }
 
 async fn second_org(w: &World) -> OrgId {
@@ -167,7 +156,7 @@ async fn slack_or_teams_channel_with_an_endpoint_or_without_a_webhook_credential
     bounded(async {
         let w = World::open("alert_admin_webhook_credential").await;
         let a = w.org();
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         for kind in [ChannelKind::Slack, ChannelKind::Teams] {
             let with_endpoint = NewChannel {
                 kind,
@@ -212,7 +201,7 @@ async fn platform_channel_is_platform_admin_only() {
         let w = World::open("alert_admin_channels").await;
         let a = w.org();
         let b = second_org(&w).await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
 
         assert_eq!(
             admin
@@ -277,7 +266,7 @@ async fn org_admin_routes_only_own_scope_and_cannot_touch_platform_types() {
         let w = World::open("alert_admin_routes").await;
         let a = w.org();
         let b = second_org(&w).await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         let own = admin
             .create_channel(&org_admin(a), hook_channel(Some(a)))
             .await
@@ -389,7 +378,7 @@ async fn route_filters_digests_and_inline_secrets_are_validated() {
     bounded(async {
         let w = World::open("alert_admin_validation").await;
         let a = w.org();
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         let own = admin
             .create_channel(&org_admin(a), hook_channel(Some(a)))
             .await
@@ -460,7 +449,7 @@ async fn silence_roundtrip_and_expiry() {
         let w = World::open("alert_admin_silences").await;
         let a = w.org();
         let b = second_org(&w).await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         let now = Timestamp::now();
         let new = |start: i64, end: i64| NewSilence {
             pattern: budget(),
@@ -578,46 +567,11 @@ async fn silence_roundtrip_and_expiry() {
 }
 
 #[tokio::test]
-async fn gated_channels_return_license_required_for_new_config() {
-    bounded(async {
-        let w = World::open("alert_admin_license").await;
-        let a = w.org();
-        let pager = |owner| NewChannel {
-            kind: ChannelKind::PagerDuty,
-            ..hook_channel(owner)
-        };
-        for decision in [RuntimeDecision::Block, RuntimeDecision::Skip] {
-            let admin = service(&w, decision);
-            assert_eq!(
-                admin
-                    .create_channel(&org_admin(a), pager(Some(a)))
-                    .await
-                    .unwrap_err(),
-                AlertAdminError::LicenseRequired(FeatureId::AlertPagerduty)
-            );
-        }
-        assert!(
-            service(&w, RuntimeDecision::Block)
-                .create_channel(&org_admin(a), hook_channel(Some(a)))
-                .await
-                .is_ok(),
-            "a license-free kind needs none"
-        );
-        service(&w, RuntimeDecision::Allowed)
-            .create_channel(&org_admin(a), pager(Some(a)))
-            .await
-            .unwrap();
-        w.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn every_write_leaves_an_audit_record_without_secrets() {
     bounded(async {
         let w = World::open("alert_admin_audit").await;
         let a = w.org();
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         let actor_a = org_admin(a);
         let channel = admin
             .create_channel(&actor_a, hook_channel(Some(a)))
@@ -686,7 +640,7 @@ async fn channel_test_endpoint_is_redacted_and_rate_limited() {
         let a = w.org();
         let b = second_org(&w).await;
         let probe = Probe::new();
-        let admin = service_with(&w, RuntimeDecision::Allowed, probe.clone());
+        let admin = service_with(&w, probe.clone());
         let own = admin
             .create_channel(&org_admin(a), hook_channel(Some(a)))
             .await
@@ -762,44 +716,12 @@ async fn channel_test_endpoint_is_redacted_and_rate_limited() {
 }
 
 #[tokio::test]
-async fn a_gated_channel_cannot_be_tested_without_its_license() {
-    bounded(async {
-        let w = World::open("alert_admin_test_license").await;
-        let a = w.org();
-        let probe = Probe::new();
-        let licensed = service_with(&w, RuntimeDecision::Allowed, probe.clone());
-        let pager = licensed
-            .create_channel(
-                &org_admin(a),
-                NewChannel {
-                    kind: ChannelKind::PagerDuty,
-                    ..hook_channel(Some(a))
-                },
-            )
-            .await
-            .unwrap();
-        let unlicensed = service_with(&w, RuntimeDecision::Block, probe.clone());
-        assert_eq!(
-            unlicensed
-                .test_channel(&org_admin(a), pager.id)
-                .await
-                .unwrap_err(),
-            AlertAdminError::LicenseRequired(FeatureId::AlertPagerduty)
-        );
-        assert!(probe.sent().is_empty());
-        assert_eq!(audit_details(&w, "alert_channel.test").await.len(), 1);
-        w.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn channel_patch_revalidates_and_is_audited() {
     bounded(async {
         let w = World::open("alert_admin_patch").await;
         let a = w.org();
         let b = second_org(&w).await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         let own = admin
             .create_channel(&org_admin(a), hook_channel(Some(a)))
             .await
@@ -864,7 +786,7 @@ async fn alert_history_joins_state_and_deliveries_without_bodies() {
         let w = World::open("alert_admin_history").await;
         let a = w.org();
         let b = second_org(&w).await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         let own = admin.create_channel(&org_admin(a), hook_channel(Some(a))).await.unwrap();
         let theirs = admin.create_channel(&org_admin(b), hook_channel(Some(b))).await.unwrap();
         sqlx::query!(
@@ -939,7 +861,7 @@ async fn two_org_history(w: &World, admin: &AlertAdmin) -> (OrgId, OrgId, Channe
 async fn a_platform_viewer_reads_the_whole_alert_history() {
     bounded(async {
         let w = World::open("alert_admin_history_viewer").await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         two_org_history(&w, &admin).await;
         let viewer = actor(Role::PlatformViewer, RoleScope::Platform);
         assert_eq!(admin.history(&viewer, None).await.unwrap().len(), 4);
@@ -952,7 +874,7 @@ async fn a_platform_viewer_reads_the_whole_alert_history() {
 async fn an_org_admin_of_two_orgs_reads_the_history_of_both() {
     bounded(async {
         let w = World::open("alert_admin_history_two_orgs").await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         let (a, b, _, _) = two_org_history(&w, &admin).await;
         let both = Actor {
             subject: Subject {
@@ -982,7 +904,7 @@ async fn an_org_admin_of_two_orgs_reads_the_history_of_both() {
 async fn alert_history_never_shows_another_orgs_delivery() {
     bounded(async {
         let w = World::open("alert_admin_history_refusal").await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         let (a, _, on_a, _) = two_org_history(&w, &admin).await;
         let mine = admin.history(&org_admin(a), None).await.unwrap();
         assert_eq!(mine.len(), 2);
@@ -1002,7 +924,7 @@ async fn alert_history_never_shows_another_orgs_delivery() {
 async fn an_org_admin_never_lists_another_orgs_channel_route_silence_or_detector_setting() {
     bounded(async {
         let w = World::open("alert_admin_lists_scoped").await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         let (a, b, on_a, on_b) = two_org_history(&w, &admin).await;
         for (org, channel) in [(a, on_a), (b, on_b)] {
             admin
@@ -1070,7 +992,7 @@ async fn detector_patch_validates_ranges_and_scopes_org_budget_thresholds() {
         let w = World::open("alert_admin_detectors").await;
         let a = w.org();
         let b = second_org(&w).await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         let invalid = |reason| AlertAdminError::Invalid {
             field: if matches!(reason, AlertInvalidReason::Detector) {
                 "detector"
@@ -1172,12 +1094,12 @@ async fn detector_patch_validates_ranges_and_scopes_org_budget_thresholds() {
 }
 
 #[tokio::test]
-async fn event_email_settings_reset_restores_defaults_and_branding_needs_its_license() {
+async fn the_branding_of_event_mails_is_saved_and_used() {
     bounded(async {
         let w = World::open("alert_admin_email_events").await;
         let a = w.org();
         let b = second_org(&w).await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         admin
             .set_email_event(&org_admin(a), Some(a), "key_created", false, None)
             .await
@@ -1263,25 +1185,13 @@ async fn event_email_settings_reset_restores_defaults_and_branding_needs_its_lic
             )
             .await
             .unwrap();
-        let unlicensed = service(&w, RuntimeDecision::Block);
-        assert_eq!(
-            unlicensed
-                .set_email_event(
-                    &org_admin(a),
-                    Some(a),
-                    "key_created",
-                    true,
-                    Some("branded".to_owned())
-                )
-                .await
-                .unwrap_err(),
-            AlertAdminError::LicenseRequired(FeatureId::EmailBranding),
-            "a custom template is branding"
-        );
-        unlicensed
-            .set_email_event(&org_admin(a), Some(a), "key_created", false, None)
+        let branded = admin
+            .email_event_settings(&org_admin(a), Some(a))
             .await
             .unwrap();
+        assert_eq!(branded.len(), 1);
+        assert_eq!(branded[0].template.as_deref(), Some("branded"));
+        assert!(branded[0].enabled);
         w.close().await;
     })
     .await;
@@ -1292,7 +1202,7 @@ async fn secrets_never_appear_in_responses_or_audit_rows() {
     bounded(async {
         let w = World::open("alert_admin_no_secrets").await;
         let a = w.org();
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         let refused = NewChannel {
             config: json!({ "webhook": "https://example.test", "api_key": "sk-secret-value-1" }),
             ..hook_channel(Some(a))
@@ -1330,7 +1240,7 @@ async fn secrets_never_appear_in_responses_or_audit_rows() {
 async fn alert_history_refuses_a_limit_of_zero_or_above_the_cap_rather_than_clamping() {
     bounded(async {
         let w = World::open("alert_admin_history_limit").await;
-        let admin = service(&w, RuntimeDecision::Allowed);
+        let admin = service(&w);
         for limit in [0, 201, u32::MAX] {
             assert_eq!(
                 admin.history(&platform(), Some(limit)).await.unwrap_err(),
@@ -1342,6 +1252,66 @@ async fn alert_history_refuses_a_limit_of_zero_or_above_the_cap_rather_than_clam
             );
         }
         assert!(admin.history(&platform(), Some(200)).await.is_ok());
+        w.close().await;
+    })
+    .await;
+}
+
+const KINDS: [ChannelKind; 7] = [
+    ChannelKind::Slack,
+    ChannelKind::Teams,
+    ChannelKind::Webhook,
+    ChannelKind::Smtp,
+    ChannelKind::PagerDuty,
+    ChannelKind::SendGrid,
+    ChannelKind::Resend,
+];
+
+#[tokio::test]
+async fn every_channel_kind_can_be_created() {
+    bounded(async {
+        let w = World::open("alert_admin_every_kind").await;
+        let a = w.org();
+        let admin = service(&w);
+        for kind in KINDS {
+            let created = admin
+                .create_channel(
+                    &org_admin(a),
+                    NewChannel {
+                        kind,
+                        ..hook_channel(Some(a))
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(created.kind, kind);
+        }
+        w.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_channel_kind_can_be_tested() {
+    bounded(async {
+        let w = World::open("alert_admin_test_every_kind").await;
+        let a = w.org();
+        let probe = Probe::new();
+        let admin = service_with(&w, probe.clone());
+        for kind in KINDS {
+            let channel = admin
+                .create_channel(
+                    &org_admin(a),
+                    NewChannel {
+                        kind,
+                        ..hook_channel(Some(a))
+                    },
+                )
+                .await
+                .unwrap();
+            admin.test_channel(&org_admin(a), channel.id).await.unwrap();
+        }
+        assert_eq!(probe.sent().len(), KINDS.len());
         w.close().await;
     })
     .await;

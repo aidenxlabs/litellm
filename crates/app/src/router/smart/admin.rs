@@ -14,12 +14,7 @@ use std::time::{Duration, Instant};
 use litellm_domain::admin::{VisibleScope, visible_scope};
 use litellm_domain::admission::models::{ModelGroupKind, Resolution};
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
-use std::collections::BTreeSet;
-
 use litellm_domain::ids::{EventId, OrgId, RequestId, RouterProfileId, TeamId};
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::GatedConfig;
-use litellm_domain::license::limits::LimitCounter;
 use litellm_domain::smart_routing::ConfigIssue;
 use litellm_domain::smart_routing::complexity::rubric::{self, PromptPreview};
 use litellm_domain::smart_routing::profile::{
@@ -29,12 +24,10 @@ use litellm_domain::smart_routing::profile::{
 use litellm_domain::smart_routing::tiers::TierDefinitions;
 use litellm_ports::clock::IdGen;
 use litellm_ports::idempotency::{Guarded, IdempotencyKey};
-use litellm_ports::license::LicenseRepo;
 use litellm_ports::provider::Protocol;
 pub use litellm_ports::router_profiles::ProfileRow;
 use litellm_ports::router_profiles::{
-    CapabilityClaims, ProfileDraft, ProfileVisibility, RouterProfileAdminRepo,
-    RouterProfileStoreError,
+    ProfileDraft, ProfileVisibility, RouterProfileAdminRepo, RouterProfileStoreError,
 };
 use litellm_ports::tenancy::{Actor, LimitTarget, TenancyError, TenancyRepo};
 use serde_json::{Value, json};
@@ -43,7 +36,6 @@ use crate::admin::failure::{AdminFailure, FieldError};
 use crate::admin::idempotent::{principal_id, request_digest};
 use crate::admin::tenancy::audit_entry;
 use crate::auth::{AuthError, DryRunSeats, resolve_requested_model};
-use crate::license::{Gate, GatedObject, LicenseError};
 use crate::platform::allowed;
 use crate::router::group_row;
 
@@ -228,80 +220,19 @@ fn digest_of(spec: &ProfileSpec) -> [u8; 32] {
     )
 }
 
-/// The `auto_router:<capability>` counters a write moves (§8.17.9, ruling 175a): one up per
-/// licensed capability `after` claims and `before` did not, one down per capability `before`
-/// claimed and `after` does not. They are accounting only: the `auto_router` license gate has
-/// decided before the write whether the profile may claim the capability.
-fn capability_claims(
-    before: &BTreeSet<&'static str>,
-    after: &BTreeSet<&'static str>,
-) -> CapabilityClaims {
-    let counter = |capability: &&'static str| LimitCounter::AutoRouter((*capability).to_owned());
-    CapabilityClaims {
-        claimed: after.difference(before).map(counter).collect(),
-        released: before.difference(after).map(counter).collect(),
-    }
-}
-
 /// The management use cases of the profiles.
-pub struct RouterProfileAdmin<R, G, L> {
+pub struct RouterProfileAdmin<R, G> {
     repo: R,
     ids: G,
-    gate: Gate<L, G>,
 }
 
-impl<R, G, L> RouterProfileAdmin<R, G, L>
+impl<R, G> RouterProfileAdmin<R, G>
 where
     R: RouterProfileAdminRepo,
     G: IdGen + 'static,
-    L: LicenseRepo + 'static,
 {
-    pub fn new(repo: R, ids: G, gate: Gate<L, G>) -> Self {
-        Self { repo, ids, gate }
-    }
-
-    /// The `auto_router` license gate (§8.17.4 table A): without the license a profile may not
-    /// start using a capability it did not use before; the defaults and a profile that uses fewer
-    /// capabilities pass. `before` is what the stored profile used (nothing for a create).
-    async fn gate_capabilities(
-        &self,
-        actor: &Actor,
-        before: BTreeSet<&'static str>,
-        after: &RouterProfileConfig,
-        name: &str,
-        org: Option<OrgId>,
-    ) -> Result<(), AdminFailure> {
-        let used = after.licensed_capabilities();
-        if used.is_empty() {
-            return Ok(());
-        }
-        let names = |set: BTreeSet<&'static str>| {
-            GatedConfig::Names(set.into_iter().map(str::to_owned).collect())
-        };
-        let object = GatedObject {
-            kind: "router_profile",
-            id: name.to_owned(),
-            org,
-        };
-        self.gate
-            .check_write(
-                actor,
-                FeatureId::AutoRouter,
-                Some(&names(before)),
-                Some(&names(used)),
-                &object,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|error| match error {
-                LicenseError::LicenseRequired { feature } => AdminFailure::LicenseRequired {
-                    feature: feature.id().to_owned(),
-                },
-                other => {
-                    tracing::error!(error = %other, "the license gate failed");
-                    AdminFailure::Persistence
-                }
-            })
+    pub fn new(repo: R, ids: G) -> Self {
+        Self { repo, ids }
     }
 
     /// A write to a missing profile and to one the caller cannot see are both refused alike,
@@ -468,9 +399,6 @@ where
                 spec.default_target.as_deref(),
             )
             .await?;
-        self.gate_capabilities(actor, BTreeSet::new(), &config, &spec.name, spec.org)
-            .await?;
-        let claims = capability_claims(&BTreeSet::new(), &config.licensed_capabilities());
         let draft = ProfileDraft {
             org: spec.org,
             name: spec.name,
@@ -487,7 +415,7 @@ where
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
         match self
             .repo
-            .create(&audit, id, &draft, &record, &claims)
+            .create(&audit, id, &draft, &record)
             .await
             .map_err(store_failure)?
         {
@@ -524,10 +452,6 @@ where
         let config = self
             .checked(current.draft.org, kind, stored, default_target.as_deref())
             .await?;
-        let before = current.draft.config.licensed_capabilities();
-        self.gate_capabilities(actor, before.clone(), &config, &name, current.draft.org)
-            .await?;
-        let claims = capability_claims(&before, &config.licensed_capabilities());
         let draft = ProfileDraft {
             org: current.draft.org,
             name,
@@ -537,7 +461,7 @@ where
         };
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
         self.repo
-            .update(&audit, id, expected_version, &draft, &claims)
+            .update(&audit, id, expected_version, &draft)
             .await
             .map_err(store_failure)
     }
@@ -552,13 +476,9 @@ where
     ) -> Result<(), AdminFailure> {
         let current = self.load_for_write(actor, id).await?;
         let version = expected_version.unwrap_or(current.version);
-        let claims = capability_claims(
-            &current.draft.config.licensed_capabilities(),
-            &BTreeSet::new(),
-        );
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
         self.repo
-            .delete(&audit, id, current.draft.org, version, &claims)
+            .delete(&audit, id, current.draft.org, version)
             .await
             .map_err(store_failure)
     }
@@ -608,11 +528,10 @@ pub trait RouterProfileFlows: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = Result<(), AdminFailure>> + Send;
 }
 
-impl<R, G, L> RouterProfileFlows for RouterProfileAdmin<R, G, L>
+impl<R, G> RouterProfileFlows for RouterProfileAdmin<R, G>
 where
     R: RouterProfileAdminRepo + 'static,
     G: IdGen + 'static,
-    L: LicenseRepo + 'static,
 {
     async fn list(
         &self,

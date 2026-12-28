@@ -14,7 +14,6 @@ use litellm_api_http::session::PublicEdge;
 use litellm_app::agents::identity::{AgentIdentityAdmin, TrustedProviders};
 use litellm_app::auth::{AuthError, DryRunSeat, DryRunSeats};
 use litellm_app::identity::directory::LoadedProvider;
-use litellm_app::license::{Gate, GateCounters};
 use litellm_app::platform::subscription_accounts::SubscriptionAccountAdmin;
 use litellm_app::router::smart::adaptive::AdaptiveAccumulator;
 use litellm_app::router::smart::admin::{RouterProfileAdmin, RouterRoutingTest};
@@ -32,7 +31,6 @@ use litellm_infra_postgres::adaptive::PgAdaptiveStore;
 use litellm_infra_postgres::admin_router_profiles::PgRouterProfileAdminRepo;
 use litellm_infra_postgres::agent_identities::PgAgentIdentityRepo;
 use litellm_infra_postgres::ids::to_uuid;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::shadow_evals::PgShadowEvalAdminRepo;
 use litellm_infra_postgres::smart_insight::PgSmartInsightRepo;
 use litellm_infra_postgres::subscription_accounts::PgSubscriptionAdminRepo;
@@ -51,12 +49,6 @@ pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge
     let profiles = Arc::new(RouterProfileAdmin::new(
         PgRouterProfileAdminRepo::new(&base.pools),
         UlidGen,
-        Gate::new(
-            base.license.clone(),
-            PgLicenseRepo::new(&base.pools, Arc::new(UlidGen)),
-            UlidGen,
-            Arc::new(GateCounters::default()),
-        ),
     ));
     let accounts = Arc::new(SubscriptionAccountAdmin::new(
         PgSubscriptionAdminRepo::new(&base.pools),
@@ -73,7 +65,6 @@ pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge
         PgAdaptiveStore::new(&base.pools),
         PgSmartInsightRepo::new(&base.pools),
         Arc::new(AdaptiveAccumulator::default()),
-        base.license.clone(),
     ));
     let shadow = Arc::new(ShadowEvalAdmin::new(
         PgShadowEvalAdminRepo::new(&base.pools),
@@ -1191,7 +1182,7 @@ fn complexity(org: OrgId, name: &str, extra: Value) -> Value {
     json!({"org_id": org.to_string(), "name": name, "kind": "complexity", "config": config})
 }
 
-/// Every way to switch on a licensed capability: the key, and the members that do it.
+/// Every router capability beyond the defaults: the key, and the members that switch it on.
 fn capability_paths() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -1242,28 +1233,6 @@ fn capability_paths() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// The `auto_router:<capability>` counter of `capability` as stored.
-async fn held(rig: &AdminRig, capability: &str) -> i64 {
-    sqlx::query_scalar!(
-        "SELECT value FROM license_usage WHERE name = $1",
-        format!("auto_router:{capability}")
-    )
-    .fetch_one(&rig.base.pool)
-    .await
-    .unwrap()
-}
-
-/// The sum of the `auto_router:<capability>` counters.
-async fn held_total(rig: &AdminRig) -> i64 {
-    sqlx::query_scalar!(
-        r#"SELECT COALESCE(sum(value), 0)::bigint AS "n!" FROM license_usage
-            WHERE starts_with(name, 'auto_router:')"#
-    )
-    .fetch_one(&rig.base.pool)
-    .await
-    .unwrap()
-}
-
 async fn profile_count(rig: &AdminRig) -> i64 {
     sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM router_profiles"#)
         .fetch_one(&rig.base.pool)
@@ -1271,38 +1240,18 @@ async fn profile_count(rig: &AdminRig) -> i64 {
         .unwrap()
 }
 
-/// The allowance the availability check reports for `capability` at the organization.
-async fn allowance(rig: &AdminRig, who: &Browser, org: OrgId, capability: &str) -> Value {
-    let uri = format!("{PROFILES}/availability");
-    let (status, reply) = post_plain(rig, who, &uri, &json!({"org_id": org.to_string()})).await;
-    assert_eq!(status, StatusCode::OK, "{reply}");
-    reply["allowances"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["key"] == capability)
-        .cloned()
-        .unwrap()
-}
-
-/// User ruling 2026-12-02 with ruling 175a (design §8.24.1, §8.17.9): without the `auto_router`
-/// license every path to a gated capability is refused with 403 `license_required` naming the
-/// feature and stores nothing, the defaults pass; with it every path is allowed. Each write moves
-/// the `auto_router:<capability>` counters in its own transaction (a create claims, an edit
-/// trades, a delete releases) and the availability check reads them; after a lapse narrowing
-/// passes and widening is refused again.
+/// Design §8.24.1: a profile of the defaults and one of every capability are created alike, an edit
+/// trades one capability for another at the version read, and a delete removes the profile.
 #[tokio::test]
-async fn gated_router_capabilities_need_auto_router_and_the_counters_follow_every_write() {
-    let rig = AdminRig::new("rp_license_gate").await;
+async fn a_profile_with_every_capability_is_created_changed_and_deleted() {
+    let rig = AdminRig::new("rp_capabilities").await;
     platform(&rig).await;
     let oa = org_admin(&rig).await;
     let org = rig.base.org;
     for name in ["fast", "mid", "strong", "deep"] {
         group(&rig, Some(org), name).await;
     }
-    let v2 = || json!({"classifier_type": "heuristic_v2"});
-
-    // Unlicensed: the defaults pass and claim nothing; every path to a capability is refused.
+    let before = profile_count(&rig).await;
     let (status, plain) = post(
         &rig,
         &oa,
@@ -1312,71 +1261,8 @@ async fn gated_router_capabilities_need_auto_router_and_the_counters_follow_ever
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{plain}");
-    let before = profile_count(&rig).await;
+    let mut stored = 1;
     for (i, (path, extra)) in capability_paths().into_iter().enumerate() {
-        let (status, refused) = post(
-            &rig,
-            &oa,
-            PROFILES,
-            &format!("u{i}"),
-            &complexity(org, &format!("gated-{i}"), extra),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {refused}");
-        assert_eq!(code(&refused), "license_required", "{path}");
-        assert_eq!(
-            refused["error"]["details"]["feature_id"], "auto_router",
-            "{path}"
-        );
-    }
-    assert_eq!(
-        profile_count(&rig).await,
-        before,
-        "a refused write stores nothing"
-    );
-    assert_eq!(held_total(&rig).await, 0, "nothing claimed a capability");
-    let plain_uri = format!("{PROFILES}/{}", plain["id"].as_str().unwrap());
-    let keywords = complexity(org, "x", json!({"simple_keywords": ["hi"]}))["config"].clone();
-    let (status, refused) = patch(
-        &rig,
-        &oa,
-        &plain_uri,
-        Some("\"1\""),
-        &json!({"config": keywords.clone()}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-    assert_eq!(code(&refused), "license_required");
-    let none = allowance(&rig, &oa, org, "heuristic_v2").await;
-    assert_eq!(none["limit"], 0, "{none}");
-    assert_eq!(none["available"], false, "{none}");
-
-    // Licensed: every path is allowed and counted.
-    rig.base.grant(&["auto_router"]).await;
-    let (status, first) = post(
-        &rig,
-        &oa,
-        PROFILES,
-        "l0",
-        &complexity(org, "first-v2", v2()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{first}");
-    let (status, second) = post(
-        &rig,
-        &oa,
-        PROFILES,
-        "l1",
-        &complexity(org, "second-v2", v2()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{second}");
-    assert_eq!(held(&rig, "heuristic_v2").await, 2);
-    let open = allowance(&rig, &oa, org, "heuristic_v2").await;
-    assert_eq!(open["limit"], Value::Null, "{open}");
-    assert_eq!(open["available"], true, "{open}");
-    for (i, (path, extra)) in capability_paths().into_iter().enumerate() {
-        let claimed = held_total(&rig).await;
         let (status, made) = post(
             &rig,
             &oa,
@@ -1386,72 +1272,24 @@ async fn gated_router_capabilities_need_auto_router_and_the_counters_follow_ever
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{path}: {made}");
-        assert!(
-            held_total(&rig).await > claimed,
-            "{path} claims a capability"
-        );
+        stored += 1;
     }
+    assert_eq!(profile_count(&rig).await, before + stored);
 
-    // An edit trades one capability for another; a delete releases what the profile held.
-    let v2_held = held(&rig, "heuristic_v2").await;
-    let custom_held = held(&rig, "customization").await;
-    let first_uri = format!("{PROFILES}/{}", first["id"].as_str().unwrap());
-    let (status, traded) = patch(
-        &rig,
-        &oa,
-        &first_uri,
-        Some("\"1\""),
-        &json!({"config": keywords}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{traded}");
-    assert_eq!(held(&rig, "heuristic_v2").await, v2_held - 1);
-    assert_eq!(held(&rig, "customization").await, custom_held + 1);
-    let second_uri = format!("{PROFILES}/{}", second["id"].as_str().unwrap());
-    let (status, _) = delete(&rig, &oa, &second_uri).await;
+    let uri = format!("{PROFILES}/{}", plain["id"].as_str().unwrap());
+    for (version, extra) in [
+        ("\"1\"", json!({"classifier_type": "heuristic_v2"})),
+        ("\"2\"", json!({"simple_keywords": ["hi"]})),
+        ("\"3\"", json!({})),
+    ] {
+        let config = complexity(org, "x", extra)["config"].clone();
+        let (status, changed) =
+            patch(&rig, &oa, &uri, Some(version), &json!({"config": config})).await;
+        assert_eq!(status, StatusCode::OK, "{version}: {changed}");
+    }
+    let (status, _) = delete(&rig, &oa, &uri).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(held(&rig, "heuristic_v2").await, v2_held - 2);
-
-    // The license lapses: the existing routers keep working, narrowing passes and releases,
-    // widening is refused, an edit that keeps the capabilities passes.
-    rig.base
-        .condition(
-            crate::support::license_kit::Condition::Lapsed,
-            &["auto_router"],
-        )
-        .await;
-    let defaults = complexity(org, "x", json!({}))["config"].clone();
-    let custom_now = held(&rig, "customization").await;
-    let (status, narrowed) = patch(
-        &rig,
-        &oa,
-        &first_uri,
-        Some("\"2\""),
-        &json!({"config": defaults}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{narrowed}");
-    assert_eq!(held(&rig, "customization").await, custom_now - 1);
-    let wider = complexity(org, "x", v2())["config"].clone();
-    let (status, refused) = patch(
-        &rig,
-        &oa,
-        &first_uri,
-        Some("\"3\""),
-        &json!({"config": wider}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-    assert_eq!(code(&refused), "license_required");
-    let (status, same) = patch(
-        &rig,
-        &oa,
-        &first_uri,
-        Some("\"3\""),
-        &json!({"tags": ["still-ok"]}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{same}");
+    assert_eq!(profile_count(&rig).await, before + stored - 1);
 }
 
 const ISSUER: &str = "https://login.example.test/tenant-1/v2.0";
@@ -1803,59 +1641,6 @@ async fn adaptive_state_shows_cells_only_of_readable_adaptive_profiles() {
     let (_, all, _) = get(&rig, &admin, &format!("{PROFILES}/adaptive-state")).await;
     assert_eq!(all["items"].as_array().unwrap().len(), 3, "{all}");
     let anonymous = super::Req::new(Method::GET, &format!("{PROFILES}/adaptive-state"))
-        .send(&rig.app)
-        .await;
-    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
-}
-
-/// `POST /auto_router/availability` [ENT] at `POST /admin/v1/router-profiles/availability`,
-/// unlicensed: no gated capability has an allowance (user ruling 2026-12-02, ruling 175a) and the
-/// check needs a writer of profiles at the owner.
-#[tokio::test]
-async fn availability_lists_the_gated_capabilities_and_needs_a_writer() {
-    let rig = AdminRig::new("rp_availability").await;
-    let (admin, _) = platform(&rig).await;
-    let oa = org_admin(&rig).await;
-    let other = second_org(&rig).await;
-    let uri = format!("{PROFILES}/availability");
-    let (status, reply) = post_plain(&rig, &admin, &uri, &json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{reply}");
-    let allowances = reply["allowances"].as_array().unwrap();
-    let keys: Vec<&str> = allowances
-        .iter()
-        .map(|a| a["key"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        keys,
-        ["heuristic_v2", "capability", "llm_v2", "customization"]
-    );
-    assert!(
-        allowances
-            .iter()
-            .all(|a| a["limit"] == 0 && a["available"] == false),
-        "unlicensed: none"
-    );
-    assert!(allowances.iter().all(|a| a["used_by_this_router"] == false));
-    assert_eq!(reply["error"], Value::Null);
-
-    let (status, _) = post_plain(&rig, &oa, &uri, &json!({"org_id": other.to_string()})).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = post_plain(
-        &rig,
-        &oa,
-        &uri,
-        &json!({"org_id": rig.base.org.to_string()}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = post_plain(&rig, &oa, &uri, &json!({})).await;
-    assert_eq!(
-        status,
-        StatusCode::FORBIDDEN,
-        "a gateway-wide check is the platform's"
-    );
-    let anonymous = super::Req::new(Method::POST, &uri)
-        .json(&json!({}))
         .send(&rig.app)
         .await;
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);

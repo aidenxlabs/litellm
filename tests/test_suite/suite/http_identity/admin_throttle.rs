@@ -318,7 +318,6 @@ async fn route_is_the_raw_path_without_query() {
     // query, never the matched route template.
     let rig = AdminRig::new("admin_edge_raw_route").await;
     rig.bootstrap().await;
-    rig.base.grant(&["key_route_acl"]).await;
     let boss = rig.browser_with("oa@example.test", None, true).await;
     let org = format!("/admin/v1/organizations/{}", rig.base.org);
     let me_only = key_with_routes(&rig, &boss, "me-only", &["/admin/v1/me".to_owned()]).await;

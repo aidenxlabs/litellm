@@ -2,7 +2,6 @@ pub(crate) mod admin_lists;
 mod config;
 pub(crate) mod delivery;
 mod egress_entries;
-mod entitlement;
 mod export;
 mod internal_consumer;
 mod payloads;

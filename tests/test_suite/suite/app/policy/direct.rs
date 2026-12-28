@@ -1,11 +1,10 @@
 //! The policies attached to a key, a project, a team and a user (plan P9 Task 11, design §8.23.2)
-//! on their way into the principal, and the license gate on attaching them to a key.
+//! on their way into the principal, and what a key issued with them stores.
 
 use std::collections::BTreeSet;
 
 use litellm_app::admin::keys::{KeyRequest, OwnerRef};
 use litellm_domain::ids::{OrgId, ProjectId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::revision::bump;
 use litellm_ports::config::ConfigScope;
@@ -32,7 +31,6 @@ async fn publish(pool: &PgPool, org: OrgId) {
 async fn direct_policies_reach_the_principal_once_each_in_layer_order() {
     bounded(async {
         let mut rig = Rig::new("pol_direct_principal").await;
-        rig.grant(&["scoped_policies"]).await;
         let pool = rig.fx.h.pool.clone();
         let project =
             GuardrailFixture::project(&pool, rig.fx.org, rig.fx.team.ulid(), "pol-project")
@@ -82,47 +80,30 @@ async fn direct_policies_reach_the_principal_once_each_in_layer_order() {
 }
 
 #[tokio::test]
-async fn attaching_policies_to_a_key_needs_the_scoped_policies_license() {
+async fn a_key_stores_the_policies_it_is_issued_with_and_its_successor_keeps_them() {
     bounded(async {
-        let rig = Rig::new("pol_direct_key_license").await;
+        let rig = Rig::new("pol_direct_key_stored").await;
         let with_policies = |name: &str, policies: &[&str]| KeyRequest {
             name: name.to_owned(),
             policies: names(policies),
             ..request(rig.fx.team, OwnerRef::User(rig.fx.owner))
         };
-        let refused = rig
-            .keys()
-            .create(
-                &rig.fx.admin,
-                with_policies("a", &["p"]),
-                "lic-1",
-                &json!({"name": "a"}),
-            )
-            .await;
-        assert!(matches!(
-            refused,
-            Err(KeyError::LicenseRequired {
-                feature: FeatureId::ScopedPolicies
-            })
-        ));
         rig.keys()
             .create(
                 &rig.fx.admin,
-                with_policies("core", &[]),
-                "lic-2",
-                &json!({"name": "core"}),
+                with_policies("unbound", &[]),
+                "bind-1",
+                &json!({"name": "unbound"}),
             )
             .await
             .unwrap();
-
-        rig.grant(&["scoped_policies"]).await;
         let issued = rig
             .keys()
             .create(
                 &rig.fx.admin,
-                with_policies("licensed", &["p"]),
-                "lic-3",
-                &json!({"name": "licensed"}),
+                with_policies("bound", &["p"]),
+                "bind-2",
+                &json!({"name": "bound"}),
             )
             .await
             .unwrap();
@@ -140,7 +121,12 @@ async fn attaching_policies_to_a_key_needs_the_scoped_policies_license() {
 
         let rotated = rig
             .keys()
-            .rotate(&rig.fx.admin, issued.key, "lic-4", &json!({"rotate": true}))
+            .rotate(
+                &rig.fx.admin,
+                issued.key,
+                "bind-3",
+                &json!({"rotate": true}),
+            )
             .await
             .unwrap();
         let carried = sqlx::query_scalar!(
@@ -160,7 +146,6 @@ async fn attaching_policies_to_a_key_needs_the_scoped_policies_license() {
 async fn a_key_refuses_policy_names_a_request_could_not_carry() {
     bounded(async {
         let rig = Rig::new("pol_direct_key_names").await;
-        rig.grant(&["scoped_policies"]).await;
         for bad in [names(&["has space"]), names(&[""]), vec!["x".repeat(129)]] {
             let refused = rig
                 .keys()

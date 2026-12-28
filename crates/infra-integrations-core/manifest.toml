@@ -8,7 +8,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "GenericApiConfig"
 secrets = ["signing_secret"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -58,7 +57,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "callback.gcs_bucket"
 config_schema = "GcsBucketConfig"
 secrets = ["service_account"]
 batch = { max_events = 64, max_bytes = "4MiB", max_linger = "5s" }
@@ -88,7 +86,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed", "admin_audit"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "callback.azure_blob"
 config_schema = "AzureBlobConfig"
 secrets = ["client_secret", "account_key"]
 batch = { max_events = 64, max_bytes = "4MiB", max_linger = "5s" }
@@ -127,7 +124,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "callback.gcs_pubsub"
 config_schema = "GcsPubsubConfig"
 secrets = ["service_account"]
 batch = { max_events = 500, max_bytes = "8MiB", max_linger = "5s" }
@@ -160,7 +156,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "OtlpConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -202,7 +197,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed", "admin_audit"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "S3Config"
 secrets = ["access_key_id", "secret_access_key", "session_token"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -260,7 +254,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "SqsConfig"
 secrets = ["access_key_id", "secret_access_key", "session_token"]
 batch = { max_events = 64, max_bytes = "2MiB", max_linger = "5s" }
@@ -293,7 +286,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "DynamoDbConfig"
 secrets = ["access_key_id", "secret_access_key", "session_token"]
 batch = { max_events = 64, max_bytes = "2MiB", max_linger = "5s" }
@@ -323,7 +315,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "LangsmithConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -358,7 +349,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "OpikConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -388,7 +378,6 @@ delivery = "event"
 consumes = ["usage"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "BraintrustConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -418,7 +407,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PosthogConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -445,7 +433,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "ArgillaConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -481,7 +468,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["space_id", "api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -514,7 +500,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -550,7 +535,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["public_key", "secret_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -583,7 +567,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["public_key", "secret_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -616,7 +599,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -649,7 +631,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["token"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -682,7 +663,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -718,7 +698,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -757,7 +736,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["ingestion_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -790,7 +768,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -826,7 +803,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["license_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -859,7 +835,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["username", "password"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -895,7 +870,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PresetConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -928,7 +902,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "DatadogLlmObsConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -959,7 +932,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "GalileoConfig"
 secrets = ["api_key", "username", "password"]
 batch = { max_events = 1, max_bytes = "4MiB", max_linger = "5s" }
@@ -989,7 +961,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "LiteralAiConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -1016,7 +987,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "DeepevalConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -1044,7 +1014,6 @@ delivery = "event"
 consumes = ["usage"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "HeliconeConfig"
 secrets = ["api_key"]
 batch = { max_events = 1, max_bytes = "4MiB", max_linger = "5s" }
@@ -1068,7 +1037,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "LunaryConfig"
 secrets = ["api_key"]
 batch = { max_events = 512, max_bytes = "4MiB", max_linger = "5s" }
@@ -1092,7 +1060,6 @@ delivery = "event"
 consumes = ["usage"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "AthinaConfig"
 secrets = ["api_key"]
 batch = { max_events = 1, max_bytes = "4MiB", max_linger = "5s" }
@@ -1116,7 +1083,6 @@ delivery = "event"
 consumes = ["usage"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PromptlayerConfig"
 secrets = ["api_key"]
 batch = { max_events = 1, max_bytes = "4MiB", max_linger = "5s" }
@@ -1140,7 +1106,6 @@ delivery = "event"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "GreenscaleConfig"
 secrets = ["api_key"]
 batch = { max_events = 1, max_bytes = "4MiB", max_linger = "5s" }
@@ -1164,7 +1129,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed", "admin_audit"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "AzureSentinelConfig"
 secrets = ["client_secret"]
 batch = { max_events = 500, max_bytes = "1MiB", max_linger = "5s" }
@@ -1203,7 +1167,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "DatadogConfig"
 secrets = ["api_key"]
 batch = { max_events = 1000, max_bytes = "8MiB", max_linger = "5s" }
@@ -1234,7 +1197,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "DatadogMetricsConfig"
 secrets = ["api_key", "app_key"]
 batch = { max_events = 300, max_bytes = "2MiB", max_linger = "10s" }
@@ -1258,7 +1220,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "ClickhouseConfig"
 secrets = ["user", "password"]
 batch = { max_events = 10000, max_bytes = "16MiB", max_linger = "1s" }
@@ -1288,7 +1249,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "ZerobusConfig"
 secrets = ["client_secret"]
 batch = { max_events = 500, max_bytes = "4MiB", max_linger = "5s" }
@@ -1324,7 +1284,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "SupabaseConfig"
 secrets = ["api_key"]
 batch = { max_events = 100, max_bytes = "4MiB", max_linger = "5s" }
@@ -1351,7 +1310,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed"]
 requires_content = "optional"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "PointfiveConfig"
 secrets = ["api_key"]
 batch = { max_events = 1000, max_bytes = "16MiB", max_linger = "5m" }
@@ -1375,7 +1333,6 @@ delivery = "event"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "LagoConfig"
 secrets = ["api_key"]
 batch = { max_events = 100, max_bytes = "1MiB", max_linger = "5s" }
@@ -1406,7 +1363,6 @@ delivery = "event"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["global", "org", "team", "key"]
-feature = "core"
 config_schema = "OpenMeterConfig"
 secrets = ["api_key"]
 batch = { max_events = 100, max_bytes = "1MiB", max_linger = "5s" }
@@ -1433,7 +1389,6 @@ delivery = "scheduled"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["global", "org"]
-feature = "core"
 config_schema = "FocusConfig"
 secrets = ["access_key_id", "secret_access_key", "service_account"]
 legacy_names = ["focus"]
@@ -1485,7 +1440,6 @@ delivery = "scheduled"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["global", "org"]
-feature = "core"
 config_schema = "VantageConfig"
 secrets = ["api_key", "integration_token"]
 legacy_names = ["vantage"]
@@ -1517,7 +1471,6 @@ delivery = "scheduled"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["global", "org"]
-feature = "core"
 config_schema = "MavvrikConfig"
 secrets = ["api_key"]
 legacy_names = ["mavvrik"]
@@ -1548,7 +1501,6 @@ delivery = "scheduled"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["global", "org"]
-feature = "core"
 config_schema = "TernaryConfig"
 secrets = ["api_key"]
 legacy_names = ["ternary"]
@@ -1579,7 +1531,6 @@ delivery = "scheduled"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["global", "org"]
-feature = "core"
 config_schema = "CloudZeroConfig"
 secrets = ["api_key"]
 legacy_names = ["cloudzero"]
@@ -1614,7 +1565,6 @@ delivery = "scheduled"
 consumes = ["usage"]
 requires_content = "never"
 scopes = ["global", "org"]
-feature = "core"
 config_schema = "DatadogCostConfig"
 secrets = ["api_key", "app_key"]
 legacy_names = ["datadog_cost_management"]
@@ -1647,7 +1597,6 @@ delivery = "event"
 consumes = ["usage", "usage_failed", "budget_alert", "key_lifecycle", "admin_audit", "guardrail_verdict", "alert", "uncertain_backlog", "failed_tracking_spend", "contract_overage", "end_user_capacity", "ops", "license", "identity", "mcp"]
 requires_content = "optional"
 scopes = ["global"]
-feature = "core"
 config_schema = "InternalConfig"
 secrets = []
 batch = { max_events = 256, max_bytes = "4MiB", max_linger = "1s" }

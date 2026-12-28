@@ -69,7 +69,6 @@ impl ServiceMetrics for Gauge {
     fn integration_delivery(&self, _: &'static str, _: litellm_ports::telemetry::DeliveryOutcome) {}
     fn integration_lag(&self, _: &'static str, _: std::time::Duration) {}
     fn integration_dlq(&self, _: &'static str) {}
-    fn license_deferred_events(&self, _: &'static str, _: u64) {}
     fn guardrail(
         &self,
         _: &'static str,

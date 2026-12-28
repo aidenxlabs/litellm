@@ -84,7 +84,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{- define "litellm.secretEnvs" -}}
-{{- list (list "LITELLM_PG_URL" "pgUrl" true) (list "LITELLM_PG_LISTEN_URL" "pgListenUrl" true) (list "LITELLM_REDIS_URL" "redisUrl" true) (list "LITELLM_KEK_K1" "kek" true) (list "LITELLM_MASTER_KEY" "masterKey" false) (list "LITELLM_LICENSE" "license" false) (list "LITELLM_DRAIN_TOKEN" "drainToken" false) | toJson -}}
+{{- list (list "LITELLM_PG_URL" "pgUrl" true) (list "LITELLM_PG_LISTEN_URL" "pgListenUrl" true) (list "LITELLM_REDIS_URL" "redisUrl" true) (list "LITELLM_KEK_K1" "kek" true) (list "LITELLM_MASTER_KEY" "masterKey" false) (list "LITELLM_DRAIN_TOKEN" "drainToken" false) | toJson -}}
 {{- end -}}
 
 {{- define "litellm.env" -}}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE integration_cursors SET cursor_seq = 2, state = 'deferred_unlicensed'\n              WHERE integration_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c29219b70d3366a58515a3f8b9e47be76a584451d1b3f85ba2689762c9b96688"
+}

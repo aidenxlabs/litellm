@@ -65,7 +65,6 @@ pub struct Row {
     pub id: RowId,
     pub status: (RowStatus, Option<String>),
     pub reason_cell: Option<String>,
-    pub enterprise: bool,
     pub credentials_ready: Option<bool>,
     pub marker: bool,
     /// Native endpoint abbreviations of an appendix A.1 provider row; empty for every other row.
@@ -178,7 +177,6 @@ fn heading_count(heading: &str) -> Option<usize> {
 fn build_row(
     id: String,
     status_cell: &str,
-    enterprise: bool,
     credentials_ready: Option<bool>,
 ) -> Result<Row, XtaskError> {
     let status = RowStatus::parse(status_cell)?;
@@ -188,7 +186,6 @@ fn build_row(
         id: RowId(id),
         status,
         reason_cell,
-        enterprise,
         credentials_ready,
         marker,
         endpoints: Vec::new(),
@@ -253,7 +250,6 @@ fn a1_rows(lines: &[&str]) -> Result<Vec<Row>, XtaskError> {
             let mut row = build_row(
                 format!("A1:{}", provider.trim_matches('`')),
                 status,
-                false,
                 Some(credentials_ready),
             )?;
             row.endpoints = endpoint_abbreviations(endpoints);
@@ -296,7 +292,7 @@ fn a2_rows(lines: &[&str]) -> Result<(Vec<Row>, DomainCounts), XtaskError> {
                 )));
             }
             for cells in &table.rows {
-                let [method, path, _source, enterprise, status] = cells.as_slice() else {
+                let [method, path, _source, _enterprise, status] = cells.as_slice() else {
                     return Err(XtaskError::Parity(format!(
                         "appendix A.2 row in `{heading}` has {} cells instead of 5",
                         cells.len()
@@ -305,7 +301,6 @@ fn a2_rows(lines: &[&str]) -> Result<(Vec<Row>, DomainCounts), XtaskError> {
                 rows.push(build_row(
                     format!("A2-g{number:02}:{method} {}", path.trim_matches('`')),
                     status,
-                    *enterprise == "ENT",
                     None,
                 )?);
             }
@@ -344,14 +339,14 @@ const ENTERPRISE_SUFFIX: &str = " [ENT]";
 const S11_ANCHOR: &str = "**集成与故障注入**";
 const A1_COUNT_SUFFIX: &str = " 个 provider 逐行列出";
 
-/// The key of a row: the first cell with backticks removed and a trailing ` [ENT]` cut. Whether the
-/// row is an enterprise item is read from the raw cell (any `[ENT` marker).
-fn row_key(cell: &str) -> (String, bool) {
-    let enterprise = cell.contains("[ENT");
+/// The key of a row: the first cell with backticks removed and a trailing ` [ENT]` cut.
+fn row_key(cell: &str) -> String {
     let plain = cell.replace('`', "");
     let plain = plain.trim();
-    let key = plain.strip_suffix(ENTERPRISE_SUFFIX).unwrap_or(plain);
-    (key.to_owned(), enterprise)
+    plain
+        .strip_suffix(ENTERPRISE_SUFFIX)
+        .unwrap_or(plain)
+        .to_owned()
 }
 
 struct Chunk<'a> {
@@ -410,7 +405,7 @@ fn status_rows(prefix: &str, body: &[&str]) -> Result<Vec<Row>, XtaskError> {
             continue;
         };
         for cells in &table.rows {
-            let (key, enterprise) = row_key(cells.first().copied().unwrap_or_default());
+            let key = row_key(cells.first().copied().unwrap_or_default());
             if key.is_empty() {
                 return Err(XtaskError::Parity(format!(
                     "{prefix}: a table row has an empty key cell"
@@ -422,12 +417,7 @@ fn status_rows(prefix: &str, body: &[&str]) -> Result<Vec<Row>, XtaskError> {
                 )));
             }
             let status_cell = cells.get(status_col).copied().unwrap_or_default();
-            rows.push(build_row(
-                format!("{prefix}:{key}"),
-                status_cell,
-                enterprise,
-                None,
-            )?);
+            rows.push(build_row(format!("{prefix}:{key}"), status_cell, None)?);
         }
     }
     Ok(rows)
@@ -487,7 +477,7 @@ pub fn extract_s11(design: &str) -> Result<Vec<Row>, XtaskError> {
     let mut seen = std::collections::BTreeSet::new();
     let mut rows = Vec::new();
     for cells in &table.rows {
-        let (key, enterprise) = row_key(cells.first().copied().unwrap_or_default());
+        let key = row_key(cells.first().copied().unwrap_or_default());
         if !seen.insert(key.clone()) {
             return Err(XtaskError::Parity(format!(
                 "S11: duplicate scenario `{key}`"
@@ -497,7 +487,6 @@ pub fn extract_s11(design: &str) -> Result<Vec<Row>, XtaskError> {
             id: RowId(format!("S11:{key}")),
             status: (RowStatus::FromEvidence, None),
             reason_cell: None,
-            enterprise,
             credentials_ready: None,
             marker: false,
             endpoints: Vec::new(),

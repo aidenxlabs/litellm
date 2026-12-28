@@ -15,7 +15,6 @@ mod ids;
 mod instances;
 mod integrations;
 mod jobs;
-mod license;
 mod mcp;
 mod models;
 mod p4_schema;

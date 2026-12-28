@@ -42,8 +42,6 @@ pub struct Evidence {
     pub kind: EvidenceKind,
     pub fresh: Freshness,
     #[serde(default)]
-    pub license_gate: bool,
-    #[serde(default)]
     pub reviewer: Option<String>,
     #[serde(default)]
     pub note: Option<String>,

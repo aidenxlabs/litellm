@@ -34,7 +34,6 @@ use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
 use crate::admin::visible_keyset;
 use crate::jobs::{Job, RunFailure, Schedule};
-use crate::license::LicenseHandle;
 
 const VERIFY_JOB: JobName = JobName("domain_claim_verify");
 const VERIFY_PERIOD: Duration = Duration::from_secs(600);
@@ -459,7 +458,6 @@ fn merge_target(party: &MergeParty) -> Target {
 pub struct IdentityLinks<R, G> {
     repo: R,
     ids: G,
-    license: LicenseHandle,
 }
 
 impl<R, G> IdentityLinks<R, G>
@@ -467,8 +465,8 @@ where
     R: UserIdentityRepo,
     G: IdGen,
 {
-    pub fn new(repo: R, ids: G, license: LicenseHandle) -> Self {
-        Self { repo, ids, license }
+    pub fn new(repo: R, ids: G) -> Self {
+        Self { repo, ids }
     }
 
     /// At most `want` links of `user` and/or of the providers owned by `org` with an id above
@@ -519,12 +517,7 @@ where
             .await
             .map_err(|e| hide_missing(actor, write, e.into()))?;
         permit(actor, write, &identity_target(&row))?;
-        let evaluation = self.license.load();
-        let limits = evaluation.effective_license.map(|_| evaluation.limits);
-        Ok(self
-            .repo
-            .unlink(&self.audit(actor), id, row.user, limits.as_ref())
-            .await?)
+        Ok(self.repo.unlink(&self.audit(actor), id, row.user).await?)
     }
 
     /// Moves the links, memberships and keys of `from` to `into` and deactivates `from`. Both
@@ -583,12 +576,10 @@ where
                 }
             }
         }
-        let evaluation = self.license.load();
         let req = MergeRequest {
             from,
             into,
             org: source.home_org,
-            limits: evaluation.effective_license.map(|_| evaluation.limits),
             source_audit: EventId::new(self.ids.ulid()),
             foreign_links_allowed,
         };

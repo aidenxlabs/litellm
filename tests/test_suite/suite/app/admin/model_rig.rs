@@ -14,7 +14,6 @@ use litellm_app::admin::models::{
 use litellm_app::admin::routing::RoutingAdmin;
 use litellm_app::admin::settings::SettingsAdmin;
 use litellm_app::admin::tenancy::Tenancy;
-use litellm_app::license::{Gate, GateCounters, LicenseHandle};
 use litellm_app::secrets::{CredentialService, PlaintextCache};
 use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::admission::priority::GroupAdmission;
@@ -28,7 +27,6 @@ use litellm_infra_postgres::admin_models::PgModelAdminRepo;
 use litellm_infra_postgres::credentials::PgCredentialRepo;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::kek::PgKekStore;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::settings::PgSettingsRepo;
 use litellm_infra_postgres::snapshot::PgSnapshotSource;
@@ -46,7 +44,7 @@ use sqlx::PgPool;
 use ulid::Ulid;
 use zeroize::Zeroizing;
 
-pub(super) type Models = ModelsAdmin<PgModelAdminRepo, PgTenancyRepo, UlidGen, PgLicenseRepo>;
+pub(super) type Models = ModelsAdmin<PgModelAdminRepo, PgTenancyRepo, UlidGen>;
 pub(super) type Credentials = CredentialsAdmin<
     PgModelAdminRepo,
     PgCredentialRepo,
@@ -56,7 +54,7 @@ pub(super) type Credentials = CredentialsAdmin<
     UlidGen,
 >;
 pub(super) type Routing =
-    RoutingAdmin<PgModelAdminRepo, UlidGen, SettingsAdmin<PgSettingsRepo, UlidGen, PgLicenseRepo>>;
+    RoutingAdmin<PgModelAdminRepo, UlidGen, SettingsAdmin<PgSettingsRepo, UlidGen>>;
 
 const KEK: &str = "kek-model-rig";
 
@@ -172,8 +170,7 @@ impl Rig {
             },
             audit_id: root_user.to_string(),
         };
-        let (license, _writer) = LicenseHandle::new();
-        let tenancy = || Tenancy::new(PgTenancyRepo::new(&pools), UlidGen, license.clone());
+        let tenancy = || Tenancy::new(PgTenancyRepo::new(&pools), UlidGen);
         let setup = tenancy();
         let mut orgs = Vec::new();
         for name in ["org-a", "org-b"] {
@@ -197,14 +194,6 @@ impl Rig {
         }
         let (org_a, team_a) = orgs[0];
         let (org_b, _team_b) = orgs[1];
-        let gate = || {
-            Gate::new(
-                license.clone(),
-                PgLicenseRepo::new(&pools, Arc::new(UlidGen)),
-                UlidGen,
-                Arc::new(GateCounters::default()),
-            )
-        };
         let outbound = Arc::new(HttpAgentOutbound::new(
             Arc::new(HttpClients::new(HttpConfig::default()).unwrap()),
             vec!["127.0.0.0/8".parse().unwrap()],
@@ -212,7 +201,6 @@ impl Rig {
         let models = ModelsAdmin::new(
             PgModelAdminRepo::new(&pools),
             tenancy(),
-            gate(),
             UlidGen,
             Arc::new(Directory),
             Arc::new(
@@ -245,13 +233,7 @@ impl Rig {
         let routing = RoutingAdmin::new(
             PgModelAdminRepo::new(&pools),
             UlidGen,
-            SettingsAdmin::new(
-                PgSettingsRepo::new(&pools),
-                UlidGen,
-                gate(),
-                30,
-                Default::default(),
-            ),
+            SettingsAdmin::new(PgSettingsRepo::new(&pools), UlidGen, 30, Default::default()),
         );
         Rig {
             db_url: db.url(),

@@ -545,14 +545,13 @@ async fn an_unusable_llama_guard_config_is_refused() {
     );
 }
 
-mod llama_guard_license {
+mod llama_guard_in_scope {
     use litellm_app::guardrails::resolver::{
         GuardrailBindError, ResolveRequest, ResolveStage, ResolvedGuardrails,
     };
     use litellm_domain::guardrails::mounts::{
         RequestGuardrailFields, ResolveOptions, TeamGuardrailFlags,
     };
-    use litellm_domain::license::feature::FeatureId;
     use litellm_ports::guardrail::ResolveCtx;
     use litellm_test_suite::tenant::{GuardrailFixture, InstanceSpec};
 
@@ -578,9 +577,9 @@ mod llama_guard_license {
     }
 
     #[tokio::test]
-    async fn unlicensed_llama_guard_blocks_in_scope_requests_with_403() {
+    async fn llama_guard_runs_on_an_in_scope_request() {
         bounded(async {
-            let mut w = GuardrailWorld::new("gr_llama_guard_license").await;
+            let mut w = GuardrailWorld::new("gr_llama_guard_in_scope").await;
             let mut spec = InstanceSpec::new("platform-llama-guard", "llama_guard", None);
             spec.default_on = true;
             let instance = GuardrailFixture::instance(&w.pool, &spec).await.unwrap();
@@ -589,19 +588,6 @@ mod llama_guard_license {
                 .unwrap();
             w.publish().await;
 
-            let refused = resolve(&w, &w.a.ctx()).await.unwrap_err();
-            assert_eq!(
-                refused,
-                GuardrailBindError::LicenseRequired {
-                    feature: FeatureId::EntGuardrailLlamaGuard
-                }
-            );
-            assert_eq!(
-                (refused.status(), refused.code()),
-                (403, "license_required")
-            );
-
-            w.kit.grant(&["ent_guardrail.llama_guard"]).await;
             let resolved = resolve(&w, &w.a.ctx()).await.unwrap();
             assert_eq!(resolved.set.members().len(), 1);
             w.close().await;

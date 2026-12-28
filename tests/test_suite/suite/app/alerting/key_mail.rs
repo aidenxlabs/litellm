@@ -3,26 +3,22 @@
 //! mails a local TLS receiver.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_app::alerting::{
-    ChannelEnv, ChannelResources, ChannelSender, DELIVERED, EMAIL_EVENTS_UNLICENSED, RetryPolicy,
-    event_mail_feature,
+    ChannelEnv, ChannelResources, ChannelSender, DELIVERED, EMAIL_EVENT_DISABLED, RetryPolicy,
 };
-use litellm_app::license::{RuntimeDecision, RuntimeGate};
 use litellm_domain::alerting::{AlertEvent, AlertType, alert_of};
 use litellm_domain::ids::{ApiKeyId, ChannelId, EventId, OrgId, TeamId};
 use litellm_domain::integrations::{DeliveryError, EventBody, EventKind, IntegrationEvent};
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_alerting::SmtpChannel;
 use litellm_infra_postgres::alerting::PgAlerts;
 use litellm_infra_postgres::ids::{from_uuid, to_uuid};
 use litellm_infra_postgres::integrations::PgOpsAlertWriter;
 use litellm_ports::alerting::{
-    AlertChannel, ChannelCx, ChannelKind, ChannelRow, RenderedAlert, address_sha256,
+    AlertChannel, ChannelCx, ChannelRow, EmailEventSettingsStore, RenderedAlert, address_sha256,
 };
 use litellm_ports::egress::{Egress, EgressError, EgressResponse};
 use litellm_test_suite::fake_smtp::{FakeSmtp, TlsKind};
@@ -30,7 +26,7 @@ use litellm_util::secret::SecretValue;
 use serde_json::json;
 
 use crate::app::keys::{Fx, fixture};
-use crate::support::{bounded, capture_logs};
+use crate::support::bounded;
 
 const OWNER: &str = "rotated-owner@example.com";
 
@@ -194,27 +190,6 @@ async fn a_claim_sends_one_rotated_mail_to_the_active_owner_and_rotation_pending
     .await;
 }
 
-/// A license whose `email_events` grant can be withdrawn while the gateway runs, as an expiry or
-/// a replaced license does at the next evaluation; it records the features it was asked about.
-struct EventMailLicense {
-    granted: AtomicBool,
-    asked: Mutex<Vec<FeatureId>>,
-}
-
-impl RuntimeGate for EventMailLicense {
-    fn runtime(&self, feature: FeatureId, _scope_key: &str) -> RuntimeDecision {
-        self.asked
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(feature);
-        if feature == FeatureId::EmailEvents && self.granted.load(Ordering::SeqCst) {
-            RuntimeDecision::Allowed
-        } else {
-            RuntimeDecision::Skip
-        }
-    }
-}
-
 struct NoEgressEnv;
 
 impl ChannelEnv for NoEgressEnv {
@@ -295,11 +270,10 @@ async fn results(fx: &Fx, channel: ChannelId) -> Vec<String> {
     .unwrap()
 }
 
-/// Ruling 74: the SMTP event mail needs `email_events`. Unlicensed, nothing is sent and the
-/// delivery history and the log give the reason; licensed, the mail goes as before; a license
-/// that lapses while the gateway runs stops the next mail.
+/// The mail of a new key goes to its owner while its event is enabled; switched off, nothing is
+/// sent and the delivery history says why; switched on again, the next mail goes.
 #[tokio::test]
-async fn the_smtp_event_mail_is_sent_only_while_the_license_grants_email_events() {
+async fn the_key_mail_is_sent_while_its_event_is_enabled() {
     bounded(async {
         let fx = fixture("key_mail_email_events").await;
         sqlx::query!(
@@ -313,107 +287,30 @@ async fn the_smtp_event_mail_is_sent_only_while_the_license_grants_email_events(
         let issued = fx.issue("email-events-1").await;
         let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
         let channel = smtp_channel(&fx, &smtp).await;
-        let license = Arc::new(EventMailLicense {
-            granted: AtomicBool::new(false),
-            asked: Mutex::new(Vec::new()),
-        });
-        let alerts = Arc::new(PgAlerts::new(&fx.h.pools));
-        let sender = sender(&fx).with_license(license.clone(), alerts);
-        let (logs, _guard) = capture_logs();
-
-        let unlicensed = sender
-            .send(channel, &key_created(issued.key, "unlicensed"))
-            .await
-            .unwrap();
-        assert_eq!(unlicensed, EMAIL_EVENTS_UNLICENSED);
-        assert!(smtp.messages().is_empty(), "no mail without the feature");
-        let log = logs.text();
-        assert!(log.contains(EMAIL_EVENTS_UNLICENSED), "{log}");
-        assert!(log.contains("email_events"), "{log}");
-
-        license.granted.store(true, Ordering::SeqCst);
-        let licensed = sender
-            .send(channel, &key_created(issued.key, "licensed"))
-            .await
-            .unwrap();
-        assert_eq!(licensed, DELIVERED);
-        assert_eq!(smtp.messages().len(), 1);
-        assert_eq!(smtp.messages()[0].to, [OWNER]);
-
-        license.granted.store(false, Ordering::SeqCst);
-        let lapsed = sender
-            .send(channel, &key_created(issued.key, "lapsed"))
-            .await
-            .unwrap();
-        assert_eq!(lapsed, EMAIL_EVENTS_UNLICENSED);
-        assert_eq!(smtp.messages().len(), 1, "the lapsed license sends nothing");
-
+        let settings = PgAlerts::new(&fx.h.pools);
+        let sender = sender(&fx);
+        let mut outcomes = Vec::new();
+        for (enabled, dedup) in [(true, "first"), (false, "off"), (true, "again")] {
+            settings
+                .set(None, "key_created", enabled, None)
+                .await
+                .unwrap();
+            let alert = key_created(issued.key, dedup);
+            outcomes.push(sender.send(channel, &alert).await.unwrap());
+        }
+        assert_eq!(outcomes, [DELIVERED, EMAIL_EVENT_DISABLED, DELIVERED]);
+        assert_eq!(smtp.messages().len(), 2);
+        assert!(smtp.messages().iter().all(|mail| mail.to == [OWNER]));
         // The SMTP channel also writes one row per recipient of the mail it sent.
         let history = results(&fx, channel).await;
         assert_eq!(
-            history.first().map(String::as_str),
-            Some(EMAIL_EVENTS_UNLICENSED)
-        );
-        assert_eq!(
-            history.last().map(String::as_str),
-            Some(EMAIL_EVENTS_UNLICENSED)
-        );
-        assert_eq!(
             history
                 .iter()
-                .filter(|result| result.as_str() == EMAIL_EVENTS_UNLICENSED)
+                .filter(|result| result.as_str() == EMAIL_EVENT_DISABLED)
                 .count(),
-            2,
-            "the channel's delivery history says why: {history:?}"
-        );
-        assert!(history.iter().any(|result| result.as_str() == DELIVERED));
-        assert!(
-            license
-                .asked
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains(&FeatureId::EmailEvents)
+            1,
+            "{history:?}"
         );
     })
     .await;
-}
-
-/// A sender built without a license gate never sends an SMTP event mail (fail closed).
-#[tokio::test]
-async fn an_smtp_event_mail_without_a_license_gate_is_not_sent() {
-    bounded(async {
-        let fx = fixture("key_mail_email_events_no_gate").await;
-        let issued = fx.issue("email-events-2").await;
-        let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
-        let channel = smtp_channel(&fx, &smtp).await;
-        let outcome = sender(&fx)
-            .send(channel, &key_created(issued.key, "no-gate"))
-            .await
-            .unwrap();
-        assert_eq!(outcome, EMAIL_EVENTS_UNLICENSED);
-        assert!(smtp.messages().is_empty());
-    })
-    .await;
-}
-
-#[test]
-fn only_the_smtp_event_mails_need_email_events_and_the_budget_mail_stays_core() {
-    for alert_type in [AlertType::NewVirtualKeyCreated, AlertType::KeyRotated] {
-        assert_eq!(
-            event_mail_feature(ChannelKind::Smtp, alert_type),
-            Some(FeatureId::EmailEvents)
-        );
-    }
-    assert_eq!(
-        event_mail_feature(ChannelKind::Smtp, AlertType::BudgetAlerts),
-        None
-    );
-    for kind in [
-        ChannelKind::Webhook,
-        ChannelKind::Slack,
-        ChannelKind::SendGrid,
-        ChannelKind::Resend,
-    ] {
-        assert_eq!(event_mail_feature(kind, AlertType::KeyRotated), None);
-    }
 }

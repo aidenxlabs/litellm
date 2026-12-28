@@ -10,7 +10,7 @@ Every privileged step names the role that performs it and the check that proves 
 
 | Role | Used for |
 |---|---|
-| `platform_admin` | organizations, teams, models, credentials, license files, capability switches, configuration versions, resolving uncertain operations |
+| `platform_admin` | organizations, teams, models, credentials, capability switches, configuration versions, resolving uncertain operations |
 | `billing_admin` | resolving uncertain operations when explicitly delegated, reading billing operations |
 | Operator | deployment, probes, drain, configuration check, KEK rotation (infrastructure access, no admin API role needed) |
 
@@ -41,7 +41,7 @@ The new system starts empty, so everything below is created through the delivere
 2. Initialize the schema, only on an empty database. The `db init` command is delivered by P11 (confirm). The Helm `db-init` job runs on first install only, and upgrades never run DDL. Expected result is `litellm-server schema-hash` printing the hash the binary was built for, equal to the database.
 3. Start the instances and wait for readiness. `GET /health/ready` returns 200 with every check listed as ready on every instance. Expected result is 200 on all instances before any traffic.
 4. Bootstrap the first `platform_admin` with `POST /admin/v1/bootstrap` using the `master_key`, then confirm break-glass is off. Expected result is one audit row for the bootstrap and `bootstrap_state` holding one row.
-5. As `platform_admin` create the organizations, teams, models, credentials and license file. Expected result is one audit row per created object, checked with the query above.
+5. As `platform_admin` create the organizations, teams, models and credentials. Expected result is one audit row per created object, checked with the query above.
 6. Internal gray period. Internal tenants use only the new system. Expected result is no uncertain operation backlog (see abort criteria) and G9 clean.
 
 ## Abort criteria before the point of no return

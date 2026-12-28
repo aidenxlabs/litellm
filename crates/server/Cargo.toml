@@ -43,7 +43,6 @@ litellm-infra-cache-memory.workspace = true
 litellm-infra-cache-semantic.workspace = true
 litellm-infra-cache-object.workspace = true
 litellm-infra-tokenizer.workspace = true
-litellm-infra-license.workspace = true
 litellm-infra-identity.workspace = true
 litellm-infra-alerting.workspace = true
 litellm-infra-integrations-core.workspace = true

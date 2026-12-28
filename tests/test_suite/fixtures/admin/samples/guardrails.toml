@@ -1,10 +1,10 @@
-# Guardrail instances (design §8.20, §8.22.6) with the real local driver `block_code_execution`
-# (no license feature). An instance written by an organization administrator starts in
+# Guardrail instances (design §8.20, §8.22.6) with the real local driver `block_code_execution`.
+# An instance written by an organization administrator starts in
 # `pending_review`; the platform administrator approves or rejects it (a review is an update, so it
 # raises the version, and the later `If-Match` uses the version the review answered). Every write is
 # one audit row: `guardrail.create`, `.approve`, `.reject`, `.update`, `.mounts`, `.delete`. The
 # trial of a draft runs the guardrail once and stores nothing, so it writes none. The mounts are on
-# the organization itself, which needs no `scoped_guardrails` license.
+# the organization itself.
 
 [[step]]
 method = "POST"

@@ -1,6 +1,6 @@
 //! `/admin/v1/policies`, `/admin/v1/policy-attachments`, the previews and the direct attachments
-//! (plan P9 Task 13): the HTTP edge over the real services on real PostgreSQL, the real snapshot
-//! and the real license machinery. The authority is a fixed actor; what is checked is request
+//! (plan P9 Task 13): the HTTP edge over the real services on real PostgreSQL and the real
+//! snapshot. The authority is a fixed actor; what is checked is request
 //! parsing, preconditions, error mapping and what a reply shows.
 
 use std::sync::Arc;
@@ -98,33 +98,20 @@ fn root_user(w: &GuardrailWorld) -> UserId {
 
 /// The policy, attachment, preview and direct attachment routes over the services of `base`
 /// (the admin sample rig). The dry run of a pipeline is the stand-in of this file, which runs no
-/// guardrail; the license decisions are those of `base`'s licenses.
+/// guardrail.
 pub(super) fn rig_routes<Au: AdminAuthority>(
     base: &super::Base,
     snapshot: litellm_app::config::SnapshotHandle,
     auth: Au,
     edge: litellm_api_http::session::PublicEdge,
 ) -> axum::Router {
-    let gate = || {
-        litellm_app::license::Gate::new(
-            base.license.clone(),
-            litellm_infra_postgres::license::PgLicenseRepo::new(&base.pools, Arc::new(UlidGen)),
-            UlidGen,
-            Arc::new(litellm_app::license::GateCounters::default()),
-        )
-    };
     let admin = Arc::new(PolicyAdmin::new(PgPolicyRepo::new(&base.pools), UlidGen));
-    let bindings = Arc::new(PolicyBindings::new(
-        PgPolicyRepo::new(&base.pools),
-        gate(),
-        UlidGen,
-    ));
+    let bindings = Arc::new(PolicyBindings::new(PgPolicyRepo::new(&base.pools), UlidGen));
     let preview = Arc::new(PolicyPreview::new(
         snapshot,
         PolicyResolver::new(
             PgPolicyRepo::new(&base.pools),
             Arc::new(NoCel),
-            Arc::new(gate()),
             DraftCache {
                 capacity: 16,
                 ttl: Duration::from_secs(30),
@@ -150,17 +137,12 @@ struct Routes {
 fn routes_for(w: &GuardrailWorld, actor: Actor) -> axum::Router {
     let auth = Fixed(actor);
     let admin = Arc::new(PolicyAdmin::new(PgPolicyRepo::new(&w.pools), UlidGen));
-    let bindings = Arc::new(PolicyBindings::new(
-        PgPolicyRepo::new(&w.pools),
-        w.kit.gate(),
-        UlidGen,
-    ));
+    let bindings = Arc::new(PolicyBindings::new(PgPolicyRepo::new(&w.pools), UlidGen));
     let preview = Arc::new(PolicyPreview::new(
         w.handle.clone(),
         PolicyResolver::new(
             PgPolicyRepo::new(&w.pools),
             Arc::new(NoCel),
-            w.kit.runtime_gate(),
             DraftCache {
                 capacity: 16,
                 ttl: Duration::from_secs(30),
@@ -1154,20 +1136,13 @@ async fn compare_resolved_guardrails_and_overview_read_what_the_rows_say() {
 }
 
 #[tokio::test]
-async fn direct_attachment_routes_follow_the_license_and_the_role() {
+async fn direct_attachment_routes_follow_the_role() {
     bounded(async {
         let w = GuardrailWorld::new("pol_http_bindings").await;
         let r = routes(&w);
         let team = format!("/admin/v1/teams/{}/policies", w.a.team.ulid());
         let project = format!("/admin/v1/projects/{}/policies", w.a.project.ulid());
 
-        let unlicensed = Req::new(Method::PUT, &team)
-            .json(&json!({"policies": ["p"]}))
-            .send(&r.admin)
-            .await;
-        assert_eq!(unlicensed.status(), StatusCode::FORBIDDEN);
-        assert_eq!(code_of(unlicensed).await, "license_required");
-        w.kit.grant(&["scoped_policies"]).await;
         for uri in [&team, &project] {
             let set = Req::new(Method::PUT, uri)
                 .json(&json!({"policies": ["p", "q"]}))

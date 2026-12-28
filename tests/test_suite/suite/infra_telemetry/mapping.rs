@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use litellm_app::license::{GateCounters, LicenseHandle, LicenseSource};
 use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::failure::GuardrailStatus;
 use litellm_domain::ids::OrgId;
@@ -1225,14 +1224,6 @@ async fn driven_design_registry_names() -> BTreeSet<String> {
         "platform_counts",
         Arc::new(PlatformCountsSource::new(stats, COUNTS_TTL)),
     );
-    let (license, _writer) = LicenseHandle::new();
-    registry.register_source(
-        "license",
-        Arc::new(LicenseSource::new(
-            license,
-            Arc::new(GateCounters::default()),
-        )),
-    );
     drive(&registry, listed);
     drive_managed_and_mcp_families(&registry);
     let l = labels(None, TenantDims::default());
@@ -1246,7 +1237,6 @@ async fn driven_design_registry_names() -> BTreeSet<String> {
     registry.deployment_cooldown_opened("openai");
     registry.spend_capture_rate("openai", Some(0.9));
     registry.metric_series_folded("litellm_requests_total");
-    registry.license_deferred_events("generic_api", 1);
     registry.upstream_latency("s1", Duration::from_millis(3));
     registry.session_opened();
     registry.stream_handoff();

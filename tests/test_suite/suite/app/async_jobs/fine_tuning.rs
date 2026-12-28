@@ -704,7 +704,7 @@ async fn an_outcome_the_provider_cannot_prove_is_never_settled_at_a_guess() {
 }
 
 #[tokio::test]
-async fn fine_tune_is_not_license_gated() {
+async fn fine_tuning_is_open_to_every_organization() {
     bounded(async {
         let t = tune_world("ft_not_gated", true).await;
         let owner = t.w.owner().await;

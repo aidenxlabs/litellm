@@ -36,7 +36,6 @@ pub const RESERVED_CODES: &[&str] = &[
     "not_ready",
     "already_initialized",
     "persistence_unavailable",
-    "license_required",
     "auth_unavailable",
     "csrf_failed",
     "no_deployment_available",

@@ -21,8 +21,8 @@ use litellm_domain::state::api_key::{
 use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey};
 use litellm_ports::jobs::LeaderLease;
 use litellm_ports::keys::{
-    DueKey, IssuedSecret, KeyCeiling, KeyError, KeyNetworkUse, KeyOwner, KeyRepo, KeyWrite, NewKey,
-    ReplaceScope, ServiceAccountInfo, StoredKey, TeamTags,
+    DueKey, IssuedSecret, KeyCeiling, KeyError, KeyOwner, KeyRepo, KeyWrite, NewKey, ReplaceScope,
+    ServiceAccountInfo, StoredKey, TeamTags,
 };
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -483,32 +483,6 @@ async fn insert_successor(
 }
 
 impl KeyRepo for PgKeyRepo {
-    async fn gated_networks(&self, org: Option<OrgId>) -> Result<Vec<KeyNetworkUse>, KeyError> {
-        let rows = sqlx::query!(
-            r#"SELECT id, org_id,
-                      coalesce(cardinality(allowed_cidrs) > 0, false) AS "cidrs!",
-                      coalesce(cardinality(allowed_routes) > 0, false) AS "routes!"
-                 FROM api_keys
-                WHERE deleted_at IS NULL AND state NOT IN ('revoked', 'expired')
-                  AND ($1::uuid IS NULL OR org_id = $1)
-                  AND (cardinality(allowed_cidrs) > 0 OR cardinality(allowed_routes) > 0)
-                ORDER BY id"#,
-            org.map(|o| to_uuid(o.ulid()))
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(persistence)?;
-        Ok(rows
-            .into_iter()
-            .map(|r| KeyNetworkUse {
-                key: key_id(r.id),
-                org: OrgId::new(from_uuid(r.org_id)),
-                cidrs: r.cidrs,
-                routes: r.routes,
-            })
-            .collect())
-    }
-
     async fn load(&self, id: ApiKeyId) -> Result<StoredKey, KeyError> {
         let mut conn = self.pool.acquire().await.map_err(persistence)?;
         let row = key_row(&mut conn, id).await?;

@@ -749,7 +749,6 @@ fn the_manifest_schema_the_registry_and_the_drivers_agree() {
             "{id}"
         );
         assert_eq!(entry.consumes, ["usage"], "{id}");
-        assert_eq!(entry.feature, "core", "{id}");
         let secrets: Vec<&str> = vendor.secrets().iter().map(|(name, _)| *name).collect();
         assert_eq!(entry.secrets, secrets, "{id}");
     }

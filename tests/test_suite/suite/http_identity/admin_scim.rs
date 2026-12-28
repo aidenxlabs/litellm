@@ -81,7 +81,6 @@ async fn org_admin(rig: &AdminRig, org: OrgId, email: &str) -> Browser {
 async fn scim_group_links_crud_and_scope() {
     bounded(async {
         let rig = AdminRig::new("admin_scim_links").await;
-        rig.base.grant(&["scim", "org_idp"]).await;
         rig.bootstrap().await;
         let base = &rig.base;
         let ops = team_of(&rig, base.org, "ops").await;
@@ -216,7 +215,6 @@ async fn scim_group_links_crud_and_scope() {
 async fn scim_group_link_create_replays_under_the_same_key_and_refuses_another_body() {
     bounded(async {
         let rig = AdminRig::new("admin_scim_links_idempotent").await;
-        rig.base.grant(&["scim", "org_idp"]).await;
         rig.bootstrap().await;
         let base = &rig.base;
         let platform = scim_provider(&rig, None, "platform-directory").await;
@@ -251,7 +249,6 @@ fn token_of(body: &Value) -> String {
 async fn scim_token_rotation_issues_a_successor_once() {
     bounded(async {
         let rig = AdminRig::new("admin_scim_rotate").await;
-        rig.base.grant(&["scim"]).await;
         rig.bootstrap().await;
         let provider = scim_provider(&rig, None, "rotating-directory").await;
         let tokens = format!("/admin/v1/identity-providers/{provider}/scim-tokens");
@@ -359,9 +356,7 @@ async fn scim_token_plaintext_is_in_the_creating_response_only() {
     bounded(async {
         let rig = AdminRig::new("admin_scim_plaintext_once").await;
         rig.bootstrap().await;
-        // Issuing a token is a right of the provider's administrators (design 8.21.14), not a license-gated
-        // write: the license gates the provider itself and the runtime of SCIM requests.
-        rig.base.grant(&["scim"]).await;
+        // Issuing a token is a right of the provider's administrators (design 8.21.14).
         let provider = scim_provider(&rig, None, "plaintext-directory").await;
         let tokens = format!("/admin/v1/identity-providers/{provider}/scim-tokens");
         let key = idem();

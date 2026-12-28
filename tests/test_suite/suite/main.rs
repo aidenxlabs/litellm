@@ -72,8 +72,6 @@ mod infra_cache_object;
 
 mod infra_cache_semantic;
 
-mod infra_license;
-
 mod e2e;
 
 mod release;

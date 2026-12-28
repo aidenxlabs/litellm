@@ -2,7 +2,6 @@
 //! from crates/infra-guardrails-core/manifest.toml. Do not edit.
 
 use crate::integrations::consent::DataCategory;
-use crate::license::feature::FeatureId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DriverKind {
@@ -443,79 +442,6 @@ impl DriverKind {
             DriverKind::LlmShieldProxy => &[],
             DriverKind::Pangea => &[],
             DriverKind::CrowdstrikeAidr => &[],
-        }
-    }
-
-    pub fn license_feature(self) -> Option<FeatureId> {
-        match self {
-            DriverKind::McpEndUserPermission => None,
-            DriverKind::McpJwtSigner => None,
-            DriverKind::HideSecrets => Some(FeatureId::EntGuardrailSecretDetection),
-            DriverKind::BlockCodeExecution => None,
-            DriverKind::ToolPermission => None,
-            DriverKind::McpSecurity => None,
-            DriverKind::GenericGuardrailApi => None,
-            DriverKind::Deepkeep => None,
-            DriverKind::QostodianNexus => None,
-            DriverKind::Reco => None,
-            DriverKind::Wingback => None,
-            DriverKind::CelRule => None,
-            DriverKind::PromptInjectionHeuristic => None,
-            DriverKind::SensitiveDataRouting => None,
-            DriverKind::LitellmContentFilter => None,
-            DriverKind::BannedKeywords => Some(FeatureId::EntGuardrailBannedKeywords),
-            DriverKind::Bedrock => None,
-            DriverKind::AzureTextModerations => None,
-            DriverKind::AzurePromptShield => None,
-            DriverKind::ModelArmor => None,
-            DriverKind::GoogleTextModeration => Some(FeatureId::EntGuardrailGoogleTextModeration),
-            DriverKind::MicrosoftPurview => None,
-            DriverKind::Aporia => None,
-            DriverKind::Dynamoai => None,
-            DriverKind::LakeraV2 => None,
-            DriverKind::Grayswan => None,
-            DriverKind::Promptguard => None,
-            DriverKind::Qualifire => None,
-            DriverKind::Enkryptai => None,
-            DriverKind::Akto => None,
-            DriverKind::Repelloai => None,
-            DriverKind::CiscoAiDefense => None,
-            DriverKind::PanwPrismaAirs => None,
-            DriverKind::Presidio => None,
-            DriverKind::GuardrailsAi => None,
-            DriverKind::IbmGuardrails => None,
-            DriverKind::LlmGuard => Some(FeatureId::EntGuardrailLlmGuard),
-            DriverKind::Compresr => None,
-            DriverKind::Typesafe => None,
-            DriverKind::Headroom => None,
-            DriverKind::LlmAsAJudge => None,
-            DriverKind::SemanticGuard => None,
-            DriverKind::DecisionModel => None,
-            DriverKind::LlamaGuard => Some(FeatureId::EntGuardrailLlamaGuard),
-            DriverKind::OpenaiModeration => None,
-            DriverKind::OpenaiModerations => Some(FeatureId::EntGuardrailOpenaiModeration),
-            DriverKind::Conduct => None,
-            DriverKind::Onyx => None,
-            DriverKind::Airia => None,
-            DriverKind::Ovalix => None,
-            DriverKind::NomaV2 => None,
-            DriverKind::ZscalerAiGuard => None,
-            DriverKind::Singulr => None,
-            DriverKind::Alice => None,
-            DriverKind::Xecguard => None,
-            DriverKind::VigilGuard => None,
-            DriverKind::PromptSecurity => None,
-            DriverKind::Pillar => None,
-            DriverKind::Lasso => None,
-            DriverKind::Hiddenlayer => None,
-            DriverKind::Rubrik => None,
-            DriverKind::Straiker => None,
-            DriverKind::Javelin => None,
-            DriverKind::Aim => None,
-            DriverKind::CatoNetworks => None,
-            DriverKind::LlmShieldProxy => None,
-            DriverKind::Pangea => None,
-            DriverKind::CrowdstrikeAidr => None,
         }
     }
 

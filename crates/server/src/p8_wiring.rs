@@ -25,9 +25,7 @@ use litellm_app::alerting::{
 };
 use litellm_app::cache::retention::{RetentionDefaults, SnapshotRetention};
 use litellm_app::config::SnapshotHandle;
-use litellm_app::guardrails::admin::{
-    AdminServices as GuardrailAdminServices, GuardrailAdmin, GuardrailWriteGate,
-};
+use litellm_app::guardrails::admin::{AdminServices as GuardrailAdminServices, GuardrailAdmin};
 use litellm_app::guardrails::apply::{ApplyParts, GuardrailApplier};
 use litellm_app::guardrails::binder::RefusingModels;
 use litellm_app::guardrails::binder::{RequestModelsFactory, SnapshotGuardrailBinder};
@@ -45,12 +43,11 @@ use litellm_app::guardrails::usage::GuardrailUsage;
 use litellm_app::guardrails::verdicts::{GuardrailLogging, VerdictSink};
 use litellm_app::integrations::{
     AdminServices, ConfigValidator, DeadLetterReplay, DeliveryConfig, DeliveryServices,
-    DeliveryWorker, EntitlementSweeper, EventLogRetention, ExportJob, ExportServices,
-    IntegrationAdmin, IntegrationSecrets, InternalConsumer, OutboxSequencer, QueuedExportRunner,
-    SecretOpener, TestSendServices, ensure_internal_consumer,
+    DeliveryWorker, EventLogRetention, ExportJob, ExportServices, IntegrationAdmin,
+    IntegrationSecrets, InternalConsumer, OutboxSequencer, QueuedExportRunner, SecretOpener,
+    TestSendServices, ensure_internal_consumer,
 };
 use litellm_app::jobs::{DynJob, Job, Schedule};
-use litellm_app::license::{RuntimeDecision, RuntimeGate};
 use litellm_app::plugins::rerun::RerunModel;
 use litellm_app::plugins::runtime::Late;
 use litellm_app::policy::{PolicyResolver, SnapshotPolicySource};
@@ -59,7 +56,6 @@ use litellm_app::secrets::CredentialService;
 use litellm_app::{OsRandom, SystemClock, UlidGen};
 use litellm_domain::ids::InstanceId;
 use litellm_domain::integrations::IntegrationKind;
-use litellm_domain::license::feature::FeatureId;
 use litellm_infra_alerting::{
     OpenAiCosts, PagerDutyChannel, ResendChannel, SendGridChannel, SlackChannel, SmtpChannel,
     SmtpSender, SmtpSettings, TeamsChannel, WebhookChannel, smtp::SmtpConfig,
@@ -77,9 +73,7 @@ use litellm_infra_postgres::guardrail_lists::{
     PgContentFilterLists, PgGuardrailResults, PgGuardrailUsage, PgGuardrailVerdictWriter,
 };
 use litellm_infra_postgres::guardrails_admin::PgGuardrailAdmin;
-use litellm_infra_postgres::integrations::{
-    PgDeferredBacklog, PgIntegrations, PgOpsAlertWriter, PgSidecarLedger,
-};
+use litellm_infra_postgres::integrations::{PgIntegrations, PgOpsAlertWriter, PgSidecarLedger};
 use litellm_infra_postgres::policies::PgPolicyRepo;
 use litellm_infra_postgres::pools::PgPools;
 use litellm_infra_postgres::smart_rollups::PgSmartRollupStore;
@@ -100,8 +94,8 @@ use litellm_ports::clock::{Clock, IdGen, RandomDraw};
 use litellm_ports::egress::{DriverRegistry, EgressProvider, EndpointPolicy, GuardrailRegistry};
 use litellm_ports::guardrail::RoutePins;
 use litellm_ports::integration::{
-    ConfigSchemas, CursorRepo, DeferredLimits, DeliveryEntitlement, ExportDriver,
-    ExportRequestStore, ExportRowSource, ExportRunStore, IntegrationDriver, IntegrationRepo,
+    ConfigSchemas, CursorRepo, ExportDriver, ExportRequestStore, ExportRowSource, ExportRunStore,
+    IntegrationDriver, IntegrationRepo,
 };
 use litellm_ports::jobs::{JobError, JobName, LeaderLease};
 use litellm_ports::ops::Role;
@@ -115,7 +109,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::BootstrapConfig;
 use crate::guardrail_registry_gen::guardrail_registry;
-use crate::identity_wiring::{Api, PgAdminAuth, PgGate};
+use crate::identity_wiring::{Api, PgAdminAuth};
 use crate::registry_gen::{build_driver, build_export_driver};
 use crate::startup::{Exit, StartupError, Tasks, fail};
 
@@ -170,15 +164,6 @@ impl EmailSender for PlatformMailer {
                 .send(mail)
                 .await
         })
-    }
-}
-
-/// The license gate as the delivery side sees it.
-struct GateEntitlement(Arc<dyn RuntimeGate>);
-
-impl DeliveryEntitlement for GateEntitlement {
-    fn entitled(&self, feature: FeatureId, scope_key: &str) -> bool {
-        self.0.runtime(feature, scope_key) == RuntimeDecision::Allowed
     }
 }
 
@@ -305,8 +290,7 @@ impl Core {
     }
 
     /// Invitation links reach the invited address through the platform SMTP channel only.
-    /// The mail is an event mail: it is sent only while `gate` grants `email_events` (ruling 74).
-    pub(crate) fn invitation_delivery(&self, gate: Arc<dyn RuntimeGate>) -> MailDelivery {
+    pub(crate) fn invitation_delivery(&self) -> MailDelivery {
         EmailInvitationDelivery::new(
             PlatformMailer {
                 channels: Arc::clone(&self.alerts) as Arc<dyn AlertAdminRepo>,
@@ -314,7 +298,6 @@ impl Core {
                 smtp_lookup: self.smtp_lookup.clone(),
             },
             Arc::clone(&self.alerts) as Arc<dyn EmailEventSettings>,
-            gate,
         )
     }
 }
@@ -326,7 +309,6 @@ pub(crate) struct P8Parts<'a> {
     pub(crate) redis: &'a RedisClient,
     pub(crate) keys: &'a KeySpace,
     pub(crate) snapshot: &'a SnapshotHandle,
-    pub(crate) gate: PgGate,
     pub(crate) admin_auth: PgAdminAuth,
     pub(crate) metrics: Arc<MetricsRegistry>,
     pub(crate) instance: InstanceId,
@@ -351,7 +333,6 @@ pub(crate) struct P8 {
     metrics: Arc<dyn ServiceMetrics>,
     ops: Arc<PgOpsAlertWriter>,
     alerts: Arc<PgAlerts>,
-    entitlement: Arc<dyn DeliveryEntitlement>,
     drivers: Arc<Drivers>,
     secrets: Arc<dyn IntegrationSecrets>,
     egress: Arc<EgressFactory>,
@@ -382,7 +363,6 @@ pub(crate) struct P8 {
     models: Arc<PipelineModels<Arc<Api>>>,
     surfaces: Router,
     event_log_retention: Duration,
-    deferred: DeferredLimits,
     lock_timeout: Duration,
 }
 
@@ -391,12 +371,10 @@ pub(crate) struct P8 {
 pub(crate) fn policy_resolver(
     cfg: &BootstrapConfig,
     pools: &PgPools,
-    gate: Arc<dyn RuntimeGate>,
 ) -> PolicyResolver<PgPolicyRepo> {
     PolicyResolver::new(
         PgPolicyRepo::new(pools),
         Arc::new(PolicyCelRunner::new(cfg.policy.cel())),
-        gate,
         cfg.policy.draft_cache(),
     )
 }
@@ -411,9 +389,6 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
     let ids: Arc<dyn IdGen> = Arc::new(UlidGen);
     let metrics: Arc<dyn ServiceMetrics> = Arc::clone(&parts.metrics) as Arc<dyn ServiceMetrics>;
     let ops: Arc<dyn OpsAlertWriter> = Arc::clone(&core.ops) as Arc<dyn OpsAlertWriter>;
-    let write_gate: Arc<dyn GuardrailWriteGate> = Arc::new(parts.gate.clone());
-    let gate: Arc<dyn RuntimeGate> = Arc::new(parts.gate);
-    let entitlement: Arc<dyn DeliveryEntitlement> = Arc::new(GateEntitlement(Arc::clone(&gate)));
     let egress_provider: Arc<dyn EgressProvider> =
         Arc::clone(&core.egress) as Arc<dyn EgressProvider>;
     let mut deps = DriverDeps::default();
@@ -448,10 +423,6 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
             Arc::clone(&clock),
             RetryPolicy::default(),
         )
-        .with_license(
-            Arc::clone(&gate),
-            Arc::clone(&alerts) as Arc<dyn CoreChannelRepo>,
-        )
         .with_email_events(Arc::clone(&alerts) as Arc<dyn EmailEventSettings>),
     );
     let filter = Arc::new(litellm_infra_guardrails_local::cel::CelAlertFilter::new());
@@ -474,7 +445,6 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
         extra: Arc::clone(&alerts) as Arc<dyn AlertAdminExtraRepo>,
         alerts: Arc::clone(&alerts) as Arc<dyn AlertRepo>,
         filter,
-        gate: Arc::clone(&gate),
         tester: Arc::clone(&sender) as Arc<dyn litellm_app::alerting::ChannelTester>,
         clock: Arc::clone(&clock),
         ids: Arc::clone(&ids),
@@ -498,13 +468,9 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
     let draw: Arc<dyn RandomDraw> = Arc::new(OsRandom);
     let resolver = Arc::new(GuardrailResolver::new(
         parts.snapshot.clone(),
-        Arc::clone(&gate),
         Arc::new(
-            SnapshotPolicySource::new(
-                parts.snapshot.clone(),
-                policy_resolver(cfg, parts.pools, Arc::clone(&gate)),
-            )
-            .with_metrics(Arc::clone(&metrics)),
+            SnapshotPolicySource::new(parts.snapshot.clone(), policy_resolver(cfg, parts.pools))
+                .with_metrics(Arc::clone(&metrics)),
         ),
         Arc::new(ManifestDrivers),
         draw,
@@ -551,7 +517,6 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
             .collect(),
             egress: Arc::clone(&egress_provider),
             secrets: Arc::clone(&core.secrets),
-            entitlement: Arc::clone(&entitlement),
             ops: Arc::clone(&ops),
             metrics: Arc::clone(&metrics),
             clock: Arc::clone(&clock),
@@ -580,7 +545,6 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
             validator,
             schemas,
             secrets: Arc::clone(&core.secrets),
-            entitlement: Arc::clone(&entitlement),
             replay: Arc::clone(&worker) as Arc<dyn DeadLetterReplay>,
             exports: Arc::new(QueuedExportRunner::new(
                 Arc::new(integrations.clone()) as Arc<dyn IntegrationRepo>,
@@ -594,7 +558,6 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
             drivers: Arc::clone(&drivers) as Arc<dyn DriverRegistry>,
             egress: Arc::clone(&egress_provider),
             secrets: Arc::clone(&core.secrets),
-            entitlement: Arc::clone(&entitlement),
             clock: Arc::clone(&clock),
             ids: Arc::clone(&ids),
             redactor: redactor()?,
@@ -669,7 +632,6 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
                 registry,
                 drivers: Arc::new(ManifestDrivers),
                 secrets: Arc::clone(&core.secrets),
-                gate: write_gate,
                 runner: Arc::clone(&runner),
                 models: RequestModels(Arc::new(RefusingModels)),
                 ids: Arc::clone(&ids),
@@ -721,7 +683,6 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
         metrics,
         ops: core.ops,
         alerts,
-        entitlement,
         drivers,
         secrets: core.secrets,
         egress: core.egress,
@@ -751,10 +712,6 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
         models,
         surfaces,
         event_log_retention: cfg.integrations.event_log_retention,
-        deferred: DeferredLimits {
-            retention: cfg.integrations.deferred_retention,
-            capacity_bytes: cfg.integrations.deferred_capacity,
-        },
         lock_timeout: cfg.billing.partition_lock_timeout,
     })
 }
@@ -860,13 +817,6 @@ impl P8 {
                 clock(),
                 self.event_log_retention,
             )),
-            Box::new(EntitlementSweeper::new(
-                PgDeferredBacklog::new(&self.pools),
-                ops(),
-                Arc::clone(&self.metrics),
-                clock(),
-                self.deferred,
-            )),
             Box::new(OutageDetector::new(
                 self.windows(),
                 self.snapshot.clone(),
@@ -928,7 +878,6 @@ impl P8 {
                         drivers: Arc::clone(&self.drivers) as Arc<dyn DriverRegistry>,
                         egress: Arc::clone(&self.egress) as Arc<dyn EgressProvider>,
                         secrets: Arc::clone(&self.secrets),
-                        entitlement: Arc::clone(&self.entitlement),
                         clock: clock(),
                         cursors: Arc::new(self.integrations.clone()) as Arc<dyn CursorRepo>,
                         ops: ops(),

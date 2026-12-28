@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 use litellm_domain::admin::VisibleScope;
 use litellm_domain::authz::Role;
 use litellm_domain::ids::{EndUserId, LimitTemplateId, OrgId, ServiceAccountId, TagId, UserId};
-use litellm_ports::license::LimitContext;
 use litellm_ports::tenancy::{
     AuditEntry, BulkFailure, BulkNewUser, BulkUserUpdate, CascadeEffects, EndUserAdminRepo,
     EndUserAdminRow, ServiceAccountPatch, ServiceAccountRow, ServiceAccountTagRepo, TagCleanup,
@@ -20,7 +19,6 @@ use crate::admin_tenancy::{
 };
 use crate::end_users::notify_end_user;
 use crate::ids::{from_uuid, to_uuid};
-use crate::license::{UsageChange, adjust_usage};
 use crate::pools::PgPools;
 use crate::tenancy::{
     Audited, apply_key_cascade, bump_org, clear_owner_disabled, commit, create_slot, finish_slot,
@@ -352,7 +350,6 @@ impl UserAdminRepo for PgUserAdminRepo {
         audit: &AuditEntry,
         id: UserId,
         authorized_orgs: Option<&BTreeSet<OrgId>>,
-        limit: &LimitContext,
     ) -> Result<bool, TenancyError> {
         let raw = to_uuid(id.ulid());
         let mut tx = self.pool.begin().await.map_err(persistence)?;
@@ -374,8 +371,6 @@ impl UserAdminRepo for PgUserAdminRepo {
                 ));
             }
         }
-        // The user counts against the license again (disabling released the count).
-        adjust_usage(&mut tx, UsageChange::Add(limit, audit)).await?;
         sqlx::query!(
             "UPDATE users SET status = 'active', version = version + 1, updated_at = now()
               WHERE id = $1",
@@ -417,7 +412,7 @@ impl UserAdminRepo for PgUserAdminRepo {
             return Ok(first.0);
         }
         for (index, item) in items.iter().enumerate() {
-            insert_user(&mut tx, &item.audit, &item.user, item.id, &item.limit)
+            insert_user(&mut tx, &item.audit, &item.user, item.id)
                 .await
                 .map_err(|error| BulkFailure { index, error })?;
         }

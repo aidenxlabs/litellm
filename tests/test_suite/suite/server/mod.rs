@@ -49,7 +49,7 @@ const STARTUP_STEPS: [&str; 11] = [
     "listen",
     "snapshot_load",
     "backlog_drain",
-    "license_evaluation",
+    "identity",
     "scheduler",
     "http_listen",
     "ready",

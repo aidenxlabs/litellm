@@ -46,7 +46,6 @@ fn documented(failure: &AdminFailure) -> (usize, StatusCode, &'static str) {
             (10, StatusCode::UNPROCESSABLE_ENTITY, "validation_failed")
         }
         AdminFailure::InvalidRequest { .. } => (11, StatusCode::BAD_REQUEST, "invalid_request"),
-        AdminFailure::LicenseRequired { .. } => (12, StatusCode::FORBIDDEN, "license_required"),
         AdminFailure::IdempotencyInProgress => {
             (13, StatusCode::CONFLICT, "idempotency_in_progress")
         }
@@ -99,9 +98,6 @@ fn every_failure() -> Vec<AdminFailure> {
         },
         AdminFailure::InvalidRequest {
             reason: "`state` is `deleted` or absent".to_owned(),
-        },
-        AdminFailure::LicenseRequired {
-            feature: "projects".to_owned(),
         },
         AdminFailure::IdempotencyInProgress,
         AdminFailure::PayloadTooLarge,
@@ -162,9 +158,6 @@ async fn every_admin_failure_maps_to_the_documented_status_and_code() {
                 *details,
                 json!({"kind": "ResourceBindings", "count": 2, "resource_kinds": ["vector_store"]})
             ),
-            AdminFailure::LicenseRequired { .. } => {
-                assert_eq!(*details, json!({"feature_id": "projects"}));
-            }
             AdminFailure::Lockout { .. } => assert_eq!(
                 *details,
                 json!({"client_ip": "203.0.113.9", "allowlist": ["198.51.100.0/24"]})

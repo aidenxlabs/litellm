@@ -10,7 +10,6 @@ use litellm_app::admin::limits::LimitTemplateAdmin;
 use litellm_app::admin::settings::SettingsAdmin;
 use litellm_app::admin::tenancy::Tenancy;
 use litellm_app::admin::users::UserAdmin;
-use litellm_app::license::{Gate, GateCounters, LicenseHandle};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{OrgId, TeamId, UserId};
 use litellm_infra_postgres::admin_grants::PgGrantAdminRepo;
@@ -20,7 +19,6 @@ use litellm_infra_postgres::admin_users::{
 };
 use litellm_infra_postgres::end_users::PgEndUserRepo;
 use litellm_infra_postgres::ids::to_uuid;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::settings::PgSettingsRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
@@ -34,7 +32,7 @@ pub(super) type Users = UserAdmin<PgTenancyRepo, PgUserAdminRepo, PgServiceAccou
 pub(super) type Ends = EndUserAdmin<PgTenancyRepo, PgEndUserAdminRepo, PgEndUserRepo, UlidGen>;
 pub(super) type Templates = LimitTemplateAdmin<PgTenancyRepo, UlidGen, PgLimitTemplateRepo>;
 pub(super) type Grants = GrantAdmin<PgTenancyRepo, UlidGen, PgGrantAdminRepo>;
-pub(super) type Settings = SettingsAdmin<PgSettingsRepo, UlidGen, PgLicenseRepo>;
+pub(super) type Settings = SettingsAdmin<PgSettingsRepo, UlidGen>;
 
 /// How many items one bulk request may hold in the rig.
 pub(super) const BULK_MAX: usize = 3;
@@ -90,8 +88,7 @@ pub(super) async fn rig(case: &str) -> Rig {
     .await
     .unwrap();
     let root = actor(root_user, Role::PlatformAdmin, RoleScope::Platform);
-    let (license, _writer) = LicenseHandle::new();
-    let make = || Tenancy::new(PgTenancyRepo::new(&pools), UlidGen, license.clone());
+    let make = || Tenancy::new(PgTenancyRepo::new(&pools), UlidGen);
     let tenancy = make();
     let mut orgs = Vec::new();
     for name in ["org-a", "org-b"] {
@@ -126,16 +123,9 @@ pub(super) async fn rig(case: &str) -> Rig {
     );
     let templates = LimitTemplateAdmin::new(make(), PgLimitTemplateRepo::new(&pools));
     let grants = GrantAdmin::new(make(), PgGrantAdminRepo::new(&pools));
-    let gate = Gate::new(
-        license.clone(),
-        PgLicenseRepo::new(&pools, Arc::new(UlidGen)),
-        UlidGen,
-        Arc::new(GateCounters::default()),
-    );
     let settings = SettingsAdmin::new(
         PgSettingsRepo::new(&pools),
         UlidGen,
-        gate,
         365,
         Default::default(),
     );

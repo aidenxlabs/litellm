@@ -243,8 +243,6 @@ async fn teams_crud_block_and_cascade_conflict_lists_the_blocker() {
 #[tokio::test]
 async fn projects_members_and_limit_policy_versions() {
     let rig = AdminRig::new("tenancy_http_projects").await;
-    // A new project needs the licensed `projects` feature (design §8.17 table).
-    rig.base.grant(&["projects"]).await;
     let boss = rig.browser_with("oa@example.test", None, true).await;
     let team = rig.base.team.to_string();
     let (status, created) = send(
@@ -643,58 +641,64 @@ async fn bulk_team_member_above_the_callers_ceiling_refuses_the_request_and_writ
     assert_eq!(team_memberships(&rig, spare, base.team).await, 0);
 }
 
-#[tokio::test]
-async fn projects_write_is_gated_by_projects_feature() {
-    // Design §8.17 table: `projects` is deny_new_config. Unlicensed, a new project is 403
-    // `license_required` naming the feature and nothing is stored, while an existing project is
-    // still changed and deleted; once licensed the same creation is 201.
-    let rig = AdminRig::new("tenancy_http_projects_gate").await;
-    let boss = rig.browser_with("oa@example.test", None, true).await;
-    let team = rig.base.team.to_string();
-    let existing = rig
-        .base
-        .tenancy
-        .create_project(
-            &rig.base.root,
-            litellm_ports::tenancy::NewProject {
-                team: rig.base.team,
-                name: "existing".to_owned(),
+/// A signed-in user with `role` in the fixture team.
+async fn team_browser(rig: &AdminRig, email: &str, role: Role) -> Browser {
+    let base = &rig.base;
+    let user = base.user_with_password(email, PASSWORD).await;
+    base.tenancy
+        .add_membership(
+            &base.root,
+            litellm_ports::tenancy::NewMembership {
+                user,
+                org: base.org,
+                team: Some(base.team),
+                project: None,
+                role,
             },
+            None,
         )
         .await
         .unwrap();
+    rig.login(email, PASSWORD).await
+}
+
+/// A team's administrator creates, renames and deletes a project of the team; a plain member of
+/// the same team is refused and nothing is stored.
+#[tokio::test]
+async fn a_team_administrator_creates_and_renames_a_project() {
+    let rig = AdminRig::new("tenancy_http_team_admin_project").await;
+    let team = rig.base.team.to_string();
+    let lead = team_browser(&rig, "lead@example.test", Role::TeamAdmin).await;
+    let plain = team_browser(&rig, "plain@example.test", Role::Member).await;
+    let body = json!({"team_id": team, "name": "p1"});
     let (status, refused) = send(
         &rig,
-        &boss,
+        &plain,
         Method::POST,
         "/admin/v1/projects",
         None,
-        json!({"team_id": team, "name": "p1"}),
+        body.clone(),
     )
     .await;
     assert_eq!(
         (status, code(&refused)),
-        (StatusCode::FORBIDDEN, "license_required"),
+        (StatusCode::FORBIDDEN, "forbidden"),
         "{refused}"
     );
-    assert_eq!(refused["error"]["details"]["feature_id"], "projects");
-    let (_, listed) = fetch(&rig, &boss, "/admin/v1/projects").await;
-    let ids: Vec<&str> = listed["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["id"].as_str().unwrap())
-        .collect();
+    let (_, listed) = fetch(&rig, &lead, "/admin/v1/projects").await;
     assert_eq!(
-        ids,
-        vec![existing.to_string()],
+        listed["items"],
+        json!([]),
         "the refused creation stored nothing"
     );
-    let uri = format!("/admin/v1/projects/{existing}");
-    let (_, read) = fetch(&rig, &boss, &uri).await;
+    let (status, created) = send(&rig, &lead, Method::POST, "/admin/v1/projects", None, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id: ProjectId = created["id"].as_str().unwrap().parse().unwrap();
+    let uri = format!("/admin/v1/projects/{id}");
+    let (_, read) = fetch(&rig, &lead, &uri).await;
     let (status, updated) = send(
         &rig,
-        &boss,
+        &lead,
         Method::PATCH,
         &uri,
         Some(read["version"].as_u64().unwrap()),
@@ -702,21 +706,11 @@ async fn projects_write_is_gated_by_projects_feature() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
-    let (status, _) = send(&rig, &boss, Method::DELETE, &uri, None, json!({})).await;
+    let (_, read) = fetch(&rig, &lead, &uri).await;
+    assert_eq!(read["name"], "renamed");
+    let (status, _) = send(&rig, &lead, Method::DELETE, &uri, None, json!({})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(project_deleted(&rig, existing).await);
-    rig.base.grant(&["projects"]).await;
-    let (status, created) = send(
-        &rig,
-        &boss,
-        Method::POST,
-        "/admin/v1/projects",
-        None,
-        json!({"team_id": team, "name": "p1"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    assert!(created["id"].as_str().is_some());
+    assert!(project_deleted(&rig, id).await);
 }
 
 async fn project_deleted(rig: &AdminRig, project: ProjectId) -> bool {

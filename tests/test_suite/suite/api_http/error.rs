@@ -23,7 +23,6 @@ use litellm_domain::controls::ControlError;
 use litellm_domain::controls::rules::ControlRule;
 use litellm_domain::cost::bound::Unboundable;
 use litellm_domain::ids::ModelGroupId;
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::limits::{LimitScope, ScopeKind};
 use litellm_domain::ratelimit::RetryAfter;
 use litellm_domain::router::UpstreamErrorClass;
@@ -207,15 +206,6 @@ fn auth_rows() -> Vec<Row> {
             "persistence_unavailable",
             "server_error",
             "api_error",
-        ),
-        row(
-            AuthError::LicenseRequired {
-                feature: FeatureId::SamlSso,
-            },
-            403,
-            "license_required",
-            "permission_error",
-            "permission_error",
         ),
         row(
             AuthError::Unavailable,
@@ -806,7 +796,6 @@ fn variants_are_enumerated(e: &AppError) {
             | AuthError::Conflict
             | AuthError::Validation(_)
             | AuthError::Persistence(_)
-            | AuthError::LicenseRequired { .. }
             | AuthError::Unavailable
             | AuthError::CsrfFailed => {}
         },
@@ -1211,7 +1200,7 @@ fn an_upstream_auth_failure_is_not_the_clients_401() {
 }
 
 #[test]
-fn bodies_name_the_scope_the_feature_and_the_parameter() {
+fn bodies_name_the_scope_and_the_parameter() {
     let body = json(&render(&rejection(Some(5), false).into(), ErrorProtocol::OpenAi).2);
     assert_eq!(body["error"]["scope"]["type"], "api_key");
     assert_eq!(body["error"]["scope"]["id"], "key-1");
@@ -1219,12 +1208,6 @@ fn bodies_name_the_scope_the_feature_and_the_parameter() {
         body["error"]["message"],
         "Rate limit exceeded for api_key: key-1. Limit type: requests."
     );
-
-    let licensed = AuthError::LicenseRequired {
-        feature: FeatureId::SamlSso,
-    };
-    let body = json(&render(&licensed.into(), ErrorProtocol::OpenAi).2);
-    assert_eq!(body["error"]["feature_id"], FeatureId::SamlSso.id());
 
     let control = ControlError::Widening {
         name: "temperature".to_owned(),

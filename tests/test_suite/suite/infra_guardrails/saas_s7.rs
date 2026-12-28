@@ -734,14 +734,13 @@ async fn a_call_without_text_makes_no_vendor_call() {
     assert!(vendor.requests().is_empty());
 }
 
-mod openai_moderations_license {
+mod openai_moderations_in_scope {
     use litellm_app::guardrails::resolver::{
         GuardrailBindError, ResolveRequest, ResolveStage, ResolvedGuardrails,
     };
     use litellm_domain::guardrails::mounts::{
         RequestGuardrailFields, ResolveOptions, TeamGuardrailFlags,
     };
-    use litellm_domain::license::feature::FeatureId;
     use litellm_ports::guardrail::ResolveCtx;
     use litellm_test_suite::tenant::{GuardrailFixture, InstanceSpec};
 
@@ -767,9 +766,9 @@ mod openai_moderations_license {
     }
 
     #[tokio::test]
-    async fn unlicensed_openai_moderations_preset_blocks_in_scope_requests_with_403() {
+    async fn openai_moderations_runs_on_an_in_scope_request() {
         bounded(async {
-            let mut w = GuardrailWorld::new("gr_openai_moderations_license").await;
+            let mut w = GuardrailWorld::new("gr_openai_moderations_in_scope").await;
             let mut spec =
                 InstanceSpec::new("platform-openai-moderations", "openai_moderations", None);
             spec.default_on = true;
@@ -779,19 +778,6 @@ mod openai_moderations_license {
                 .unwrap();
             w.publish().await;
 
-            let refused = resolve(&w, &w.a.ctx()).await.unwrap_err();
-            assert_eq!(
-                refused,
-                GuardrailBindError::LicenseRequired {
-                    feature: FeatureId::EntGuardrailOpenaiModeration
-                }
-            );
-            assert_eq!(
-                (refused.status(), refused.code()),
-                (403, "license_required")
-            );
-
-            w.kit.grant(&["ent_guardrail.openai_moderation"]).await;
             let resolved = resolve(&w, &w.a.ctx()).await.unwrap();
             assert_eq!(resolved.set.members().len(), 1);
             w.close().await;

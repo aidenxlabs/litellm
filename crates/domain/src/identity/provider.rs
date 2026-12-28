@@ -13,7 +13,6 @@ use crate::{
     controls::is_never_forwarded,
     credential::CredentialKind,
     ids::{OrgId, TeamId},
-    license::feature::FeatureId,
 };
 
 pub use crate::authz::ProviderScope;
@@ -88,24 +87,6 @@ pub fn allowed_scope(kind: ProviderKind, scope: ProviderScope) -> bool {
             ProviderKind::Oidc | ProviderKind::Saml | ProviderKind::Scim | ProviderKind::Jwt
         ),
     }
-}
-
-/// The features a provider of `kind` needs at `scope` (§8.21.2 table): every organization-scoped
-/// provider also needs `org_idp`. Cells `allowed_scope` refuses are never written.
-pub fn required_features(kind: ProviderKind, scope: ProviderScope) -> Vec<FeatureId> {
-    let own = match kind {
-        ProviderKind::Oidc | ProviderKind::Oauth2Proxy | ProviderKind::CustomAuthWebhook => None,
-        ProviderKind::Saml => Some(FeatureId::SamlSso),
-        ProviderKind::Scim => Some(FeatureId::Scim),
-        ProviderKind::Jwt => Some(FeatureId::JwtAuth),
-        ProviderKind::Oauth2Introspection => Some(FeatureId::Oauth2Introspection),
-        ProviderKind::CustomSsoWebhook => Some(FeatureId::CustomSsoWebhook),
-    };
-    let org = match scope {
-        ProviderScope::Platform => None,
-        ProviderScope::Org(_) => Some(FeatureId::OrgIdp),
-    };
-    own.into_iter().chain(org).collect()
 }
 
 /// Signature algorithms a SAML provider may accept (adr_009 item 3). A config can only narrow

@@ -696,7 +696,7 @@ pub struct BulkItem {
     pub denied_passthrough_routes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub disable_global_guardrails: ::std::option::Option<bool>,
-    #[doc = "Absent: unchanged; a list (empty requires none): the body parameters the key requires. A\nnon-empty list needs the `enforced_params` license."]
+    #[doc = "Absent: unchanged; a list (empty requires none): the body parameters the key requires."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub enforced_params: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub id: ::std::string::String,
@@ -1039,7 +1039,7 @@ pub struct CreateBody {
     pub allowed_tags: ::std::vec::Vec<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub default_tags: ::std::vec::Vec<::std::string::String>,
-    #[doc = "The body parameters every inference request through the key must carry, on top of its\nteam's: `name` or `name.field`. A non-empty list needs the `enforced_params` license."]
+    #[doc = "The body parameters every inference request through the key must carry, on top of its\nteam's: `name` or `name.field`."]
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub enforced_params: ::std::vec::Vec<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -1233,11 +1233,6 @@ pub struct DeploymentDraftBody {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub owner_org_id: ::std::option::Option<::std::string::String>,
     pub provider: ::std::string::String,
-}
-#[doc = "`DeploymentIdentityReply`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct DeploymentIdentityReply {
-    pub install_id: ::std::string::String,
 }
 #[doc = "`DeploymentPatchBody`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
@@ -1606,23 +1601,6 @@ pub struct FallbacksReply {
 pub struct FlushBody {
     pub namespace: ::std::string::String,
 }
-#[doc = "A configured object that a missing license feature blocks."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct GatedConfigView {
-    pub feature_id: ::std::string::String,
-    pub object_id: ::std::string::String,
-    pub object_kind: ::std::string::String,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub owner_org: ::std::option::Option<::std::string::String>,
-    pub summary: ::std::string::String,
-}
-#[doc = "`GatedConfigViewPage`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct GatedConfigViewPage {
-    pub items: ::std::vec::Vec<GatedConfigView>,
-    #[serde(deserialize_with = "::std::option::Option::deserialize")]
-    pub next_cursor: ::std::option::Option<::std::string::String>,
-}
 #[doc = "The body of a grant: `kind` is `org`, `team` or `project`, `id` the grantee's id."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct GrantBody {
@@ -1698,8 +1676,6 @@ pub struct GuardrailDriverView {
     pub data_categories: ::std::vec::Vec<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub default_api_base: ::std::option::Option<::std::string::String>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub license_feature: ::std::option::Option<::std::string::String>,
     pub modes: ::std::vec::Vec<::std::string::String>,
     pub name: ::std::string::String,
     pub registered: bool,
@@ -2051,8 +2027,6 @@ pub struct IntegrationKindView {
     pub delivery: ::std::string::String,
     pub family: ::std::string::String,
     pub id: ::std::string::String,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub license_feature: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub schema:
         ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
@@ -2471,97 +2445,6 @@ pub struct LatestReleaseView {
     pub other_updates: i64,
     pub release_url: ::std::string::String,
     pub version: ::std::string::String,
-}
-#[doc = "Each feature id and whether the license grants it."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(transparent)]
-pub struct LicenseEntitlementsReply(pub ::std::collections::HashMap<::std::string::String, bool>);
-impl ::std::ops::Deref for LicenseEntitlementsReply {
-    type Target = ::std::collections::HashMap<::std::string::String, bool>;
-    fn deref(&self) -> &::std::collections::HashMap<::std::string::String, bool> {
-        &self.0
-    }
-}
-impl ::std::convert::From<LicenseEntitlementsReply>
-    for ::std::collections::HashMap<::std::string::String, bool>
-{
-    fn from(value: LicenseEntitlementsReply) -> Self {
-        value.0
-    }
-}
-impl ::std::convert::From<::std::collections::HashMap<::std::string::String, bool>>
-    for LicenseEntitlementsReply
-{
-    fn from(value: ::std::collections::HashMap<::std::string::String, bool>) -> Self {
-        Self(value)
-    }
-}
-#[doc = "`LicenseImportBody`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct LicenseImportBody {
-    pub envelopes: ::std::vec::Vec<::std::string::String>,
-}
-#[doc = "One envelope of an import and what became of it: `status` is `inserted`, `restored` or\n`already_imported`."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct LicenseImportItem {
-    pub id: ::std::string::String,
-    pub status: ::std::string::String,
-}
-#[doc = "`LicenseImportReply`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct LicenseImportReply {
-    pub licenses: ::std::vec::Vec<LicenseImportItem>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub srl: ::std::option::Option<i64>,
-}
-#[doc = "`LicenseLimitsView`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
-pub struct LicenseLimitsView {
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub max_idp_users: ::std::option::Option<i64>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub max_orgs: ::std::option::Option<i64>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub max_teams: ::std::option::Option<i64>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub max_users: ::std::option::Option<i64>,
-}
-#[doc = "`GET /admin/v1/license`: the license state, its limits and the usage counted against them."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct LicenseStateView {
-    pub blocked_by_feature: ::std::collections::HashMap<::std::string::String, i64>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub effective: ::std::option::Option<LicenseSummaryView>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub expires_at: ::std::option::Option<::std::string::String>,
-    pub features: ::std::vec::Vec<::std::string::String>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub grace_until: ::std::option::Option<::std::string::String>,
-    pub limits: LicenseLimitsView,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub rollback_detected_at: ::std::option::Option<::std::string::String>,
-    pub skipped_by_feature: ::std::collections::HashMap<::std::string::String, i64>,
-    pub state: ::std::string::String,
-    pub t_eval: ::std::string::String,
-    pub usage: ::std::collections::HashMap<::std::string::String, i64>,
-}
-#[doc = "A license as listed; `status` is `effective`, `superseded`, `pending_srl`, `not_yet_valid`,\n`install_mismatch`, `revoked` or `invalid`."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct LicenseSummaryView {
-    pub expires_at: ::std::string::String,
-    pub features: ::std::vec::Vec<::std::string::String>,
-    pub id: ::std::string::String,
-    pub issued_at: ::std::string::String,
-    pub licensee_name: ::std::string::String,
-    pub not_before: ::std::string::String,
-    pub status: ::std::string::String,
-}
-#[doc = "`LicenseSummaryViewPage`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct LicenseSummaryViewPage {
-    pub items: ::std::vec::Vec<LicenseSummaryView>,
-    #[serde(deserialize_with = "::std::option::Option::deserialize")]
-    pub next_cursor: ::std::option::Option<::std::string::String>,
 }
 #[doc = "The body of a `PUT .../limit-policy`: `{\"policy\": {...}}`, or `{\"policy\": null}` to clear."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -3325,7 +3208,6 @@ pub struct McpVisibleServerView {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct MeReply {
     pub caller: ::std::string::String,
-    pub features: ::std::collections::HashMap<::std::string::String, bool>,
     pub grants: ::std::vec::Vec<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     #[doc = "The `ui-settings` page lists that bind this caller: `nav_visibility` (pages the navigation\nlists) and `page_access` (pages the console opens); an empty list sets no limit, both are\nempty for a holder of `ui_settings:write`; null when they could not be read (the console\nthen opens no page)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -3818,7 +3700,7 @@ pub struct PatchBody {
     pub denied_passthrough_routes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub disable_global_guardrails: ::std::option::Option<bool>,
-    #[doc = "Absent: unchanged; a list (empty requires none): the body parameters the key requires. A\nnon-empty list needs the `enforced_params` license."]
+    #[doc = "Absent: unchanged; a list (empty requires none): the body parameters the key requires."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub enforced_params: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -4676,38 +4558,6 @@ pub struct RequestedVersionBody {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub overrides_revision: ::std::option::Option<i64>,
 }
-#[doc = "`RevocationBody`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct RevocationBody {
-    pub envelope: ::std::string::String,
-}
-#[doc = "`RevocationImportReply`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct RevocationImportReply {
-    pub sequence: i64,
-}
-#[doc = "The signed revocation list that is in force."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct RevocationListView {
-    pub issued_at: ::std::string::String,
-    pub revoked: ::std::vec::Vec<RevokedLicenseView>,
-    pub sequence: i64,
-    pub srl_id: ::std::string::String,
-}
-#[doc = "`srl` is null while no list has been imported."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
-pub struct RevocationsReply {
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub srl: ::std::option::Option<RevocationListView>,
-}
-#[doc = "`RevokedLicenseView`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct RevokedLicenseView {
-    pub license_id: ::std::string::String,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub reason: ::std::option::Option<::std::string::String>,
-    pub revoked_at: ::std::string::String,
-}
 #[doc = "`RewindBody`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct RewindBody {
@@ -4742,40 +4592,6 @@ pub struct RoleView {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct RolesReply {
     pub roles: ::std::vec::Vec<RoleView>,
-}
-#[doc = "`RouterAllowanceView`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct RouterAllowanceView {
-    pub available: bool,
-    #[doc = "`heuristic_v2`, `capability`, `llm_v2` or `customization`."]
-    pub key: ::std::string::String,
-    #[doc = "Routers that may use the capability; null is unlimited."]
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub limit: ::std::option::Option<i64>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub remaining: ::std::option::Option<i64>,
-    pub used_by_this_router: bool,
-}
-#[doc = "`RouterAvailabilityBody`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
-pub struct RouterAvailabilityBody {
-    #[doc = "A complexity configuration about to be saved."]
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub config:
-        ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
-    #[doc = "The owning organization of a configuration not saved yet; absent for a gateway-wide one."]
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub org_id: ::std::option::Option<::std::string::String>,
-    #[doc = "A saved profile: its capabilities count as held by this router."]
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub profile_id: ::std::option::Option<::std::string::String>,
-}
-#[doc = "`RouterAvailabilityReply`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct RouterAvailabilityReply {
-    pub allowances: ::std::vec::Vec<RouterAllowanceView>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub error: ::std::option::Option<::std::string::String>,
 }
 #[doc = "The figures of the router groups of one profile over a window of UTC days."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use litellm_domain::ids::IntegrationId;
 use serde_json::{Value, json};
 
-use super::{ENDPOINT, ORG_A, ORG_B, Site, TEAM_A, path};
+use super::{ORG_A, ORG_B, Site, TEAM_A, path};
 use crate::support::bounded;
 
 fn team_scope(site: &Site) -> Value {
@@ -68,37 +68,16 @@ async fn team_admin_adds_lists_and_deletes_only_its_own_team_callbacks() {
 }
 
 #[tokio::test]
-async fn team_callback_without_the_scoped_callbacks_license_is_refused() {
+async fn a_team_administrator_creates_a_team_callback() {
     bounded(async {
-        let site = Site::open("itg_team_callbacks_license").await;
-        let (status, created) = site.create_in(TEAM_A, team_scope(&site), "licensed").await;
+        let site = Site::open("itg_team_callbacks_create").await;
+        let (status, created) = site.create_in(TEAM_A, team_scope(&site), "first").await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
 
-        site.entitlement
-            .0
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        let (status, body) = site
-            .create_in(TEAM_A, team_scope(&site), "unlicensed")
-            .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert_eq!(body["error"]["code"], "license_required");
+        let (status, body) = site.create_in(TEAM_A, team_scope(&site), "second").await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
         let (_, listed) = site.get(TEAM_A, "/admin/v1/integrations").await;
-        assert_eq!(ids(&listed).len(), 1, "the refused add stored nothing");
-
-        let (status, body) = site
-            .post(
-                ORG_A,
-                "/admin/v1/integrations",
-                json!({"scope": {"type": "org", "org_id": site.a.org.to_string()},
-                       "kind": "generic_api", "name": "org level",
-                       "config": {"endpoint": ENDPOINT}}),
-            )
-            .await;
-        assert_eq!(
-            status,
-            StatusCode::CREATED,
-            "organization callbacks need no license: {body}"
-        );
+        assert_eq!(ids(&listed).len(), 2);
         site.close().await;
     })
     .await;

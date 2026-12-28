@@ -22,7 +22,6 @@ use litellm_domain::authz::{
 use litellm_domain::ids::{ChannelId, CredentialId, EventId, OrgId};
 use litellm_domain::integrations::DeliveryError;
 use litellm_domain::integrations::binding::inline_secret_path;
-use litellm_domain::license::feature::FeatureId;
 use litellm_ports::alerting::{
     AlertAdminExtraRepo, AlertAdminRepo, AlertFilter, AlertRepo, ChannelKind, ChannelRow,
     DetectorSetting, EmailEventRow, HistoryRow, RenderedAlert, SilenceRow, StoredRoute,
@@ -36,10 +35,8 @@ use litellm_ports::tenancy::Actor;
 use serde_json::Value;
 use ulid::Ulid;
 
-use super::email_events::channel_feature;
 use crate::admin::tenancy::audit_entry;
 use crate::admin::visible_keyset;
-use crate::license::{RuntimeDecision, RuntimeGate};
 use crate::platform::admin_reach;
 
 const REASON_MAX_CHARS: usize = 500;
@@ -91,8 +88,6 @@ pub enum AlertAdminError {
     NotFound,
     #[error("forbidden")]
     Forbidden,
-    #[error("license required")]
-    LicenseRequired(FeatureId),
     #[error("invalid request")]
     Invalid {
         field: &'static str,
@@ -174,7 +169,6 @@ pub struct AlertAdminParts {
     pub extra: Arc<dyn AlertAdminExtraRepo>,
     pub alerts: Arc<dyn AlertRepo>,
     pub filter: Arc<dyn AlertFilter>,
-    pub gate: Arc<dyn RuntimeGate>,
     pub tester: Arc<dyn ChannelTester>,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
@@ -185,7 +179,6 @@ pub struct AlertAdmin {
     extra: Arc<dyn AlertAdminExtraRepo>,
     alerts: Arc<dyn AlertRepo>,
     filter: Arc<dyn AlertFilter>,
-    gate: Arc<dyn RuntimeGate>,
     tester: Arc<dyn ChannelTester>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGen>,
@@ -267,7 +260,6 @@ impl AlertAdmin {
             extra: parts.extra,
             alerts: parts.alerts,
             filter: parts.filter,
-            gate: parts.gate,
             tester: parts.tester,
             clock: parts.clock,
             ids: parts.ids,
@@ -298,7 +290,7 @@ impl AlertAdmin {
         if new.kind == ChannelKind::Smtp && new.owner_org.is_some() {
             return Err(invalid("kind", InvalidReason::SmtpNeedsPlatform));
         }
-        self.check_channel_config(new.kind, &new.config, new.owner_org)?;
+        check_channel_config(&new.config)?;
         check_webhook_channel(new.kind, &new.config, new.credential)?;
         let row = ChannelRow {
             id: ChannelId::new(self.ids.ulid()),
@@ -601,28 +593,17 @@ fn detector_valid(detector: &str, settings: &Value) -> Result<bool, AlertAdminEr
     }
 }
 
-impl AlertAdmin {
-    fn check_channel_config(
-        &self,
-        kind: ChannelKind,
-        config: &Value,
-        org: Option<OrgId>,
-    ) -> Result<(), AlertAdminError> {
-        if !config.is_object() {
-            return Err(invalid("config", InvalidReason::Config));
-        }
-        if inline_secret_path(config).is_some() {
-            return Err(invalid("config", InvalidReason::InlineSecret));
-        }
-        if let Some(feature) = channel_feature(kind) {
-            let scope = org.map_or_else(|| "platform".to_owned(), |org| org.to_string());
-            if self.gate.runtime(feature, &scope) != RuntimeDecision::Allowed {
-                return Err(AlertAdminError::LicenseRequired(feature));
-            }
-        }
-        Ok(())
+fn check_channel_config(config: &Value) -> Result<(), AlertAdminError> {
+    if !config.is_object() {
+        return Err(invalid("config", InvalidReason::Config));
     }
+    if inline_secret_path(config).is_some() {
+        return Err(invalid("config", InvalidReason::InlineSecret));
+    }
+    Ok(())
+}
 
+impl AlertAdmin {
     async fn channel_of(
         &self,
         actor: &Actor,
@@ -670,7 +651,7 @@ impl AlertAdmin {
         if let Some(active) = patch.active {
             row.active = active;
         }
-        self.check_channel_config(row.kind, &row.config, row.owner_org)?;
+        check_channel_config(&row.config)?;
         check_webhook_channel(row.kind, &row.config, row.credential)?;
         self.extra
             .update_channel(&self.audit(actor), &row)
@@ -709,18 +690,6 @@ impl AlertAdmin {
                 .await
                 .map_err(store_failure)?;
             return Err(AlertAdminError::RateLimited);
-        }
-        if let Some(feature) = channel_feature(row.kind) {
-            let scope = row
-                .owner_org
-                .map_or_else(|| "platform".to_owned(), |org| org.to_string());
-            if self.gate.runtime(feature, &scope) != RuntimeDecision::Allowed {
-                self.extra
-                    .audit_channel_test(&audit, &row, "license_required")
-                    .await
-                    .map_err(store_failure)?;
-                return Err(AlertAdminError::LicenseRequired(feature));
-            }
         }
         let msg = RenderedAlert {
             alert_type: AlertType::OpsAlertChannelDown,
@@ -815,7 +784,7 @@ impl AlertAdmin {
         self.extra.email_events(org).await.map_err(store_failure)
     }
 
-    /// Switches an event mail on or off. A custom template is branding and needs its license.
+    /// Switches an event mail on or off, optionally with a custom template.
     pub async fn set_email_event(
         &self,
         actor: &Actor,
@@ -836,10 +805,6 @@ impl AlertAdmin {
                 || !name.chars().all(plain)
             {
                 return Err(invalid("template", InvalidReason::Template));
-            }
-            let scope = org.map_or_else(|| "platform".to_owned(), |org| org.to_string());
-            if self.gate.runtime(FeatureId::EmailBranding, &scope) != RuntimeDecision::Allowed {
-                return Err(AlertAdminError::LicenseRequired(FeatureId::EmailBranding));
             }
         }
         let row = EmailEventRow {

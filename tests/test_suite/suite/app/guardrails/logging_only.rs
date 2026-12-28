@@ -142,7 +142,6 @@ impl DriverFacts for Facts {
         Some(DriverRule {
             data_categories: &[],
             request_overridable: &[],
-            license_feature: None,
         })
     }
 }
@@ -846,7 +845,6 @@ async fn billed_with(
     let checks = LoggingOnlyChecks::new(LoggingOnlyServices {
         resolver: Arc::new(litellm_app::guardrails::resolver::GuardrailResolver::new(
             rig.svc.snapshot.clone(),
-            Arc::clone(&rig.stack.gate),
             Arc::new(NoPolicySource),
             Arc::new(Facts),
             Arc::new(OsRandom),

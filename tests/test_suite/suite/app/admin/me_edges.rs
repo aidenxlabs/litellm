@@ -1,19 +1,13 @@
 //! What `GET /admin/v1/me` reports (design §8.25.1) for every kind of caller and grant: the
 //! targets a key's or an external principal's owner reaches, a project grant, a grant whose target
-//! is gone, entitlements the caller may not read and stored page lists that cannot be read.
+//! is gone and stored page lists that cannot be read.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
-use litellm_app::UlidGen;
 use litellm_app::admin::me::{ConsoleNavigation, MeFlows, MeService};
 use litellm_app::admin::tenancy::audit_entry;
-use litellm_app::license::{GateCounters, LicenseApi, LicenseHandle, LicenseService};
 use litellm_domain::authz::{AuthMethod, Caller, KeyScope, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{ApiKeyId, EventId, TeamId};
-use litellm_domain::license::feature::FeatureId;
-use litellm_infra_license::{Ed25519Verifier, TrustedKeys};
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::settings::PgSettingsRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_ports::settings::SettingsRepo;
@@ -22,28 +16,15 @@ use serde_json::json;
 use ulid::Ulid;
 
 use crate::app::keys::{Fx, fixture};
-use crate::app::license::FixedSource;
 use crate::app::tenancy::{at, session};
 use crate::support::bounded;
 
-type Me = MeService<
-    PgTenancyRepo,
-    LicenseApi<PgLicenseRepo, Ed25519Verifier, UlidGen, FixedSource>,
-    PgSettingsRepo,
->;
+type Me = MeService<PgTenancyRepo, PgSettingsRepo>;
 
-/// The profile service over the fixture's tables, with no license imported.
+/// The profile service over the fixture's tables.
 fn me_service(fx: &Fx) -> Me {
-    let licenses = LicenseService::new(
-        PgLicenseRepo::new(&fx.h.pools, Arc::new(UlidGen)),
-        Ed25519Verifier::new(TrustedKeys::new(Vec::new(), Vec::new()).unwrap()),
-        LicenseHandle::new().0,
-        Arc::new(GateCounters::default()),
-        UlidGen,
-    );
     MeService::new(
         PgTenancyRepo::new(&fx.h.pools),
-        Arc::new(LicenseApi::new(Arc::new(licenses), FixedSource(Vec::new()))),
         PgSettingsRepo::new(&fx.h.pools),
     )
 }
@@ -94,7 +75,6 @@ async fn a_key_and_an_external_principal_report_their_owners_targets_and_the_mas
             assert_eq!(profile.orgs, [fx.org], "{who}");
             assert_eq!(profile.teams, [fx.team], "{who}");
             assert_eq!(profile.roles, grants, "{who}");
-            assert_eq!(profile.features.len(), FeatureId::COUNT, "{who}");
         }
         let master = me
             .profile(&actor(
@@ -103,7 +83,6 @@ async fn a_key_and_an_external_principal_report_their_owners_targets_and_the_mas
             ))
             .await;
         assert!(master.orgs.is_empty() && master.teams.is_empty());
-        assert_eq!(master.features.len(), FeatureId::COUNT);
         assert_eq!(master.navigation, Some(ConsoleNavigation::default()));
     })
     .await;
@@ -141,28 +120,6 @@ async fn a_project_grant_reports_its_team_and_a_grant_whose_team_is_gone_adds_no
             "the missing team names no organization"
         );
         assert_eq!(profile.teams, [gone], "the grant itself is still reported");
-    })
-    .await;
-}
-
-/// A key without an admin scope may not read the entitlements: no feature is reported.
-#[tokio::test]
-async fn a_caller_that_may_not_read_entitlements_is_reported_no_feature() {
-    bounded(async {
-        let fx = fixture("me_no_entitlements").await;
-        let me = me_service(&fx);
-        let inference_only = actor(
-            Caller::Key {
-                key: ApiKeyId::new(Ulid::new()),
-                owner_user: Some(fx.owner),
-                scopes: BTreeSet::from([KeyScope::Inference]),
-                jwt_subject: None,
-            },
-            at(Role::Member, RoleScope::Team(fx.team)),
-        );
-        let profile = me.profile(&inference_only).await;
-        assert!(profile.features.is_empty());
-        assert_eq!(profile.teams, [fx.team]);
     })
     .await;
 }

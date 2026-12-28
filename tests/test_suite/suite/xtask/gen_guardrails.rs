@@ -90,10 +90,10 @@ fn without_a_p8_driver_no_server_registry_is_generated() {
 fn the_manifest_rejects_what_would_generate_a_broken_registry() {
     let cases: [(&str, String); 7] = [
         (
-            "unknown license feature `no.such`",
+            "license_feature",
             P8_DRIVER.replace(
                 "data_categories = [\"content\"]",
-                "data_categories = [\"content\"]\nlicense_feature = \"no.such\"",
+                "data_categories = [\"content\"]\nlicense_feature = \"scim\"",
             ),
         ),
         (
@@ -155,22 +155,12 @@ fn the_generated_driver_kind_carries_every_rule_of_its_manifest_entry() {
             entry.id
         );
         assert_eq!(
-            kind.license_feature().map(|f| f.id()),
-            entry.license_feature.as_deref(),
-            "{}",
-            entry.id
-        );
-        assert_eq!(
             kind.default_api_base(),
             entry.default_api_base.as_deref(),
             "{}",
             entry.id
         );
     }
-    assert_eq!(
-        DriverKind::HideSecrets.license_feature().map(|f| f.id()),
-        Some("ent_guardrail.secret_detection")
-    );
     assert_eq!(
         DriverKind::Wingback.default_api_base(),
         Some("https://api.wingback.ai/connectors")
@@ -179,7 +169,7 @@ fn the_generated_driver_kind_carries_every_rule_of_its_manifest_entry() {
 }
 
 #[test]
-fn a_manifest_license_feature_and_overridable_keys_render_into_the_driver_kind() {
+fn the_categories_and_overridable_keys_of_a_manifest_entry_render_into_the_driver_kind() {
     let entry = P8_DRIVER
         .replace(
             "request_overridable = []",
@@ -187,14 +177,13 @@ fn a_manifest_license_feature_and_overridable_keys_render_into_the_driver_kind()
         )
         .replace(
             "data_categories = [\"content\"]",
-            "data_categories = [\"content\", \"tools\"]\nlicense_feature = \"ent_guardrail.llm_guard\"",
+            "data_categories = [\"content\", \"tools\"]",
         );
     let files = render(&parse_manifest(&with_entry(&entry)).unwrap());
     let kind = files.iter().find(|f| f.path == DRIVER_KIND_PATH).unwrap();
     for line in [
         "DriverKind::FixtureVendorX => &[DataCategory::Content, DataCategory::Tools],",
         "DriverKind::FixtureVendorX => &[\"threshold\"],",
-        "DriverKind::FixtureVendorX => Some(FeatureId::EntGuardrailLlmGuard),",
     ] {
         assert!(kind.content.contains(line), "{line}");
     }
@@ -222,8 +211,8 @@ fn a_default_api_base_renders_and_must_be_an_http_url() {
 }
 
 #[test]
-fn a_preset_names_a_registered_driver_and_carries_its_own_license_feature() {
-    let preset = |base: &str, feature: &str| {
+fn a_preset_names_a_registered_driver_that_is_no_preset_itself() {
+    let preset = |base: &str| {
         P8_DRIVER
             .replace(
                 "owner = \"p8\"",
@@ -235,14 +224,11 @@ fn a_preset_names_a_registered_driver_and_carries_its_own_license_feature() {
                 "legacy_names = [\"fixture_vendor_old\"]",
                 "legacy_names = []",
             )
-            + feature
     };
-    let licensed = "license_feature = \"ent_guardrail.banned_keywords\"\n";
-    assert!(parse_manifest(&with_entry(&preset("litellm_content_filter", licensed))).is_ok());
-    assert!(rejection(&preset("no_such_driver", licensed)).contains("is not a registered driver"));
-    assert!(rejection(&preset("litellm_content_filter", "")).contains("its own license feature"));
+    assert!(parse_manifest(&with_entry(&preset("litellm_content_filter"))).is_ok());
+    assert!(rejection(&preset("no_such_driver")).contains("is not a registered driver"));
     assert!(
-        rejection(&preset("banned_keywords", licensed)).contains("preset of a preset"),
+        rejection(&preset("banned_keywords")).contains("preset of a preset"),
         "the committed banned_keywords entry is itself a preset"
     );
 }

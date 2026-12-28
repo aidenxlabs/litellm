@@ -56,11 +56,9 @@ pub(crate) fn routes(parts: ModelsParts<'_>) -> Result<Router, StartupError> {
         registry,
         aliases,
     } = parts;
-    let license = identity.license();
     let auth = identity.admin_auth();
     let edge = identity.edge();
-    let gate = identity.gate.clone();
-    let tenancy = || Tenancy::new(PgTenancyRepo::new(pools), UlidGen, license.clone());
+    let tenancy = || Tenancy::new(PgTenancyRepo::new(pools), UlidGen);
     let directory = Arc::new(RegistryDirectory::new(
         Arc::clone(registry),
         aliases.providers(),
@@ -90,7 +88,6 @@ pub(crate) fn routes(parts: ModelsParts<'_>) -> Result<Router, StartupError> {
     let mut models_admin = ModelsAdmin::new(
         PgModelAdminRepo::new(pools),
         tenancy(),
-        gate.clone(),
         UlidGen,
         Arc::clone(&directory) as _,
         prices,
@@ -126,7 +123,6 @@ pub(crate) fn routes(parts: ModelsParts<'_>) -> Result<Router, StartupError> {
     let settings = SettingsAdmin::new(
         PgSettingsRepo::new(pools),
         UlidGen,
-        gate,
         cfg.retention.body_retention_cap_days,
         cfg.request_log.pattern_limits(),
     );

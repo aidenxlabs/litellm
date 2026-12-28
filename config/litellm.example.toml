@@ -559,7 +559,7 @@ cost_map_max_bytes = 16777216
 [admin_mcp]
 # The hosted MCP server at POST /admin/v1/mcp: one tool per management API operation, each call an
 # in-process request to that route with the caller's credential header (never the session cookie),
-# so the route's own authorization and audit apply. Needs the admin_mcp license feature; host,
+# so the route's own authorization and audit apply. Host,
 # origin, protocol versions and message size follow [mcp].
 enabled = false
 # true exposes the read (GET) operations only.
@@ -823,10 +823,8 @@ max_batch_file_records = 50000
 [integrations]
 # Destinations one instance serves at once (1 to 1024).
 delivery_slots = 64
-# How long event log rows are kept, and how long and how much an unlicensed destination holds back.
+# How long event log rows are kept.
 event_log_retention = "7d"
-deferred_retention = "7d"
-deferred_capacity = "1GiB"
 # The whole-request timeout of one send to a destination.
 request_timeout = "30s"
 
@@ -1112,12 +1110,6 @@ secure = true
 [identity]
 # Where a console login that named no path ends: a path of this origin.
 login_return_default = "/ui"
-
-[license]
-# One-time import of a license file, by path or by a secret:// reference to its content; set one
-# or neither, not both. The database is the source of truth afterwards.
-import_file = ""
-import_secret_ref = ""
 
 [harness]
 # How the gateway reaches the sandbox runner for agent harness sessions. Without runner_url there

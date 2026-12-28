@@ -204,9 +204,9 @@ pub struct TeamRow {
     /// A request of this team may carry `guardrails`, `policies` and the opt-out fields (§8.20.3);
     /// `false` refuses them.
     pub allow_request_modification: bool,
-    /// The team opts out of every `default_on` global guardrail (license `guardrail_opt_out`).
+    /// The team opts out of every `default_on` global guardrail.
     pub disable_global_guardrails: bool,
-    /// The global guardrails the team opts out of by id (license `guardrail_opt_out`).
+    /// The global guardrails the team opts out of by id.
     pub opted_out_global_guardrails: BTreeSet<GuardrailId>,
 }
 

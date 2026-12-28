@@ -40,8 +40,8 @@
 # for ruling 253"): 457 in total (recounted at the integration-2 merge 2026-12-12; the two lanes each
 # counted from 452). Plus 1 for the Keycloak browser journey (verify-1212): 458. Minus 5 for ruling 270 (the
 # G21 p5_hf cases read the committed gpt2 fixture and no longer skip): 453. Plus 10 for ruling 271
-# (lane pkcs11-1215, group G13, after xtask::license::pkcs11_sign_roundtrip; register section "Live debts
-# added 2026-12-15 for ruling 271"): 463 in total.
+# (lane pkcs11-1215, group G13; register section "Live debts added 2026-12-15 for ruling 271"): 463 in
+# total. Minus 11 on 2026-12-28 (adr_056: the PKCS#11 cases went with what they covered): 452 in total.
 
 [[debt]]
 test = "infra_cloud_auth::aws::aws_default_chain_signs_sts_get_caller_identity"
@@ -377,83 +377,6 @@ test = "app::identity::domains::verify_job_leaves_pending_without_txt"
 group = "G1"
 owner = "aidenpan"
 reason = "needs outbound network (network = true, node and npm for the SDK cases)"
-waived_by = ""
-
-[[debt]]
-test = "xtask::license::pkcs11_sign_roundtrip"
-group = "G13"
-owner = "aidenpan"
-reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
-waived_by = ""
-
-[[debt]]
-test = "xtask::license::pkcs11_signature_verifies_under_the_token_public_key"
-group = "G13"
-owner = "aidenpan"
-reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
-waived_by = ""
-
-[[debt]]
-test = "xtask::license::pkcs11_wrong_pin_is_refused_by_the_token"
-group = "G13"
-owner = "aidenpan"
-reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
-waived_by = ""
-
-[[debt]]
-test = "xtask::license::pkcs11_unknown_token_label_finds_no_token"
-group = "G13"
-owner = "aidenpan"
-reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
-waived_by = ""
-
-[[debt]]
-test = "xtask::license::pkcs11_unknown_key_label_finds_no_private_key"
-group = "G13"
-owner = "aidenpan"
-reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
-waived_by = ""
-
-[[debt]]
-test = "xtask::license::pkcs11_extractable_private_key_is_refused"
-group = "G13"
-owner = "aidenpan"
-reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
-waived_by = ""
-
-[[debt]]
-test = "xtask::license::pkcs11_non_ed25519_key_is_not_found"
-group = "G13"
-owner = "aidenpan"
-reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
-waived_by = ""
-
-[[debt]]
-test = "xtask::license::pkcs11_private_key_without_public_key_is_refused"
-group = "G13"
-owner = "aidenpan"
-reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
-waived_by = ""
-
-[[debt]]
-test = "xtask::license::pkcs11_public_key_that_is_not_32_bytes_is_refused"
-group = "G13"
-owner = "aidenpan"
-reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
-waived_by = ""
-
-[[debt]]
-test = "xtask::license::pkcs11_signer_debug_names_the_key_not_the_pin"
-group = "G13"
-owner = "aidenpan"
-reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
-waived_by = ""
-
-[[debt]]
-test = "xtask::license::pkcs11_thread_exit_after_the_signer_is_dropped_keeps_the_module_usable"
-group = "G13"
-owner = "aidenpan"
-reason = "needs a PKCS#11 token (SoftHSM2 or an HSM) with an Ed25519 test key"
 waived_by = ""
 
 [[debt]]

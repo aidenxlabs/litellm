@@ -1,4 +1,4 @@
-//! The channels that need no license (plan Task 63, design §8.22.3): request shapes, answer
+//! The Slack, Teams, webhook and SMTP channels (plan Task 63, design §8.22.3): request shapes, answer
 //! classification, the signed webhook, the URL policy of org channels and SMTP over TLS against a
 //! real local receiver.
 
@@ -1003,10 +1003,9 @@ impl Clock for Now {
     }
 }
 
-/// Each designed alert type that is not an `ops_*` one reaches a webhook channel of a database
-/// without a license: the 27 legacy types and `key_rotated` ([用户裁定 2026-12-05：ruling 61]).
-pub(crate) async fn every_designed_alert_type_reaches_a_webhook_without_a_license() {
-    let db = Db::open("alert_no_license").await;
+/// Each designed alert type that is not an `ops_*` one reaches a webhook channel: the 27 legacy types and `key_rotated` ([用户裁定 2026-12-05：ruling 61]).
+pub(crate) async fn every_designed_alert_type_reaches_a_webhook() {
+    let db = Db::open("alert_every_type").await;
     let channel = ChannelId::new(Ulid::new());
     sqlx::query!(
         "INSERT INTO alert_channels (id, kind, config) VALUES ($1, 'webhook', $2)",
@@ -1050,8 +1049,8 @@ pub(crate) async fn every_designed_alert_type_reaches_a_webhook_without_a_licens
 }
 
 #[tokio::test]
-async fn all_twenty_seven_types_deliver_with_no_license() {
-    bounded(every_designed_alert_type_reaches_a_webhook_without_a_license()).await;
+async fn all_twenty_seven_types_deliver() {
+    bounded(every_designed_alert_type_reaches_a_webhook()).await;
 }
 
 struct ScopeSecrets(Mutex<Vec<IntegrationScope>>);

@@ -38,8 +38,7 @@ use serde_json::json;
 use ulid::Ulid;
 
 use super::delivery::{
-    AllEntitled, NoSecrets, Recorder, Rig, WIDE, eventually, key_scope, org_scope, setup, start,
-    team_scope,
+    NoSecrets, Recorder, Rig, WIDE, eventually, key_scope, org_scope, setup, start, team_scope,
 };
 use crate::support::bounded;
 
@@ -189,7 +188,6 @@ async fn every_outbound_entry_point_refuses_a_tenant_destination_on_the_platform
                 drivers: Arc::new(FakeRegistry::new(FakeDestinationDriver::new(WIDE))),
                 egress: env.egress.clone(),
                 secrets: Arc::new(NoSecrets),
-                entitlement: Arc::new(AllEntitled),
                 clock: Arc::new(SystemClock),
                 ids: Arc::new(UlidGen),
                 redactor: SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap(),

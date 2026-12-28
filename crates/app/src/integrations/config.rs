@@ -19,14 +19,12 @@ use litellm_ports::egress::{
     DriverRegistry, Egress, EgressError, EgressProvider, EgressResponse, EndpointPolicy,
 };
 use litellm_ports::integration::{
-    ConfigSchemas, DeliveryCx, DeliveryEntitlement, IntegrationRecord, IntegrationRepo, RepoError,
-    ResolvedConfig,
+    ConfigSchemas, DeliveryCx, IntegrationRecord, IntegrationRepo, RepoError, ResolvedConfig,
 };
 use litellm_util::redaction::{REDACTED, SecretRedactor};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::entitlement::{permits, scope_key};
 use super::secret_opener::{IntegrationSecrets, SecretOpenError};
 
 /// The most of a destination's answer a test send reports.
@@ -164,8 +162,6 @@ fn references_secret(config: &Value) -> bool {
 pub enum TestSendError {
     #[error("destination not found")]
     NotFound,
-    #[error("the license does not cover the destination")]
-    Unlicensed,
     #[error("no driver serves the destination")]
     NoDriver,
     #[error("the destination endpoint is missing")]
@@ -202,14 +198,13 @@ pub struct TestSendServices {
     pub drivers: Arc<dyn DriverRegistry>,
     pub egress: Arc<dyn EgressProvider>,
     pub secrets: Arc<dyn IntegrationSecrets>,
-    pub entitlement: Arc<dyn DeliveryEntitlement>,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
     pub redactor: SecretRedactor,
 }
 
 /// Sends one synthetic event to a stored destination along the same path a delivery takes:
-/// the license gate, the credential binding, the egress policy and the driver.
+/// the credential binding, the egress policy and the driver.
 pub struct ConnectionTester<R> {
     repo: R,
     svc: TestSendServices,
@@ -227,13 +222,6 @@ impl<R: IntegrationRepo> ConnectionTester<R> {
             .await
             .map_err(store_failure)?
             .ok_or(TestSendError::NotFound)?;
-        if !permits(
-            self.svc.entitlement.as_ref(),
-            rec.kind,
-            &scope_key(&rec.scope),
-        ) {
-            return Err(TestSendError::Unlicensed);
-        }
         let driver = self
             .svc
             .drivers

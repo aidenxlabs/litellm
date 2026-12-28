@@ -5,11 +5,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use litellm_app::admin::failure::AdminFailure;
-use litellm_app::license::LicenseHandle;
 use litellm_app::router::smart::adaptive::AdaptiveAccumulator;
 use litellm_app::router::smart::insight::{
-    AvailabilityQuery, BenchmarkQuery, GATED_CAPABILITIES, RouterProfileInsight, benchmark_json,
-    session_json,
+    BenchmarkQuery, RouterProfileInsight, benchmark_json, session_json,
 };
 use litellm_domain::authz::{AuthMethod, Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{ApiKeyId, OrgId, RouterProfileId, UserId};
@@ -30,8 +28,8 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use super::support::{
-    Profiles, actor, adaptive_config, complexity_config, complexity_json, member, org_admin,
-    platform_admin, profile_row,
+    Profiles, actor, adaptive_config, complexity_config, member, org_admin, platform_admin,
+    profile_row,
 };
 use crate::support::bounded;
 
@@ -131,7 +129,6 @@ fn insight(profiles: &Profiles, adaptive: Adaptive, rollups: &Rollups) -> Insigh
         adaptive,
         rollups.clone(),
         Arc::new(AdaptiveAccumulator::default()),
-        LicenseHandle::new().0,
     )
 }
 
@@ -682,124 +679,6 @@ async fn benchmarks_do_not_expose_other_principals_sessions_to_a_non_admin() {
             assert!(!router.contains_key(field), "{field} in {router:?}");
         }
         assert_eq!(rollups.state().windows.len(), 1);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn availability_counts_the_saved_profiles_capabilities_as_held_by_it() {
-    bounded(async {
-        let org = OrgId::new(Ulid::new());
-        let row = profile_row(
-            Some(org),
-            "auto",
-            complexity_config(json!({"classifier_type": "heuristic_v2"})),
-        );
-        let id = row.id;
-        let profiles = Profiles::with(vec![row]);
-        profiles.set_usage("heuristic_v2", 1);
-        let insight = insight(&profiles, Adaptive::default(), &Rollups::default());
-
-        let shown = insight
-            .availability(
-                &org_admin(org),
-                AvailabilityQuery {
-                    org: None,
-                    profile: Some(id),
-                    config: Some(complexity_json(json!({"classifier_type": "heuristic_v2"}))),
-                },
-            )
-            .await
-            .unwrap();
-
-        let allowances = shown["allowances"].as_array().unwrap();
-        assert_eq!(allowances.len(), GATED_CAPABILITIES.len());
-        assert_eq!(allowances[0]["key"], "heuristic_v2");
-        assert_eq!(allowances[0]["used_by_this_router"], true);
-        assert_eq!(allowances[0]["available"], true);
-        assert_eq!(
-            allowances[0]["remaining"], 0,
-            "unlicensed: no allowance is left"
-        );
-        assert_eq!(shown["error"], Value::Null);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn availability_names_the_first_capability_a_new_configuration_cannot_have() {
-    bounded(async {
-        let org = OrgId::new(Ulid::new());
-        let insight = insight(
-            &Profiles::default(),
-            Adaptive::default(),
-            &Rollups::default(),
-        );
-
-        let shown = insight
-            .availability(
-                &org_admin(org),
-                AvailabilityQuery {
-                    org: Some(org),
-                    profile: None,
-                    config: Some(complexity_json(json!({"classifier_type": "heuristic_v2"}))),
-                },
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(shown["allowances"][0]["available"], false);
-        assert_eq!(shown["allowances"][0]["used_by_this_router"], false);
-        let error = shown["error"].as_str().unwrap();
-        assert!(
-            error.starts_with("heuristic_v2 has no available allowance"),
-            "{error}"
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn availability_refuses_a_non_writer_a_missing_profile_and_a_malformed_configuration() {
-    bounded(async {
-        let org = OrgId::new(Ulid::new());
-        let profiles = Profiles::default();
-        let insight = insight(&profiles, Adaptive::default(), &Rollups::default());
-        let query = |profile, config| AvailabilityQuery {
-            org: Some(org),
-            profile,
-            config,
-        };
-
-        assert_eq!(
-            insight.availability(&member(), query(None, None)).await,
-            Err(AdminFailure::Forbidden)
-        );
-        assert_eq!(
-            insight
-                .availability(
-                    &org_admin(org),
-                    query(Some(RouterProfileId::new(Ulid::new())), None)
-                )
-                .await,
-            Err(AdminFailure::NotFound)
-        );
-        assert!(matches!(
-            insight
-                .availability(&org_admin(org), query(None, Some(json!({"tiers": 5}))))
-                .await,
-            Err(AdminFailure::Validation { .. })
-        ));
-        profiles.fail(
-            "capability_usage",
-            RouterProfileStoreError::Db("down".to_owned()),
-        );
-        assert_eq!(
-            insight
-                .availability(&org_admin(org), query(None, None))
-                .await,
-            Err(AdminFailure::Persistence)
-        );
     })
     .await;
 }

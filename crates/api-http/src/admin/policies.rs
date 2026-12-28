@@ -17,7 +17,6 @@ use litellm_app::policy::admin::{
 };
 use litellm_app::policy::preview::{DryRun, PolicyPreviewFlows, Preview, PreviewRequest};
 use litellm_domain::ids::{OrgId, PolicyAttachmentId, PolicyId, ProjectId, TeamId, UserId};
-use litellm_domain::license::feature::FeatureId;
 use litellm_domain::platform::policy::state::PolicyStatus;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -95,15 +94,10 @@ impl From<PolicyError> for AdminError {
                 "a production version cannot be deleted, move it to published first",
             ),
             PolicyError::VersionConflict => AdminError::version_conflict(),
-            PolicyError::LicenseRequired { feature } => license_required(feature),
             PolicyError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
             PolicyError::Unavailable => AdminError::unavailable(),
         }
     }
-}
-
-fn license_required(feature: FeatureId) -> AdminError {
-    AdminError::license_required(feature)
 }
 
 fn policy_view(record: &PolicyRecord) -> PolicyView {

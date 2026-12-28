@@ -11,7 +11,6 @@ use litellm_domain::authz::{
     Action, AdminResource, Decision, Role, Target, authorize, authorize_service_account_write,
 };
 use litellm_domain::ids::{ServiceAccountId, TagId, UserId};
-use litellm_domain::license::limits::LimitPoint;
 use litellm_ports::clock::IdGen;
 use litellm_ports::tenancy::{
     Actor, BulkFailure, BulkNewUser, BulkUserUpdate, CascadeEffects, NewServiceAccount, NewTag,
@@ -186,12 +185,7 @@ where
     pub async fn unblock_user(&self, actor: &Actor, id: UserId) -> Result<bool, TenancyError> {
         let authorized = self.tenancy.authorize_user_write(actor, id).await?;
         self.users
-            .unblock_user(
-                &self.tenancy.audit(actor),
-                id,
-                authorized.as_ref(),
-                &self.tenancy.limit_context(LimitPoint::AdminCreateUser),
-            )
+            .unblock_user(&self.tenancy.audit(actor), id, authorized.as_ref())
             .await
     }
 
@@ -248,7 +242,6 @@ where
                 audit: self.tenancy.audit(actor),
                 user,
                 id: UserId::new(self.tenancy.next_ulid()),
-                limit: self.tenancy.limit_context(LimitPoint::AdminCreateUser),
             });
         }
         self.users.create_users_bulk(&batch, idem.as_ref()).await

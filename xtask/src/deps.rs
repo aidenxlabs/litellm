@@ -49,8 +49,6 @@ pub enum Layer {
     Client,
     /// `litellm-cli`.
     Cli,
-    /// `litellm-license-signer`.
-    LicenseSigner,
     /// `litellm-test-support` (dev-only).
     TestSupport,
     /// `litellm-test-suite` (dev-only).
@@ -79,7 +77,6 @@ pub fn layer_of(package: &str) -> Option<Layer> {
         "sandbox-runner" => Some(Layer::SandboxRunner),
         "client" => Some(Layer::Client),
         "cli" => Some(Layer::Cli),
-        "license-signer" => Some(Layer::LicenseSigner),
         "test-support" => Some(Layer::TestSupport),
         "test-suite" => Some(Layer::TestSuite),
         _ => None,
@@ -286,8 +283,8 @@ fn infra_edge_allowed(from: &str, to: &str) -> bool {
 
 fn allowed(from: &Layer, to: &Layer) -> bool {
     use Layer::{
-        ApiHttp, App, Cli, Client, Domain, Infra, LicenseSigner, Ports, Protocol, SandboxRunner,
-        Server, TestSuite, TestSupport, Tool, Util,
+        ApiHttp, App, Cli, Client, Domain, Infra, Ports, Protocol, SandboxRunner, Server,
+        TestSuite, TestSupport, Tool, Util,
     };
     match from {
         Util => false,
@@ -311,11 +308,6 @@ fn allowed(from: &Layer, to: &Layer) -> bool {
         },
         Client => matches!(to, Util | Protocol),
         Cli => matches!(to, Util | Client),
-        LicenseSigner => match to {
-            Util | Domain => true,
-            Infra(y) => y == "license",
-            _ => false,
-        },
         TestSuite => !matches!(to, Server),
         Tool => !matches!(to, TestSupport | TestSuite | Tool),
     }

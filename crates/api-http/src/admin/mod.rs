@@ -1,6 +1,5 @@
-//! The management API under `/admin/v1` (design §8.11, §8.17.15, §8.21.14; plan Task 29, D1,
-//! D36, D45): the skeleton later phases extend and the resources of the identity and license
-//! phase.
+//! The management API under `/admin/v1` (design §8.11, §8.21.14; plan Task 29, D1,
+//! D36, D45): the skeleton later phases extend and the resources of the identity phase.
 //!
 //! A request is authenticated by an administration key (a header) or by the console session
 //! (cookie, plus the CSRF token on unsafe methods). Every handler hands the actor to an `app` use
@@ -34,7 +33,6 @@ pub mod health;
 pub mod identity;
 pub mod invitations;
 pub mod keys;
-pub mod license;
 pub mod mcp_catalog;
 pub mod mcp_me;
 pub mod mcp_network;
@@ -97,7 +95,6 @@ use litellm_app::identity::onboarding::InvitationAdminFlows;
 use litellm_app::identity::providers::ProviderFlows;
 use litellm_app::identity::scim::ScimAdminFlows;
 use litellm_app::identity::sessions::SessionAdminFlows;
-use litellm_app::license::LicenseAdminFlows;
 use serde_json::Value;
 
 use crate::session::{PublicEdge, json_reply};
@@ -106,10 +103,9 @@ use extract::AdminAuthority;
 pub use invitations::InvitationCreation;
 
 /// The services behind `/admin/v1`.
-pub struct AdminState<Au, B, L, P, Sc, D, I, Se, In, Lo, Dg> {
+pub struct AdminState<Au, B, P, Sc, D, I, Se, In, Lo, Dg> {
     pub auth: Au,
     pub bootstrap: Arc<B>,
-    pub license: Arc<L>,
     pub providers: Arc<P>,
     pub scim: Arc<Sc>,
     pub domains: Arc<D>,
@@ -123,13 +119,12 @@ pub struct AdminState<Au, B, L, P, Sc, D, I, Se, In, Lo, Dg> {
 }
 
 /// The management routes of this phase; later phases `merge` their own resources into it.
-pub fn router<Au, B, L, P, Sc, D, I, Se, In, Lo, Dg>(
-    state: AdminState<Au, B, L, P, Sc, D, I, Se, In, Lo, Dg>,
+pub fn router<Au, B, P, Sc, D, I, Se, In, Lo, Dg>(
+    state: AdminState<Au, B, P, Sc, D, I, Se, In, Lo, Dg>,
 ) -> Router
 where
     Au: AdminAuthority,
     B: BootstrapFlows,
-    L: LicenseAdminFlows,
     P: ProviderFlows,
     Sc: ScimAdminFlows,
     D: EmailDomainFlows,
@@ -142,7 +137,6 @@ where
     let AdminState {
         auth,
         bootstrap,
-        license,
         providers,
         scim,
         domains,
@@ -155,7 +149,6 @@ where
         edge,
     } = state;
     bootstrap::router(bootstrap, edge.clone())
-        .merge(license::router(auth.clone(), license, edge.clone()))
         .merge(identity::providers_router(
             auth.clone(),
             providers,

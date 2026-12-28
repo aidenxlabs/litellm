@@ -1,8 +1,6 @@
 //! Listing, reading and editing keys (design §8.11.3; plan P10 Task 13). Reads and edits judge
 //! each key by the target its own rows give; a list applies the caller's visible scope in SQL.
-//! An edit never widens a key: names, models, tags and the object-permission lists only. Putting
-//! a policy or a prompt on a key is the licensed `scoped_*` feature, and requiring body parameters
-//! the licensed `enforced_params` feature, checked like at issue.
+//! An edit never widens a key: names, models, tags and the object-permission lists only.
 
 use litellm_domain::admin::visible_scope;
 use litellm_domain::admission::enforced_params::validate_enforced_params;
@@ -12,8 +10,6 @@ use litellm_domain::authz::{
 };
 use litellm_domain::ids::{ApiKeyId, EventId};
 use litellm_domain::keys::KeyNamePattern;
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::GatedConfig;
 use litellm_domain::platform::limits::{
     MAX_ALLOWED_AGENTS, MAX_ALLOWED_SEARCH_TOOLS, MAX_ALLOWED_VECTOR_STORES, MAX_BOUND_POLICIES,
     MAX_BOUND_PROMPTS,
@@ -27,23 +23,20 @@ use litellm_ports::keys::{
     KeyAdminRepo, KeyCeiling, KeyError, KeyOwner, KeyRepo, KeyWrite, StoredKey,
 };
 pub use litellm_ports::keys::{KeyListFilter, KeyPatch, KeyRow, KeyStateFilter};
-use litellm_ports::license::LicenseRepo;
 use litellm_ports::tenancy::{Actor, TenancyRepo};
 
 use super::failure::AdminFailure;
 use super::idempotent::{principal_id, recorded, request_digest, resolve};
 use super::keys::{check_mint_ceiling, check_name_pattern};
 use super::tenancy::audit_entry;
-use crate::license::{Gate, GatedObject, LicenseError};
 
-pub struct KeyViews<A, R, T, C, G, L, I> {
+pub struct KeyViews<A, R, T, C, G, I> {
     admin: A,
     idempotency: I,
     keys: R,
     tenancy: T,
     clock: C,
     ids: G,
-    gate: Gate<L, G>,
     name_pattern: Option<KeyNamePattern>,
 }
 
@@ -51,7 +44,7 @@ fn invalid(why: &str) -> KeyError {
     KeyError::Validation(why.to_owned())
 }
 
-impl<A, R, T, C, G, L, I> KeyViews<A, R, T, C, G, L, I>
+impl<A, R, T, C, G, I> KeyViews<A, R, T, C, G, I>
 where
     A: KeyAdminRepo,
     I: IdempotencyRepo,
@@ -59,17 +52,8 @@ where
     T: TenancyRepo,
     C: Clock,
     G: IdGen + 'static,
-    L: LicenseRepo + 'static,
 {
-    pub fn new(
-        admin: A,
-        idempotency: I,
-        keys: R,
-        tenancy: T,
-        clock: C,
-        ids: G,
-        gate: Gate<L, G>,
-    ) -> Self {
+    pub fn new(admin: A, idempotency: I, keys: R, tenancy: T, clock: C, ids: G) -> Self {
         Self {
             admin,
             idempotency,
@@ -77,7 +61,6 @@ where
             tenancy,
             clock,
             ids,
-            gate,
             name_pattern: None,
         }
     }
@@ -267,32 +250,6 @@ where
                 )?;
             }
         }
-        for (feature, names) in [
-            (FeatureId::ScopedPolicies, patch.policies.as_ref()),
-            (FeatureId::ScopedPrompts, patch.allowed_prompts.as_ref()),
-            (FeatureId::EnforcedParams, patch.enforced_params.as_ref()),
-        ] {
-            let Some(names) = names.filter(|n| !n.is_empty()) else {
-                continue;
-            };
-            let object = GatedObject {
-                kind: "api_key",
-                id: id.to_string(),
-                org: stored.target.org,
-            };
-            let after = GatedConfig::Names(names.iter().cloned().collect());
-            self.gate
-                .check_write(actor, feature, None, Some(&after), &object)
-                .await
-                .map_err(|e| match e {
-                    LicenseError::LicenseRequired { feature } => {
-                        KeyError::LicenseRequired { feature }
-                    }
-                    other => KeyError::Persistence(other.to_string()),
-                })?;
-        }
-        self.gate_route_acl(actor, id, stored.target.org, &patch)
-            .await?;
         let write = KeyWrite {
             audit: audit_entry(actor, EventId::new(self.ids.ulid())),
             event: EventId::new(self.ids.ulid()),
@@ -301,54 +258,6 @@ where
         self.admin
             .update_key(&write, id, expected_version, &patch)
             .await
-    }
-
-    /// The passthrough route ACL is the `passthrough_route_acl` feature: without the license a
-    /// first or changed list is refused, narrowing a list and clearing it back to the default pass.
-    async fn gate_route_acl(
-        &self,
-        actor: &Actor,
-        id: ApiKeyId,
-        org: Option<litellm_domain::ids::OrgId>,
-        patch: &KeyPatch,
-    ) -> Result<(), KeyError> {
-        if patch.allowed_passthrough_routes.is_none() && patch.denied_passthrough_routes.is_none() {
-            return Ok(());
-        }
-        let (allowed, denied) = self.admin.passthrough_acl(id).await?;
-        let object = GatedObject {
-            kind: "api_key",
-            id: id.to_string(),
-            org,
-        };
-        let routes = |list: &Option<Vec<String>>| {
-            list.as_ref()
-                .map(|names| GatedConfig::Routes(names.iter().cloned().collect()))
-        };
-        for (change, before) in [
-            (&patch.allowed_passthrough_routes, allowed),
-            (&patch.denied_passthrough_routes, denied),
-        ] {
-            let Some(after) = change else {
-                continue;
-            };
-            self.gate
-                .check_write(
-                    actor,
-                    FeatureId::PassthroughRouteAcl,
-                    routes(&before).as_ref(),
-                    routes(after).as_ref(),
-                    &object,
-                )
-                .await
-                .map_err(|e| match e {
-                    LicenseError::LicenseRequired { feature } => {
-                        KeyError::LicenseRequired { feature }
-                    }
-                    other => KeyError::Persistence(other.to_string()),
-                })?;
-        }
-        Ok(())
     }
 
     /// The actor edits a key that acts with its owner's roles: it must be that user or outrank
@@ -540,7 +449,7 @@ pub trait KeyViewFlows: Send + Sync + 'static {
         F: std::future::Future<Output = serde_json::Value> + Send;
 }
 
-impl<A, R, T, C, G, L, I> KeyViewFlows for KeyViews<A, R, T, C, G, L, I>
+impl<A, R, T, C, G, I> KeyViewFlows for KeyViews<A, R, T, C, G, I>
 where
     A: KeyAdminRepo + 'static,
     I: IdempotencyRepo + 'static,
@@ -548,7 +457,6 @@ where
     T: TenancyRepo + 'static,
     C: Clock + 'static,
     G: IdGen + 'static,
-    L: LicenseRepo + 'static,
 {
     async fn list(
         &self,

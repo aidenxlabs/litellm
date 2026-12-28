@@ -20,8 +20,7 @@ pub use admin::{
 pub use capture::{CAPTURE_AT, CAPTURE_JOB, ProviderBill, SpendCaptureCheck};
 pub use channels::{
     ALREADY_DELIVERED, CHANNEL_UNAVAILABLE, CIRCUIT_OPEN, ChannelEnv, ChannelResources,
-    ChannelSender, DELIVERED, EMAIL_EVENT_DISABLED, EMAIL_EVENTS_UNLICENSED, FAILED, NO_DRIVER,
-    RATE_LIMITED, REROUTED_UNLICENSED, RetryPolicy,
+    ChannelSender, DELIVERED, EMAIL_EVENT_DISABLED, FAILED, NO_DRIVER, RATE_LIMITED, RetryPolicy,
 };
 pub use detectors::{
     DetectorSettings, HANGING_JOB, HangingDetector, OUTAGE_JOB, OutageDetector, SLOW_JOB,
@@ -32,10 +31,7 @@ pub use detectors_spend::{
     FallbackReport, PROJECTION_JOB, ProjectedLimitDetector, REPORTS_JOB, SpendReports,
     SpendSettings, TRACKING_JOB, TrackingDetector, USER_SPEND_JOB, UserSpendDetector,
 };
-pub use email_events::{
-    BUDGET_ALERTS, KEY_CREATED, KEY_ROTATED, USER_INVITED, channel_feature, event_mail_feature,
-    event_of, is_email,
-};
+pub use email_events::{BUDGET_ALERTS, KEY_CREATED, KEY_ROTATED, USER_INVITED, event_of, is_email};
 pub use env::EgressChannelEnv;
 pub use invitation::{EmailInvitationDelivery, INVITATION_EVENT};
 pub use litellm_ports::alerting::{

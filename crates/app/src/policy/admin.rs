@@ -8,8 +8,6 @@ use std::collections::BTreeSet;
 
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
 use litellm_domain::ids::{EventId, OrgId, PolicyAttachmentId, PolicyId};
-use litellm_domain::license::feature::FeatureId;
-use litellm_domain::license::gate::GatedConfig;
 use litellm_domain::platform::limits::MAX_BOUND_POLICIES;
 use litellm_domain::platform::policy::condition::NoCel;
 use litellm_domain::platform::policy::condition::{ConditionInvalid, validate_condition};
@@ -24,7 +22,6 @@ use litellm_domain::platform::policy::state::{IllegalTransition, PolicyStatus};
 use litellm_domain::platform::policy::wire::{parse_condition, parse_pipeline, valid_policy_name};
 use litellm_ports::clock::IdGen;
 use litellm_ports::idempotency::Guarded;
-use litellm_ports::license::LicenseRepo;
 use litellm_ports::platform::{
     AdminReach, DirectCounts, NewAttachment, NewPolicyVersion, PolicyAdminError, PolicyAdminRepo,
     PolicyBindingRepo,
@@ -34,7 +31,6 @@ use serde_json::Value;
 
 use crate::admin::idempotent::create_key;
 use crate::admin::tenancy::audit_entry;
-use crate::license::{Gate, GatedObject, LicenseError};
 use crate::platform::admin_reach;
 
 /// How many shapes of past requests an impact estimate reads.
@@ -81,8 +77,6 @@ pub enum PolicyError {
     ProductionDelete,
     #[error("the row changed since it was read")]
     VersionConflict,
-    #[error("the feature {feature:?} needs a license")]
-    LicenseRequired { feature: FeatureId },
     /// The `Idempotency-Key` was used with a different request (422 `idempotency_mismatch`).
     #[error("the idempotency key was used with a different request")]
     IdempotencyMismatch,
@@ -1011,22 +1005,20 @@ impl<R: PolicyAdminRepo, G: IdGen> PolicyAdmin<R, G> {
     }
 }
 
-/// The policies attached directly to a team, project or user: who may change them, what the license
-/// gate says, and what the audit holds (hashes only).
-pub struct PolicyBindings<R, L, G> {
+/// The policies attached directly to a team, project or user: who may change them and what the
+/// audit holds (hashes only).
+pub struct PolicyBindings<R, G> {
     repo: R,
-    gate: Gate<L, G>,
     ids: G,
 }
 
-impl<R, L, G> PolicyBindings<R, L, G>
+impl<R, G> PolicyBindings<R, G>
 where
     R: PolicyBindingRepo,
-    L: LicenseRepo + 'static,
     G: IdGen + 'static,
 {
-    pub fn new(repo: R, gate: Gate<L, G>, ids: G) -> PolicyBindings<R, L, G> {
-        PolicyBindings { repo, gate, ids }
+    pub fn new(repo: R, ids: G) -> PolicyBindings<R, G> {
+        PolicyBindings { repo, ids }
     }
 
     fn resource(holder: PolicyHolder) -> AdminResource {
@@ -1078,8 +1070,7 @@ where
         Ok(self.load(actor, holder).await?.0.policies)
     }
 
-    /// Replaces the policies attached to `holder`. Attaching the first policies or listing more
-    /// than before needs the `scoped_policies` license; narrowing and clearing never do.
+    /// Replaces the policies attached to `holder`.
     pub async fn set(
         &self,
         actor: &Actor,
@@ -1099,37 +1090,6 @@ where
                 "a policy name is not valid, or too many are listed",
             ));
         }
-        let as_config = |list: &[String]| {
-            (!list.is_empty()).then(|| GatedConfig::Names(list.iter().cloned().collect()))
-        };
-        let (kind, id) = match holder {
-            PolicyHolder::Team(id) => ("team", id.to_string()),
-            PolicyHolder::Project(id) => ("project", id.to_string()),
-            PolicyHolder::User(id) => ("user", id.to_string()),
-        };
-        let object = GatedObject {
-            kind,
-            id,
-            org: current.org,
-        };
-        self.gate
-            .check_write(
-                actor,
-                FeatureId::ScopedPolicies,
-                as_config(&current.policies).as_ref(),
-                as_config(&names).as_ref(),
-                &object,
-            )
-            .await
-            .map_err(|error| match error {
-                LicenseError::LicenseRequired { feature } => {
-                    PolicyError::LicenseRequired { feature }
-                }
-                other => {
-                    tracing::error!(event = "policy_binding_gate_failed", detail = %other);
-                    PolicyError::Unavailable
-                }
-            })?;
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
         Ok(self
             .repo
@@ -1408,10 +1368,9 @@ pub trait PolicyBindingFlows: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = Result<(), PolicyError>> + Send;
 }
 
-impl<R, L, G> PolicyBindingFlows for PolicyBindings<R, L, G>
+impl<R, G> PolicyBindingFlows for PolicyBindings<R, G>
 where
     R: PolicyBindingRepo + 'static,
-    L: LicenseRepo + 'static,
     G: IdGen + Send + Sync + 'static,
 {
     async fn get(&self, actor: &Actor, holder: PolicyHolder) -> Result<Vec<String>, PolicyError> {

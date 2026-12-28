@@ -25,7 +25,6 @@ use litellm_app::identity::providers::ProviderAdmin;
 use litellm_app::identity::scim::{Scim, ScimStores};
 use litellm_app::identity::sessions::IssuedSession;
 use litellm_app::identity::sso::SsoError;
-use litellm_app::license::{Gate, GateCounters, LicenseApi};
 use litellm_app::{OsSecretRng, SystemClock, UlidGen};
 use litellm_domain::authz::{Caller, KeyScope, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::identity::login::MAX_PENDING_CLAIMS_PER_ORG;
@@ -44,7 +43,6 @@ use litellm_infra_postgres::idempotency::PgIdempotencyRepo;
 use litellm_infra_postgres::identity::PgIdentityRepo;
 use litellm_infra_postgres::identity::{PgDomainRepo, PgUserIdentityRepo};
 use litellm_infra_postgres::keys::PgKeyRepo;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::scim::PgScimRepo;
 use litellm_infra_postgres::snapshot::PgSnapshotSource;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
@@ -167,7 +165,6 @@ pub(super) fn diagnostics_with<W: AuthWebhookClient + SsoWebhookClient>(
         webhook,
         Arc::new(BergshamraSamlVerifier::new()),
         base.flows(),
-        base.license.clone(),
         public_base_url,
     )
 }
@@ -293,18 +290,8 @@ impl AdminRig {
             )
             .unwrap(),
         );
-        let gate = || {
-            Gate::new(
-                base.license.clone(),
-                PgLicenseRepo::new(&base.pools, Arc::new(UlidGen)),
-                UlidGen,
-                Arc::new(GateCounters::default()),
-            )
-        };
         let providers = Arc::new(ProviderAdmin::new(
             base.identity.clone(),
-            gate(),
-            base.license.clone(),
             UlidGen,
             Arc::new(BergshamraSamlVerifier::new()),
         ));
@@ -313,17 +300,11 @@ impl AdminRig {
                 repo: PgScimRepo::new(&base.pools, Arc::new(UlidGen)),
                 identity: base.identity.clone(),
                 directory: base.directory.clone(),
-                gate: gate(),
-                license: base.license.clone(),
             },
             UlidGen,
             SystemClock,
             OsSecretRng,
             BASE_URL,
-        ));
-        let license_flows = Arc::new(LicenseApi::new(
-            Arc::clone(&base.service),
-            Arc::clone(&providers),
         ));
         let (invitations, delivery) = build_onboarding(&base);
         let api = Arc::new(ApiAuthenticator::new(Arc::clone(&authenticator)));
@@ -353,7 +334,6 @@ impl AdminRig {
                 Arc::clone(&authenticator),
                 Argon2Hasher::new(),
             )),
-            license: Arc::clone(&license_flows),
             providers,
             scim,
             domains: Arc::new(EmailDomains::new(
@@ -364,7 +344,6 @@ impl AdminRig {
             identities: Arc::new(IdentityLinks::new(
                 PgUserIdentityRepo::new(&base.pools),
                 UlidGen,
-                base.license.clone(),
             )),
             sessions: Arc::clone(&base.sessions),
             invitations,
@@ -390,7 +369,6 @@ impl AdminRig {
             SystemClock,
             UlidGen,
             RotationPolicy::default(),
-            gate(),
         ));
         let budgets = Arc::new(litellm_app::admin::budgets::BudgetAdmin::new(
             litellm_infra_postgres::billing::PgBillingRepo::new(
@@ -440,7 +418,6 @@ impl AdminRig {
             litellm_app::admin::settings::SettingsAdmin::new(
                 litellm_infra_postgres::settings::PgSettingsRepo::new(&base.pools),
                 UlidGen,
-                gate(),
                 30,
                 Default::default(),
             )
@@ -493,7 +470,6 @@ impl AdminRig {
             PgTenancyRepo::new(&base.pools),
             SystemClock,
             UlidGen,
-            gate(),
         ));
         let key_view_routes = litellm_api_http::admin::keys::views_router(
             admin_auth.clone(),
@@ -561,17 +537,11 @@ impl AdminRig {
             )))
         };
         use litellm_api_http::admin as routes;
-        let tenancy_of = || {
-            litellm_app::admin::tenancy::Tenancy::new(
-                PgTenancyRepo::new(&base.pools),
-                UlidGen,
-                base.license.clone(),
-            )
-        };
+        let tenancy_of =
+            || litellm_app::admin::tenancy::Tenancy::new(PgTenancyRepo::new(&base.pools), UlidGen);
         let tenancy_admin = Arc::new(litellm_app::admin::tenancy::TenancyAdmin::new(
             tenancy_of(),
             litellm_infra_postgres::admin_tenancy::PgTenancyAdminRepo::new(&base.pools),
-            gate(),
         ));
         let team_routes = routes::teams::router(
             admin_auth.clone(),
@@ -690,7 +660,6 @@ impl AdminRig {
             admin_auth.clone(),
             Arc::new(litellm_app::admin::me::MeService::new(
                 PgTenancyRepo::new(&base.pools),
-                Arc::clone(&license_flows),
                 litellm_infra_postgres::settings::PgSettingsRepo::new(&base.pools),
             )),
             public_edge.clone(),
@@ -757,12 +726,8 @@ impl AdminRig {
             admin_auth.clone(),
             public_edge.clone(),
         );
-        let (integration_routes, webhook) = crate::api_http::integrations::routes(
-            &base.pools,
-            Arc::new(gate()),
-            admin_auth.clone(),
-        )
-        .await;
+        let (integration_routes, webhook) =
+            crate::api_http::integrations::routes(&base.pools, admin_auth.clone()).await;
         let signing = crate::http_mcp::admin_servers::SampleSigning::new(
             &base,
             litellm_ports::secrets::KekId(super::admin_models::KEK.to_owned()),
@@ -846,12 +811,10 @@ impl AdminRig {
             ))
             .merge(crate::api_http::alerting::routes(
                 &base.pools,
-                Arc::new(gate()),
                 admin_auth.clone(),
             ))
             .merge(crate::api_http::guardrails::routes(
                 &base.pools,
-                gate(),
                 admin_auth.clone(),
             ))
             .merge(crate::api_http::guardrail_lists::routes(
@@ -892,16 +855,10 @@ impl AdminRig {
             .merge(public);
         let admin_mcp: super::admin_mcp::Mount = {
             let auth = admin_auth.clone();
-            let gate: Arc<dyn litellm_app::license::RuntimeGate> = Arc::new(gate());
             let management = app.clone();
             Arc::new(move |config| {
-                litellm_api_http::admin_mcp::router(
-                    auth.clone(),
-                    Arc::clone(&gate),
-                    management.clone(),
-                    config,
-                )
-                .map(|mounted| mounted.merge(management.clone()))
+                litellm_api_http::admin_mcp::router(auth.clone(), management.clone(), config)
+                    .map(|mounted| mounted.merge(management.clone()))
             })
         };
         let app = admin_mcp(super::admin_mcp::config()).unwrap();
@@ -1048,12 +1005,6 @@ impl AdminRig {
             SystemClock,
             UlidGen,
             RotationPolicy::default(),
-            Gate::new(
-                base.license.clone(),
-                PgLicenseRepo::new(&base.pools, Arc::new(UlidGen)),
-                UlidGen,
-                Arc::new(GateCounters::default()),
-            ),
         );
         let request = KeyRequest {
             team: base.team,
@@ -1231,7 +1182,6 @@ async fn csrf_required_for_cookie_writes_only() {
 async fn scim_token_plaintext_only_once() {
     bounded(async {
         let rig = AdminRig::new("admin_scim_token").await;
-        rig.base.grant(&["scim"]).await;
         rig.bootstrap().await;
         let provider = rig
             .key(Method::POST, "/admin/v1/identity-providers")
@@ -1412,7 +1362,6 @@ async fn lists_are_paged_by_cursor() {
 async fn legacy_jwt_mapping_and_sso_settings_parity() {
     bounded(async {
         let rig = AdminRig::new("admin_legacy_parity").await;
-        rig.base.grant(&["jwt_auth", "jwt_key_mapping"]).await;
         rig.bootstrap().await;
         let browser = rig.admin_browser().await;
         let key = rig.issue_key().await;
@@ -1631,7 +1580,6 @@ async fn legacy_jwt_mapping_and_sso_settings_parity() {
 async fn a_jwt_key_mapping_read_outside_the_callers_reach_is_refused_like_an_unknown_id() {
     bounded(async {
         let rig = AdminRig::new("admin_jwt_mapping_read").await;
-        rig.base.grant(&["jwt_auth", "jwt_key_mapping"]).await;
         rig.bootstrap().await;
         let base = &rig.base;
         let browser = rig.admin_browser().await;
@@ -1855,7 +1803,6 @@ async fn authorization_reads_rows_and_enforces_the_role_ceiling() {
 async fn a_read_only_role_cannot_update_an_org_identity_provider() {
     bounded(async {
         let rig = AdminRig::new("admin_read_only_provider").await;
-        rig.base.grant(&["org_idp"]).await;
         rig.bootstrap().await;
         let base = &rig.base;
         let created = rig

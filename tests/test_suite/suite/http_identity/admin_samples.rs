@@ -10,7 +10,7 @@ use http::Method;
 use jiff::{SignedDuration, Timestamp};
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::ids::{
-    ApiKeyId, EventId, IdentityProviderId, IntegrationId, LicenseId, UserId, UserIdentityId,
+    ApiKeyId, EventId, IdentityProviderId, IntegrationId, UserId, UserIdentityId,
 };
 use litellm_domain::integrations::{EventBody, EventKind, IntegrationEvent};
 use litellm_infra_postgres::ids::to_uuid;
@@ -419,10 +419,6 @@ async fn run(case: &str) -> (AdminRig, Vec<String>) {
     .await
     .unwrap();
     vars.insert(
-        "srl_envelope".to_owned(),
-        String::from_utf8(rig.base.srl_envelope(3, LicenseId::new(Ulid::new()))).unwrap(),
-    );
-    vars.insert(
         "in_one_hour".to_owned(),
         (rig.base.pg_now().await + SignedDuration::from_hours(1)).to_string(),
     );
@@ -460,27 +456,6 @@ async fn run(case: &str) -> (AdminRig, Vec<String>) {
             .await;
     rig.sandbox_runner.push_live(instance, rig.base.org);
     vars.insert("sandbox_instance".to_owned(), instance.to_string());
-    rig.base
-        .grant(&[
-            "admin_mcp",
-            "projects",
-            "scoped_policies",
-            "ui_customization",
-        ])
-        .await;
-    // One license is effective at a time and features are never merged (design §8.17.6), the
-    // newest `issued_at` winning: the license of the identity samples is made after the one
-    // above and holds its feature too, so the policy samples that follow it still run licensed
-    // once it is deleted and the first one is effective again.
-    vars.insert(
-        "license_envelope".to_owned(),
-        String::from_utf8(
-            rig.base
-                .license_envelope(&["scim", "jwt_auth", "jwt_key_mapping", "scoped_policies"])
-                .await,
-        )
-        .unwrap(),
-    );
     // A listener that answers a connection check; it lives as long as the run.
     let upstream = HttpFixture::start(None).await.unwrap();
     vars.insert(
@@ -594,12 +569,6 @@ async fn run(case: &str) -> (AdminRig, Vec<String>) {
             })
         };
         let after = audit_rows(&rig).await;
-        if path.starts_with("/admin/v1/licenses")
-            || path.starts_with("/admin/v1/license-revocations")
-        {
-            // An import does not publish the evaluation: the entitlements apply from here on.
-            rig.base.evaluate().await;
-        }
         responses.push(reply.to_string());
         if status != step.status {
             failures.push(format!(

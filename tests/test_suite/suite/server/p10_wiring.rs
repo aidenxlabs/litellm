@@ -90,7 +90,7 @@ async fn admin_and_console_routes_exist_for_all_and_admin_roles_and_are_absent_f
         server.wait_ready(STARTUP).await.unwrap();
     }
     for server in [&all, &admin] {
-        let (status, body) = http(server, "GET", "/admin/v1/license", &[], "").await;
+        let (status, body) = http(server, "GET", "/admin/v1/keys", &[], "").await;
         assert_eq!(
             status, 401,
             "the management API asks for credentials: {body}"
@@ -104,7 +104,7 @@ async fn admin_and_console_routes_exist_for_all_and_admin_roles_and_are_absent_f
             "the root redirects to the console: {status} {body}"
         );
     }
-    for path in ["/admin/v1/license", "/ui"] {
+    for path in ["/admin/v1/keys", "/ui"] {
         let (status, body) = http(&data_plane, "GET", path, &[], "").await;
         assert_eq!(
             status, 404,
@@ -164,7 +164,7 @@ async fn console_toggle_off_removes_ui_routes_but_keeps_the_admin_api() {
         let (status, body) = http(&server, "GET", path, &[], "").await;
         assert_eq!(status, 404, "{path} is a console route: {body}");
     }
-    let (status, body) = http(&server, "GET", "/admin/v1/license", &[], "").await;
+    let (status, body) = http(&server, "GET", "/admin/v1/keys", &[], "").await;
     assert_eq!(status, 401, "the management API stays: {body}");
 }
 
@@ -476,7 +476,7 @@ async fn admin_throttle_and_idempotency_work_across_two_instances() {
     let mut first_refusal = None;
     for call in 0..7 {
         let server = if call % 2 == 0 { &a } else { &b };
-        let (status, _) = bearer_json(server, "GET", "/admin/v1/license", &[], &json!({})).await;
+        let (status, _) = bearer_json(server, "GET", "/admin/v1/keys", &[], &json!({})).await;
         if status == 429 {
             first_refusal = Some(call);
             break;
@@ -640,6 +640,48 @@ async fn admin_get(server: &ServerProcess, path: &str) -> (u16, Value) {
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
+/// Routes this gateway served once and serves no more: an administrator is told there is no such
+/// route, and `availability` is only read as the id of a profile, which takes no POST.
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_routes_answer_not_found() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_p10_removed_routes");
+    let server = fx.spawn("server_p10_removed_routes", &with_master_key(&fx), &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    let (status, body) = bearer_json(
+        &server,
+        "POST",
+        "/admin/v1/bootstrap",
+        &[],
+        &json!({"email": ADMIN_EMAIL, "password": "initial-admin-password"}),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = admin_get(&server, "/admin/v1/keys").await;
+    assert_eq!(status, 200, "{body}");
+    for path in [
+        "/admin/v1/license",
+        "/admin/v1/license/entitlements",
+        "/admin/v1/license/gated-configs",
+        "/admin/v1/licenses",
+        "/admin/v1/licenses/01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "/admin/v1/license-revocations",
+        "/admin/v1/deployment-identity",
+    ] {
+        let (status, body) = admin_get(&server, path).await;
+        assert_eq!(status, 404, "{path}: {body}");
+    }
+    let (status, body) = bearer_json(
+        &server,
+        "POST",
+        "/admin/v1/router-profiles/availability",
+        &[],
+        &json!({}),
+    )
+    .await;
+    assert_eq!(status, 405, "{body}");
+}
+
 /// The dependency of `name` in a `/admin/v1/system/dependencies` answer.
 fn dependency<'a>(reply: &'a Value, name: &str) -> &'a Value {
     reply["items"]
@@ -730,7 +772,7 @@ async fn admin_mcp_call(server: &ServerProcess) -> (u16, String) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_admin_mcp_server_is_mounted_only_when_enabled_and_asks_for_its_license_first() {
+async fn the_admin_mcp_server_is_mounted_only_when_enabled() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p10_admin_mcp");
     let mut config = with_master_key(&fx);
@@ -749,11 +791,8 @@ async fn the_admin_mcp_server_is_mounted_only_when_enabled_and_asks_for_its_lice
     assert_eq!(mounted["fields"]["read_only"], true, "{mounted}");
     assert_eq!(mounted["fields"]["allowed_tools"], 0, "{mounted}");
     let (status, body) = admin_mcp_call(&server).await;
-    assert_eq!(status, 403, "{body}");
-    assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap(),
-        json!({"error": "license_required", "feature_id": "admin_mcp", "mount": "/admin/v1/mcp"})
-    );
+    assert_ne!(status, 404, "{body}");
+    assert_ne!(status, 403, "{body}");
     drop(server);
 
     let off = fx.spawn("server_p10_admin_mcp_off", &with_master_key(&fx), &[]);

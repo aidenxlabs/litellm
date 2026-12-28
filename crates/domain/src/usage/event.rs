@@ -84,7 +84,7 @@ pub struct UsageEvent {
     pub imported: bool,
 }
 
-/// The request-level logging controls that survive the policy and licence checks (§8.19.5,
+/// The request-level logging controls that survive the policy checks (§8.19.5,
 /// §8.19.8): the destinations the request is left out of, the content it masks, the spend
 /// metadata it asked its spend events to keep (A.3.13.3) and the trace naming it gives the
 /// tenant's spans (A.3.13 `litellm.trace.*`).

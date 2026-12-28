@@ -645,7 +645,6 @@ fn invited_plan(
         email: Some(email.to_owned()),
         display_name: None,
         diff: RoleDiff::default(),
-        limit: None,
         ids: LoginIds {
             user: UserId::new(Ulid::new()),
             identity: UserIdentityId::new(Ulid::new()),

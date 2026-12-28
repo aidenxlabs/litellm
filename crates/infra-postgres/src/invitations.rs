@@ -11,14 +11,12 @@ use litellm_ports::identity::{
     AcceptError, ClaimError, ExistingAcceptance, IdentityRepoError, InvitationClaim,
     InvitationRepo, InvitationRow, NewInvitation, TokenRotation,
 };
-use litellm_ports::license::LimitContext;
-use litellm_ports::tenancy::{AuditEntry, TenancyError};
+use litellm_ports::tenancy::AuditEntry;
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::ids::{from_uuid, to_uuid, ts_from_micros, ts_to_micros};
-use crate::license::{UsageChange, adjust_usage};
 use crate::pools::PgPools;
 use crate::tenancy::{Audited, bump_org, write_audit_details};
 
@@ -467,7 +465,6 @@ impl InvitationRepo for PgInvitationRepo {
         now: Timestamp,
         claim: &InvitationClaim,
         phc: &str,
-        limit: &LimitContext,
     ) -> Result<(), ClaimError> {
         let mut tx = self.admin.begin().await.map_err(claim_failed)?;
         let invitation = to_uuid(claim.invitation.ulid());
@@ -491,12 +488,6 @@ impl InvitationRepo for PgInvitationRepo {
                 _ => claim_failed(e),
             },
         )?;
-        adjust_usage(&mut tx, UsageChange::Add(limit, audit))
-            .await
-            .map_err(|e| match e {
-                TenancyError::LicenseLimit(rejected) => ClaimError::LicenseLimit(rejected),
-                other => claim_failed(other),
-            })?;
         sqlx::query!(
             "INSERT INTO memberships (id, user_id, org_id, team_id, role) VALUES ($1, $2, $3, $4, $5)",
             to_uuid(claim.membership.ulid()),

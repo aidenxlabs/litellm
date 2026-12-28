@@ -1,22 +1,19 @@
-//! `/admin/v1/router-profiles/{id}/adaptive-state`, `.../adaptive-state`, `.../session` and
-//! `.../availability` (design §8.24.4, §8.24.7): the adaptive router's state, the caller's own
-//! auto-routed session and the license allowances of the gated router capabilities.
+//! `/admin/v1/router-profiles/{id}/adaptive-state`, `.../adaptive-state` and `.../session`
+//! (design §8.24.4, §8.24.7): the adaptive router's state and the caller's own auto-routed session.
 
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Path, Request, State};
 use axum::response::Response;
-use axum::routing::{get, post};
-use litellm_app::router::smart::insight::{
-    AvailabilityQuery, BenchmarkQuery, RouterProfileInsightFlows,
-};
-use litellm_domain::ids::{ApiKeyId, OrgId, RouterProfileId, UserId};
-use serde::{Deserialize, Serialize};
+use axum::routing::get;
+use litellm_app::router::smart::insight::{BenchmarkQuery, RouterProfileInsightFlows};
+use litellm_domain::ids::{ApiKeyId, RouterProfileId, UserId};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, Page, json_body};
+use super::extract::{AdminAuthority, AdminCaller, Group, Page};
 use super::{ok, parsed, path_id, query_param};
 use crate::session::{PublicEdge, form_pairs, only};
 
@@ -39,10 +36,6 @@ where
         .route(
             "/admin/v1/router-profiles/{id}/benchmarks",
             get(benchmarks::<Au, S>),
-        )
-        .route(
-            "/admin/v1/router-profiles/availability",
-            post(availability::<Au, S>),
         )
         .with_state(Group {
             auth,
@@ -138,35 +131,6 @@ pub struct RouterBenchmarksView {
     pub routers: Vec<Value>,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-pub struct RouterAllowanceView {
-    /// `heuristic_v2`, `capability`, `llm_v2` or `customization`.
-    pub key: String,
-    /// Routers that may use the capability; null is unlimited.
-    pub limit: Option<u64>,
-    pub remaining: Option<u64>,
-    pub used_by_this_router: bool,
-    pub available: bool,
-}
-
-#[derive(Serialize, utoipa::ToSchema)]
-pub struct RouterAvailabilityReply {
-    pub allowances: Vec<RouterAllowanceView>,
-    pub error: Option<String>,
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-struct RouterAvailabilityBody {
-    /// The owning organization of a configuration not saved yet; absent for a gateway-wide one.
-    org_id: Option<String>,
-    /// A saved profile: its capabilities count as held by this router.
-    profile_id: Option<String>,
-    /// A complexity configuration about to be saved.
-    #[schema(value_type = Option<Object>)]
-    config: Option<Value>,
-}
-
 #[utoipa::path(get, path = "/admin/v1/router-profiles/adaptive-state", tag = "router-profiles", operation_id = "router_profiles_adaptive_states", params(("cursor" = Option<String>, Query), ("limit" = Option<u32>, Query)), responses((status = 200, description = "The state of every adaptive profile the caller may read", body = AdaptiveStatePage), (status = 403, body = crate::admin::openapi::ErrorEnvelope)))]
 async fn adaptive_states<Au: AdminAuthority, S: RouterProfileInsightFlows>(
     State(st): State<Group<Au, S>>,
@@ -221,31 +185,6 @@ async fn session<Au: AdminAuthority, S: RouterProfileInsightFlows>(
         .to_owned();
     let row = st.service.session(&caller.actor, &session_id).await?;
     Ok(ok(&row))
-}
-
-#[utoipa::path(post, path = "/admin/v1/router-profiles/availability", tag = "router-profiles", operation_id = "router_profiles_availability", request_body = RouterAvailabilityBody, responses((status = 200, body = RouterAvailabilityReply), (status = 403, body = crate::admin::openapi::ErrorEnvelope)))]
-async fn availability<Au: AdminAuthority, S: RouterProfileInsightFlows>(
-    State(st): State<Group<Au, S>>,
-    caller: AdminCaller,
-    req: Request,
-) -> Result<Response, AdminError> {
-    let (parts, body) = req.into_parts();
-    let body: RouterAvailabilityBody = json_body(&parts.headers, body).await?;
-    let query = AvailabilityQuery {
-        org: body
-            .org_id
-            .as_deref()
-            .map(|raw| parsed::<OrgId>(raw, "org_id"))
-            .transpose()?,
-        profile: body
-            .profile_id
-            .as_deref()
-            .map(|raw| parsed::<RouterProfileId>(raw, "profile_id"))
-            .transpose()?,
-        config: body.config,
-    };
-    let reply = st.service.availability(&caller.actor, query).await?;
-    Ok(ok(&reply))
 }
 
 #[utoipa::path(get, path = "/admin/v1/router-profiles/{id}/benchmarks", tag = "router-profiles", operation_id = "router_profiles_benchmarks", params(("id" = String, Path), ("start_date" = Option<String>, Query), ("end_date" = Option<String>, Query), ("api_key_id" = Option<String>, Query), ("user_id" = Option<String>, Query)), responses((status = 200, description = "Turns, spend, savings, session shape and caching of each router group of the profile", body = RouterBenchmarksView), (status = 400, body = crate::admin::openapi::ErrorEnvelope), (status = 404, body = crate::admin::openapi::ErrorEnvelope)))]

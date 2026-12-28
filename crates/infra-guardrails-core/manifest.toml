@@ -48,7 +48,6 @@ config_schema = "HideSecretsConfig"
 secrets = []
 request_overridable = []
 data_categories = ["content"]
-license_feature = "ent_guardrail.secret_detection"
 
 [[driver]]
 id = "block_code_execution"
@@ -260,7 +259,6 @@ config_schema = "BannedKeywordsConfig"
 secrets = []
 request_overridable = []
 data_categories = ["content"]
-license_feature = "ent_guardrail.banned_keywords"
 
 [[driver]]
 id = "bedrock"
@@ -342,7 +340,6 @@ default_api_base = "https://language.googleapis.com"
 secrets = ["bearer_token", "service_account_json"]
 request_overridable = []
 data_categories = ["content"]
-license_feature = "ent_guardrail.google_text_moderation"
 
 [[driver]]
 id = "microsoft_purview"
@@ -610,7 +607,6 @@ config_schema = "LlmGuardConfig"
 secrets = ["bearer_token"]
 request_overridable = []
 data_categories = ["content"]
-license_feature = "ent_guardrail.llm_guard"
 
 [[driver]]
 id = "compresr"
@@ -725,7 +721,6 @@ config_schema = "LlamaGuardConfig"
 secrets = []
 request_overridable = []
 data_categories = ["content"]
-license_feature = "ent_guardrail.llama_guard"
 
 [[driver]]
 id = "openai_moderation"
@@ -761,7 +756,6 @@ default_api_base = "https://api.openai.com/v1"
 secrets = ["api_key"]
 request_overridable = []
 data_categories = ["content"]
-license_feature = "ent_guardrail.openai_moderation"
 
 [[driver]]
 id = "conduct"

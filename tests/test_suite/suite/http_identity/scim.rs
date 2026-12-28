@@ -8,13 +8,11 @@ use axum::Router;
 use http::{Method, StatusCode};
 use litellm_api_http::scim::{ScimState, router};
 use litellm_app::identity::scim::{Scim, ScimStores, TokenRequest};
-use litellm_app::license::{Gate, GateCounters};
 use litellm_app::{OsSecretRng, SystemClock, UlidGen};
 use litellm_domain::identity::provider::ProviderKind;
 use litellm_domain::identity::scim::{GROUP_SCHEMA, PATCH_SCHEMA, USER_SCHEMA};
 use litellm_domain::ids::{IdentityProviderId, UserId};
 use litellm_infra_postgres::identity::PgIdentityRepo;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::scim::PgScimRepo;
 use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
@@ -27,7 +25,7 @@ use crate::support::scim_replay::{self, ScimTransport, batches};
 const SCIM_JSON: &str = "application/scim+json";
 const ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
 
-type TestScim = Scim<PgScimRepo, PgIdentityRepo, PgLicenseRepo, UlidGen, SystemClock, OsSecretRng>;
+type TestScim = Scim<PgScimRepo, PgIdentityRepo, UlidGen, SystemClock, OsSecretRng>;
 
 struct Rig {
     _base: Base,
@@ -38,7 +36,6 @@ struct Rig {
 impl Rig {
     async fn new(case: &str, config: Value) -> Rig {
         let base = Base::new(case).await;
-        base.grant(&["scim"]).await;
         let provider = IdentityProviderId::new(Ulid::new());
         base.provider(provider, None, ProviderKind::Scim, config)
             .await;
@@ -47,13 +44,6 @@ impl Rig {
                 repo: PgScimRepo::new(&base.pools, Arc::new(UlidGen)),
                 identity: base.identity.clone(),
                 directory: base.directory.clone(),
-                gate: Gate::new(
-                    base.license.clone(),
-                    PgLicenseRepo::new(&base.pools, Arc::new(UlidGen)),
-                    UlidGen,
-                    Arc::new(GateCounters::default()),
-                ),
-                license: base.license.clone(),
             },
             UlidGen,
             SystemClock,

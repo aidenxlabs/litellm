@@ -23,8 +23,6 @@ use litellm_app::alerting::{
     AlertAdmin, AlertAdminError, ChannelKind, ChannelPatch, ChannelRow, DetectorSetting,
     EmailEventRow, HistoryRow, NewChannel, NewSilence, StoredRoute, StoredSilence, TestResult,
 };
-use litellm_app::auth::AuthError;
-use litellm_app::error::AppError;
 use litellm_app::integrations::Actor;
 use litellm_domain::alerting::{AlertPattern, AlertRoute, AlertType, Level, RouteScope};
 use litellm_domain::ids::{ChannelId, CredentialId, OrgId, TeamId};
@@ -33,8 +31,6 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use crate::admin::{data_page_reply, data_reply, shape};
-use crate::error::ErrorProtocol;
-use crate::inference::fail;
 use crate::ops::json_response;
 
 /// The largest accepted request body.
@@ -103,10 +99,6 @@ fn admin_error(error: &AlertAdminError) -> Response {
             "forbidden",
             "the caller may not do this",
             None,
-        ),
-        AlertAdminError::LicenseRequired(feature) => fail(
-            &AppError::Auth(AuthError::LicenseRequired { feature: *feature }),
-            ErrorProtocol::OpenAi,
         ),
         AlertAdminError::Invalid { field, reason } => error_body(
             StatusCode::UNPROCESSABLE_ENTITY,

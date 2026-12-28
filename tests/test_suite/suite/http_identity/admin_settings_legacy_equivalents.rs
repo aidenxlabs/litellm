@@ -20,7 +20,6 @@ fn refused(status: StatusCode) -> bool {
 async fn ui_settings_theme_and_banner_read_back_what_was_written_and_refuse_bad_values() {
     let rig = AdminRig::new("settings_legacy_ui").await;
     rig.bootstrap().await;
-    rig.base.grant(&["ui_customization"]).await;
     let admin = rig.admin_browser().await;
     assert_eq!(
         admin

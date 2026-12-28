@@ -36,17 +36,6 @@ fn repository_failures_map_without_leaking_their_cause() {
         AdminFailure::Persistence
     );
     assert_eq!(
-        failure(TenancyError::LicenseLimit(
-            litellm_ports::license::LimitRejected {
-                counter: "users".to_owned(),
-                value: 11,
-                limit: 10,
-            }
-        )),
-        AdminFailure::Persistence,
-        "management writes count at core points only: a hard-limit refusal here is a broken invariant"
-    );
-    assert_eq!(
         failure(TenancyError::CascadeConflict {
             kind: ConflictKind::Teams,
             count: 3

@@ -37,7 +37,6 @@ mod integrations;
 mod jobs;
 mod key_storage;
 mod keys;
-mod license;
 mod limits;
 mod logging_policy;
 mod managed;

@@ -29,7 +29,7 @@ use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use ulid::Ulid;
 
-use super::delivery::{AllEntitled, Env, NoSecrets, WIDE, org_scope, setup};
+use super::delivery::{Env, NoSecrets, WIDE, org_scope, setup};
 use crate::support::{bounded, capture_logs};
 
 fn platform_factory() -> Arc<EgressFactory> {
@@ -434,7 +434,6 @@ impl IntegrationSecrets for TokenSecrets {
 fn tester(
     env: &Env,
     secrets: Arc<dyn IntegrationSecrets>,
-    entitlement: Arc<dyn litellm_ports::integration::DeliveryEntitlement>,
 ) -> ConnectionTester<litellm_infra_postgres::integrations::PgIntegrations> {
     ConnectionTester::new(
         env.repo(),
@@ -442,7 +441,6 @@ fn tester(
             drivers: Arc::new(FakeRegistry::new(FakeDestinationDriver::new(WIDE))),
             egress: env.egress.clone(),
             secrets,
-            entitlement,
             clock: Arc::new(SystemClock),
             ids: Arc::new(UlidGen),
             redactor: SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap(),
@@ -458,7 +456,7 @@ async fn test_endpoint_response_is_redacted() {
         let id = env
             .add("dest", IntegrationScope::Global, &fake.endpoint())
             .await;
-        let tester = tester(&env, Arc::new(NoSecrets), Arc::new(AllEntitled));
+        let tester = tester(&env, Arc::new(NoSecrets));
 
         let echoed =
             "rejected AKIAIOSFODNN7EXAMPLE while calling 10.1.2.3:5432 from /etc/app/secret.toml";
@@ -513,7 +511,7 @@ async fn debug_and_logs_never_carry_destination_secrets() {
         let id = env
             .add("dest", IntegrationScope::Global, &fake.endpoint())
             .await;
-        let tester = tester(&env, Arc::new(TokenSecrets(TOKEN)), Arc::new(AllEntitled));
+        let tester = tester(&env, Arc::new(TokenSecrets(TOKEN)));
         fake.set(Behavior::Reply(
             401,
             format!("bad credentials for Bearer {TOKEN}").into_bytes(),
@@ -545,47 +543,21 @@ async fn debug_and_logs_never_carry_destination_secrets() {
     .await;
 }
 
-struct Denied;
-
-impl litellm_ports::integration::DeliveryEntitlement for Denied {
-    fn entitled(&self, _feature: litellm_domain::license::feature::FeatureId, _key: &str) -> bool {
-        false
-    }
-}
-
 #[tokio::test]
-async fn test_send_applies_the_license_gate_and_the_egress_policy() {
+async fn test_send_applies_the_egress_policy() {
     bounded(async {
         let env = setup("config_test_gates").await;
         let ids = env.tenant().await;
         let fake = FakeDestination::start().await.unwrap();
-        let controlled = env
-            .add_kind(
-                "controlled",
-                IntegrationKind::GcsBucket,
-                IntegrationScope::Global,
-                &fake.endpoint(),
-            )
-            .await;
-        let core = env
-            .add("core", IntegrationScope::Global, &fake.endpoint())
+        let platform = env
+            .add("platform", IntegrationScope::Global, &fake.endpoint())
             .await;
         let tenant = env.add("tenant", org_scope(&ids), &fake.endpoint()).await;
-        let tester = tester(&env, Arc::new(NoSecrets), Arc::new(Denied));
+        let tester = tester(&env, Arc::new(NoSecrets));
 
         assert_eq!(
-            tester.test_connection(controlled).await,
-            Err(TestSendError::Unlicensed)
-        );
-        assert_eq!(
-            tester.test_connection(controlled).await,
-            Err(TestSendError::Unlicensed),
-            "the gate holds on every call"
-        );
-        assert_eq!(
-            tester.test_connection(core).await.unwrap().verdict,
-            TestVerdict::Delivered,
-            "core kinds never consult the gate"
+            tester.test_connection(platform).await.unwrap().verdict,
+            TestVerdict::Delivered
         );
         assert_eq!(
             tester.test_connection(tenant).await,
@@ -594,7 +566,7 @@ async fn test_send_applies_the_license_gate_and_the_egress_policy() {
         assert_eq!(
             fake.received().len(),
             1,
-            "only the core destination was contacted"
+            "only the platform destination was contacted"
         );
         env.close().await;
     })

@@ -1353,13 +1353,11 @@ mod providers_mapping_login {
     };
     use litellm_domain::identity::provider::{
         ConfigError, EmailTrust, OidcTemplate, ProviderConfig, ProviderKind, ProviderScope,
-        Unregistered, WebhookMode, allowed_scope, check_team_refs, required_features,
-        validate_config,
+        Unregistered, WebhookMode, allowed_scope, check_team_refs, validate_config,
     };
     use litellm_domain::ids::{
         IdentityProviderId, InvitationId, OrgId, RoleMappingId, TeamId, UserId,
     };
-    use litellm_domain::license::feature::FeatureId;
     use rust_decimal::Decimal;
     use serde_json::{Value, json};
     use ulid::Ulid;
@@ -1440,13 +1438,6 @@ mod providers_mapping_login {
         ConfigError::Invalid { field, reason }
     }
 
-    type ScopeRow = (
-        ProviderKind,
-        &'static str,
-        bool,
-        &'static [FeatureId],
-        &'static [FeatureId],
-    );
     type CeilingCase<'a> = (
         MappingTarget,
         ProviderScope,
@@ -1463,53 +1454,21 @@ mod providers_mapping_login {
 
     #[test]
     fn scope_table_8_21_2() {
-        use FeatureId as F;
         use ProviderKind as K;
-        let table: [ScopeRow; 8] = [
-            (K::Oidc, "oidc", true, &[], &[F::OrgIdp]),
-            (
-                K::Saml,
-                "saml",
-                true,
-                &[F::SamlSso],
-                &[F::SamlSso, F::OrgIdp],
-            ),
-            (K::Scim, "scim", true, &[F::Scim], &[F::Scim, F::OrgIdp]),
-            (K::Jwt, "jwt", true, &[F::JwtAuth], &[F::JwtAuth, F::OrgIdp]),
-            (
-                K::Oauth2Introspection,
-                "oauth2_introspection",
-                false,
-                &[F::Oauth2Introspection],
-                &[F::Oauth2Introspection, F::OrgIdp],
-            ),
-            (K::Oauth2Proxy, "oauth2_proxy", false, &[], &[F::OrgIdp]),
-            (
-                K::CustomAuthWebhook,
-                "custom_auth_webhook",
-                false,
-                &[],
-                &[F::OrgIdp],
-            ),
-            (
-                K::CustomSsoWebhook,
-                "custom_sso_webhook",
-                false,
-                &[F::CustomSsoWebhook],
-                &[F::CustomSsoWebhook, F::OrgIdp],
-            ),
-        ];
-        for (kind, name, org_allowed, platform_features, org_features) in table {
+        for (kind, name, org_allowed) in [
+            (K::Oidc, "oidc", true),
+            (K::Saml, "saml", true),
+            (K::Scim, "scim", true),
+            (K::Jwt, "jwt", true),
+            (K::Oauth2Introspection, "oauth2_introspection", false),
+            (K::Oauth2Proxy, "oauth2_proxy", false),
+            (K::CustomAuthWebhook, "custom_auth_webhook", false),
+            (K::CustomSsoWebhook, "custom_sso_webhook", false),
+        ] {
             assert_eq!(kind.name(), name);
             assert_eq!(name.parse::<K>(), Ok(kind));
             assert!(allowed_scope(kind, PLATFORM), "{name} platform");
             assert_eq!(allowed_scope(kind, org_scope()), org_allowed, "{name} org");
-            assert_eq!(
-                required_features(kind, PLATFORM),
-                platform_features,
-                "{name}"
-            );
-            assert_eq!(required_features(kind, org_scope()), org_features, "{name}");
         }
         assert!("ldap".parse::<K>().is_err());
     }
@@ -3229,18 +3188,17 @@ mod providers_mapping_login {
     #[test]
     fn identity_channel_names_and_controlled_set() {
         use IdentityChannel as C;
-        for (channel, name, controlled) in [
-            (C::PlatformOidc, "platform_oidc", false),
-            (C::OrgIdp, "org_idp", true),
-            (C::Saml, "saml", true),
-            (C::Scim, "scim", true),
-            (C::Jwt, "jwt", true),
-            (C::CustomSso, "custom_sso", true),
-            (C::AgentEnrollment, "agent_enrollment", false),
+        for (channel, name) in [
+            (C::PlatformOidc, "platform_oidc"),
+            (C::OrgIdp, "org_idp"),
+            (C::Saml, "saml"),
+            (C::Scim, "scim"),
+            (C::Jwt, "jwt"),
+            (C::CustomSso, "custom_sso"),
+            (C::AgentEnrollment, "agent_enrollment"),
         ] {
             assert_eq!(channel.name(), name);
             assert_eq!(name.parse::<C>(), Ok(channel));
-            assert_eq!(channel.controlled(), controlled, "{name}");
         }
         for (status, name) in [
             (UserStatus::Active, "active"),
@@ -4161,36 +4119,6 @@ fn each_provider_kind_names_the_credential_kinds_of_its_two_slots() {
             credential_slots(kind),
             CredentialSlots { primary, aux },
             "{kind:?}"
-        );
-    }
-}
-
-#[test]
-fn an_idp_gate_carries_the_rank_of_its_max_role() {
-    use std::collections::BTreeSet;
-
-    use litellm_domain::authz::Role;
-    use litellm_domain::identity::mapping::idp_gate;
-    use litellm_domain::license::gate::IdpGate;
-
-    let mappings = BTreeSet::from(["engineering".to_owned()]);
-    for (role, rank) in [
-        (Role::PlatformAdmin, 0),
-        (Role::PlatformViewer, 1),
-        (Role::OrgAdmin, 2),
-        (Role::TeamAdmin, 3),
-        (Role::ProjectAdmin, 4),
-        (Role::Member, 5),
-        (Role::Viewer, 6),
-        (Role::BillingAdmin, 7),
-    ] {
-        assert_eq!(
-            idp_gate(false, mappings.clone(), role),
-            IdpGate {
-                enabled: false,
-                mappings: mappings.clone(),
-                max_role_rank: rank,
-            }
         );
     }
 }

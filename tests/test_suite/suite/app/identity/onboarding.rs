@@ -19,28 +19,22 @@ use litellm_app::auth::{AuthError, RequestContext};
 use litellm_app::identity::directory::IdentityDirectory;
 use litellm_app::identity::local::{LocalLogin, LoginError, LoginResult};
 use litellm_app::identity::onboarding::{
-    AcceptExistingError, INVITATION_TTL, InvitationCreated, InviteRequest, ONBOARDING_TOKEN_TTL,
-    Onboarding, OnboardingError,
+    AcceptExistingError, InvitationCreated, InviteRequest, ONBOARDING_TOKEN_TTL, Onboarding,
+    OnboardingError,
 };
 use litellm_app::identity::sessions::{IssuedSession, Sessions};
-use litellm_app::license::{GateCounters, LicenseEvaluator, LicenseHandle, LicenseService};
 use litellm_domain::authz::Role;
 use litellm_domain::identity::login::{InviteEmailRejection, OrgAuthPolicy};
 use litellm_domain::identity::mapping::RoleSync;
 use litellm_domain::identity::password::{PasswordPolicy, PasswordRejection};
 use litellm_domain::identity::provider::ProviderKind;
-use litellm_domain::ids::{
-    EventId, IdentityProviderId, InvitationId, LicenseId, MembershipId, OrgId, TeamId, UserId,
-};
+use litellm_domain::ids::{EventId, IdentityProviderId, InvitationId, OrgId, TeamId, UserId};
 use litellm_domain::keys::hash_token;
-use litellm_domain::license::limits::{LimitPoint, Limits};
 use litellm_infra_http::{HttpClients, HttpConfig, UrlPolicy};
 use litellm_infra_identity::{Argon2Hasher, HibpClient};
-use litellm_infra_license::Ed25519Verifier;
 use litellm_infra_postgres::identity::PgIdentityRepo;
-use litellm_infra_postgres::ids::{to_uuid, ts_from_micros};
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::invitations::PgInvitationRepo;
-use litellm_infra_postgres::license::PgLicenseRepo;
 use litellm_infra_postgres::logins::PgLoginRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_redis::{
@@ -48,18 +42,15 @@ use litellm_infra_redis::{
     RedisMode, RedisSessionStore,
 };
 use litellm_infra_secrets::{KeyRing, KeyRingSubkeys};
-use litellm_license_signer::sign_license;
 use litellm_ports::clock::Clock;
 use litellm_ports::identity::{
     AcceptError, ClaimError, DeliveryError, ExistingAcceptance, IdentityRepo, IdentityRepoError,
     InvitationClaim, InvitationDelivery, InvitationRepo, InvitationRow, LoginRepo, NewInvitation,
     NewProvider, ProviderDraft, ProviderMode, TokenRotation,
 };
-use litellm_ports::license::LimitContext;
 use litellm_ports::secrets::{KekId, KekState, RewrapPhase, SubkeyPurpose};
 use litellm_ports::sessions::SessionHash;
 use litellm_ports::tenancy::{Actor, AuditActorKind, AuditEntry, TenancyRepo};
-use litellm_test_suite::license_keys::TestKeys;
 use litellm_test_suite::redis::TestRedis;
 use litellm_test_suite::spans::set_thread_default;
 use litellm_util::secret::SecretValue;
@@ -278,7 +269,6 @@ fn build_onboarding(
     subkeys: KeyRingSubkeys,
     breached: HibpClient,
     delivery: RecordingDelivery,
-    license: LicenseHandle,
     invite_throttle: Arc<dyn AdminRateGate>,
 ) -> Onb {
     Onboarding {
@@ -291,7 +281,6 @@ fn build_onboarding(
         subkeys,
         clock: fx.clock.clone(),
         ids: UlidGen,
-        license,
         invite_throttle,
         public_base_url: Url::parse(BASE).unwrap(),
     }
@@ -308,12 +297,8 @@ pub(in crate::app) struct Rig {
     login: Login,
     pub(in crate::app) keys: Arc<KeyRing>,
     onboarding: Onb,
-    pub(in crate::app) license: LicenseHandle,
     delivery: RecordingDelivery,
     pub(in crate::app) invite_throttle: Arc<dyn AdminRateGate>,
-    service: LicenseService<PgLicenseRepo, Ed25519Verifier, UlidGen>,
-    evaluator: LicenseEvaluator<PgLicenseRepo, Ed25519Verifier>,
-    keys_license: TestKeys,
 }
 
 impl Rig {
@@ -349,31 +334,15 @@ impl Rig {
         );
         let keys = ring(&["kek-a", "kek-b"]);
         let delivery = RecordingDelivery::default();
-        let keys_license = TestKeys::load().unwrap();
-        let license_repo = PgLicenseRepo::new(&fx.h.pools, Arc::new(UlidGen));
-        let (handle, writer) = LicenseHandle::new();
-        let verifier = || Ed25519Verifier::new(keys_license.trusted().unwrap());
-        let evaluator = LicenseEvaluator::new(license_repo.clone(), verifier(), writer);
-        let service = LicenseService::new(
-            license_repo.clone(),
-            verifier(),
-            handle.clone(),
-            Arc::new(GateCounters::default()),
-            UlidGen,
-        );
         let onboarding = build_onboarding(
             &fx,
             &sessions,
             subkeys(&keys, &kek_state("kek-a", None, RewrapPhase::Idle)),
             HibpClient::new(&http),
             delivery.clone(),
-            handle.clone(),
             Arc::clone(&invite_throttle),
         );
         Rig {
-            service,
-            evaluator,
-            keys_license,
             delivery,
             fx,
             _redis: redis,
@@ -385,7 +354,6 @@ impl Rig {
             login,
             keys,
             onboarding,
-            license: handle,
             invite_throttle,
         }
     }
@@ -397,7 +365,6 @@ impl Rig {
             subkeys,
             breached,
             self.delivery.clone(),
-            self.onboarding.license.clone(),
             Arc::clone(&self.invite_throttle),
         )
     }
@@ -554,38 +521,6 @@ impl Rig {
         id
     }
 
-    /// Installs a license with `limits` and publishes its evaluation to the onboarding service.
-    async fn grant_limits(&self, limits: serde_json::Value) {
-        let now = ts_from_micros(
-            sqlx::query_scalar!(
-                r#"SELECT (extract(epoch from transaction_timestamp()) * 1000000)::bigint AS "us!""#
-            )
-            .fetch_one(&self.fx.h.pool)
-            .await
-            .unwrap(),
-        )
-        .unwrap();
-        let day = SignedDuration::from_hours(24);
-        let key = self.keys_license.key("lic-test-a").unwrap();
-        let payload = serde_json::to_vec(&json!({
-            "license_id": LicenseId::new(Ulid::new()).to_string(),
-            "licensee": {"name": "Example Licensee", "contact": "ops@example.invalid"},
-            "issued_at": (now - day).to_string(),
-            "not_before": (now - day * 200).to_string(),
-            "expires_at": (now + day * 100).to_string(),
-            "grace_days": 14,
-            "features": [],
-            "limits": limits,
-        }))
-        .unwrap();
-        let envelope = sign_license(&payload, &key.signer(), &key.trusted_key()).unwrap();
-        self.service
-            .import(self.root(), &[envelope], &Ulid::new().to_string())
-            .await
-            .unwrap();
-        self.evaluator.evaluate_once().await.unwrap();
-    }
-
     fn advance(&self, by: SignedDuration) {
         self.fx.clock.advance(by);
     }
@@ -660,13 +595,6 @@ impl Rig {
         .unwrap()
     }
 
-    async fn user_seats(&self) -> i64 {
-        sqlx::query_scalar!("SELECT value FROM license_usage WHERE name = 'users'")
-            .fetch_one(&self.fx.h.pool)
-            .await
-            .unwrap()
-    }
-
     /// Every text the database keeps about audits and outbox events.
     async fn recorded_text(&self) -> String {
         let audit = sqlx::query_scalar!(
@@ -695,7 +623,7 @@ async fn invite_get_token_claim_end_to_end() {
     bounded(async {
         let rig = Rig::new("onb_e2e").await;
         let oa = rig.org_admin("oa@example.test", rig.org()).await;
-        let (users, seats) = (rig.count("users").await, rig.user_seats().await);
+        let users = rig.count("users").await;
         let link = rig
             .invite(&oa, Some(rig.team()), "Alice@Example.test", Role::Member)
             .await
@@ -708,9 +636,9 @@ async fn invite_get_token_claim_end_to_end() {
             (Some("gw.example.test"), "/ui/onboarding")
         );
         assert_eq!(
-            (rig.count("users").await, rig.user_seats().await),
-            (users, seats),
-            "an invitation creates no account and takes no seat"
+            rig.count("users").await,
+            users,
+            "an invitation creates no account"
         );
         let stored = sqlx::query!(
             "SELECT token_sha256, email FROM invitations WHERE id = $1",
@@ -749,9 +677,9 @@ async fn invite_get_token_claim_end_to_end() {
             vec![("member".to_owned(), Some(rig.team().ulid()))]
         );
         assert_eq!(
-            rig.user_seats().await,
-            seats + 1,
-            "the seat is taken by the claim"
+            rig.count("users").await,
+            users + 1,
+            "the claim creates the account"
         );
         let phc = rig.password_hash(user).await.unwrap();
         assert!(phc.starts_with("$argon2id$") && !phc.contains(PASSWORD));
@@ -983,8 +911,6 @@ async fn tampered_or_foreign_token_rejected() {
     })
     .await;
 }
-
-const PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 #[tokio::test]
 async fn password_policy_is_enforced_on_claim() {
@@ -1797,52 +1723,6 @@ async fn token_sealed_for_another_purpose_is_rejected() {
     .await;
 }
 
-fn hard_limit(users: i64) -> LimitContext {
-    LimitContext {
-        point: LimitPoint::ControlledJit,
-        limits: Some(Limits {
-            max_users: Some(u64::try_from(users).unwrap()),
-            ..Limits::default()
-        }),
-        audit_id: EventId::new(Ulid::new()),
-        alert_id: EventId::new(Ulid::new()),
-    }
-}
-
-fn rand_hash() -> [u8; 32] {
-    let mut hash = [0_u8; 32];
-    OsRng.fill_bytes(&mut hash);
-    hash
-}
-
-async fn repo_invitation(rig: &Rig, email: &str) -> InvitationId {
-    let new = NewInvitation {
-        id: InvitationId::new(Ulid::new()),
-        org: rig.org(),
-        team: Some(rig.team()),
-        email: email.to_owned(),
-        role: Role::Member,
-        token_sha256: rand_hash(),
-        expires_at: rig.fx.clock.now().checked_add(INVITATION_TTL).unwrap(),
-    };
-    rig.repo().create(&audit(), &new).await.unwrap()
-}
-
-async fn repo_claim(
-    rig: &Rig,
-    invitation: InvitationId,
-    limit: &LimitContext,
-) -> Result<(), ClaimError> {
-    let claim = InvitationClaim {
-        invitation,
-        user: UserId::new(Ulid::new()),
-        membership: MembershipId::new(Ulid::new()),
-    };
-    rig.repo()
-        .claim(&audit(), rig.fx.clock.now(), &claim, PHC, limit)
-        .await
-}
-
 #[tokio::test]
 async fn invite_responses_do_not_depend_on_whether_the_address_has_an_account() {
     bounded(async {
@@ -1855,7 +1735,7 @@ async fn invite_responses_do_not_depend_on_whether_the_address_has_an_account() 
             .h
             .member(bob, globex, Some(globex_team), Role::Member)
             .await;
-        let (users, seats) = (rig.count("users").await, rig.user_seats().await);
+        let users = rig.count("users").await;
 
         let addresses = [
             "dev@example.test",
@@ -1907,9 +1787,9 @@ async fn invite_responses_do_not_depend_on_whether_the_address_has_an_account() 
         }
         assert!(shapes.windows(2).all(|pair| pair[0] == pair[1]));
         assert_eq!(
-            (rig.count("users").await, rig.user_seats().await),
-            (users, seats),
-            "inviting, listing and revoking touch no account and no seat"
+            rig.count("users").await,
+            users,
+            "inviting, listing and revoking touch no account"
         );
 
         let platform = rig
@@ -1995,7 +1875,6 @@ async fn assert_claim_refused_for(rig: &Rig, email: &str, holder: UserId) {
         rig.password_hash(holder).await,
         rig.memberships(holder).await,
         rig.count("users").await,
-        rig.user_seats().await,
         rig.count("identities").await,
     );
     assert_eq!(
@@ -2006,7 +1885,6 @@ async fn assert_claim_refused_for(rig: &Rig, email: &str, holder: UserId) {
         rig.password_hash(holder).await,
         rig.memberships(holder).await,
         rig.count("users").await,
-        rig.user_seats().await,
         rig.count("identities").await,
     );
     assert_eq!(after, before);
@@ -2190,95 +2068,18 @@ async fn concurrent_claims_for_one_address_create_one_account() {
 }
 
 #[tokio::test]
-async fn a_full_hard_user_limit_refuses_the_claim_and_leaves_nothing() {
-    bounded(async {
-        let rig = Rig::new("onb_limit").await;
-        let invitation = repo_invitation(&rig, "full@example.test").await;
-        let seats = rig.user_seats().await;
-        let users = rig.count("users").await;
-        let outcome = repo_claim(&rig, invitation, &hard_limit(seats)).await;
-        assert!(
-            matches!(outcome, Err(ClaimError::LicenseLimit(_))),
-            "{outcome:?}"
-        );
-        assert_eq!(
-            (rig.count("users").await, rig.user_seats().await),
-            (users, seats),
-            "no user row and no seat"
-        );
-        assert!(
-            !rig.accepted(invitation).await,
-            "the invitation stays pending"
-        );
-        assert!(
-            repo_claim(&rig, invitation, &hard_limit(seats + 1))
-                .await
-                .is_ok()
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn invitations_are_not_limited_by_seats_and_claims_are() {
-    bounded(async {
-        let rig = Rig::new("onb_invite_unlimited").await;
-        let seats = rig.user_seats().await;
-        let before = rig.count("invitations").await;
-        for i in 0..3 {
-            repo_invitation(&rig, &format!("many{i}@example.test")).await;
-        }
-        assert_eq!(rig.count("invitations").await, before + 3);
-        assert_eq!(rig.user_seats().await, seats);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn concurrent_claims_never_cross_the_user_limit() {
-    bounded(async {
-        let rig = Rig::new("onb_limit_race").await;
-        let seats = rig.user_seats().await;
-        let users = rig.count("users").await;
-        let mut invitations = Vec::new();
-        for i in 0..5 {
-            invitations.push(repo_invitation(&rig, &format!("race{i}@example.test")).await);
-        }
-        let limits: Vec<LimitContext> = invitations.iter().map(|_| hard_limit(seats + 1)).collect();
-        let attempts = invitations
-            .iter()
-            .zip(&limits)
-            .map(|(id, limit)| repo_claim(&rig, *id, limit));
-        let results = join_all(attempts).await;
-        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
-        assert!(
-            results
-                .iter()
-                .filter_map(|r| r.as_ref().err())
-                .all(|e| matches!(e, ClaimError::LicenseLimit(_)))
-        );
-        assert_eq!(rig.count("users").await, users + 1);
-        assert_eq!(rig.user_seats().await, seats + 1);
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn revoke_only_voids_the_invitation() {
     bounded(async {
         let rig = Rig::new("onb_revoke_void").await;
         let oa = rig.org_admin("oa@example.test", rig.org()).await;
-        let (users, seats) = (rig.count("users").await, rig.user_seats().await);
+        let users = rig.count("users").await;
         let (link, token) = pending_claim(&rig, "void@example.test").await;
         rig.onboarding.revoke(&oa, link.invitation).await.unwrap();
         assert_eq!(
             rig.claim(&token).await.unwrap_err(),
             OnboardingError::Revoked
         );
-        assert_eq!(
-            (rig.count("users").await, rig.user_seats().await),
-            (users, seats)
-        );
+        assert_eq!(rig.count("users").await, users);
         assert_eq!(rig.user_of("void@example.test").await, None);
     })
     .await;
@@ -2441,28 +2242,6 @@ async fn a_failed_delivery_fails_the_invite_and_removes_the_invitation() {
                 .await
                 .is_ok(),
             "the address can be invited again"
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_full_hard_user_limit_refuses_the_claim_through_the_application() {
-    bounded(async {
-        let rig = Rig::new("onb_app_limit").await;
-        let (link, token) = pending_claim(&rig, "full@example.test").await;
-        let seats = rig.user_seats().await;
-        let users = rig.count("users").await;
-        rig.grant_limits(json!({"max_users": seats})).await;
-        assert_eq!(
-            rig.claim(&token).await.unwrap_err(),
-            OnboardingError::LicenseLimit
-        );
-        assert_eq!(rig.count("users").await, users, "no user row");
-        assert_eq!(rig.user_seats().await, seats);
-        assert!(
-            !rig.accepted(link.invitation).await,
-            "the invitation stays pending"
         );
     })
     .await;
@@ -2672,12 +2451,11 @@ impl InvitationRepo for FlakyInvitations {
         now: jiff::Timestamp,
         claim: &InvitationClaim,
         phc: &str,
-        limit: &LimitContext,
     ) -> Result<(), ClaimError> {
         if InvitationFaults::down(&self.faults.claim) {
             return Err(ClaimError::Persistence(OUTAGE.to_owned()));
         }
-        self.inner.claim(audit, now, claim, phc, limit).await
+        self.inner.claim(audit, now, claim, phc).await
     }
 }
 
@@ -2713,7 +2491,7 @@ async fn closed_port() -> u16 {
 
 impl Rig {
     /// The rig's onboarding service over `invitations` and `tenancy`, sharing its sessions,
-    /// keys, delivery, license and throttle.
+    /// keys, delivery and throttle.
     fn onboarding_over<R: InvitationRepo, T: TenancyRepo>(
         &self,
         invitations: R,
@@ -2730,7 +2508,6 @@ impl Rig {
             subkeys: subkeys(&self.keys, &kek_state("kek-a", None, RewrapPhase::Idle)),
             clock: self.fx.clock.clone(),
             ids: UlidGen,
-            license: self.license.clone(),
             invite_throttle: Arc::clone(&self.invite_throttle),
             public_base_url: Url::parse(BASE).unwrap(),
         }
