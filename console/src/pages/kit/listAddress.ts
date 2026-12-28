@@ -12,7 +12,7 @@ export interface ListState {
 }
 
 /** What of a list its address depends on. */
-export type Addressed = Pick<ListPanel, 'filters' | 'window' | 'detail' | 'search'>;
+export type Addressed = Pick<ListPanel, 'filters' | 'window' | 'detail' | 'search' | 'perOrganization'>;
 
 export const filterName = (filter: Filter): string => (typeof filter === 'string' ? filter : filter.name);
 

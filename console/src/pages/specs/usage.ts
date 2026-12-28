@@ -168,21 +168,23 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       widget('spend_overview', 'spend:read'),
       spend(),
       report('/admin/v1/analytics/requests', {
+        readers: 'analytics:read',
         filters: [{ name: 'group_by', options: ['route_family', 'status'] }],
         window: DAYS,
       }),
-      report('/admin/v1/analytics/errors', { window: DAYS }),
-      report('/admin/v1/analytics/tools', { window: DAYS }),
+      report('/admin/v1/analytics/errors', { readers: 'analytics:read', window: DAYS }),
+      report('/admin/v1/analytics/tools', { readers: 'analytics:read', window: DAYS }),
     ],
     entity_views_team_org_tag_customer_agent: [
       spend(),
-      report('/admin/v1/analytics/tags', { window: DAYS }),
+      report('/admin/v1/analytics/tags', { readers: 'analytics:read', window: DAYS }),
       note('usage.agent_spend_note'),
     ],
-    user_agent_analytics: report('/admin/v1/analytics/user-agents', { window: DAYS }),
+    user_agent_analytics: report('/admin/v1/analytics/user-agents', { readers: 'analytics:read', window: DAYS }),
     subscription_accounts: [
-      report(`${SUBSCRIPTION_ACCOUNTS}/usage`, { window: SUBSCRIBED }),
+      report(`${SUBSCRIPTION_ACCOUNTS}/usage`, { readers: 'subscription_accounts:read', window: SUBSCRIBED }),
       list(SUBSCRIPTION_ACCOUNTS, {
+        readers: 'subscription_accounts:read',
         detail: { path: `${SUBSCRIPTION_ACCOUNTS}/{id}` },
         columns: ['name', 'provider', 'account_id', 'label', 'monthly_fee', 'currency', 'billing_period_start', 'org_id', 'id', 'version'],
         secondary: ['provider', 'account_id'],
@@ -243,6 +245,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       sessionLogs(),
     ],
     audit_logs: list('/admin/v1/audit-logs', {
+      readers: 'audit:read',
       detail: { path: '/admin/v1/audit-logs/{id}' },
       filters: ['org_id', 'actor_id', 'target_kind', 'target_id', 'action'],
       columns: ['at', 'action', 'target_kind', 'target_id', 'actor_kind', 'actor_id', 'org_id', 'id'],
@@ -373,7 +376,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       rowActions: [remove('/admin/v1/tools/{tool_id}/overrides/{id}', 'tools:write')],
     }),
     detail_logs_and_spend: [
-      report('/admin/v1/analytics/tools', { window: DAYS }),
+      report('/admin/v1/analytics/tools', { readers: 'analytics:read', window: DAYS }),
       logs(`${REQUEST_LOGS}?tool={tool}`),
     ],
   },
@@ -383,8 +386,9 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       sessionLogs(),
     ],
     jump_to_own_otel_backend_via_template: [
-      widget('trace_link'),
+      widget('trace_link', ['platform', 'settings:read']),
       setting('/admin/v1/settings/observability', {
+        readers: ['platform', 'settings:read'],
         value: 'value',
         needs: 'settings:write',
         ...settingFields('observability', 'lens.jump_to_own_otel_backend_via_template'),

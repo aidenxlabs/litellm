@@ -5,8 +5,9 @@ import { useTranslation } from 'react-i18next';
 import { request } from '../../api/request';
 import { Text } from '../../components/Text';
 import { PageTitle } from '../../shell/Layout';
-import { Failure } from '../kit/Failure';
+import { Failure, absentText } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
+import { NO_SERVERS } from '../specs/top';
 import { ChatPane, Session, usePlayground } from './playgroundState';
 import type { Playground } from './playgroundState';
 
@@ -27,7 +28,10 @@ export function McpAttach({ attached, onChange }: { attached: readonly string[];
     'me-mcp-servers',
   );
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
+  if (state.status === 'error') {
+    const absent = absentText(state.error, NO_SERVERS);
+    return absent === undefined ? <Failure error={state.error} onRetry={reload} /> : <p>{t(absent)}</p>;
+  }
   const servers = state.data;
   if (servers.length === 0) return <p>{t('pages.chat.mcp_none')}</p>;
   const toggle = (name: string, on: boolean) =>

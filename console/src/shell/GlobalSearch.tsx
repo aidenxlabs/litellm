@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
 import { request } from '../api/request';
+import { useMe } from '../auth/AuthProvider';
+import type { Caller } from '../auth/AuthProvider';
 import { useNarrow } from '../components/DataTable';
 import { Icon } from '../components/Icon';
 import type { IconName } from '../components/Icon';
@@ -14,7 +16,7 @@ import { keySearch, keyStart } from '../pages/kit/cells';
 import { openAddress, sectionAddress } from '../pages/kit/listAddress';
 import { isComposing, keepInView, usePaused } from '../pages/kit/ObjectPicker';
 import { useLoad } from '../pages/kit/useLoad';
-import { accountPages, navGroups, sectionsOf } from '../routes';
+import { accountPages, navGroups } from '../routes';
 import type { PageEntry } from '../routes';
 import { useListed } from './Nav';
 
@@ -70,11 +72,15 @@ const isTyping = (target: EventTarget | null): boolean =>
   target instanceof Element &&
   target.closest("input:not([type='checkbox'], [type='radio']), textarea, select, [contenteditable]") !== null;
 
+/** The sections of a page that have something for the caller. */
+export type SectionsFor = (page: PageEntry, caller: Caller) => readonly string[];
+
 /** The search in the bar: the pages of the caller and their sections, by their names, and the teams and
  * keys the gateway finds. The arrow keys choose, Enter opens, Escape empties it, and `/` goes to it. In a
  * narrow window it is a button that opens it over the whole bar. */
-export function GlobalSearch({ config }: { config: UiConfigState }) {
+export function GlobalSearch({ config, sectionsFor }: { config: UiConfigState; sectionsFor: SectionsFor }) {
   const { t } = useTranslation();
+  const caller = useMe();
   const navigate = useNavigate();
   const listed = useListed(config);
   const narrow = useNarrow();
@@ -97,7 +103,7 @@ export function GlobalSearch({ config }: { config: UiConfigState }) {
   const isNamed = ({ name }: Found) => name.toLowerCase().includes(wanted);
   const pages = places.map(({ page, group, icon }): Found => ({ key: page.id, name: t(`nav.${page.id}`), hint: group, icon, path: page.path }));
   const sections = places.flatMap(({ page, icon }) =>
-    sectionsOf(page).map(
+    sectionsFor(page, caller).map(
       (fn): Found => ({
         key: `${page.id}.${fn}`,
         name: t(`pages.${page.id}.${fn}`),

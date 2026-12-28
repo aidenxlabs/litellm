@@ -60,6 +60,12 @@ async function openPlayground(
 describe('platform', () => {
   for (const id of SPEC_PAGES) describe(id, () => definePageCases(id));
 
+  it('pages_platform::the_spend_of_an_agent_asks_for_the_agent', async () => {
+    await openAs('admin', 'agents');
+    const section = await sectionOf('agents', 'agent_spend');
+    expect(within(section).getByRole('combobox', { name: say('objects.agent') })).toHaveValue('');
+  });
+
   it('pages_platform::an_agent_is_published_at_the_version_that_is_there', async () => {
     let agent = '';
     await openAs('admin', 'agents', async () => {
@@ -322,6 +328,22 @@ describe('platform', () => {
     expect(document.body.textContent).not.toContain(bearer ?? '');
   });
 
+  it('pages_platform::each_part_of_what_a_conversation_can_use_has_its_title', async () => {
+    // The administrator of the gateway is in no organization: it has no servers, which is no refusal.
+    await openAs('admin', 'playground');
+    const attach = await sectionOf('playground', 'attach_mcp_vector_guardrail_policy');
+    await settled(attach);
+    expect(within(attach).getAllByRole('heading', { level: 3 }).map((title) => title.textContent)).toEqual([
+      'Test a pipeline of policies',
+      'Test a guardrail',
+      'MCP servers',
+      'Vector stores',
+      'Search a vector store',
+    ]);
+    expect(within(attach).queryAllByRole('alert')).toEqual([]);
+    within(attach).getByText(say('connect.none'));
+  });
+
   it('pages_platform::playground_attaches_visible_mcp_servers_and_reads_vector_stores_from_the_live_route', async () => {
     const asked: string[] = [];
     const user = await openPlayground((path) => {
@@ -329,12 +351,13 @@ describe('platform', () => {
       if (path !== '/admin/v1/me/mcp-servers') return undefined;
       const items = ['docs', 'billing'].map((name) => ({ server_id: `id-${name}`, name, transport: 'http', credential: null, missing_variables: [] }));
       return new Response(JSON.stringify({ items }), { status: 200, headers: { 'content-type': 'application/json' } });
-    });
+    }, 'org_admin');
     const attach = await sectionOf('playground', 'attach_mcp_vector_guardrail_policy');
     await settled(attach);
-    // The vector stores are read from the live management route: rows, or the refusal in words.
+    // The vector stores are read from the live management route.
     expect(asked).toContain('/admin/v1/vector-stores');
-    expect(within(attach).queryAllByRole('table').length + within(attach).queryAllByRole('alert').length).toBeGreaterThan(0);
+    within(within(attach).getByRole('region', { name: say('blocks.vector-stores') })).getByRole('table');
+    expect(within(attach).queryAllByRole('alert')).toEqual([]);
     await user.click(await within(attach).findByLabelText('docs'));
     // The checked server narrows the tools of both conversations.
     model.tools = [{ name: 'docs-search', description: 'search the docs', inputSchema: { type: 'object' } }];

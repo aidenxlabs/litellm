@@ -161,9 +161,20 @@ function HangingForm({
   );
 }
 
-/** A filter in the row: its name or, once it is set, its value too with a button that takes it off. One of a
- * few values is chosen from a menu, an object from its list; a text is typed. */
-function FilterBox({ filter, value, onSet }: { filter: Filter; value: string; onSet: (value: string) => void }) {
+/** A filter in the row: its name or, once it is set, its value too with a button that takes it off, unless it
+ * is `kept`: then there is always one. One of a few values is chosen from a menu, an object from its list; a
+ * text is typed. */
+function FilterBox({
+  filter,
+  value,
+  kept,
+  onSet,
+}: {
+  filter: Filter;
+  value: string;
+  kept: boolean;
+  onSet: (value: string) => void;
+}) {
   const { t } = useTranslation();
   const { can } = useMe();
   const id = useId();
@@ -214,7 +225,7 @@ function FilterBox({ filter, value, onSet }: { filter: Filter; value: string; on
           }))}
         />
       )}
-      {value === '' ? null : (
+      {value === '' || kept ? null : (
         <button
           type="button"
           className="icon-button"
@@ -522,6 +533,13 @@ export function Shortcuts({
   );
 }
 
+/** The organization that `panel` is read of while the reader chose none: their own, where the gateway tells
+ * nothing of all of them to somebody without a role of the whole gateway. */
+export function useOwnOrganization({ perOrganization }: Pick<ListPanel, 'perOrganization'>): string | undefined {
+  const { organization } = useMe();
+  return perOrganization === true ? organization : undefined;
+}
+
 /** Whether there is anything to narrow a list or a report by. */
 export const isNarrowed = ({ filters = [], window }: Pick<ListPanel, 'filters' | 'window'>) =>
   filters.length > 0 || (window !== undefined && window.fixed !== true);
@@ -547,6 +565,7 @@ export function ListBar({
   const id = useId();
   const row = useRef<HTMLDivElement>(null);
   const narrow = useNarrow();
+  const own = useOwnOrganization(panel);
   const { filters, window: chosen } = state;
   const declared = panel.filters ?? [];
   const spec = panel.window?.fixed === true ? undefined : panel.window;
@@ -604,6 +623,7 @@ export function ListBar({
 
   const others = declared.filter((filter) => filterName(filter) !== 'q');
   const valueOf = (filter: Filter): string => filters[filterName(filter)] ?? '';
+  const isKept = (filter: Filter): boolean => own !== undefined && filterName(filter) === 'org_id';
   const grouped = (panel.more ?? []).map(({ key, filters: names }) => ({
     key,
     filters: others.filter((filter) => names.includes(filterName(filter))),
@@ -656,6 +676,7 @@ export function ListBar({
               key={filterName(filter)}
               filter={filter}
               value={valueOf(filter)}
+              kept={isKept(filter)}
               onSet={(value) => {
                 if (value === '') focusOn(filter);
                 commit({ [filterName(filter)]: value });
@@ -670,7 +691,7 @@ export function ListBar({
               onSet={commit}
             />
           )}
-          {others.every((filter) => valueOf(filter) === '') ? null : (
+          {others.every((filter) => valueOf(filter) === '' || isKept(filter)) ? null : (
             <button
               type="button"
               className="text"

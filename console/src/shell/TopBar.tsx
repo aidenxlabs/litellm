@@ -11,6 +11,7 @@ import { Text } from '../components/Text';
 import type { UiConfigState } from '../pages/custom/uiConfig';
 import { accountPages } from '../routes';
 import { GlobalSearch } from './GlobalSearch';
+import type { SectionsFor } from './GlobalSearch';
 import { useListed } from './Nav';
 
 /** Every role, the widest first: a caller with several is named by all of them in this order. */
@@ -30,11 +31,12 @@ interface TopBarProps {
   /** Opens the menu; it is given the button, which has the focus again once the menu is closed. */
   onMenu: (opener: HTMLElement) => void;
   assistant: Assistant;
+  sectionsFor: SectionsFor;
 }
 
 /** The bar above every signed-in page: the menu, the brand, the search, the assistant, the reference of
  * the API and the account. */
-export function TopBar({ config, onMenu, assistant }: TopBarProps) {
+export function TopBar({ config, onMenu, assistant, sectionsFor }: TopBarProps) {
   const { t } = useTranslation();
   const listed = useListed(config);
   const narrow = useNarrow();
@@ -52,7 +54,7 @@ export function TopBar({ config, onMenu, assistant }: TopBarProps) {
         <Icon name="menu" />
       </button>
       {brand?.logo_url ? <img src={brand.logo_url} alt={t('shell.logo')} /> : <p>{t('app.title')}</p>}
-      <GlobalSearch config={config} />
+      <GlobalSearch config={config} sectionsFor={sectionsFor} />
       {disabled ? (
         <button type="button" className="icon-button" aria-label={t('aria.enable')} onClick={() => setDisabled(false)}>
           <Icon name="spark" />

@@ -520,6 +520,82 @@ test('what_belongs_together_stands_in_one_row', async ({ page }) => {
   expect(Math.abs(other.width - one.width)).toBeLessThanOrEqual(1);
   await page.getByRole('link', { name: text('pages.playground.endpoint_matrix_chat_responses_messages_images_audio_embeddings_realtime') }).click();
   expect(await middle(button(page, 'actions.connect'))).toBe(await middle(button(page, 'actions.disconnect')));
+
+  // On a phone what a title offers stands beside it, not against it.
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [path, level] of [['/budgets', 1], ['/workflows', 3]] as const) {
+    await page.goto(consoleUrl(path));
+    const title = page.getByRole('main').getByRole('heading', { level }).first();
+    const [icon] = [button(page, 'actions.reload').first().locator('svg')];
+    await expect(icon).toBeVisible();
+    const [said, drawn] = [await box(title), await box(icon)];
+    if (Math.abs(said.y - drawn.y) < said.height) expect(drawn.x - said.x - said.width, path).toBeGreaterThanOrEqual(8);
+  }
+});
+
+test('what_a_phone_shows_has_room_for_its_words', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, seed().admin);
+  const open = async (path: string, name: string) => {
+    await page.goto(consoleUrl(path));
+    await page.getByRole('combobox', { name: text('kit.sections'), exact: true }).selectOption({ label: text(name) });
+  };
+  const linesOf = (what: Locator) =>
+    what.evaluate((one) => {
+      const words = document.createRange();
+      words.selectNodeContents(one);
+      return new Set([...words.getClientRects()].map(({ top }) => Math.round(top))).size;
+    });
+
+  // What was done is one word, and how long ago that was is read in one line.
+  await open('/logs', 'pages.logs.audit_logs');
+  const done = page.getByRole('main').getByRole('cell').getByRole('button').first();
+  await expect(done).toBeVisible();
+  expect(await linesOf(done)).toBe(1);
+  expect(await linesOf(page.getByRole('main').getByRole('row').nth(1).locator('time'))).toBe(1);
+
+  // What a role may do stands below its name, across the row.
+  await open('/users', 'pages.users.roles');
+  const role = page.getByRole('main').getByRole('row').nth(1);
+  await expect(role).toBeVisible();
+  expect(await role.evaluate((row) => row.getBoundingClientRect().height)).toBeLessThanOrEqual(100);
+
+  // A value beside its name has at least as much room as that.
+  await open('/tool-policies', 'pages.tool-policies.registry_and_default_policy');
+  const options = page.getByRole('region', { name: text('blocks.tools/policy-options'), exact: true });
+  await expect(options.getByRole('listitem').first()).toBeVisible();
+  for (const option of await options.getByRole('listitem').all()) expect(await linesOf(option)).toBe(1);
+});
+
+test('a_long_name_of_a_model_leaves_the_message_box_in_view', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, seed().member);
+  const id = 'provider/a-model-with-a-name-that-is-longer-than-a-phone-is-wide-2026-12-28';
+  await page.route('**/v1/models', (route) => route.fulfill({ json: { data: [{ id }] } }));
+  for (const path of ['/chat', '/playground']) {
+    await page.goto(consoleUrl(path));
+    const main = page.getByRole('main');
+    await expect(main.getByRole('option', { name: id }).first()).toBeAttached();
+    expect(await main.evaluate((one) => one.scrollWidth - one.clientWidth), path).toBeLessThanOrEqual(0);
+    for (const label of await main.locator('label', { hasText: /^Model$/ }).all()) {
+      expect(await label.evaluate((one) => one.scrollWidth - one.clientWidth), path).toBeLessThanOrEqual(0);
+    }
+    for (const button of await main.getByRole('button', { name: text('actions.send'), exact: true }).all()) {
+      const box = await button.boundingBox();
+      expect((box?.x ?? NaN) + (box?.width ?? NaN), path).toBeLessThanOrEqual(390);
+    }
+  }
+});
+
+test('a_field_for_a_picture_is_no_wider_than_the_form_above_it', async ({ page }) => {
+  await page.setViewportSize({ width: 1800, height: 970 });
+  await signIn(page, seed().admin);
+  await page.goto(consoleUrl('/ui-theme'));
+  const picture = page.getByLabel(text('uploads.logo'), { exact: true });
+  await expect(picture).toBeVisible();
+  const scheme = page.getByRole('main').getByRole('combobox').first();
+  const right = async (what: Locator) => what.boundingBox().then((box) => (box?.x ?? NaN) + (box?.width ?? NaN));
+  expect(await right(picture)).toBeLessThanOrEqual(await right(scheme));
 });
 
 test('the_column_of_a_group_stands_beside_the_page', async ({ page }) => {

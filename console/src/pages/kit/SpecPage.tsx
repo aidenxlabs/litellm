@@ -15,7 +15,7 @@ import type { PageEntry } from '../../routes';
 import { sectionAddress } from './listAddress';
 import { PanelView, SectionPanels, SectionShown } from './Panels';
 import { SectionScope, SettingsPage } from './SettingForm';
-import { panelsOf } from './types';
+import { isOffered, panelsOf } from './types';
 import type { ListPanel, PageSpec, SectionGroup } from './types';
 
 export interface SectionItem {
@@ -161,14 +161,16 @@ export function SpecPage({
 }) {
   const { t } = useTranslation();
   const [slot, setSlot] = useState<HTMLElement | null>(null);
-  const items = entry.functions.map((name): SectionItem => {
+  const caller = useMe();
+  const items = entry.functions.flatMap((name): SectionItem[] => {
     const panels = panelsOf(spec[name]);
-    return {
+    if (!isOffered(panels, caller)) return [];
+    return [{
       key: name,
       title: t(`pages.${entry.id}.${name}`),
       about: groups === undefined ? undefined : t(`pages.${entry.id}.${name}.about`),
       body: <SectionPanels panels={panels} addressed={!publicPageIds.has(entry.id)} />,
-    };
+    }];
   });
   const content = (
     <TitleSlot value={publicPageIds.has(entry.id) ? null : slot}>

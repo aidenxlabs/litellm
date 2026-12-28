@@ -99,6 +99,9 @@ async fn shell() {
             "controls_tabs_and_cards_have_the_form_of_the_design",
             "sections_of_a_page_are_tabs",
             "what_belongs_together_stands_in_one_row",
+            "what_a_phone_shows_has_room_for_its_words",
+            "a_long_name_of_a_model_leaves_the_message_box_in_view",
+            "a_field_for_a_picture_is_no_wider_than_the_form_above_it",
             "the_column_of_a_group_stands_beside_the_page",
             "narrow_navigation_opens_closes_and_returns_focus",
             "assistant_takes_its_own_room_and_covers_nothing",
@@ -351,7 +354,10 @@ async fn three_states_for_every_page() {
     run_batch(
         &litellm_test_suite::test_id!(),
         "routes.spec.ts",
-        &["three_states_for_every_page"],
+        &[
+            "nobody_is_offered_what_the_gateway_refuses_them",
+            "three_states_for_every_page",
+        ],
     )
     .await;
 }

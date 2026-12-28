@@ -25,6 +25,8 @@ async fn platform_pages_vitest_suite_passes_against_a_real_gateway() {
             "pages_platform::an_agent_is_published_at_the_version_that_is_there",
             "pages_platform::who_may_change_a_search_tool_may_test_it",
             "pages_platform::a_field_of_a_model_says_when_there_is_none",
+            "pages_platform::the_spend_of_an_agent_asks_for_the_agent",
+            "pages_platform::each_part_of_what_a_conversation_can_use_has_its_title",
             "pages_platform::ui_theme_upload_rejects_svg_and_oversize_with_the_server_error_shown",
             "pages_platform::telemetry_and_moyai_nav_hidden_unless_flags_are_on",
             "pages_platform::playground_decisions_and_compliance_reach_the_data_plane_with_the_playground_key",

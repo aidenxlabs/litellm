@@ -2,6 +2,7 @@
  * file says, for each key, which management routes the function calls and which controls it
  * shows. Nothing here names data: rows, columns' values and replies come from the gateway. */
 
+import type { Caller, Readers } from '../../auth/AuthProvider';
 import type { Values } from './write';
 
 /** `secret_json` is a JSON document typed into a masked input and sent once: a credential payload.
@@ -100,6 +101,11 @@ export interface RowDetail {
 export interface ListPanel {
   kind: 'list';
   path: string;
+  /** Who may read it, when not everyone who may open its page. */
+  readers?: Readers;
+  /** Without `org_id` it is read of the whole gateway, which only a role of the gateway may: whoever has none
+   * reads it of an organization, first of their own. */
+  perOrganization?: true;
   params?: PathOptions;
   absent?: Absent;
   /** Read again every this many seconds, without showing the loading state. */
@@ -238,6 +244,8 @@ export interface SettingField {
 export interface SettingPanel {
   kind: 'setting';
   path: string;
+  /** Who may read it, when not everyone who may open its page. */
+  readers?: Readers;
   /** The write method; the document is sent whole as the body. */
   method?: 'PUT' | 'PATCH';
   /** The reply field that holds the document. */
@@ -288,6 +296,11 @@ export interface IntegrationFormPanel {
 export interface ReportPanel {
   kind: 'report';
   path: string;
+  /** Who may read it, when not everyone who may open its page. */
+  readers?: Readers;
+  /** Without `org_id` it is read of the whole gateway, which only a role of the gateway may: whoever has none
+   * reads it of an organization, first of their own. */
+  perOrganization?: true;
   params?: PathOptions;
   absent?: Absent;
   window?: WindowSpec;
@@ -312,7 +325,8 @@ export type WidgetName =
 export interface WidgetPanel {
   kind: 'widget';
   name: WidgetName;
-  needs?: string;
+  /** Who may read it, when not everyone who may open its page. */
+  readers?: Readers;
 }
 
 /** A way to another page, shown to whoever holds `needs`. */
@@ -387,3 +401,29 @@ export function panelsOf(entry: Panel | readonly Panel[] | undefined): readonly 
   if (entry === undefined) return [];
   return 'kind' in entry ? [entry] : entry;
 }
+
+/** Whether `panel` is there for the caller, who may read what it shows or send what it asks for. A setting is
+ * there for whoever may only read it, too. */
+export function isThere(panel: Panel, { can, reads }: Pick<Caller, 'can' | 'reads'>): boolean {
+  switch (panel.kind) {
+    case 'note':
+      return true;
+    case 'list':
+    case 'report':
+    case 'setting':
+    case 'widget':
+      return panel.readers === undefined || reads(panel.readers);
+    case 'form':
+      return panel.submit.needs === undefined || can(panel.submit.needs);
+    case 'link':
+    case 'upload':
+    case 'integration_form':
+      return panel.needs === undefined || can(panel.needs);
+  }
+}
+
+/** Whether a section made of `panels` has something for the caller. A note about what is not there is nothing. */
+export const isOffered = (panels: readonly Panel[], caller: Pick<Caller, 'can' | 'reads'>): boolean => {
+  const more = panels.filter((panel) => panel.kind !== 'note');
+  return more.length === 0 || more.some((panel) => isThere(panel, caller));
+};

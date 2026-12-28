@@ -96,13 +96,18 @@ export const batchedEntries: readonly PageEntry[] = entriesOf(Object.values(batc
 /** What the gateway says the signed-in caller may do: the console shows exactly this. */
 export interface Caller {
   permissions: ReadonlySet<string>;
+  /** Whether they have a role of the whole gateway. */
+  platform: boolean;
 }
 
 export async function callerOf(page: Page): Promise<Caller> {
   const reply = await page.request.get(`${seed().base_url}/admin/v1/me`);
   expect(reply.status()).toBe(200);
-  const me = (await reply.json()) as { permissions?: string[] };
-  return { permissions: new Set(me.permissions ?? []) };
+  const me = (await reply.json()) as { permissions?: string[]; grants: { scope: { type: string } }[] };
+  return {
+    permissions: new Set(me.permissions ?? []),
+    platform: me.grants.some(({ scope }) => scope.type === 'platform'),
+  };
 }
 
 export const mayOpen = (entry: PageEntry, caller: Caller): boolean =>
@@ -133,10 +138,13 @@ export async function openSection(page: Page, id: string, fn: string): Promise<L
     return page.getByRole('region', { name: text(`nav.${id}`), exact: true });
   }
   const name = text(`pages.${id}.${fn}`);
+  const section = page.getByRole('region', { name, exact: true });
   if (place?.kind === 'section') {
     await directoryOf(page).getByRole('link', { name, exact: true }).click();
+    // Until it is there, what is pressed is of the section before it.
+    await expect(section.first()).toBeVisible();
   }
-  return page.getByRole('region', { name, exact: true });
+  return section;
 }
 
 /** Opens the form of a new entry of the list in `section`; its panel. The leading list of a section
@@ -144,7 +152,8 @@ export async function openSection(page: Page, id: string, fn: string): Promise<L
 export async function openCreate(section: Locator): Promise<Locator> {
   const name = text('actions.create');
   const titled = section.page().locator('.title-actions').getByRole('button', { name, exact: true });
-  await titled.or(section.getByRole('button', { name, exact: true })).first().click();
+  // A section that is not shown keeps its buttons.
+  await titled.or(section.getByRole('button', { name, exact: true })).filter({ visible: true }).first().click();
   return section.getByRole('group', { name, exact: true });
 }
 
@@ -183,8 +192,11 @@ export async function expectOutcome(page: Page, entry: PageEntry, caller: Caller
   if (permitted) {
     await expect(page.getByRole('heading', { level: 1, name: label, exact: true })).toBeVisible();
     for (const name of entry.functions) {
-      const section = await openSection(page, entry.id, name);
       const place = placeOf(entry, name);
+      // What the gateway refuses the caller has no tab: which that is, pageRegistry.test.tsx says for each role.
+      const tab = directoryOf(page).getByRole('link', { name: text(`pages.${entry.id}.${name}`), exact: true });
+      if (place.kind === 'section' && !caller.platform && (await tab.count()) === 0) continue;
+      const section = await openSection(page, entry.id, name);
       if (place.kind === 'button' || place.kind === 'link') {
         // Both of a page of keys write keys; they are beside the title of the page.
         const button = page.locator('.title-actions').getByRole(place.kind, { name: text(`actions.${place.action}`), exact: true });

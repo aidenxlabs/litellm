@@ -525,6 +525,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       ...settingFields('logging_policy', 'teams.team_callbacks'),
     }),
     default_team_settings: setting(`${DEFAULTS}/team`, {
+      readers: 'platform',
       value: 'value',
       needs: 'settings:write',
       ...settingFields('team_defaults', 'teams.default_team_settings'),
@@ -589,6 +590,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       items: 'roles',
       idField: 'name',
       columns: ['name', 'permissions'],
+      secondary: ['permissions'],
       words: { name: 'role' },
     }),
     invite_and_resend: list('/admin/v1/invitations?org_id={org_id}', {
@@ -606,6 +608,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       ],
     }),
     default_user_settings: setting(`${DEFAULTS}/user`, {
+      readers: 'platform',
       value: 'value',
       needs: 'settings:write',
       ...settingFields('user_defaults', 'internal-users.default_user_settings'),

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/re
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { request } from '../api/request';
+import { request, runtime } from '../api/request';
 import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import { signIn, strictI18n } from '../test/harness';
 import { definePageCases, offeredIn, openAs, openCreate, openFilter, openRow, say, sectionOf, setFilter, settled, watchReplies } from '../test/pages';
@@ -41,6 +41,23 @@ const items = async (path: string): Promise<Item[]> =>
 
 describe('models', () => {
   for (const id of PAGES) describe(id, () => definePageCases(id));
+
+  it('pages_models::the_team_of_a_preview_is_chosen_by_its_name', async () => {
+    const { gateway } = await openAs('org_admin', 'transform-request');
+    const asked: unknown[] = [];
+    const live = runtime.fetch;
+    runtime.fetch = (input, init) => {
+      if (String(input).endsWith('/admin/v1/me/playground-keys')) asked.push(JSON.parse(String(init?.body)));
+      return live(input, init);
+    };
+    const { data: own } = await request<{ name: string }>('GET', `/admin/v1/teams/${gateway.org_admin.team_id}`);
+    const field = await screen.findByRole('combobox', { name: say('fields.team_id') });
+    await userEvent.click(field);
+    await userEvent.click(await screen.findByRole('option', { name: new RegExp(`^${own.name}`) }));
+    expect(field).toHaveValue(own.name);
+    await userEvent.click(screen.getByRole('button', { name: say('actions.preview') }));
+    await waitFor(() => expect(asked).toEqual([{ team_id: gateway.org_admin.team_id }]));
+  });
 
   it('pages_models::credential_payload_never_renders', async () => {
     const gateway = connectGateway();

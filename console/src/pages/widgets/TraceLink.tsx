@@ -40,11 +40,7 @@ export function TraceLink() {
   const [refused, setRefused] = useState(false);
 
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') {
-    // Who may not read the template is told so by the setting itself, which stands below.
-    if (state.error instanceof ApiError && state.error.status === 403) return null;
-    return <Failure error={state.error} onRetry={reload} />;
-  }
+  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
   const template = state.data;
   if (template === null || template === '') return <p>{t('widgets.trace_link_unset')}</p>;
 

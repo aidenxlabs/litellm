@@ -269,6 +269,28 @@ describe('integrations', () => {
     expect(headings(section)).toEqual(['Title', 'Description', 'Complexity', 'Guardrails', 'ID']);
   });
 
+  it('pages_integrations::a_kind_is_asked_for_before_one_is_chosen', async () => {
+    await openAs('admin', 'logging-and-alerts');
+    const section = await sectionOf('logging-and-alerts', 'callback_instances_crud_and_test');
+    expect(await within(section).findByLabelText(say('fields.kind'))).toHaveDisplayValue(say('kit.chooseOne'));
+  });
+
+  it('pages_integrations::whom_an_integration_is_for_is_chosen_by_name', async () => {
+    await openAs('org_admin', 'logging-and-alerts');
+    const section = await sectionOf('logging-and-alerts', 'callback_instances_crud_and_test');
+    const scope = await within(section).findByLabelText<HTMLSelectElement>(say('fields.scope_type'));
+    // One for the whole gateway is not theirs to make.
+    expect([...scope.options].map((option) => option.text)).toEqual(['org', 'team', 'key'].map((of) => say(`options.scope_type.${of}`)));
+    expect(within(section).getByRole('combobox', { name: say('objects.org') })).not.toHaveValue('');
+    expect(within(section).getByRole('combobox', { name: say('fields.credential_id') })).toHaveValue('');
+    await userEvent.selectOptions(scope, 'team');
+    expect(within(section).getByRole('combobox', { name: say('objects.team') })).toHaveValue('');
+    cleanup();
+    await openAs('admin', 'logging-and-alerts');
+    const all = await sectionOf('logging-and-alerts', 'callback_instances_crud_and_test');
+    expect(await within(all).findByLabelText(say('fields.scope_type'))).toHaveDisplayValue(say('options.scope_type.global'));
+  });
+
   it('pages_integrations::the_servers_of_the_catalog_are_listed_by_their_titles', async () => {
     await openAs('admin', 'mcp-servers');
     const section = await sectionOf('mcp-servers', 'server_crud_import_discover_openapi');

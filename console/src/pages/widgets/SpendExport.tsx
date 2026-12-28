@@ -4,8 +4,10 @@ import { useTranslation } from 'react-i18next';
 
 import { request, runtime } from '../../api/request';
 import { toApiError } from '../../api/errors';
+import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
 import { Failure, Notice } from '../kit/Failure';
+import { ObjectPicker } from '../kit/ObjectPicker';
 import type { WindowSpec } from '../kit/types';
 import { defaultWindow, windowFault } from '../kit/window';
 import type { WindowFault } from '../kit/window';
@@ -31,8 +33,9 @@ const WORKING = new Set(['queued', 'running']);
 /** Asks for a spend export, shows how far it is, and hands the finished file to the browser. */
 export function SpendExport() {
   const { t } = useTranslation();
+  const { organization = '' } = useMe();
   const ids = { org: useId(), format: useId(), from: useId(), to: useId() };
-  const [values, setValues] = useState<Record<string, string>>({ org_id: '', format: 'csv', ...defaultWindow(WINDOW) });
+  const [values, setValues] = useState<Record<string, string>>({ org_id: organization, format: 'csv', ...defaultWindow(WINDOW) });
   const [fault, setFault] = useState<WindowFault | undefined>(undefined);
   const [view, setView] = useState<ExportView | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
@@ -99,7 +102,15 @@ export function SpendExport() {
     <>
       <form onSubmit={(event) => void create(event)} aria-label={t('actions.export')}>
         <label htmlFor={ids.org}>{t('fields.org_id')}</label>
-        <input id={ids.org} type="text" required value={values['org_id'] ?? ''} onChange={(e) => set('org_id')(e.target.value)} />
+        <ObjectPicker
+          id={ids.org}
+          kind="org"
+          value={values['org_id'] ?? ''}
+          onChange={set('org_id')}
+          required
+          invalid={false}
+          placeholder={t('kit.chooseOne')}
+        />
         <label htmlFor={ids.format}>{t('fields.format')}</label>
         <select id={ids.format} value={values['format'] ?? 'csv'} onChange={(e) => set('format')(e.target.value)}>
           <option value="csv">{'csv'}</option>

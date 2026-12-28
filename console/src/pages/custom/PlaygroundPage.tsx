@@ -2,12 +2,15 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useMe } from '../../auth/AuthProvider';
 import { JsonEditor, JsonInline, JsonText } from '../../components/Json';
 import { Text } from '../../components/Text';
 import { Block, PageTitle } from '../../shell/Layout';
 import { Failure } from '../kit/Failure';
 import { PanelView } from '../kit/Panels';
 import { Sections } from '../kit/SpecPage';
+import { blockTitle, isThere } from '../kit/types';
+import type { Panel } from '../kit/types';
 import { form, body, id, list, num, text } from '../specs/helpers';
 import { AgentBuilder } from './AgentBuilder';
 import { McpAttach } from './Chat';
@@ -26,6 +29,27 @@ const ENDPOINTS = [
 /** The SystemOne and decisions endpoints (design 8.23.3) and the stateless compliance checks
  * (8.23.22): data-plane routes any key may call, so the playground key reaches them. */
 const MODES = ['/v1/decisions', '/v1/systemone', '/compliance/eu-ai-act', '/compliance/gdpr'] as const;
+
+/** The policies and guardrails tried on a text, without a conversation. */
+const TESTS: readonly Panel[] = [
+  form('test', { method: 'POST', path: '/admin/v1/policies/test-pipeline', needs: 'policies:test', fields: [body] }),
+  form('test', { method: 'POST', path: '/admin/v1/guardrails/test', needs: 'guardrails:write', fields: [body] }),
+];
+
+/** The vector stores, and what a search of one of them finds. */
+const STORES: readonly Panel[] = [
+  list('/admin/v1/vector-stores', {
+    readers: 'vector_stores:read',
+    detail: { path: '/admin/v1/vector-stores/{id}' },
+    columns: ['id', 'name', 'state', 'org_id', 'team_id', 'bytes', 'expires_at'],
+  }),
+  form('search', {
+    method: 'POST',
+    path: '/admin/v1/vector-stores/{id}/search',
+    needs: 'vector_stores:write',
+    fields: [id, text('query', true), num('max_num_results')],
+  }),
+];
 
 const SHOWN_CHARS = 20_000;
 /** How many realtime events the log keeps, newest last. */
@@ -189,6 +213,16 @@ export function Playground() {
   const { t } = useTranslation();
   const held = usePlayground();
   const [attached, setAttached] = useState<string[]>([]);
+  const caller = useMe();
+  /** What `panel` is, with its title, for whoever it is there for. */
+  const titled = (panel: Panel): ReactNode => {
+    const title = blockTitle(panel);
+    return title === undefined || !isThere(panel, caller) ? null : (
+      <Block key={title} title={t(title)}>
+        <PanelView panel={panel} lead={false} />
+      </Block>
+    );
+  };
   const withSession = (render: (pg: Held) => ReactNode): ReactNode => (
     <Session held={held}>
       {(pg, team) => (
@@ -237,41 +271,11 @@ export function Playground() {
       key: 'attach_mcp_vector_guardrail_policy',
       body: (
         <>
-          <PanelView
-            panel={form('test', {
-              method: 'POST',
-              path: '/admin/v1/policies/test-pipeline',
-              needs: 'policies:test',
-              fields: [body],
-            })}
-            lead={false}
-          />
-          <PanelView
-            panel={form('test', {
-              method: 'POST',
-              path: '/admin/v1/guardrails/test',
-              needs: 'guardrails:write',
-              fields: [body],
-            })}
-            lead={false}
-          />
-          <McpAttach attached={attached} onChange={setAttached} />
-          <PanelView
-            panel={list('/admin/v1/vector-stores', {
-              detail: { path: '/admin/v1/vector-stores/{id}' },
-              columns: ['id', 'name', 'state', 'org_id', 'team_id', 'bytes', 'expires_at'],
-            })}
-            lead={false}
-          />
-          <PanelView
-            panel={form('search', {
-              method: 'POST',
-              path: '/admin/v1/vector-stores/{id}/search',
-              needs: 'vector_stores:write',
-              fields: [id, text('query', true), num('max_num_results')],
-            })}
-            lead={false}
-          />
+          {TESTS.map(titled)}
+          <Block title={t('pages.chat.mcp_attach')}>
+            <McpAttach attached={attached} onChange={setAttached} />
+          </Block>
+          {STORES.map(titled)}
         </>
       ),
     },

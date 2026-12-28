@@ -25,6 +25,7 @@ async fn tenancy_pages_vitest_suite_passes_against_a_real_gateway() {
             "pages_tenancy::org_admin_does_not_see_other_orgs_in_any_selector",
             "pages_tenancy::stale_version_conflict_prompts_reload_on_every_edit_form",
             "pages_tenancy::a_team_is_chosen_by_its_name",
+            "pages_tenancy::what_an_organization_administrator_adds_is_of_their_organization",
             "pages_tenancy::a_team_is_chosen_with_the_keyboard",
             "pages_tenancy::an_id_can_still_be_pasted",
             "pages_tenancy::a_team_that_is_chosen_is_read_at_once_and_another_can_be_chosen",

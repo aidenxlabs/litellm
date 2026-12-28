@@ -6,6 +6,7 @@ import { dataPlaneRequest } from '../../api/request';
 import { getUiConfig, issuePlaygroundKey } from '../../api/client';
 import { JsonEditor, JsonText } from '../../components/Json';
 import { Failure } from '../kit/Failure';
+import { ObjectPicker } from '../kit/ObjectPicker';
 
 const SHOWN_CHARS = 20_000;
 
@@ -51,7 +52,15 @@ export function TransformRequest() {
   return (
     <form onSubmit={(event) => void preview(event)} aria-label={t('actions.preview')}>
       <label htmlFor={teamId}>{t('fields.team_id')}</label>
-      <input id={teamId} type="text" required value={team} onChange={(event) => setTeam(event.target.value)} />
+      <ObjectPicker
+        id={teamId}
+        kind="team"
+        value={team}
+        onChange={setTeam}
+        required
+        invalid={false}
+        placeholder={t('kit.chooseOne')}
+      />
       <label htmlFor={bodyId}>{t('fields.body')}</label>
       <JsonEditor
         id={bodyId}

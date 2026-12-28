@@ -85,7 +85,7 @@ test('request_log_body_view_is_for_the_platform_admin_only', async ({ page, requ
   const orgSection = await openSection(page, 'logs', SECTION);
   const orgPanel = await openRow(orgSection, requestId);
   await orgPanel.getByText('All recorded fields').click();
-  await expect(orgPanel.getByText('request_id', { exact: true })).toBeVisible();
+  await expect(orgPanel.getByRole('term').getByText('Request ID', { exact: true })).toHaveCount(2);
   await expect(orgPanel.getByRole('button', { name: 'View body' })).toHaveCount(0);
   const denied = await page.request.get(`${seed().base_url}/admin/v1/request-logs/${requestId}/body`);
   expect(denied.status()).toBe(403);

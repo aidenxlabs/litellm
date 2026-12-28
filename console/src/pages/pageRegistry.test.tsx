@@ -4,13 +4,14 @@ import { describe, expect, it } from 'vitest';
 
 import type { Me } from '../api/client';
 import { request } from '../api/request';
+import { callerOf } from '../auth/AuthProvider';
 import en from '../i18n/locales/en.json';
-import { builtPageIds, specs } from './registry';
+import { builtPageIds, offeredSections, specs } from './registry';
 import { filterName } from './kit/listAddress';
 import { listPathOf, objectKindOf } from './kit/ObjectPicker';
 import type { ObjectKind } from './kit/ObjectPicker';
 import { flatten } from './kit/settingDraft';
-import { blockTitle, panelsOf } from './kit/types';
+import { blockTitle, isOffered, panelsOf } from './kit/types';
 import type { Field, Filter } from './kit/types';
 import { presetFits, presetsOf } from './kit/window';
 import { pathParams } from './kit/write';
@@ -329,12 +330,72 @@ describe('page registry', () => {
     expect([...typed]).toEqual([]);
   });
 
+  it('what a caller is not offered of the pages it may open', async () => {
+    const gateway = connectGateway();
+    const missingFor = (me: Me) => {
+      const caller = callerOf(me);
+      return pages
+        .filter((page) => page.id !== 'login' && !publicPageIds.has(page.id) && page.requires.every(caller.can))
+        .flatMap((page) => {
+          const spec = specs[page.id];
+          const there = page.functions.filter((fn) => spec === undefined || isOffered(panelsOf(spec[fn]), caller));
+          expect(there, `${page.id} is not empty`).not.toEqual([]);
+          const sections = offeredSections(page, caller);
+          return sectionsOf(page).filter((fn) => !sections.includes(fn)).map((fn) => `${page.id}.${fn}`);
+        });
+    };
+    const missing: Record<string, string[]> = {};
+    for (const who of ['admin', 'org_admin', 'member'] as const) {
+      await signIn(gateway[who]);
+      missing[who] = missingFor((await request<Me>('GET', '/admin/v1/me')).data);
+    }
+    // A role of the whole gateway that reads what was spent, and no settings.
+    missing['billing_admin'] = missingFor({
+      caller: 'session',
+      user_id: null,
+      grants: [{ role: 'billing_admin', scope: { type: 'platform' } }],
+      orgs: [],
+      teams: [],
+      permissions: ['billing:read', 'billing:resolve', 'billing:adjust', 'spend:read', 'analytics:read', 'request_logs:read'],
+    });
+    expect(missing).toEqual({
+      admin: [],
+      billing_admin: ['usage.subscription_accounts', 'logs.audit_logs', 'lens.jump_to_own_otel_backend_via_template'],
+      member: [
+        'usage.user_agent_analytics',
+        'usage.subscription_accounts',
+        'logs.audit_logs',
+        'lens.jump_to_own_otel_backend_via_template',
+        'prompts.dotprompt_convert',
+        'agents.make_public',
+        'search-tools.connection_test',
+      ],
+      org_admin: [
+        'teams.default_team_settings',
+        'users.default_user_settings',
+        'models-and-endpoints.catalog_source_and_reload',
+        'router-settings.global_defaults',
+        'cost-tracking.margin_and_discount',
+        'cost-tracking.catalog_versions_activate_rollback',
+        'caching.flush_namespace',
+        'caching.redis_status',
+        'lens.jump_to_own_otel_backend_via_template',
+        'mcp-servers.semantic_filter_and_tool_search_settings',
+        'mcp-servers.make_public',
+        'agents.make_public',
+        'model-hub-table.useful_links_and_intro',
+      ],
+    });
+  });
+
   it('every permission a page asks for is one the gateway gives', async () => {
     const asked = new Map<string, Set<string>>();
     const walk = (value: unknown, at: string): void => {
       if (typeof value !== 'object' || value === null) return;
-      const { needs } = value as { needs?: unknown };
-      if (typeof needs === 'string') asked.set(needs, (asked.get(needs) ?? new Set()).add(at));
+      const { needs, readers } = value as { needs?: unknown; readers?: unknown };
+      for (const name of [needs, readers].flat()) {
+        if (typeof name === 'string' && !['platform', 'organization'].includes(name)) asked.set(name, (asked.get(name) ?? new Set()).add(at));
+      }
       for (const one of Object.values(value)) walk(one, at);
     };
     for (const [id, spec] of Object.entries(specs)) {

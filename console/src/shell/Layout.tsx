@@ -12,6 +12,7 @@ import type { UiConfigState } from '../pages/custom/uiConfig';
 import { Notice } from '../pages/kit/Failure';
 import { navGroups, pageOpens } from '../routes';
 import { ErrorBoundary } from './ErrorBoundary';
+import type { SectionsFor } from './GlobalSearch';
 import { GroupNav, SectionMarksScope } from './GroupNav';
 import { Nav } from './Nav';
 import { SkipLink } from './SkipLink';
@@ -19,9 +20,9 @@ import { TopBar } from './TopBar';
 
 /** The frame of every signed-in page: skip link, the bar with the button of the menu, the column with the
  * pages of the group that is open, one `main` landmark.
- * The gateway's banner is in `main` before the page; the style sheet shows it below the page's title. The assistant has its place beside `main`. The public UI config it reads once
+ * `sectionsFor` says which sections of a page the search offers. The gateway's banner is in `main` before the page; the style sheet shows it below the page's title. The assistant has its place beside `main`. The public UI config it reads once
  * gives the brand and the feature flags. */
-export function Layout() {
+export function Layout({ sectionsFor }: { sectionsFor: SectionsFor }) {
   const [config, setConfig] = useState<UiConfigState>(undefined);
   // The button that opened the menu, while the menu is open.
   const [opener, setOpener] = useState<HTMLElement | null>(null);
@@ -45,7 +46,7 @@ export function Layout() {
   return (
     <>
       <SkipLink />
-      <TopBar config={config} onMenu={setOpener} assistant={assistant} />
+      <TopBar config={config} onMenu={setOpener} assistant={assistant} sectionsFor={sectionsFor} />
       <Nav
         open={opener !== null}
         onClose={() => {

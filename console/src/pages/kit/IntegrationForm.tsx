@@ -9,6 +9,7 @@ import { JsonEditor } from '../../components/Json';
 import { checkJson } from '../../components/jsonCheck';
 import { Text } from '../../components/Text';
 import { Failure, Notice } from './Failure';
+import { ObjectPicker, fieldText } from './ObjectPicker';
 import type { IntegrationFormPanel } from './types';
 import { useLoad } from './useLoad';
 
@@ -141,7 +142,7 @@ function SchemaField({
  * field it refused. */
 export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; lead: boolean }) {
   const { t } = useTranslation();
-  const { can } = useMe();
+  const { can, organization } = useMe();
   const kindsId = useId();
   const nameId = useId();
   const scopeId = useId();
@@ -153,8 +154,8 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
   );
   const [kind, setKind] = useState('');
   const [name, setName] = useState('');
-  const [scope, setScope] = useState<(typeof SCOPES)[number]>('global');
-  const [scopeValue, setScopeValue] = useState('');
+  const [scope, setScope] = useState<(typeof SCOPES)[number]>(organization === undefined ? 'global' : 'org');
+  const [scopeValue, setScopeValue] = useState(organization ?? '');
   const [credential, setCredential] = useState('');
   const [values, setValues] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState<unknown>(undefined);
@@ -203,7 +204,7 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
       <div>
         <label htmlFor={kindsId}>{t('fields.kind')}</label>
         <select id={kindsId} value={kind} onChange={(event) => { setKind(event.target.value); setValues({}); }} required>
-          <option value="" />
+          <option value="">{t('kit.chooseOne')}</option>
           {state.data.map((candidate) => (
             <option key={candidate.id} value={candidate.id}>
               {candidate.id}
@@ -217,23 +218,48 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
       </div>
       <div>
         <label htmlFor={scopeId}>{t('fields.scope_type')}</label>
-        <select id={scopeId} value={scope} onChange={(event) => setScope(event.target.value as (typeof SCOPES)[number])}>
-          {SCOPES.map((choice) => (
+        <select
+          id={scopeId}
+          value={scope}
+          onChange={(event) => {
+            setScope(event.target.value as (typeof SCOPES)[number]);
+            // An id is of what it was chosen for.
+            setScopeValue('');
+          }}
+        >
+          {SCOPES.filter((choice) => choice !== 'global' || organization === undefined).map((choice) => (
             <option key={choice} value={choice}>
-              {choice}
+              {t(`options.scope_type.${choice}`)}
             </option>
           ))}
         </select>
       </div>
       {scope === 'global' ? null : (
         <div>
-          <label htmlFor={scopeValueId}>{t('fields.scope_id')}</label>
-          <input id={scopeValueId} value={scopeValue} onChange={(event) => setScopeValue(event.target.value)} required />
+          <label htmlFor={scopeValueId}>{t(fieldText('scope_id', scope))}</label>
+          <ObjectPicker
+            key={scope}
+            kind={scope}
+            id={scopeValueId}
+            value={scopeValue}
+            onChange={setScopeValue}
+            required
+            invalid={false}
+            placeholder={t('kit.chooseOne')}
+          />
         </div>
       )}
       <div>
         <label htmlFor={credentialId}>{t('fields.credential_id')}</label>
-        <input id={credentialId} value={credential} onChange={(event) => setCredential(event.target.value)} />
+        <ObjectPicker
+          kind="credential"
+          id={credentialId}
+          value={credential}
+          onChange={setCredential}
+          required={false}
+          invalid={false}
+          placeholder={t('kit.notSet')}
+        />
       </div>
       {chosen === undefined
         ? null

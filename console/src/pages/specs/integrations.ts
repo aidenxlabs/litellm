@@ -107,7 +107,12 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       }),
     ],
     email_event_settings: [
-      list('/admin/v1/email-event-settings', { idField: 'event', columns: ['event', 'enabled', 'template'] }),
+      list('/admin/v1/email-event-settings', {
+        idField: 'event',
+        columns: ['event', 'enabled', 'template'],
+        filters: ['org_id'],
+        perOrganization: true,
+      }),
       form('save', {
         method: 'PATCH',
         path: '/admin/v1/email-event-settings',
@@ -364,6 +369,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       ],
     }),
     semantic_filter_and_tool_search_settings: setting('/admin/v1/mcp-settings/semantic-filter', {
+      readers: 'platform',
       value: 'settings',
       version: 'version',
       needs: 'mcp_settings:write',

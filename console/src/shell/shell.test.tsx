@@ -392,6 +392,18 @@ describe('shell', () => {
     expect(search).toHaveValue('');
   });
 
+  it('search_finds_no_section_the_gateway_refuses_the_caller', async () => {
+    const gateway = connectGateway();
+    for (const [who, found] of [['admin', 1], ['org_admin', 0]] as const) {
+      await signIn(gateway[who]);
+      const { unmount } = renderApp('/change-password');
+      await userEvent.type(await screen.findByRole('combobox', { name: SEARCH }), 'default routing');
+      await waitFor(() => expect(screen.queryByText('Loading')).toBeNull());
+      expect(screen.queryAllByRole('option', { name: /^Default routing settings/ }), who).toHaveLength(found);
+      unmount();
+    }
+  });
+
   it('search_asks_only_for_what_may_be_read', async () => {
     const gateway = connectGateway();
     await signIn(gateway.member);

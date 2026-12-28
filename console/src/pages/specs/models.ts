@@ -50,6 +50,7 @@ const OF_AN_ORGANIZATION: When = { filter: { name: 'org_id', present: true } };
 /** Versions of the price catalog: read by both pages, switched on cost tracking only. */
 const catalogList = (switching: boolean): Panel =>
   list(CATALOG, {
+    readers: 'catalog:read',
     detail: { path: `${CATALOG}/{id}` },
     filters: [{ name: 'doc_kind', options: ['price_catalog', 'beta_headers'] }],
     columns: ['id', 'doc_kind', 'is_active', 'source', 'source_url', 'entry_count', 'created_at', 'activated_at'],
@@ -383,6 +384,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
   },
   'router-settings': {
     global_defaults: setting('/admin/v1/routing-defaults', {
+      readers: 'platform',
       value: 'value',
       version: 'version',
       needs: 'routing:write',
@@ -393,6 +395,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
   'cost-tracking': {
     margin_and_discount: [
       list(ADJUSTMENTS, {
+        readers: 'platform',
         detail: { path: `${ADJUSTMENTS}/{id}` },
         columns: ['id', 'provider', 'model_group_id', 'margin', 'discount', 'effective_from', 'effective_to', 'version'],
         secondary: ['provider'],
@@ -427,6 +430,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
       list(OVERRIDES, {
         idField: 'key',
         filters: ['org_id'],
+        perOrganization: true,
         create: {
           method: 'POST',
           path: OVERRIDES,
@@ -483,7 +487,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
       needs: 'cache:write',
       fields: [text('namespace', true)],
     }),
-    redis_status: [list('/admin/v1/cache/ping'), list('/admin/v1/cache/info')],
+    redis_status: [list('/admin/v1/cache/ping', { readers: 'cache:read' }), list('/admin/v1/cache/info', { readers: 'cache:read' })],
   },
   'api-reference': {
     admin_and_data_plane_documents: widget('api_reference'),

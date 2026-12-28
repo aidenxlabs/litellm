@@ -19,6 +19,7 @@ async fn model_pages_vitest_suite_passes_against_a_real_gateway() {
         ],
         &[
             "pages_models::credential_payload_never_renders",
+            "pages_models::the_team_of_a_preview_is_chosen_by_its_name",
             "pages_models::org_admin_sees_only_private_groups_and_global_read_only",
             "pages_models::api_reference_renders_documents_as_text_with_no_remote_assets",
             "price_overrides::an_edit_under_an_organization_filter_changes_that_organization_only",

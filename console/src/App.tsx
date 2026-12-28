@@ -6,7 +6,7 @@ import { loginPath } from './auth/session';
 import { Notice } from './pages/kit/Failure';
 import { Layout, PageGate } from './shell/Layout';
 import { Login } from './shell/Login';
-import { pageElement } from './pages/registry';
+import { offeredSections, pageElement } from './pages/registry';
 import { landingPath, pages, publicPageIds } from './routes';
 import { legacyPageRedirect } from './routes/legacy';
 
@@ -31,7 +31,7 @@ function Protected() {
   if (status === 'anonymous') {
     return <Navigate to={loginPath(`${location.pathname}${location.search}`)} replace />;
   }
-  return <Layout />;
+  return <Layout sectionsFor={offeredSections} />;
 }
 
 export function App() {

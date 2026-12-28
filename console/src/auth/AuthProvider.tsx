@@ -94,18 +94,42 @@ export function useAuth(): AuthState {
   return state;
 }
 
-/** The caller and what it may do. The server decides every request; the console only hides what
- * it already knows would be refused. Permissions it was not told are denied. */
-export function useMe(): {
+/** Who may read something that not everyone who may open its page can: whoever has a role of the whole gateway
+ * (`platform`), one of an organization or above it (`organization`), or the permission that is named. */
+export type Reader = 'platform' | 'organization' | `${string}:${string}`;
+
+/** What has to hold of the caller: one of these, or all of several. */
+export type Readers = Reader | readonly Reader[];
+
+export interface Caller {
   me: Me | undefined;
   can: (permission: string) => boolean;
-} {
+  reads: (readers: Readers) => boolean;
+  /** The organization they administer, where they have no role of the whole gateway: what they add is of it,
+   * for the gateway takes what names no organization to be for all of them, and refuses it. */
+  organization: string | undefined;
+}
+
+/** What `me` may do. Permissions it was not told are denied. */
+export function callerOf(me: Me | undefined): Caller {
+  const can = (permission: string) => me?.permissions?.includes(permission) ?? false;
+  const holdsRoleOf = (...scopes: string[]) => me?.grants.some(({ scope }) => scopes.includes(scope.type)) ?? false;
+  const holds = (reader: Reader) => {
+    if (reader === 'platform') return holdsRoleOf('platform');
+    return reader === 'organization' ? holdsRoleOf('platform', 'org') : can(reader);
+  };
+  const administered = me?.grants.flatMap(({ scope }) => (scope.type === 'org' ? [scope.id] : [])) ?? [];
+  return {
+    me,
+    can,
+    reads: (readers) => [readers].flat().every(holds),
+    organization: holds('platform') ? undefined : administered[0],
+  };
+}
+
+/** The caller and what it may do. The server decides every request; the console only hides what
+ * it already knows would be refused. */
+export function useMe(): Caller {
   const { me } = useAuth();
-  return useMemo(
-    () => ({
-      me,
-      can: (permission: string) => me?.permissions?.includes(permission) ?? false,
-    }),
-    [me],
-  );
+  return useMemo(() => callerOf(me), [me]);
 }

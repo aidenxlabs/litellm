@@ -1,3 +1,4 @@
+import type { Readers } from '../../auth/AuthProvider';
 import type {
   Field,
   FormPanel,
@@ -68,10 +69,10 @@ export const report = (path: string, rest: Omit<ReportPanel, 'kind' | 'path'> = 
   ...rest,
 });
 
-export const widget = (name: WidgetName, needs?: string): WidgetPanel => ({
+export const widget = (name: WidgetName, readers?: Readers): WidgetPanel => ({
   kind: 'widget',
   name,
-  ...(needs === undefined ? {} : { needs }),
+  ...(readers === undefined ? {} : { readers }),
 });
 
 export const num = (name: string, required = false): Field => ({ name, type: 'number', required });

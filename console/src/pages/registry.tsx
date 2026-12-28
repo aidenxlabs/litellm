@@ -1,6 +1,8 @@
 import type { ReactElement } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
+import type { Caller } from '../auth/AuthProvider';
+import { sectionsOf } from '../routes';
 import type { PageEntry } from '../routes';
 import { RequirePermission } from '../shell/RequirePermission';
 import { Chat } from './custom/Chat';
@@ -12,6 +14,7 @@ import { ModelList } from './custom/ModelList';
 import { Onboarding } from './custom/Onboarding';
 import { Playground } from './custom/PlaygroundPage';
 import { SpecPage } from './kit/SpecPage';
+import { isOffered, panelsOf } from './kit/types';
 import type { ListPanel, PageSpec, SectionGroup } from './kit/types';
 import { adminPanelGroups, adminPanelSpecs } from './specs/adminPanel';
 import { integrationSpecs } from './specs/integrations';
@@ -77,6 +80,12 @@ export function pageElement(entry: PageEntry): ReactElement | undefined {
   const owner = keyPages[entry.id];
   return owner === undefined ? page : <KeysPage owner={owner} list={page} />;
 }
+
+/** The sections of `page` that have something for the caller. */
+export const offeredSections = (page: PageEntry, caller: Caller): readonly string[] => {
+  const spec = specs[page.id];
+  return sectionsOf(page).filter((fn) => spec === undefined || isOffered(panelsOf(spec[fn]), caller));
+};
 
 /** The ids of the pages this module builds, for the tests that walk them. */
 export const builtPageIds: readonly string[] = [

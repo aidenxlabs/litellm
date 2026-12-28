@@ -22,7 +22,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
     }),
     agent_card_discovery: form('discover', { method: 'POST', path: `${AGENTS}/discover`, needs: 'agents:write', fields: [body] }),
     identity_providers: [
-      report(`${AGENTS}/identity-providers`, { filters: ['org_id'] }),
+      report(`${AGENTS}/identity-providers`, { readers: 'organization', perOrganization: true, filters: ['org_id'] }),
       report(`${AGENTS}/{id}/identity`),
     ],
     kill_switch: form('kill_switch', {
@@ -140,6 +140,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
   'model-hub-table': {
     visibility_toggles_for_groups_agents_servers: [
       setting('/admin/v1/hub-settings', {
+        readers: 'platform',
         value: 'value',
         needs: 'settings:write',
         ...settingFields('hub', 'model-hub-table.visibility_toggles_for_groups_agents_servers'),
@@ -163,6 +164,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
       }),
     ],
     useful_links_and_intro: setting('/admin/v1/hub-settings', {
+      readers: 'platform',
       value: 'value',
       needs: 'settings:write',
       ...settingFields('hub', 'model-hub-table.useful_links_and_intro'),

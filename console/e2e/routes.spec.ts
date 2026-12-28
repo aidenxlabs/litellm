@@ -11,6 +11,7 @@ import {
   callers,
   directoryOf,
   expectOutcome,
+  mayOpen,
   openRow,
   registry,
   signOut,
@@ -444,6 +445,25 @@ test('a_panel_that_covers_the_page_keeps_the_focus', async ({ page }) => {
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
   await expect(opener).toBeFocused();
+});
+
+test('nobody_is_offered_what_the_gateway_refuses_them', async ({ page }) => {
+  test.setTimeout(300_000);
+  const refused: string[] = [];
+  for (const who of ['org_admin', 'member'] as const) {
+    await signIn(page, seed()[who]);
+    const caller = await callerOf(page);
+    for (const entry of batchedEntries.filter((one) => mayOpen(one, caller))) {
+      await page.goto(consoleUrl(entry.path));
+      await everySection(page, async (at) => {
+        const main = page.getByRole('main');
+        await expect(main.getByText(text('shell.loading'), { exact: true })).toHaveCount(0);
+        for (const said of await main.getByRole('alert').allTextContents()) refused.push(`${who} ${entry.path} ${at}: ${said}`);
+      });
+    }
+    await signOut(page);
+  }
+  expect(refused).toEqual([]);
 });
 
 test('three_states_for_every_page', async ({ page }) => {

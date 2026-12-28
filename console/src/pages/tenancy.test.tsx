@@ -1144,6 +1144,30 @@ describe('tenancy', () => {
     for (const row of reply.data.items) expect(row.resource_kind).toBe('access_group');
   });
 
+  it('pages_tenancy::what_an_organization_administrator_adds_is_of_their_organization', async () => {
+    const { me } = await openAs('org_admin', 'access-groups');
+    const form = await openCreate(await sectionOf('access-groups', 'crud'));
+    expect(within(form).getByLabelText(say('fields.owner_org_id'))).not.toHaveValue('');
+    const name = `console-own-${crypto.randomUUID()}`;
+    await userEvent.type(within(form).getByLabelText(say('fields.name')), name);
+    await userEvent.click(within(form).getByRole('button', { name: say('actions.create') }));
+    await waitFor(async () => {
+      const { data } = await request<{ items: { name: string; owner_org_id: string | null }[] }>('GET', '/admin/v1/access-groups');
+      expect(data.items.find((group) => group.name === name)?.owner_org_id).toBe(me.orgs[0]);
+    });
+    expect(within(form).queryByRole('alert')).toBeNull();
+    cleanup();
+    // Not every list calls it the same.
+    await openAs('org_admin', 'mcp-servers');
+    const submitted = await sectionOf('mcp-servers', 'submissions_and_toolsets');
+    expect(await within(submitted).findByLabelText(say('fields.owner_org'))).not.toHaveValue('');
+    cleanup();
+    // Who has a role of the whole gateway says whose it is.
+    await openAs('admin', 'access-groups');
+    const asked = await openCreate(await sectionOf('access-groups', 'crud'));
+    expect(within(asked).getByLabelText(say('fields.owner_org_id'))).toHaveValue('');
+  });
+
   it('pages_tenancy::template_referrers_report_reads_the_templates_referrer_route', async () => {
     await openAs('admin', 'budgets');
     const made = await request<{ id: string }>('POST', '/admin/v1/limit-policy-templates', {

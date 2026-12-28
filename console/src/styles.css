@@ -476,7 +476,19 @@ form:has(> :is(textarea, .json-box)) {
 }
 
 input[type='file'] {
+  max-width: 32rem;
   padding: 0.25rem;
+}
+
+input[type='file']::file-selector-button {
+  min-height: 2rem;
+  margin-right: 0.75rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: var(--inset);
+  color: var(--link);
+  font: inherit;
 }
 
 input:is([type='checkbox'], [type='radio']) {
@@ -1832,6 +1844,7 @@ main ol[aria-label]:not(.transcript > ol) > li {
 }
 
 form.composer {
+  grid-template-columns: minmax(0, 1fr);
   max-width: none;
   padding: 1rem;
   border: 1px solid var(--line);
@@ -1869,17 +1882,19 @@ form.composer {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  min-width: 0;
+  max-width: 100%;
 }
 
+/* The name of a model may be longer than the row is wide. */
 .composer-model > select {
   width: auto;
+  min-width: 0;
   margin-top: 0;
-  max-width: 100%;
 }
 
 /* In a line of controls a label stands before its own. */
 :is(.composer-model, .table-foot > div) > label:has(+ select) {
+  flex: none;
   margin: 0;
   padding: 0;
 }
@@ -3469,9 +3484,15 @@ button[role^='menuitem'] {
     overflow-wrap: anywhere;
   }
 
-  .list td:first-child:not(.sign),
+  /* The room that is left is of the column that opens a row, or else of the first. */
+  .list tr:not(:has(> td > .link-button)) > td:first-child:not(.sign),
   .list td:has(> .link-button) {
     width: 100%;
+  }
+
+  /* A name has no more room than what stands beside it. */
+  dl > div {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   }
 
   /* A day may stand above its time; neither is broken. */
@@ -3479,8 +3500,18 @@ button[role^='menuitem'] {
     overflow-wrap: normal;
   }
 
+  /* How long ago a row was is one phrase. */
+  .list td:first-child > time {
+    white-space: nowrap;
+  }
+
   .list .row-actions {
     padding-left: 0;
+  }
+
+  .shell > main > .page-title,
+  .block-title {
+    column-gap: 1rem;
   }
 
   .title-actions {

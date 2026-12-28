@@ -45,9 +45,9 @@ function Body({ name, owner }: { name: WidgetPanel['name']; owner: string | unde
  * to the caller who holds the permission the widget needs. */
 export function WidgetView({ panel }: { panel: WidgetPanel }) {
   const { t } = useTranslation();
-  const { can, me } = useMe();
+  const { me, reads } = useMe();
   const owner = me === undefined ? undefined : (me.user_id ?? me.caller);
-  const allowed = panel.needs === undefined || can(panel.needs);
+  const allowed = panel.readers === undefined || reads(panel.readers);
   return (
     <div role="group" aria-label={t(`widgets.${panel.name}`)}>
       {allowed ? <Body name={panel.name} owner={owner} /> : null}

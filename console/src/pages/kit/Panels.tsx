@@ -24,7 +24,7 @@ import { outcomeText, outcomeTone } from '../custom/requestOutcome';
 import type { LogRow } from '../custom/requestOutcome';
 import { capital, clock, inWords, keyRow, keyStart, relativeTime, spanOf, wordsOf } from './cells';
 import { wholeMoney } from './decimal';
-import { ColumnPicker, ListBar, PAGE_SIZES, PageBar, Shortcuts, isNarrowed, useHiddenColumns } from './ListBar';
+import { ColumnPicker, ListBar, PAGE_SIZES, PageBar, Shortcuts, isNarrowed, useHiddenColumns, useOwnOrganization } from './ListBar';
 import type { PageSize } from './ListBar';
 import { openAddress, readAddress, writeAddress } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
@@ -34,7 +34,7 @@ import { SecretOnce } from './SecretOnce';
 import { SectionScope, SettingForm, isConflict, useUnsaved } from './SettingForm';
 import { readAt } from './settingDraft';
 import { useLoad } from './useLoad';
-import { blockTitle, leadPanel } from './types';
+import { blockTitle, isThere, leadPanel } from './types';
 import type {
   Field,
   FormPanel,
@@ -338,7 +338,7 @@ export function WriteForm({
   onSecret,
   lead = false,
   context = {},
-  given = {},
+  given: chosen = {},
 }: {
   actionKey: string;
   submit: Submit;
@@ -353,6 +353,11 @@ export function WriteForm({
   given?: Values;
 }) {
   const { t } = useTranslation();
+  const { organization } = useMe();
+  const given =
+    organization === undefined
+      ? chosen
+      : { org_id: organization, owner_org_id: organization, owner_org: organization, ...chosen };
   const [values, setValues] = useState<Values>(given);
   const [failure, setFailure] = useState<unknown>(undefined);
   const [invalid, setInvalid] = useState<string | undefined>(undefined);
@@ -446,7 +451,7 @@ function ParamGate({
   };
   /** The values that can be asked for by now: which scope it is comes after its type. */
   const askedFor = (values: Values) =>
-    names.filter((name) => name !== 'scope_id' || !('scope_type' in params) || isSet('scope_type', values));
+    names.filter((name) => name !== 'scope_id' || !names.includes('scope_type') || isSet('scope_type', values));
   /** Whether one of them is a text, of which only the reader knows when it is whole. */
   const isTyped = (values: Values) =>
     askedFor(values).some((name) => params[name] === undefined && kindOf(name, values) === undefined);
@@ -617,7 +622,11 @@ function useListState(
   const written = (state: ListState) => writeAddress(new URLSearchParams(), panel, state).toString();
   const now = addressed && shown ? written(readAddress(params, panel)) : held;
   if (now !== held) setHeld(now);
-  const state = useMemo(() => readAddress(new URLSearchParams(now), panel), [now, panel]);
+  const own = useOwnOrganization(panel);
+  const state = useMemo(() => {
+    const read = readAddress(new URLSearchParams(now), panel);
+    return own === undefined ? read : { ...read, filters: { org_id: own, ...read.filters } };
+  }, [now, own, panel]);
   // A change can come late, from a reply to what was sent: it is made to what is chosen by then, and not
   // at all once the reader has left the page.
   const latest = useRef<{ state: ListState; inAddress: boolean; setParams: typeof setParams } | undefined>(undefined);
@@ -855,6 +864,11 @@ function RowsTable({
 
 const BY_ID = ['id'] as const;
 
+/** What the ids in the field `name` of `rows` are of: some are of the same in every row, of others the row
+ * says it, or the `path` it was read from. */
+const kindsIn = (rows: readonly Row[], name: string, path?: string): ObjectKind[] =>
+  rows.flatMap((row) => (scalar(row[name]) === '' ? [] : (objectKindOf(name, path, row) ?? [])));
+
 /** The series of a reply value: rows, or the `items` of an object that holds them. */
 function seriesOf(value: unknown): Row[] | undefined {
   if (Array.isArray(value)) return value.every(isRow) ? (value as Row[]) : undefined;
@@ -865,32 +879,30 @@ function seriesOf(value: unknown): Row[] | undefined {
 /** A report reply: every series as a table of its own, every other field as text. */
 function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
   const whole = seriesOf(data);
-  if (whole !== undefined) {
-    return (
-      <RowsTable
-        caption={caption}
-        rows={whole}
-        columns={columnsOf(whole, undefined)}
-        idFields={BY_ID}
-      />
-    );
-  }
-  if (!isRow(data)) return <ReplyDocument data={data} />;
-  const series = Object.entries(data).flatMap(([name, value]) => {
-    const rows = seriesOf(value);
-    return rows === undefined ? [] : [[name, rows] as const];
-  });
-  const scalars = Object.fromEntries(Object.entries(data).filter(([, value]) => seriesOf(value) === undefined));
+  const fields = whole === undefined && isRow(data) ? Object.entries(data) : [];
+  const series =
+    whole !== undefined
+      ? [[caption, whole] as const]
+      : fields.flatMap(([name, value]) => {
+          const rows = seriesOf(value);
+          return rows === undefined ? [] : [[headingOf(name), rows] as const];
+        });
+  const all = series.flatMap(([, rows]) => rows);
+  const titled = [...new Set(all.flatMap(Object.keys))].filter((name) => kindsIn(all, name).length > 0);
+  const titles = useObjectNames([...new Set(titled.flatMap((name) => kindsIn(all, name)))].sort());
+  if (whole === undefined && !isRow(data)) return <ReplyDocument data={data} />;
+  const scalars = Object.fromEntries(fields.filter(([, value]) => seriesOf(value) === undefined));
   return (
     <>
       {Object.keys(scalars).length === 0 ? null : <ReplyDocument data={scalars} />}
       {series.map(([name, rows]) => (
         <RowsTable
           key={name}
-          caption={headingOf(name)}
+          caption={name}
           rows={rows}
           columns={columnsOf(rows, undefined)}
           idFields={BY_ID}
+          names={{ columns: titled, of: titles }}
         />
       ))}
     </>
@@ -1488,6 +1500,7 @@ function ListData({
   const base = fillPath(panel.path, context);
   const [chosen, choose] = useListState(panel, addressed);
   const { filters: applied, window: span, open } = chosen;
+  const own = useOwnOrganization(panel);
   const [size, setSize] = useState<PageSize>(PAGE_SIZES[0]);
   const limit: Values = size === PAGE_SIZES[0] ? {} : { limit: String(size) };
   const query = withQuery(base, { ...span, ...applied, ...limit });
@@ -1661,7 +1674,7 @@ function ListData({
   ].filter((form) => offered(form.submit));
 
   let empty: ReactNode;
-  if (Object.values(applied).some((value) => value.trim() !== '')) {
+  if (Object.entries(applied).some(([name, value]) => value.trim() !== '' && !(name === 'org_id' && value === own))) {
     empty = (
       <>
         <p>{t('kit.emptyFiltered')}</p>
@@ -1730,18 +1743,15 @@ function ListData({
   const opens = panel.opens ?? all[0];
   const optional = narrow || all.length < CHOOSE_FROM ? [] : all.filter((name) => name !== opens);
   const columns =
-    narrow && all.length > 2
+    narrow && (all.length > 2 || panel.secondary !== undefined)
       ? all.filter((name, at) => at <= all.indexOf(opens ?? '') || isState(name))
       : all.filter((name) => !optional.includes(name) || !hidden.includes(name));
 
-  /** What the ids in the column `name` are of: some are of the same in every row, of others the row says it. */
-  const kindsIn = (name: string) => {
-    const field = (panel.shows === undefined ? undefined : MADE_OF[panel.shows][name]) ?? name;
-    return (rows ?? []).flatMap((row) => (scalar(row[field]) === '' ? [] : (objectKindOf(field, panel.path, row) ?? [])));
-  };
+  const kindsOf = (name: string) =>
+    kindsIn(rows ?? [], (panel.shows === undefined ? undefined : MADE_OF[panel.shows][name]) ?? name, panel.path);
   const below = narrow ? panel.secondary : undefined;
-  const titled = [...new Set([...columns, ...(below ?? [])])].filter((name) => kindsIn(name).length > 0);
-  const titles = useObjectNames([...new Set(titled.flatMap(kindsIn))].sort());
+  const titled = [...new Set([...columns, ...(below ?? [])])].filter((name) => kindsOf(name).length > 0);
+  const titles = useObjectNames([...new Set(titled.flatMap(kindsOf))].sort());
 
   const absent = state.status === 'error' ? absentText(state.error, panel.absent) : undefined;
   if (absent !== undefined) return <p>{t(absent)}</p>;
@@ -2201,20 +2211,15 @@ function askedBy(panel: Panel): string {
  * for once, above the first of them. */
 export function SectionPanels({ panels, addressed }: { panels: readonly Panel[]; addressed: boolean }) {
   const { t } = useTranslation();
-  const offered = useOffered();
-  /** The title of a panel that is there for the caller; a setting is also shown to who may only read it. */
-  const titleOf = (panel: Panel) => {
-    const submit = panel.kind === 'form' ? panel.submit : panel;
-    return panel.kind === 'setting' || !('needs' in submit) || offered(submit) ? blockTitle(panel) : undefined;
-  };
-  const several = panels.filter((panel) => titleOf(panel) !== undefined).length > 1;
+  const caller = useMe();
+  const several = panels.filter((panel) => isThere(panel, caller) && blockTitle(panel) !== undefined).length > 1;
   const lead = leadPanel(panels);
   const firstList = panels.findIndex((panel) => panel.kind === 'list');
   const view = (at: number, context?: Values) => {
     const panel = panels[at];
-    if (panel === undefined) return null;
+    if (panel === undefined || !isThere(panel, caller)) return null;
     const shown = <PanelView key={at} panel={panel} lead={at === lead} addressed={addressed && at === firstList} context={context} />;
-    const title = several ? titleOf(panel) : undefined;
+    const title = several ? blockTitle(panel) : undefined;
     return title === undefined ? (
       shown
     ) : (
@@ -2223,7 +2228,7 @@ export function SectionPanels({ panels, addressed }: { panels: readonly Panel[];
       </Block>
     );
   };
-  const asked = panels.map(askedBy);
+  const asked = panels.map((panel) => (isThere(panel, caller) ? askedBy(panel) : ''));
   return panels.map((panel, at) => {
     const together = asked.flatMap((what, other) => (what !== '' && what === asked[at] ? [other] : []));
     if (together.length < 2) return view(at);

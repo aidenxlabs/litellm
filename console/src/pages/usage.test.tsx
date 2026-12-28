@@ -1208,6 +1208,40 @@ describe('usage', () => {
     expect(within(title).getByText(words('blocked'))).toHaveClass('status');
   });
 
+  it('lists::a_report_calls_what_it_is_of_by_its_name', async () => {
+    const { gateway } = await openAs('admin', 'usage', async ({ member }) => {
+      stub('/admin/v1/analytics/user-agents', () => ({
+        users: [
+          { client_kind: 'browser', user_id: member.user_id, requests: 3 },
+          { client_kind: 'browser', user_id: SOME_ID, requests: 1 },
+        ],
+      }));
+    });
+    const section = await sectionOf('usage', 'user_agent_analytics');
+    const table = await within(section).findByRole('table', { name: 'Users' });
+    expect(await within(table).findByText(gateway.member.email)).toBeVisible();
+    expect(within(table).queryByText(gateway.member.user_id)).toBeNull();
+    // One the console cannot name is still told from the others.
+    expect(within(table).getByText(SOME_ID)).toBeVisible();
+  });
+
+  it('lists::nothing_is_asked_for_where_nothing_of_it_is_offered', async () => {
+    const chooser = async () => {
+      const section = await sectionOf('models-and-endpoints', 'passthrough_endpoints');
+      await settled(section);
+      return within(section).queryByRole('form', { name: say('kit.chooser') });
+    };
+    await openAs('admin', 'models-and-endpoints');
+    expect(await chooser()).toBeVisible();
+    cleanup();
+    // Who may read the endpoints and change no key has no key to choose.
+    await openAs('admin', 'models-and-endpoints', async () => {
+      const { data } = await request<{ permissions: string[] }>('GET', '/admin/v1/me');
+      stub('/admin/v1/me', () => ({ ...data, permissions: data.permissions.filter((one) => one !== 'keys:write') }));
+    });
+    expect(await chooser()).toBeNull();
+  });
+
   it('lists::a_list_without_a_single_read_shows_the_row_and_sends_nothing', async () => {
     const limits = Object.fromEntries(Array.from({ length: 12 }, (_, at) => [`limit_of_kind_${String(at)}`, `each-${String(at)}`]));
     await signIn(connectGateway().admin);
@@ -1271,11 +1305,54 @@ describe('usage', () => {
     expect(within(roles).queryByRole('heading', { level: 3 })).toBeNull();
   });
 
-  it('lists::a_block_the_caller_is_not_offered_leaves_no_title', async () => {
-    await openAs('org_admin', 'cost-tracking');
-    const section = await sectionOf('cost-tracking', 'catalog_versions_activate_rollback');
+  /** The sections of the page that is open, by the titles of their tabs. */
+  const tabsShown = async () =>
+    within(await screen.findByRole('navigation', { name: say('kit.sections') })).getAllByRole('link').map((tab) => tab.textContent);
+
+  it('lists::a_section_the_gateway_refuses_the_caller_has_no_tab', async () => {
+    const { view } = await openAs('member', 'usage');
+    expect(await tabsShown()).toEqual(
+      ['cost_models_keys_users_mcp_endpoints_errors_tabs', 'entity_views_team_org_tag_customer_agent', 'export_with_progress'].map((fn) =>
+        say(`pages.usage.${fn}`),
+      ),
+    );
+    // Nor is a part of a section that is there refused.
+    const spent = await sectionOf('usage', 'cost_models_keys_users_mcp_endpoints_errors_tabs');
+    await settled(spent);
+    expect(within(spent).queryAllByRole('alert')).toEqual([]);
+    expect(within(spent).queryByRole('region', { name: say('blocks.analytics/errors') })).toBeNull();
+    view.unmount();
+    // What only a role of the whole gateway reads is not there for the administrator of an organization.
+    await openAs('org_admin', 'router-settings');
+    expect(await tabsShown()).toEqual([say('pages.router-settings.fields_schema')]);
+  });
+
+  it('lists::what_is_read_of_one_organization_starts_with_that_of_the_caller', async () => {
+    const asked: URL[] = [];
+    const { me } = await openAs('org_admin', 'cost-tracking', () => {
+      const live = runtime.fetch;
+      runtime.fetch = (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/admin/v1/price-overrides') asked.push(url);
+        return live(input, init);
+      };
+      return Promise.resolve();
+    });
+    const section = await sectionOf('cost-tracking', 'price_overrides');
     await settled(section);
-    expect(within(section).queryByRole('form', { name: say('actions.refresh') })).toBeNull();
+    expect(within(section).queryAllByRole('alert')).toEqual([]);
+    expect(new Set(asked.map((url) => url.searchParams.get('org_id')))).toEqual(new Set([me.orgs[0]]));
+    // Nobody chose it, so an empty list is not one that a filter emptied.
+    expect(within(section).queryByText(say('kit.emptyFiltered'))).toBeNull();
+    expect(within(section).queryByRole('button', { name: say('actions.clear_filter') })).toBeNull();
+  });
+
+  it('lists::a_block_the_caller_is_not_offered_leaves_no_title', async () => {
+    await openAs('org_admin', 'model-hub-table');
+    const section = await sectionOf('model-hub-table', 'visibility_toggles_for_groups_agents_servers');
+    await settled(section);
+    expect(within(section).getAllByRole('table').length).toBeGreaterThan(0);
+    expect(within(section).queryByRole('button', { name: say('actions.save') })).toBeNull();
     // One block is left, and the tab names it.
     expect(within(section).queryByRole('heading', { level: 3 })).toBeNull();
   });
@@ -1355,6 +1432,21 @@ describe('usage', () => {
     const progress = await within(section).findByRole('status', { name: say('widgets.export_progress') });
     await waitFor(() => expect(within(progress).getByText(/^(queued|running|succeeded|failed)$/)).toBeInTheDocument());
     expect(screen.queryByText(say('shell.failed'))).toBeNull();
+  });
+
+  it('pages_usage::the_organization_of_an_export_is_chosen_by_its_name', async () => {
+    const { gateway } = await openAs('org_admin', 'usage');
+    const { data: own } = await request<{ name: string }>('GET', `/admin/v1/organizations/${gateway.org_admin.org_id}`);
+    const section = await sectionOf('usage', 'export_with_progress');
+    // The administrator of one organization exports what that has spent.
+    await waitFor(() => expect(within(section).getByRole('combobox', { name: say('fields.org_id') })).toHaveValue(own.name));
+    await userEvent.click(within(section).getByRole('button', { name: say('actions.export') }));
+    expect(await within(section).findByRole('status', { name: say('widgets.export_progress') })).toBeVisible();
+    cleanup();
+    // Who has a role of the whole gateway says whose it is.
+    await openAs('admin', 'usage');
+    const all = await sectionOf('usage', 'export_with_progress');
+    expect(within(all).getByRole('combobox', { name: say('fields.org_id') })).toHaveValue('');
   });
 
   it('pages_usage::window_caps_of_each_list_match_its_route', () => {
