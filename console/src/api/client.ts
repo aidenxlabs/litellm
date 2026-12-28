@@ -17,6 +17,9 @@ export interface Me {
   caller: 'session' | 'key' | 'master_key' | 'external';
   user_id: string | null;
   grants: Grant[];
+  /** The organizations and the teams the caller holds a role in, by their ids. */
+  orgs: string[];
+  teams: string[];
   /** Permission names (`<resource>:<action>`) the caller holds; absent means none are known. */
   permissions?: string[];
   /** Licensed feature ids; absent means none are known. */

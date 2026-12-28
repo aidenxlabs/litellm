@@ -84,7 +84,7 @@ export const entryOf = (id: string): PageEntry => {
 
 export type Who = 'admin' | 'member' | 'org_admin' | 'bare' | 'anonymous';
 
-const NOBODY: Me = { caller: 'external', user_id: null, grants: [] };
+const NOBODY: Me = { caller: 'external', user_id: null, grants: [], orgs: [], teams: [] };
 
 /** Points the console at the real gateway and, when `features` is given, makes `/admin/v1/me`
  * report those licensed features (the gateway under test reports none). */
@@ -448,6 +448,10 @@ async function expectInList(
     for (const { name, label } of panel.submit.fields ?? []) {
       expect(within(beside).getByLabelText(say(`fields.${label ?? name}`))).toBeInTheDocument();
     }
+  } else if (place.kind === 'link' && panel.kind === 'link') {
+    await settled(scope);
+    const links = screen.queryAllByRole('link', { name: say(`actions.${place.action}`) });
+    expect(links.map((link) => link.getAttribute('href')?.replace(/^.*(?=\?)/, ''))).toEqual(can(panel.needs) ? [panel.to] : []);
   } else if (place.kind === 'row' && place.part === 'actions' && panel.kind === 'list') {
     const [row] = (visibleRows((await request<unknown>('GET', panel.path)).data) ?? []) as Row[];
     const beside = await openPlace(scope, place);
@@ -527,6 +531,7 @@ export async function expectPanel(
       return;
     }
     case 'integration_form':
+    case 'link':
       return;
     case 'report': {
       if (pathParams(panel.path).length > 0) {

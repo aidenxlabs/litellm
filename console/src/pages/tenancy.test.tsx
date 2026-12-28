@@ -1,11 +1,12 @@
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiError } from '../api/errors';
-import { request, runtime } from '../api/request';
+import { dataPlaneRequest, request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
+import type { Seed } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
 import {
   addFilter,
@@ -30,10 +31,12 @@ import {
   wire,
   words,
 } from '../test/pages';
+import type { Who } from '../test/pages';
 import { specs } from './registry';
 import { panelsOf } from './kit/types';
 import type { FormPanel, ListPanel, RowForm, Submit } from './kit/types';
 import { pathParams } from './kit/write';
+import { KEY_PLACEHOLDER } from './widgets/ClientConfig';
 
 beforeEach(async () => {
   await strictI18n();
@@ -44,6 +47,26 @@ afterEach(() => {
   clearBrowserCookies();
   window.localStorage.clear();
 });
+
+/** The page where a key is made, as `who` sees it, with a Back button of the browser beside it. */
+async function newKey(who: Who, prepare?: (gateway: Seed) => Promise<unknown>, query = '?new=1') {
+  const gateway = wire();
+  await signIn(gateway[who as 'admin']);
+  await prepare?.(gateway);
+  renderApp(`/api-keys${query}`, <Back />);
+  const form = await screen.findByRole('form', { name: say('create_key.title') });
+  return { gateway, form };
+}
+
+/** The Back button of the browser. */
+function Back() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => void navigate(-1)}>
+      back
+    </button>
+  );
+}
 
 const PAGES = [
   'api-keys',
@@ -62,15 +85,12 @@ describe('tenancy', () => {
   it('pages_tenancy::keys_page_shows_the_secret_once_and_never_after_reload', async () => {
     // A key's owner must be a member of its team: the key is created by an organization administrator
     // who is one, not by the platform administrator, who holds no membership.
-    const { gateway } = await openAs('org_admin', 'api-keys');
-    const section = await sectionOf('api-keys', 'create_incl_service_account_and_agent_key');
-    const panel = await openCreate(section, 'create_key');
+    const { form, gateway } = await newKey('org_admin');
     const user = userEvent.setup();
-    await user.type(within(panel).getByLabelText(say('fields.name')), 'console-secret-once');
-    await user.type(within(panel).getByLabelText(say('fields.team_id')), gateway.org_admin.team_id);
-    await user.type(within(panel).getByLabelText(say('fields.scopes')), 'inference');
-    await user.click(within(panel).getByRole('button', { name: say('actions.create_key') }));
-    const notice = await within(section).findByRole('status', { name: say('kit.secretTitle') });
+    await user.type(within(form).getByLabelText(say('fields.name')), 'console-secret-once');
+    await user.type(within(form).getByLabelText(say('fields.team_id')), gateway.org_admin.team_id);
+    await user.click(within(form).getByRole('button', { name: say('actions.create') }));
+    const notice = await screen.findByRole('status', { name: say('kit.secretTitle') });
     const secret = within(notice).getByText(/\S+/, { selector: 'code' }).textContent ?? '';
     expect(secret.length).toBeGreaterThan(8);
     await user.click(within(notice).getByRole('button', { name: say('kit.secretDone') }));
@@ -436,12 +456,14 @@ describe('tenancy', () => {
 
   it('pages_tenancy::a_picker_without_the_permission_is_a_text_field', async () => {
     const { me } = await openAs('member', 'api-keys');
-    expect(holds(me)('teams:read')).toBe(false);
-    const asked = watchReads('/admin/v1/teams');
-    const form = await openCreate(await sectionOf('api-keys', 'list_filter_search'), 'create_key');
-    const field = within(form).getByLabelText(say('fields.team_id'));
+    expect(holds(me)('projects:read')).toBe(false);
+    const asked = watchReads('/admin/v1/projects');
+    await userEvent.click(await screen.findByRole('link', { name: say('actions.create_key') }));
+    const form = await screen.findByRole('form', { name: say('create_key.title') });
+    await userEvent.click(within(form).getByText(say('create_key.tags')));
+    const field = within(form).getByLabelText(say('fields.project_id'));
     await userEvent.type(field, 'any');
-    expect(within(form).queryByRole('combobox', { name: say('fields.team_id') })).toBeNull();
+    expect(within(form).queryByRole('combobox', { name: say('fields.project_id') })).toBeNull();
     expect(within(form).queryByRole('listbox')).toBeNull();
     expect(field).toHaveValue('any');
     expect(asked).toEqual([]);
@@ -462,15 +484,6 @@ describe('tenancy', () => {
   /** What the address says after the path. */
   const address = () => Object.fromEntries(new URLSearchParams(screen.getByTestId('location').textContent?.split('?')[1]));
 
-  /** The Back button of the browser. */
-  function Back() {
-    const navigate = useNavigate();
-    return (
-      <button type="button" onClick={() => void navigate(-1)}>
-        back
-      </button>
-    );
-  }
   const goBack = () => userEvent.click(screen.getByRole('button', { name: 'back' }));
 
   /** Shows the administrator what is at `path`, and a new key of the member's team there is. */
@@ -1294,5 +1307,337 @@ describe('tenancy', () => {
     await save();
     await within(form).findByText(say('kit.nothingToSave'));
     expect(sent).toEqual([]);
+  });
+
+  /** A new team of `org_id`; its id. */
+  const newTeam = async (org_id: string, held: Record<string, unknown> = {}): Promise<string> => {
+    const body = { org_id, name: `team-${crypto.randomUUID()}`, ...held };
+    return (await request<{ id: string }>('POST', '/admin/v1/teams', { body })).data.id;
+  };
+  /** A field of the form of a new key. */
+  const keyField = (form: HTMLElement, key: string) => within(form).getByLabelText(say(key));
+  const makeKey = (form: HTMLElement) =>
+    userEvent.click(within(form).getByRole('button', { name: say('actions.create') }));
+  /** The view of the form or of its document. */
+  const seeAs = (view: 'form' | 'json') => userEvent.click(screen.getByRole('button', { name: say(`kit.${view}`) }));
+  const written = () => screen.getByLabelText<HTMLTextAreaElement>(say('kit.document'));
+  /** The writes of keys from now on, with the `Idempotency-Key` of each. */
+  function watchKeys(): { body: Record<string, unknown>; idempotency: string | null }[] {
+    const sent: { body: Record<string, unknown>; idempotency: string | null }[] = [];
+    const live = runtime.fetch;
+    runtime.fetch = (input, init) => {
+      if (init?.method === 'POST' && new URL(String(input)).pathname === '/admin/v1/keys') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        sent.push({ body, idempotency: new Headers(init.headers).get('idempotency-key') });
+      }
+      return live(input, init);
+    };
+    return sent;
+  }
+  const shownSecret = async (): Promise<{ notice: HTMLElement; secret: string }> => {
+    const notice = await screen.findByRole('status', { name: say('kit.secretTitle') });
+    return { notice, secret: within(notice).getByText(/^sk-\S+$/, { selector: 'output code' }).textContent ?? '' };
+  };
+
+  it('pages_tenancy::a_key_is_made_on_its_own_page', async () => {
+    const gateway = wire();
+    await signIn(gateway.org_admin);
+    const team = { id: '', name: `chosen-${crypto.randomUUID()}` };
+    team.id = await newTeam(gateway.org_admin.org_id, { name: team.name });
+    renderApp('/api-keys', <Back />);
+    await userEvent.click(await screen.findByRole('link', { name: say('actions.create_key') }));
+    expect(screen.getByTestId('location')).toHaveTextContent('/api-keys?new=1');
+    await screen.findByRole('heading', { level: 1, name: say('create_key.title') });
+    const form = screen.getByRole('form', { name: say('create_key.title') });
+    // Nothing is sent without what a key has to have, and each field says what is missing.
+    const sent = watchKeys();
+    await makeKey(form);
+    expect(within(form).getByText(say('create_key.wrong.name'))).toBeInTheDocument();
+    expect(within(form).getByText(say('create_key.wrong.team'))).toBeInTheDocument();
+    expect(keyField(form, 'fields.name')).toHaveFocus();
+    expect(sent).toEqual([]);
+
+    const name = `made-${crypto.randomUUID()}`;
+    await userEvent.type(keyField(form, 'fields.name'), name);
+    await userEvent.type(within(form).getByRole('combobox', { name: say('fields.team_id') }), team.name);
+    await userEvent.click(await within(form).findByRole('option', { name: new RegExp(team.name) }));
+    const card = screen.getByRole('complementary', { name: say('create_key.card') });
+    expect(card).toHaveTextContent(team.name);
+    expect(card).toHaveTextContent(say('create_key.models.all'));
+    await makeKey(form);
+    const { notice, secret } = await shownSecret();
+    expect(sent.map(({ body }) => body)).toEqual([
+      { name, team_id: team.id, scopes: ['inference'], expires_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T00:00:00Z$/) as string },
+    ]);
+    // The command to try has the address of the gateway and never the key.
+    const command = (await within(notice).findByText(/^curl /)).textContent ?? '';
+    expect(command).toContain(KEY_PLACEHOLDER);
+    // This gateway names no address of its own: it is where the console is.
+    expect(command).toContain(`curl ${window.location.origin}/v1/models`);
+    expect(command).not.toContain(secret);
+    expect(screen.getByTestId('location')).not.toHaveTextContent(secret);
+    await dataPlaneRequest('GET', `${gateway.base_url}/v1/models`, secret);
+
+    await userEvent.click(within(notice).getByRole('button', { name: say('kit.secretDone') }));
+    await waitFor(() => expect(Object.keys(address())).toEqual(['open']));
+    await screen.findByRole('group', details(name));
+    expect(document.body.textContent).not.toContain(secret);
+    // Back leads to the list the reader came from, not to the form of a key that is made.
+    await goBack();
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/api-keys'));
+  });
+
+  it('pages_tenancy::create_pressed_twice_makes_one_key', async () => {
+    const { form, gateway } = await newKey('org_admin');
+    const name = `twice-${crypto.randomUUID()}`;
+    await userEvent.type(keyField(form, 'fields.name'), name);
+    await userEvent.type(keyField(form, 'fields.team_id'), gateway.org_admin.team_id);
+    const sent = watchKeys();
+    await userEvent.dblClick(within(form).getByRole('button', { name: say('actions.create') }));
+    await shownSecret();
+    expect(sent).toHaveLength(1);
+    const listed = await request<{ items: unknown[] }>('GET', `/admin/v1/keys?q=${name}`);
+    expect(listed.data.items).toHaveLength(1);
+  });
+
+  it('pages_tenancy::another_team_clears_the_owner', async () => {
+    let another = '';
+    const { form, gateway } = await newKey('admin', async ({ org_admin }) => {
+      another = await newTeam(org_admin.org_id);
+    });
+    await userEvent.type(keyField(form, 'fields.name'), 'of-another-team');
+    const team = keyField(form, 'fields.team_id');
+    await userEvent.type(team, gateway.member.team_id);
+    await userEvent.click(within(form).getByRole('radio', { name: say('create_key.owner.user') }));
+    const member = await within(form).findByRole('combobox', { name: say('create_key.member') });
+    await within(member).findByRole('option', { name: gateway.member.email });
+    await userEvent.selectOptions(member, gateway.member.user_id);
+    expect(member).toHaveValue(gateway.member.user_id);
+    await userEvent.clear(team);
+    await userEvent.type(team, another);
+    const other = await within(form).findByRole('combobox', { name: say('create_key.member') });
+    expect(other).toHaveValue('');
+    const sent = watchKeys();
+    await makeKey(form);
+    expect(within(form).getByText(say('create_key.wrong.user'))).toBeInTheDocument();
+    expect(sent).toEqual([]);
+  });
+
+  it('pages_tenancy::leaving_asks_while_something_is_unsaved', async () => {
+    const gateway = wire();
+    await signIn(gateway.org_admin);
+    renderApp('/api-keys', <Back />);
+    const begin = async () => {
+      await userEvent.click(await screen.findByRole('link', { name: say('actions.create_key') }));
+      return screen.findByRole('form', { name: say('create_key.title') });
+    };
+    const question = () => screen.queryByRole('dialog', { name: say('create_key.leave') });
+    const answer = (key: 'confirm' | 'cancel') =>
+      userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: say(`create_key.leave.${key}`) }));
+    const elsewhere = () =>
+      userEvent.click(within(screen.getByRole('navigation', { name: say('shell.navigation') })).getByRole('link', { name: say('nav.teams') }));
+
+    // An untouched form is left without a word.
+    await begin();
+    await goBack();
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/api-keys'));
+    expect(question()).toBeNull();
+
+    const form = await begin();
+    await userEvent.type(keyField(form, 'fields.name'), 'unsaved');
+    await elsewhere();
+    expect(question()).toHaveTextContent(say('create_key.leave.unsaved'));
+    await answer('cancel');
+    expect(question()).toBeNull();
+    expect(keyField(form, 'fields.name')).toHaveValue('unsaved');
+    await goBack();
+    await waitFor(() => expect(question()).not.toBeNull());
+    await answer('cancel');
+    // The browser asks before the tab is closed or read again.
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+    expect(screen.getByTestId('location').textContent).toBe('/api-keys?new=1');
+
+    // A secret nobody said was copied is not left behind either.
+    await userEvent.type(keyField(form, 'fields.team_id'), gateway.org_admin.team_id);
+    await makeKey(form);
+    await shownSecret();
+    await elsewhere();
+    expect(question()).toHaveTextContent(say('create_key.leave.secret'));
+    await answer('confirm');
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/teams'));
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+
+    // The way to sign in is never held up.
+    cleanup();
+    renderApp('/api-keys?new=1');
+    const again = await screen.findByRole('form', { name: say('create_key.title') });
+    await userEvent.type(keyField(again, 'fields.name'), 'lost');
+    act(() => runtime.onUnauthorized?.());
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/login/));
+    expect(question()).toBeNull();
+  });
+
+  it('pages_tenancy::the_page_of_a_new_key_needs_the_permission', async () => {
+    const gateway = wire();
+    await signIn(gateway.org_admin);
+    const id = await createKey(gateway.org_admin.team_id, 'beside-a-new-one');
+    renderApp(`/api-keys?open=${id}&new=1`);
+    await screen.findByRole('heading', { level: 1, name: say('create_key.title') });
+    expect(screen.queryByRole('group', { name: /beside-a-new-one/ })).toBeNull();
+    cleanup();
+    const live = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const reply = await live(input, init);
+      if (new URL(String(input)).pathname !== '/admin/v1/me') return reply;
+      const me = (await reply.json()) as { permissions: string[] };
+      return Response.json({ ...me, permissions: me.permissions.filter((name) => name !== 'keys:write') });
+    };
+    renderApp('/api-keys?new=1');
+    await screen.findByText(say('shell.forbidden'));
+    expect(screen.queryByRole('form', { name: say('create_key.title') })).toBeNull();
+    cleanup();
+    renderApp('/api-keys');
+    await settled(await keyList());
+    expect(screen.queryByRole('link', { name: say('actions.create_key') })).toBeNull();
+  });
+
+  it('pages_tenancy::a_key_can_belong_to_a_service_account', async () => {
+    const accounts = { own: '', off: '', other: '' };
+    const word = crypto.randomUUID();
+    const { form, gateway } = await newKey('admin', async ({ member, org_admin }) => {
+      const make = async (team_id: string, name: string) =>
+        (await request<{ id: string }>('POST', '/admin/v1/service-accounts', { body: { team_id, name, role: 'member' } })).data.id;
+      accounts.own = await make(member.team_id, `own-${word}`);
+      accounts.off = await make(member.team_id, `off-${word}`);
+      accounts.other = await make(await newTeam(org_admin.org_id), `other-${word}`);
+      const { etag } = await request('GET', `/admin/v1/service-accounts/${accounts.off}`);
+      await request('PATCH', `/admin/v1/service-accounts/${accounts.off}`, { body: { disabled: true }, ifMatch: etag ?? '' });
+    });
+    const name = `for-a-program-${crypto.randomUUID()}`;
+    await userEvent.type(keyField(form, 'fields.name'), name);
+    await userEvent.type(keyField(form, 'fields.team_id'), gateway.member.team_id);
+    // The administrator of the platform is in no team.
+    const mine = within(form).getByRole('radio', { name: say('create_key.owner.me') });
+    await waitFor(() => expect(mine).toBeDisabled());
+    expect(mine).toHaveAccessibleDescription(say('create_key.owner.not_a_member'));
+    expect(mine).not.toBeChecked();
+    await makeKey(form);
+    expect(within(form).getByText(say('create_key.wrong.owner'))).toBeInTheDocument();
+    await userEvent.click(within(form).getByRole('radio', { name: say('create_key.owner.service_account') }));
+    const account = await within(form).findByRole('combobox', { name: say('create_key.account') });
+    await waitFor(() => expect(within(account).queryByRole('option', { name: `own-${word}` })).not.toBeNull());
+    const offered = within(account).getAllByRole<HTMLOptionElement>('option').map(({ value }) => value);
+    expect(offered).toContain(accounts.own);
+    expect(offered).not.toContain(accounts.off);
+    expect(offered).not.toContain(accounts.other);
+    await userEvent.selectOptions(account, accounts.own);
+    const sent = watchKeys();
+    await makeKey(form);
+    await shownSecret();
+    expect(sent.map(({ body }) => body['owner'])).toEqual([{ service_account_id: accounts.own }]);
+  });
+
+  it('pages_tenancy::form_and_json_keep_each_other', async () => {
+    const { form, gateway } = await newKey('org_admin');
+    const name = `both-${crypto.randomUUID()}`;
+    await userEvent.type(keyField(form, 'fields.name'), name);
+    await userEvent.type(keyField(form, 'fields.team_id'), gateway.org_admin.team_id);
+    await userEvent.click(within(form).getByRole('checkbox', { name: say('create_key.scope.mcp') }));
+    await seeAs('json');
+    const body = JSON.parse(written().value) as Record<string, unknown>;
+    expect(body).toMatchObject({ name, team_id: gateway.org_admin.team_id, scopes: ['inference', 'mcp'] });
+    // Text that is no document cannot be shown as a form, nor one the form cannot show.
+    const write = async (text: string) => {
+      await userEvent.clear(written());
+      await userEvent.click(written());
+      await userEvent.paste(text);
+    };
+    await write('{');
+    await seeAs('form');
+    expect(screen.getByText(say('kit.invalidJson'))).toBeInTheDocument();
+    expect(written()).toHaveValue('{');
+    await write(JSON.stringify({ ...body, expires_at: 'soon' }));
+    await seeAs('form');
+    expect(screen.getByRole('alert')).toHaveTextContent('expires_at');
+    await write(JSON.stringify({ ...body, allowed_cache_controls: ['no-store'], allowed_tags: [] }));
+    await seeAs('form');
+    expect(within(form).getByText(`${say('kit.onlyInJson')} allowed_cache_controls`)).toBeInTheDocument();
+    expect(keyField(form, 'fields.name')).toHaveValue(name);
+    await userEvent.type(keyField(form, 'fields.name'), '-2');
+    const sent = watchKeys();
+    await makeKey(form);
+    await shownSecret();
+    expect(sent.map((one) => one.body)).toEqual([{ ...body, name: `${name}-2`, allowed_cache_controls: ['no-store'] }]);
+  });
+
+  it('pages_tenancy::a_retry_after_a_lost_reply_says_so', async () => {
+    const { form, gateway } = await newKey('org_admin');
+    const name = `lost-${crypto.randomUUID()}`;
+    await userEvent.type(keyField(form, 'fields.name'), name);
+    await userEvent.type(keyField(form, 'fields.team_id'), gateway.org_admin.team_id);
+    const live = runtime.fetch;
+    let made: { key_id: string } | undefined;
+    runtime.fetch = async (input, init) => {
+      const reply = await live(input, init);
+      if (made !== undefined || init?.method !== 'POST' || new URL(String(input)).pathname !== '/admin/v1/keys') return reply;
+      made = (await reply.json()) as { key_id: string };
+      throw new TypeError('the connection was lost');
+    };
+    const sent = watchKeys();
+    await makeKey(form);
+    await within(form).findByText(say('shell.failed'));
+    expect(keyField(form, 'fields.name')).toHaveValue(name);
+    await makeKey(form);
+    await within(form).findByText(say('create_key.already'));
+    expect(within(form).getByRole('link', { name: say('create_key.open') })).toHaveAttribute('href', `/api-keys?open=${made?.key_id ?? ''}`);
+    // Another key is another request.
+    await userEvent.type(keyField(form, 'fields.name'), '-2');
+    expect(within(form).queryByText(say('create_key.already'))).toBeNull();
+    await makeKey(form);
+    await shownSecret();
+    const [first, second, third] = sent.map((one) => one.idempotency);
+    expect(first).toBeTruthy();
+    expect(second).toBe(first);
+    expect(third).not.toBe(first);
+  });
+
+  it('pages_tenancy::a_limit_wider_than_the_team_is_explained', async () => {
+    let team = '';
+    const { form } = await newKey('org_admin', async ({ org_admin }) => {
+      team = await newTeam(org_admin.org_id, { limit_policy: { budget: { hard_limit: '5', period: 'month' } } });
+    });
+    await userEvent.type(keyField(form, 'fields.name'), 'too-wide');
+    await userEvent.type(keyField(form, 'fields.team_id'), team);
+    await userEvent.click(within(form).getByText(say('create_key.limits')));
+    const budget = keyField(form, 'create_key.limits.hard_limit');
+    await userEvent.type(budget, 'much');
+    await makeKey(form);
+    expect(budget).toHaveAccessibleDescription(expect.stringContaining(say('create_key.wrong.amount')));
+    await userEvent.clear(budget);
+    await userEvent.type(budget, '50');
+    await makeKey(form);
+    await within(form).findByText(say('create_key.wider'));
+    expect(budget).toHaveValue('50');
+    await userEvent.clear(budget);
+    await userEvent.type(budget, '5');
+    await makeKey(form);
+    await shownSecret();
+  });
+
+  it('pages_tenancy::the_card_says_what_is_left_of_the_team', async () => {
+    const balance = { resource_kind: null, resource_id: null, scope_type: 'team', adjustments: '0', reserved: '0', soft_limit: null };
+    const { form, gateway } = await newKey('org_admin', async () => {
+      stubRows('/admin/v1/budget-balances', [
+        { ...balance, period: 'month', hard_limit: '500', settled: '462' },
+        { ...balance, period: 'day', hard_limit: '900', settled: '1' },
+      ]);
+    });
+    const card = screen.getByRole('complementary', { name: say('create_key.card') });
+    expect(within(card).queryByRole('progressbar')).toBeNull();
+    await userEvent.type(keyField(form, 'fields.team_id'), gateway.org_admin.team_id);
+    const bar = await within(card).findByRole('progressbar', { name: say('create_key.card.budget') });
+    expect(bar).toHaveAttribute('data-level', 'warning');
+    expect(card).toHaveTextContent('$462.00 of $500.00');
+    expect(card).toHaveTextContent('$38.00 left this month');
   });
 });

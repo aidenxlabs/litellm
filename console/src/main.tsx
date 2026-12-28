@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter } from 'react-router-dom';
+import { RouterProvider, createBrowserRouter } from 'react-router-dom';
 
 import { App } from './App';
 import { AuthProvider } from './auth/AuthProvider';
@@ -17,15 +17,18 @@ async function start() {
   await initI18n(config?.default_language ?? 'en');
   const root = document.getElementById('root');
   if (root === null) throw new Error('index.html has no #root');
+  // One route: `App` has the pages. A router of this kind can hold up a step back (`useBlocker`).
+  const element = (
+    <LicenseProvider>
+      <AuthProvider>
+        <App />
+      </AuthProvider>
+    </LicenseProvider>
+  );
+  const router = createBrowserRouter([{ path: '*', element: element }], { basename: '/ui' });
   createRoot(root).render(
     <StrictMode>
-      <BrowserRouter basename="/ui">
-        <LicenseProvider>
-          <AuthProvider>
-            <App />
-          </AuthProvider>
-        </LicenseProvider>
-      </BrowserRouter>
+      <RouterProvider router={router} />
     </StrictMode>,
   );
 }

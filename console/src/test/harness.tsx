@@ -1,6 +1,6 @@
 import { render } from '@testing-library/react';
 import type { ReactElement } from 'react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { RouterProvider, createMemoryRouter, useLocation } from 'react-router-dom';
 
 import { App } from '../App';
 import { login } from '../api/client';
@@ -24,15 +24,14 @@ function Where() {
 
 /** The whole console at `path`, with its providers and a probe that shows where the router is. */
 export function renderApp(path: string, extra?: ReactElement) {
-  return render(
-    <MemoryRouter initialEntries={[path]}>
-      <LicenseProvider>
-        <AuthProvider>
-          <App />
-          <Where />
-          {extra}
-        </AuthProvider>
-      </LicenseProvider>
-    </MemoryRouter>,
+  const element = (
+    <LicenseProvider>
+      <AuthProvider>
+        <App />
+        <Where />
+        {extra}
+      </AuthProvider>
+    </LicenseProvider>
   );
+  return render(<RouterProvider router={createMemoryRouter([{ path: '*', element }], { initialEntries: [path] })} />);
 }

@@ -1,8 +1,11 @@
 import type { ReactElement } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 import type { PageEntry } from '../routes';
+import { RequirePermission } from '../shell/RequirePermission';
 import { Chat } from './custom/Chat';
 import { ChangePassword } from './custom/ChangePassword';
+import { CreateKey } from './custom/CreateKey';
 import { FlagPage } from './custom/FlagPage';
 import { McpOAuthCallback } from './custom/McpOAuthCallback';
 import { ModelList } from './custom/ModelList';
@@ -38,6 +41,20 @@ const lists: Readonly<Record<string, ListPanel>> = {
   'chat-api-keys': mergedKeys(specs['chat-api-keys'] ?? {}),
 };
 
+/** The pages of keys, where a new one is made too, and whose it can be there, by page id. */
+const keyPages: Readonly<Record<string, 'choose' | 'me'>> = { 'api-keys': 'choose', 'chat-api-keys': 'me' };
+
+/** A page of keys: `list`, or with `new=1` in its address the page where a key is made. */
+function KeysPage({ owner, list }: { owner: 'choose' | 'me'; list: ReactElement }) {
+  const [params] = useSearchParams();
+  if (params.get('new') !== '1') return list;
+  return (
+    <RequirePermission name="keys:write">
+      <CreateKey owner={owner} />
+    </RequirePermission>
+  );
+}
+
 const components: Readonly<Record<string, () => ReactElement>> = {
   onboarding: () => <Onboarding />,
   chat: () => <Chat />,
@@ -55,9 +72,10 @@ export function pageElement(entry: PageEntry): ReactElement | undefined {
   const component = components[entry.id];
   if (component !== undefined) return component();
   const spec = specs[entry.id];
-  return spec === undefined ? undefined : (
-    <SpecPage entry={entry} spec={spec} groups={groups[entry.id]} list={lists[entry.id]} />
-  );
+  if (spec === undefined) return undefined;
+  const page = <SpecPage entry={entry} spec={spec} groups={groups[entry.id]} list={lists[entry.id]} />;
+  const owner = keyPages[entry.id];
+  return owner === undefined ? page : <KeysPage owner={owner} list={page} />;
 }
 
 /** The ids of the pages this module builds, for the tests that walk them. */

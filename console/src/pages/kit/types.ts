@@ -114,8 +114,8 @@ export interface ListPanel {
    * create form see them too. */
   rowActions?: readonly RowAction[];
   create?: Submit;
-  /** What making a new entry is called (`actions.*`), when it is not `create`. */
-  createAs?: string;
+  /** Where a new entry is made when that has a page of its own. */
+  createAt?: LinkPanel;
   /** Writes that concern the list as a whole: a button each, beside the one of a new entry. */
   listForms?: readonly FormPanel[];
   rowForms?: readonly RowForm[];
@@ -294,8 +294,19 @@ export interface WidgetPanel {
   needs?: string;
 }
 
+/** A way to another page, shown to whoever holds `needs`. */
+export interface LinkPanel {
+  kind: 'link';
+  /** What is done there (`actions.*`). */
+  action: string;
+  /** The query of its address, under the page the link is on. */
+  to: string;
+  needs: string;
+}
+
 export type Panel =
   | ListPanel
+  | LinkPanel
   | FormPanel
   | SettingPanel
   | NotePanel

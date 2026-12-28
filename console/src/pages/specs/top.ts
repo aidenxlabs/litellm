@@ -1,6 +1,6 @@
 import type { PageSpec } from '../kit/types';
 import { form, list, note, report, row, secretJson, text, widget } from './helpers';
-import { revokeKey } from './tenancy';
+import { newKey, revokeKey } from './tenancy';
 import { logs, spend } from './usage';
 
 const KEYS = '/admin/v1/keys';
@@ -33,17 +33,7 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
       detail: { path: `${KEYS}/{id}` },
       columns: ['name', 'key', 'team_id', 'last_used_at', 'spend_this_month', 'expires_at', 'status'],
     }),
-    create: form('create', {
-      method: 'POST',
-      path: KEYS,
-      needs: 'keys:write',
-      secret: 'secret',
-      fields: [
-        { name: 'name', required: true },
-        { name: 'team_id', required: true },
-        { name: 'scopes', type: 'list', required: true },
-      ],
-    }),
+    create: newKey,
     revoke: list(`${KEYS}?owner=me`, {
       detail: { path: `${KEYS}/{id}` },
       columns: ['name', 'state', 'id'],

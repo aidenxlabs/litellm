@@ -1,7 +1,7 @@
 import { Fragment, createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 
 import { request, runtime } from '../../api/request';
 import { readCsrfToken } from '../../auth/csrf';
@@ -32,6 +32,7 @@ import { leadPanel } from './types';
 import type {
   Field,
   FormPanel,
+  LinkPanel,
   ListPanel,
   Panel,
   PathOptions,
@@ -70,6 +71,18 @@ function LicenseNotice({ feature }: { feature: string | undefined }) {
       {t('kit.licenseLocked', { feature })}
     </Notice>
   );
+}
+
+/** The way to the page where something new is made. */
+function LinkView({ panel }: { panel: LinkPanel }) {
+  const { t } = useTranslation();
+  const offered = useOffered();
+  return offered(panel) ? (
+    <Link className="button text" to={panel.to}>
+      <Icon name="plus" />
+      {t(`actions.${panel.action}`)}
+    </Link>
+  ) : null;
 }
 
 /** `path` with the filled-in query values added to whatever query it already has. */
@@ -1391,9 +1404,8 @@ function ListData({
   // The filters a row's forms depend on: under others the same id is another row.
   const scopeOf = (filters: Values): string =>
     (panel.rowForms ?? []).map(({ when }) => (when?.filter === undefined ? '' : (filters[when.filter.name] ?? ''))).join(' ');
-  const createAs = panel.createAs ?? 'create';
   const forms = [
-    ...(panel.create === undefined ? [] : [{ action: createAs, submit: panel.create }]),
+    ...(panel.create === undefined ? [] : [{ action: 'create', submit: panel.create }]),
     ...(panel.listForms ?? []),
   ].filter((form) => offered(form.submit));
 
@@ -1408,8 +1420,10 @@ function ListData({
       </>
     );
   } else if (panel.window !== undefined) empty = t('kit.emptyWindow');
-  else if (panel.create !== undefined && offered(panel.create)) {
-    empty = t('kit.emptyCreate', { action: t(`actions.${createAs}`) });
+  else if (panel.createAt !== undefined && offered(panel.createAt)) {
+    empty = t('kit.emptyCreate', { action: t(`actions.${panel.createAt.action}`) });
+  } else if (panel.create !== undefined && offered(panel.create)) {
+    empty = t('kit.emptyCreate', { action: t('actions.create') });
   }
 
   const narrow = useNarrow();
@@ -1558,6 +1572,7 @@ function ListData({
   );
   const offers = (
     <>
+      {panel.createAt === undefined ? null : <LinkView panel={panel.createAt} />}
       {forms.map((form) => (
         <button
           key={form.action}
@@ -1860,6 +1875,8 @@ export function PanelView({
       return <IntegrationForm panel={panel} lead={lead} />;
     case 'note':
       return <p>{t(panel.text)}</p>;
+    case 'link':
+      return <LinkView panel={panel} />;
     case 'report':
       return <ReportView panel={panel} given={given} />;
     case 'widget':

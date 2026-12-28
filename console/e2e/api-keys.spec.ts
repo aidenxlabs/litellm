@@ -1,14 +1,14 @@
 import { expect, test } from '@playwright/test';
-import type { Locator } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
-import { openCreate, openSection, rowAction } from './support/pages';
+import { openSection, rowAction } from './support/pages';
 
 const CREATE = 'create_incl_service_account_and_agent_key';
 const ROTATE = 'rotate_claim_block_unblock_revoke';
 
-async function secretShown(scope: Locator): Promise<string> {
+async function secretShown(scope: Locator | Page): Promise<string> {
   const notice = scope.getByRole('status', { name: 'Secret shown once' });
   await expect(notice).toBeVisible();
   const secret = (await notice.locator('code').textContent()) ?? '';
@@ -24,12 +24,12 @@ test('api_key_create_shows_the_secret_once_and_never_after_reload', async ({ pag
   await signIn(page, seed().org_admin);
   await page.goto(consoleUrl('/api-keys'));
   const section = await openSection(page, 'api-keys', CREATE);
-  const panel = await openCreate(section, 'create_key');
-  await panel.getByLabel('Name').fill('e2e-secret-once');
-  await panel.getByLabel('Team').fill(seed().org_admin.team_id);
-  await panel.getByLabel('Scopes').fill('inference');
-  await panel.getByRole('button', { name: 'Create key' }).click();
-  const secret = await secretShown(section);
+  await page.getByRole('link', { name: 'Create key', exact: true }).click();
+  const form = page.getByRole('form', { name: 'Create API key', exact: true });
+  await form.getByLabel('Name', { exact: true }).fill('e2e-secret-once');
+  await form.getByLabel('Team', { exact: true }).fill(seed().org_admin.team_id);
+  await form.getByRole('button', { name: 'Create', exact: true }).click();
+  const secret = await secretShown(page);
   const made = section.getByRole('row').filter({ hasText: 'e2e-secret-once' });
   await expect(made).toContainText(`sk-${secret.slice(3, 11)}…`);
   await expect(made).toContainText('No use recorded');

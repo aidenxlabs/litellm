@@ -1,5 +1,5 @@
 import { panelsOf } from '../kit/types';
-import type { ListPanel, PageSpec } from '../kit/types';
+import type { LinkPanel, ListPanel, PageSpec } from '../kit/types';
 import { body, choice, form, id, json, list, names, note, num, remove, report, row, setting, text } from './helpers';
 import { DAYS, spend } from './usage';
 import { settingFields } from './settingFields';
@@ -21,6 +21,9 @@ export const revokeKey = row('revoke', 'POST', `${KEYS}/{id}/revoke`, {
   when: { state: ['active', 'rotating', 'pending_claim', 'blocked'] },
   needs: 'keys:write',
 });
+
+/** A key is made on a page of its own. */
+export const newKey: LinkPanel = { kind: 'link', action: 'create_key', to: '?new=1', needs: 'keys:write' };
 
 /** What a budget is counted for (`budget_adjustments.scope_kind`), and over how long. */
 const SCOPES = [
@@ -69,7 +72,7 @@ export function mergedKeys(spec: PageSpec): ListPanel {
   const forms = panels.filter((panel) => panel.kind === 'form');
   const spend = panels.filter((panel) => panel.kind === 'report' || (panel.kind === 'form' && panel.action === 'adjust'));
   const [keys] = lists;
-  const create = forms.find((panel) => panel.action === 'create');
+  const create = panels.find((panel) => panel.kind === 'link');
   if (keys === undefined || create === undefined) throw new Error('a page of keys lists them and makes new ones');
   const names = [
     { column: 'team_id', kind: 'team' },
@@ -83,8 +86,7 @@ export function mergedKeys(spec: PageSpec): ListPanel {
     joined: USE,
     names: named,
     secondary: named.map(({ column }) => column),
-    create: create.submit,
-    createAs: 'create_key',
+    createAt: create,
     listForms: forms.filter((panel) => panel.action === 'bulk_update'),
     rowActions: lists.flatMap((panel) => panel.rowActions ?? []),
     ...(spend.length === 0
@@ -109,26 +111,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       filters: ['q', { name: 'state', options: ['active', 'expired', 'rotating', 'blocked', 'revoked'] }, 'team_id', 'project_id'],
       search: 'key',
     }),
-    create_incl_service_account_and_agent_key: form('create', {
-      method: 'POST',
-      path: KEYS,
-      needs: 'keys:write',
-      secret: 'secret',
-      fields: [
-        { name: 'name', required: true },
-        { name: 'team_id', required: true },
-        { name: 'scopes', type: 'list', required: true },
-        names('allowed_models'),
-        names('allowed_tags'),
-        names('default_tags'),
-        names('policies'),
-        names('allowed_prompts'),
-        names('allowed_search_tools'),
-        text('project_id'),
-        text('expires_at'),
-        { name: 'owner', type: 'json' },
-      ],
-    }),
+    create_incl_service_account_and_agent_key: newKey,
     edit_models_tags_limits_object_permissions: list(KEYS, {
       detail: { path: `${KEYS}/{id}` },
       columns: ['name', 'state', 'team_id', 'prefix', 'expires_at', 'id', 'version'],

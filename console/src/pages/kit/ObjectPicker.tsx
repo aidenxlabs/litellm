@@ -45,7 +45,8 @@ export const objectKindOf = (name: string): ObjectKind | undefined => FIELDS.get
 const LISTED = 200;
 /** How long the reader has to stop typing before the gateway is asked. */
 const PAUSE_MS = 250;
-const WHOLE_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
+/** What an id looks like: anything else in a field of one is a name still being typed. */
+export const WHOLE_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
 
 interface Named {
   id: string;

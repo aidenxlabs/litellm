@@ -9,6 +9,8 @@ export type Place =
   | { kind: 'list' }
   /** Behind a button above that list. */
   | { kind: 'button'; action: string }
+  /** On a page of its own, behind a link above that list. */
+  | { kind: 'link'; action: string }
   /** Beside that list, with one of its rows: its actions, or a tab of its details. */
   | { kind: 'row'; part: 'actions' | 'access' | 'spend' }
   /** A control of the page, by its role and the key of its name. */
@@ -25,7 +27,7 @@ const WHOLE: readonly string[] = ['login', 'onboarding', 'mcp', 'model_hub', 'mo
 const PLACES: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
   'api-keys': {
     list_filter_search: { kind: 'list' },
-    create_incl_service_account_and_agent_key: { kind: 'button', action: 'create_key' },
+    create_incl_service_account_and_agent_key: { kind: 'link', action: 'create_key' },
     edit_models_tags_limits_object_permissions: { kind: 'row', part: 'access' },
     rotate_claim_block_unblock_revoke: { kind: 'row', part: 'actions' },
     bulk_update: { kind: 'button', action: 'bulk_update' },
@@ -34,7 +36,7 @@ const PLACES: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
   },
   'chat-api-keys': {
     list: { kind: 'list' },
-    create: { kind: 'button', action: 'create_key' },
+    create: { kind: 'link', action: 'create_key' },
     revoke: { kind: 'row', part: 'actions' },
   },
   chat: {

@@ -11,7 +11,6 @@ import {
   callers,
   directoryOf,
   expectOutcome,
-  openCreate,
   openRow,
   registry,
   signOut,
@@ -208,8 +207,18 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   await keys.getByRole('button', { name: `${text('kit.actions')} ${key}`, exact: true }).click();
   await look('the menu of a key');
   await page.keyboard.press('Escape');
-  await openCreate(keys, 'create_key');
+  await open('/api-keys?new=1');
+  const form = page.getByRole('form', { name: text('create_key.title'), exact: true });
+  for (const part of ['scopes.more', 'limits', 'tags']) await form.getByText(text(`create_key.${part}`), { exact: true }).click();
   await look('a new key');
+  await page.getByRole('button', { name: text('kit.json'), exact: true }).click();
+  await look('a new key, its document');
+  await page.getByRole('button', { name: text('kit.form'), exact: true }).click();
+  await form.getByLabel(text('fields.name'), { exact: true }).fill('e2e-looked-at');
+  await form.getByLabel(text('fields.team_id'), { exact: true }).fill(seed().org_admin.team_id);
+  await form.getByRole('button', { name: text('actions.create'), exact: true }).click();
+  await expect(page.getByRole('status', { name: text('kit.secretTitle'), exact: true })).toBeVisible();
+  await look('a key that was made');
 
   expect(failing).toEqual([]);
 });

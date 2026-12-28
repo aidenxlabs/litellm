@@ -17,6 +17,7 @@ import {
   definePageCases,
   entryOf,
   headings,
+  holds,
   openAs,
   openRow,
   say,
@@ -24,6 +25,7 @@ import {
   settled,
   stubRows,
   watchReplies,
+  watchWrites,
   wire,
 } from '../test/pages';
 
@@ -183,6 +185,32 @@ describe('top', () => {
       ['Name', 'Key', 'Team', 'Last used', 'Spend this month', 'Expires', 'Status', say('kit.actions')],
     );
     expect((await within(section).findAllByText('$0.00')).length).toBeGreaterThan(0);
+  });
+
+  it('pages_top::a_member_makes_a_key_for_themselves', async () => {
+    const { gateway, me } = await openAs('member', 'chat-api-keys');
+    expect(me.teams).toEqual([gateway.member.team_id]);
+    await userEvent.click(await screen.findByRole('link', { name: say('actions.create_key') }));
+    expect(screen.getByTestId('location').textContent).toBe('/chat/api-keys?new=1');
+    const form = await screen.findByRole('form', { name: say('create_key.title') });
+    // The one team there is needs no choosing, and the key is nobody else's.
+    expect(within(form).getByLabelText(say('fields.team_id'))).toHaveValue(gateway.member.team_id);
+    expect(within(form).queryByRole('radio')).toBeNull();
+    const name = `own-${crypto.randomUUID()}`;
+    await userEvent.type(within(form).getByLabelText(say('fields.name')), name);
+    // The names of the models are typed by whoever may not read the list of them.
+    expect(holds(me)('models:read')).toBe(false);
+    await userEvent.selectOptions(within(form).getByLabelText(say('create_key.models')), say('create_key.models.choose'));
+    await userEvent.type(within(form).getByLabelText(say('create_key.models.names')), 'one-model{enter}another');
+    const sent = watchWrites();
+    await userEvent.click(within(form).getByRole('button', { name: say('actions.create') }));
+    const notice = await screen.findByRole('status', { name: say('kit.secretTitle') });
+    expect(sent.map(({ body }) => body)).toEqual([
+      expect.objectContaining({ name, team_id: gateway.member.team_id, allowed_models: ['one-model', 'another'] }),
+    ]);
+    expect(sent[0]?.body).not.toHaveProperty('owner');
+    await userEvent.click(within(notice).getByRole('button', { name: say('kit.secretDone') }));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toMatch(/^\/chat\/api-keys\?open=/));
   });
 
   it('chat_usage::a_budget_says_whose_it_is_and_what_is_used_of_it', async () => {

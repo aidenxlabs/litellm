@@ -142,8 +142,8 @@ export async function openSection(page: Page, id: string, fn: string): Promise<L
 
 /** Opens the form of a new entry of the list in `section`; its panel. The leading list of a section
  * offers it beside the title of the page. */
-export async function openCreate(section: Locator, action = 'create'): Promise<Locator> {
-  const name = text(`actions.${action}`);
+export async function openCreate(section: Locator): Promise<Locator> {
+  const name = text('actions.create');
   const titled = section.page().locator('.title-actions').getByRole('button', { name, exact: true });
   await titled.or(section.getByRole('button', { name, exact: true })).first().click();
   return section.getByRole('group', { name, exact: true });
@@ -185,9 +185,9 @@ export async function expectOutcome(page: Page, entry: PageEntry, caller: Caller
     for (const name of entry.functions) {
       const section = await openSection(page, entry.id, name);
       const place = placeOf(entry, name);
-      if (place.kind === 'button') {
-        // Both buttons of a page of keys write keys; they are beside the title of the page.
-        const button = page.locator('.title-actions').getByRole('button', { name: text(`actions.${place.action}`), exact: true });
+      if (place.kind === 'button' || place.kind === 'link') {
+        // Both of a page of keys write keys; they are beside the title of the page.
+        const button = page.locator('.title-actions').getByRole(place.kind, { name: text(`actions.${place.action}`), exact: true });
         await expect(button, `${entry.id}: ${name}`).toHaveCount(caller.permissions.has('keys:write') ? 1 : 0);
         continue;
       }
