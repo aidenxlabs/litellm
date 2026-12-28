@@ -310,13 +310,13 @@ form {
 }
 
 /* From four fields on, a form lays them out in columns; JSON and anything that is not a field keeps a row. */
-form:not(.setting, .list-bar, .new-key > *):has(> div:nth-of-type(4)) {
+form:not(.setting, .filter-form, .new-key > *):has(> div:nth-of-type(4)) {
   grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
   align-items: start;
   max-width: 64rem;
 }
 
-form:not(.setting, .list-bar, .new-key > *):has(> div:nth-of-type(4)) > :is(:not(div:has(> label)), div:has(> .json-box)) {
+form:not(.setting, .filter-form, .new-key > *):has(> div:nth-of-type(4)) > :is(:not(div:has(> label)), div:has(> .json-box)) {
   grid-column: 1 / -1;
 }
 
@@ -399,6 +399,7 @@ label:has(+ .json-box textarea[aria-invalid='true']) {
 .auth,
 .composer,
 .aria-panel,
+.filter-form,
 .side-panel > [role='group'],
 [role='dialog'] {
   --ground: var(--surface);
@@ -2661,7 +2662,9 @@ main.auth {
   margin: 0 1rem 0.75rem;
 }
 
+/* What opens over the list below stands between the ends of this row. */
 .list-bar {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2678,20 +2681,28 @@ main.auth {
   border-top: 1px solid var(--line);
 }
 
-.list-name {
-  display: inline-flex;
-  flex: none;
+/* The filters take as many lines as they need, beside the time range and the columns: each is as high as
+ * a field, and the first is level with them. */
+.list-filters {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
-  font-weight: 500;
+  gap: 0 0.5rem;
+  min-width: 0;
 }
 
-.list-name > .icon {
+.list-filters > .filter {
+  margin-block: 0.3125rem;
+}
+
+.list-filters > .icon {
+  flex: none;
   color: var(--icon);
 }
 
 .list-search {
-  flex: 1 1 14rem;
+  flex: 0 1 20rem;
 }
 
 .list-search > input,
@@ -2703,6 +2714,12 @@ main.auth {
 .list-search > input:not(:focus-visible) {
   border-color: transparent;
   background: none;
+}
+
+.list-range,
+.list-columns {
+  flex: none;
+  align-self: flex-start;
 }
 
 .list-range {
@@ -2718,6 +2735,9 @@ main.auth {
 /* The columns to choose from hang below their button, at the end of the row. */
 .list-columns {
   position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
   margin-left: auto;
 }
 
@@ -2765,13 +2785,14 @@ main.auth {
   background: var(--hover);
 }
 
-/* What is being added stands below, in the full width. */
+/* The two dates of a time range stand below, in the full width. */
 .list-more {
   display: flex;
   flex: 1 0 100%;
   flex-wrap: wrap;
   align-items: end;
   gap: 0.75rem;
+  max-width: none;
   padding: 0.5rem 0 0.75rem;
 }
 
@@ -2792,21 +2813,141 @@ main.auth {
   position: absolute;
 }
 
-.chip {
+/* A filter by its name; what it is set to stands beside it, with what takes it off. */
+.filter {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  max-width: 100%;
-  padding-left: 0.75rem;
+  min-width: 0;
+  max-width: 20rem;
   border: 1px solid var(--line-strong);
   border-radius: 0.5rem;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  overflow-wrap: anywhere;
 }
 
-.chip > .icon-button {
-  width: 2rem;
+.filter[data-set] {
+  border-color: transparent;
+  background: var(--selected);
+}
+
+.filter > .row-menu {
+  min-width: 0;
+}
+
+.filter > button,
+.filter > .row-menu > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: 100%;
   min-height: 2rem;
+  padding: 0 0.375rem 0 0.75rem;
+  border-color: transparent;
+  background: none;
+  color: var(--text);
+}
+
+.filter[data-set] > button,
+.filter[data-set] > .row-menu > button {
+  color: var(--link);
+}
+
+.filter > button:hover,
+.filter > .row-menu > button:hover {
+  background: var(--hover);
+}
+
+.filter > button > span,
+.filter > .row-menu > button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter > button:not(.icon-button) > .icon,
+.filter > .row-menu > button > .icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  transform: rotate(90deg);
+}
+
+.filter > .icon-button {
+  flex: none;
+  justify-content: center;
+  width: 2rem;
+  padding: 0;
+}
+
+/* It hangs below its button, over the list: nothing moves for it. */
+.filter-form {
+  position: absolute;
+  z-index: 3;
+  top: 100%;
+  left: 0;
+  gap: 0.75rem;
+  width: 20rem;
+  margin-top: 0.25rem;
+  padding: 1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+.filter-form:focus {
+  outline: none;
+}
+
+/* The objects to choose from are what it is for: they are in it, not over it. */
+.filter:not(.filter-more) > .filter-form .picker {
+  position: static;
+  margin: 0.75rem -1rem -1rem;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 0.6875rem 0.6875rem;
+  box-shadow: none;
+}
+
+/* The filters that are asked for together have the width of the row, a column for each group. */
+.filter-more {
+  position: static;
+}
+
+.filter-more > .filter-form {
+  right: 1rem;
+  left: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 1rem 1.5rem;
+  width: auto;
+  max-width: 60rem;
+}
+
+.filter-form > fieldset {
+  display: grid;
+  align-content: start;
+  gap: 0.75rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.filter-form legend {
+  float: left;
+  padding: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.filter-form legend + * {
+  clear: left;
+}
+
+.filter-foot {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: 0.5rem;
 }
 
 .link-button {
@@ -3109,7 +3250,7 @@ div:has(> .picker) {
   overflow-y: auto;
 }
 
-button[role='menuitem'] {
+button[role^='menuitem'] {
   padding: 0 1rem;
   border-color: transparent;
   border-radius: 0;
@@ -3119,12 +3260,18 @@ button[role='menuitem'] {
   text-align: left;
 }
 
-[role='menuitem']:not(.danger) {
+[role^='menuitem']:not(.danger) {
   color: var(--text);
 }
 
-[role='menuitem']:is(:hover, :focus-visible) {
+[role^='menuitem']:is(:hover, :focus-visible) {
   background: var(--hover);
+}
+
+[role='menuitemradio'][aria-checked='true'] {
+  background: var(--selected);
+  color: var(--link);
+  font-weight: 500;
 }
 
 /* A cell that keeps its place is a layer of its own: the one with the open menu goes on top. */
@@ -3325,9 +3472,47 @@ button[role='menuitem'] {
   }
 
   .icon-button,
-  .chip > .icon-button {
+  .filter > .icon-button {
     width: 2.75rem;
     min-height: 2.75rem;
+  }
+
+  /* Where they have no room beside it, the filters have a line of their own. */
+  .list-filters {
+    flex: 1 1 auto;
+    gap: 0.5rem;
+  }
+
+  .list-filters > .filter {
+    margin-block: 0;
+  }
+
+  .list-search {
+    flex: 1 1 10rem;
+  }
+
+  /* What a filter opens is as wide as the row, in one column; what sends it stays in view. */
+  .filter {
+    position: static;
+    max-width: 100%;
+  }
+
+  .filter > .filter-form {
+    right: 1rem;
+    left: 1rem;
+    grid-template-columns: minmax(0, 1fr);
+    width: auto;
+  }
+
+  .filter-foot {
+    position: sticky;
+    z-index: 1;
+    bottom: 0;
+    margin: 0 -1rem -1rem;
+    padding: 0.75rem 1rem;
+    border-top: 1px solid var(--line);
+    border-radius: 0 0 0.6875rem 0.6875rem;
+    background: var(--surface);
   }
 
   .sections:not(.grouped) > .directory ul {
@@ -3341,6 +3526,8 @@ button[role='menuitem'] {
   [role='tab'],
   .segments > button,
   .shortcuts > button,
+  .filter > button,
+  .filter > .row-menu > button,
   .json-bar > button,
   .check,
   input:not([type='checkbox'], [type='radio']),

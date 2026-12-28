@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runtime } from '../../api/request';
 import { strictI18n } from '../../test/harness';
 import { ListBar } from './ListBar';
+import type { ColumnChoice } from './ListBar';
 import { ObjectPicker } from './ObjectPicker';
 import type { ObjectKind } from './ObjectPicker';
 import type { ListPanel } from './types';
@@ -299,6 +300,18 @@ describe('what a list is narrowed by, in one row', () => {
     await userEvent.keyboard('sea');
     act(() => screen.getByText('Elsewhere').click());
     expect(field('Tool')).toHaveValue('sea');
+  });
+
+  it('is there once there is something in it, for a list that is not narrowed by anything', () => {
+    const bar = (columns: readonly ColumnChoice[]) => (
+      <ListBar panel={{}} state={{ filters: {}, window: {} }} onChange={changed} columns={columns} />
+    );
+    const { rerender } = render(bar([]));
+    expect(screen.queryByRole('search')).toBeNull();
+    rerender(bar([{ name: 'note', label: 'Note', shown: true }]));
+    expect(button('Columns')).toBeInTheDocument();
+    rerender(bar([]));
+    expect(screen.queryByRole('search')).toBeNull();
   });
 
   it('chooses a key by its name, and a grant by whom it is to', async () => {

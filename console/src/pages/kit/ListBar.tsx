@@ -147,7 +147,8 @@ function HangingForm({
     if (own === null || row === null || row === undefined) return;
     const over = own.getBoundingClientRect().right - row.getBoundingClientRect().right;
     if (over > 0) own.style.left = `${String(-over)}px`;
-    if (label !== undefined) return own.focus();
+    // It can be higher than a phone: it opens in place, and the reader goes down in it.
+    if (label !== undefined) return own.focus({ preventScroll: true });
     const field = own.querySelector('input');
     field?.focus();
     field?.select();
@@ -542,6 +543,7 @@ export function ListBar({
   const { t, i18n } = useTranslation();
   const id = useId();
   const row = useRef<HTMLDivElement>(null);
+  const narrow = useNarrow();
   const { filters, window: chosen } = state;
   const declared = panel.filters ?? [];
   const spec = panel.window?.fixed === true ? undefined : panel.window;
@@ -602,7 +604,7 @@ export function ListBar({
     filters: others.filter((filter) => names.includes(filterName(filter))),
   }));
   const direct = others.filter((filter) => !grouped.some((group) => group.filters.includes(filter)));
-  const together = useNarrow() && others.length > FEW;
+  const together = narrow && others.length > FEW;
   const groups = together ? [{ filters: direct }, ...grouped] : grouped;
   // What is set stands in the row, wherever it was set; the rest of it only where there is room.
   const staying = together ? [] : direct;
@@ -619,62 +621,66 @@ export function ListBar({
   };
   return (
     <div ref={row} className="list-bar" role="search" aria-label={t('kit.filter')}>
-      {declared.length === 0 ? null : <Icon name="filter" />}
-      {others.length === declared.length ? null : (
-        <form
-          className="list-search"
-          onSubmit={(event) => {
-            event.preventDefault();
-            commit({});
-          }}
-        >
-          <label htmlFor={`${id}-q`} className="visually-hidden">
-            {t('fields.q')}
-          </label>
-          <input
-            id={`${id}-q`}
-            type="text"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder={t(panel.search === undefined ? 'fields.q' : `search.${panel.search}`)}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-          />
-        </form>
-      )}
-      {boxes.map((filter) => (
-        <FilterBox
-          key={filterName(filter)}
-          filter={filter}
-          value={valueOf(filter)}
-          onSet={(value) => {
-            if (value === '') focusOn(filter);
-            commit({ [filterName(filter)]: value });
-          }}
-        />
-      ))}
-      {groups.length === 0 ? null : (
-        <MoreFilters
-          label={t(together ? 'kit.allFilters' : 'kit.moreFilters')}
-          groups={groups}
-          values={filters}
-          onSet={commit}
-        />
-      )}
-      {others.every((filter) => valueOf(filter) === '') ? null : (
-        <button
-          type="button"
-          className="text"
-          onClick={() => {
-            // This button goes with the filters.
-            row.current?.querySelector<HTMLElement>('.filter button')?.focus();
-            focusOn();
-            setText('');
-            onChange({ filters: {}, window: chosen });
-          }}
-        >
-          {t('kit.clearFilters')}
-        </button>
+      {declared.length === 0 ? null : (
+        <div className="list-filters">
+          <Icon name="filter" />
+          {others.length === declared.length ? null : (
+            <form
+              className="list-search"
+              onSubmit={(event) => {
+                event.preventDefault();
+                commit({});
+              }}
+            >
+              <label htmlFor={`${id}-q`} className="visually-hidden">
+                {t('fields.q')}
+              </label>
+              <input
+                id={`${id}-q`}
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t(panel.search === undefined ? 'fields.q' : `search.${panel.search}`)}
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+              />
+            </form>
+          )}
+          {boxes.map((filter) => (
+            <FilterBox
+              key={filterName(filter)}
+              filter={filter}
+              value={valueOf(filter)}
+              onSet={(value) => {
+                if (value === '') focusOn(filter);
+                commit({ [filterName(filter)]: value });
+              }}
+            />
+          ))}
+          {groups.length === 0 ? null : (
+            <MoreFilters
+              label={t(together ? 'kit.allFilters' : 'kit.moreFilters')}
+              groups={groups}
+              values={filters}
+              onSet={commit}
+            />
+          )}
+          {others.every((filter) => valueOf(filter) === '') ? null : (
+            <button
+              type="button"
+              className="text"
+              onClick={() => {
+                // This button goes with the filters.
+                row.current?.querySelector<HTMLElement>('.filter button')?.focus();
+                focusOn();
+                setText('');
+                onChange({ filters: {}, window: chosen });
+              }}
+            >
+              {t('kit.clearFilters')}
+            </button>
+          )}
+        </div>
       )}
       {spec === undefined ? null : (
         <div className="list-range">

@@ -148,7 +148,7 @@ function misfits(page: Page, phone: boolean): Promise<string[]> {
     for (const bar of all('.list-bar')) {
       const box = bar.getBoundingClientRect();
       const controls = [...bar.querySelectorAll<HTMLElement>('button, input, select')]
-        .filter((element) => element.checkVisibility() && element.closest("[role='menu'], .picker, fieldset") === null)
+        .filter((element) => element.checkVisibility() && element.closest("[role='menu'], .filter-form, .picker, fieldset") === null)
         .map((element) => ({ name: nameOf(element), at: element.getBoundingClientRect() }));
       for (const [index, { name, at }] of controls.entries()) {
         if (at.top < box.top - 0.5 || at.bottom > box.bottom + 0.5) found.push(`${name} stands out of its row`);
@@ -157,6 +157,11 @@ function misfits(page: Page, phone: boolean): Promise<string[]> {
           const high = Math.min(at.bottom, other.at.bottom) - Math.max(at.top, other.at.top);
           if (wide > 0.5 && high > 0.5) found.push(`${name} stands on ${other.name}`);
         }
+      }
+      // What opens below one of them stays between the ends of the row.
+      for (const form of bar.querySelectorAll('.filter-form')) {
+        const at = form.getBoundingClientRect();
+        if (at.left < box.left - 0.5 || at.right > box.right + 0.5) found.push(`${nameOf(form as HTMLElement)} stands out of its row`);
       }
     }
     if (!narrow) return found;
@@ -206,19 +211,55 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
     await open(entry.path);
     await everySection(page, (section) => look(`${entry.path} ${section}`));
   }
-  // What only opens when it is asked for: a filter with the objects to choose from, two dates, and the bar
-  // of a setting that was changed.
+  // What only opens when it is asked for: a filter with the objects to choose from, the filters that have no
+  // place in the row, two dates, and the bar of a setting that was changed.
   await open('/logs');
   const requests = page.getByRole('region', { name: text('pages.logs.request_logs_filter_detail_session_body_permission'), exact: true });
-  await requests.getByRole('button', { name: text('kit.addFilter'), exact: true }).click();
-  await page.getByRole('menuitem', { name: text('fields.team_id'), exact: true }).click();
-  const wanted = requests.getByLabel(text('fields.team_id'), { exact: true });
-  await wanted.click();
+  const below = requests.locator('.list-bar ~ *').first();
+  const top = async () => (await below.boundingBox())?.y;
+  const rest = await top();
+  await requests.getByRole('button', { name: text('fields.team_id'), exact: true }).click();
   await expect(page.getByRole('listbox', { name: text('pickers.team') }).getByRole('option').first()).toBeVisible();
-  await look('a filter with its choices');
-  await wanted.fill(seed().org_admin.team_id);
-  await requests.getByRole('button', { name: text('actions.filter'), exact: true }).click();
+  expect(await top()).toBe(rest);
+  for (const wrong of await misfits(page, false)) failing.push(`a filter with its choices: ${wrong}`);
+  await page.keyboard.press('Escape');
+  await requests.getByRole('button', { name: text('kit.moreFilters'), exact: true }).click();
+  const more = requests.getByRole('form', { name: text('kit.moreFilters'), exact: true });
+  await expect(more).toBeInViewport({ ratio: 1 });
+  expect(await top()).toBe(rest);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const ground = await more.evaluate((box) => getComputedStyle(box).backgroundColor);
+  await expect(more.locator('label').first()).toHaveCSS('background-color', ground);
+  await page.emulateMedia({ colorScheme: 'light' });
+  for (const wrong of await misfits(page, false)) failing.push(`more filters: ${wrong}`);
+  await page.keyboard.press('Escape');
+  // A phone has one button for all of them, and room for what it opens.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const all = requests.getByRole('button', { name: text('kit.allFilters'), exact: true });
+  await all.click();
+  const together = requests.getByRole('form', { name: text('kit.allFilters'), exact: true });
+  // It opens in place, and what sends it is in view however many there are.
+  await expect(all).toBeInViewport({ ratio: 1 });
+  await expect(together.getByRole('button', { name: text('actions.filter'), exact: true })).toBeInViewport({ ratio: 1 });
+  await together.getByLabel(text('fields.team_id'), { exact: true }).click();
+  await expect(page.getByRole('listbox', { name: text('pickers.team') }).getByRole('option').first()).toBeVisible();
+  for (const wrong of await misfits(page, true)) failing.push(`the filters of a phone: ${wrong}`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await requests.getByRole('button', { name: text('fields.team_id'), exact: true }).click();
+  await requests.getByLabel(text('fields.team_id'), { exact: true }).fill(seed().org_admin.team_id);
   await expect(page).toHaveURL(/team_id=/);
+  await look('a filter that is set');
+  // Several that are set take a line more, and the time range and the columns stay where they were.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const columns = requests.getByRole('button', { name: text('kit.columns'), exact: true });
+  const place = await columns.boundingBox();
+  await requests.getByRole('button', { name: text('kit.moreFilters'), exact: true }).click();
+  await more.getByLabel(text('fields.provider'), { exact: true }).fill('a provider with a long name');
+  await more.getByLabel(text('fields.tool'), { exact: true }).fill('a tool with a long name');
+  await more.getByRole('button', { name: text('actions.filter'), exact: true }).click();
+  await expect(page).toHaveURL(/provider=.*tool=|tool=.*provider=/);
+  await look('several filters that are set');
+  expect(await columns.boundingBox()).toEqual(place);
   await requests.getByLabel(text('kit.window'), { exact: true }).selectOption('dates');
   await expect(requests.getByLabel(text('fields.from'), { exact: true })).toBeVisible();
   await look('two dates');
@@ -262,6 +303,12 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   await expect(keys.getByText('$0.00').first()).toBeVisible();
   expect(await outOfView()).toBe(0);
   const details = await openRow(keys, key);
+  // The list is narrower beside a panel: what its last filter opens does not go below the panel.
+  await keys.getByRole('button', { name: text('fields.project_id'), exact: true }).click();
+  await expect(keys.getByLabel(text('fields.project_id'), { exact: true })).toBeFocused();
+  for (const wrong of await misfits(page, false)) failing.push(`a filter beside a panel: ${wrong}`);
+  await page.keyboard.press('Escape');
+  await expect(details).toBeVisible();
   await look('a key, access');
   await details.getByRole('tab', { name: text('tabs.spend') }).click();
   await look('a key, spend');
