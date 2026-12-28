@@ -69,6 +69,9 @@
   --chart-2: light-dark(#d9591a, #e76624);
   --chart-3: light-dark(#008f6c, #00a888);
 
+  /* The three words of JSON, beside the colors of its other parts. */
+  --word: light-dark(#7a2e9e, #dcb0f7);
+
   /* What a field and the label in its border stand on. */
   --ground: var(--page);
 
@@ -360,7 +363,7 @@ textarea {
 
 /* The label of a field stands in its upper border. It is a label before its control in the markup and
  * always there: only its place is drawn. Its lower half lies over the field. */
-label:where(:not(.visually-hidden)):has(+ :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea)) {
+label:where(:not(.visually-hidden)):has(+ :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea, .json-box)) {
   position: relative;
   z-index: 1;
   display: block;
@@ -382,11 +385,13 @@ label + :is(input:not([type='checkbox'], [type='radio'], [type='file']), select,
   margin-top: 0;
 }
 
-label:has(+ :is(input, select, textarea):focus-visible) {
+label:has(+ :is(input, select, textarea):focus-visible),
+label:has(+ .json-box textarea:focus-visible) {
   color: var(--link);
 }
 
-label:has(+ :is(input, select, textarea)[aria-invalid='true']) {
+label:has(+ :is(input, select, textarea)[aria-invalid='true']),
+label:has(+ .json-box textarea[aria-invalid='true']) {
   color: var(--danger);
 }
 
@@ -420,17 +425,17 @@ textarea.lines {
   min-height: 4.5rem;
 }
 
-form:has(> textarea) {
+form:has(> :is(textarea, .json-box)) {
   max-width: 48rem;
 }
 
 /* A label and its control that are items of a grid: the control goes up past the gap, as far as the
  * middle of its label. */
-:is(form, div[role='group']) > label:where(:not(.visually-hidden)):has(+ :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea)) {
+:is(form, div[role='group']) > label:where(:not(.visually-hidden)):has(+ :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea, .json-box)) {
   margin-bottom: -1rem;
 }
 
-:is(form, div[role='group']) > label:where(:not(.visually-hidden)) + :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea) {
+:is(form, div[role='group']) > label:where(:not(.visually-hidden)) + :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea, .json-box) {
   margin-top: -0.5rem;
 }
 
@@ -578,7 +583,7 @@ form.setting {
 }
 
 /* The bar at the foot of the form covers nothing that takes the focus. */
-form.setting :is(input, select, textarea, button, .setting-row, .setting-answer) {
+form.setting :is(input, select, textarea, button, .json-line, .setting-row, .setting-answer) {
   scroll-margin: 1rem 0 5rem;
 }
 
@@ -625,7 +630,7 @@ form.setting :is(input, select, textarea, button, .setting-row, .setting-answer)
   border-top: 1px solid var(--line);
 }
 
-.setting-row > div:last-child > :is(input, select, textarea) {
+.setting-row > div:last-child > :is(input, select, textarea, .json-box) {
   max-width: 32rem;
   margin-top: 0;
 }
@@ -690,14 +695,6 @@ form.setting :is(input, select, textarea, button, .setting-row, .setting-answer)
 .setting-group > .setting-row:first-child {
   padding-top: 0;
   border-top: 0;
-}
-
-textarea.document {
-  min-height: 8rem;
-}
-
-.setting > div > textarea.document {
-  min-height: 24rem;
 }
 
 .json-only {
@@ -824,10 +821,6 @@ textarea.document {
 .new-key fieldset .fold {
   grid-template-columns: minmax(0, 1fr);
   padding: 0;
-}
-
-.new-key textarea.document {
-  min-height: 24rem;
 }
 
 .new-key > aside {
@@ -1156,6 +1149,206 @@ textarea.document {
 @media (forced-colors: active) {
   .meter > progress {
     appearance: auto;
+  }
+}
+
+/* ---- JSON ---------------------------------------------------------------------------------- */
+
+.json {
+  --gutter: 3.5em;
+  font-family: var(--mono);
+}
+
+span.json {
+  font-size: 0.75rem;
+}
+
+.json [data-kind='name'] {
+  color: var(--link);
+}
+
+.json [data-kind='text'] {
+  color: var(--ok);
+}
+
+.json [data-kind='number'] {
+  color: var(--warning);
+}
+
+.json [data-kind='word'] {
+  color: var(--word);
+}
+
+.json [data-kind='mark'] {
+  color: var(--muted);
+}
+
+pre.json {
+  counter-reset: line;
+  line-height: 1.5;
+}
+
+pre.json:has(> .json-line) {
+  padding: 0.75rem 0.875rem 0.75rem 0;
+}
+
+/* The number of a line is drawn, not written: it is neither copied nor read out. */
+.json-line {
+  position: relative;
+  display: block;
+  min-height: 1.5em;
+  padding-left: var(--gutter);
+  counter-increment: line;
+}
+
+.json-line::before {
+  position: absolute;
+  left: 0;
+  width: 2.75em;
+  color: var(--muted);
+  text-align: right;
+  white-space: pre;
+  content: counter(line);
+  content: counter(line) / '';
+}
+
+.json-line[data-tone='error'] {
+  background: var(--danger-surface);
+}
+
+.json-line[data-tone='error']::before {
+  color: var(--danger);
+  content: '✕ ' counter(line);
+}
+
+.json-line[data-tone='warning'] {
+  background: var(--warning-surface);
+}
+
+.json-line[data-tone='warning']::before {
+  color: var(--warning);
+  content: '! ' counter(line);
+}
+
+/* The box JSON is written in. The text in color and the one that is typed in lie in the same cell and break
+ * their lines alike; what scrolls is the frame around both. */
+.json-box {
+  border: 1px solid var(--field);
+  border-radius: 0.5rem;
+  background: var(--ground);
+  font-size: 0.75rem;
+}
+
+.json-box:has(textarea:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.json-box:has(textarea[aria-invalid='true']) {
+  border: 2px solid var(--danger);
+}
+
+.json-box:has(textarea:disabled) {
+  border-color: var(--line);
+}
+
+.json-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0.25rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.json-bar > button {
+  min-height: 1.75rem;
+  padding: 0 0.625rem;
+  border-color: transparent;
+  background: none;
+  font-size: 0.75rem;
+}
+
+.json-scroll {
+  display: grid;
+  grid-template: minmax(100%, auto) / minmax(0, 1fr);
+  height: 8rem;
+  min-height: 5rem;
+  overflow: auto;
+  resize: vertical;
+}
+
+.tall > .json-scroll {
+  height: 24rem;
+}
+
+.json-scroll > :is(pre, textarea) {
+  grid-area: 1 / 1;
+  max-height: none;
+  min-height: 0;
+  margin: 0;
+  padding: 0.75rem 0.875rem 0.75rem 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font: inherit;
+  font-family: var(--mono);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.json-scroll > :is(textarea, .plain) {
+  padding-left: 3.5em;
+}
+
+.json-scroll > textarea {
+  height: 100%;
+  outline: none;
+  caret-color: var(--text);
+  color: transparent;
+  resize: none;
+}
+
+.json-scroll > textarea::selection {
+  background: color-mix(in srgb, var(--focus) 30%, transparent);
+  color: transparent;
+}
+
+.json-scroll:has(> textarea:disabled) > pre {
+  opacity: 0.7;
+}
+
+.json-said {
+  margin-top: 0.375rem;
+  color: var(--danger);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.json-said[data-tone='warning'] {
+  color: var(--warning);
+}
+
+.json-said > .link-button {
+  color: inherit;
+  font-weight: 400;
+}
+
+form > .json-said {
+  margin-top: -0.625rem;
+}
+
+/* Where the browser chooses the colors it shows what is typed in one of its own: there the text behind it
+ * keeps only its numbers. */
+@media (forced-colors: active) {
+  .json-scroll > pre,
+  .json-scroll > pre [data-kind] {
+    color: transparent;
+    forced-color-adjust: none;
+  }
+
+  .json-scroll .json-line::before {
+    color: CanvasText;
   }
 }
 
@@ -3152,7 +3345,8 @@ button[role='menuitem'] {
   /* Below 16px, iOS zooms the page in on every field that takes the focus. */
   input,
   select,
-  textarea {
+  textarea,
+  .json-box {
     font-size: 1rem;
   }
 
