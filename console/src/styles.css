@@ -309,14 +309,14 @@ form {
   max-width: 32rem;
 }
 
-/* From four fields on, a form lays them out in columns; anything that is not a field keeps a row. */
+/* From four fields on, a form lays them out in columns; JSON and anything that is not a field keeps a row. */
 form:not(.setting, .list-bar, .new-key > *):has(> div:nth-of-type(4)) {
   grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
   align-items: start;
   max-width: 64rem;
 }
 
-form:not(.setting, .list-bar, .new-key > *):has(> div:nth-of-type(4)) > :not(div:has(> label)) {
+form:not(.setting, .list-bar, .new-key > *):has(> div:nth-of-type(4)) > :is(:not(div:has(> label)), div:has(> .json-box)) {
   grid-column: 1 / -1;
 }
 
@@ -1301,6 +1301,12 @@ pre.json:has(> .json-line) {
   padding-left: 3.5em;
 }
 
+/* The color of a line that is pointed at reaches the edge of the box. */
+.json-scroll .json-line {
+  margin-right: -0.875rem;
+  padding-right: 0.875rem;
+}
+
 .json-scroll > textarea {
   height: 100%;
   outline: none;
@@ -1606,6 +1612,12 @@ dl > div {
   gap: 1rem;
   padding: 0.5rem 0;
   border-bottom: 1px solid var(--line);
+}
+
+/* A document stands below its name: beside it there is no room for its lines. */
+dl > div:has(> dd > pre) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
 }
 
 dl > div:last-child {
@@ -3326,6 +3338,7 @@ button[role='menuitem'] {
   [role='tab'],
   .segments > button,
   .shortcuts > button,
+  .json-bar > button,
   .check,
   input:not([type='checkbox'], [type='radio']),
   select {

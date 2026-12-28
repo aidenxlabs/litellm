@@ -85,8 +85,24 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
     expect(await page.locator('button.primary:visible').count(), `${path} has one solid button at most`).toBeLessThanOrEqual(1);
   }
 
-  // The JSON of a settings document has the width of the page, whatever else is said below it.
+  // JSON has the whole width of where it stands, not that of one field or of one column.
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(consoleUrl('/logging-and-alerts'));
+  await page.getByLabel('Kind', { exact: true }).first().selectOption('generic_api');
+  const filled = await page
+    .locator('form .json-box')
+    .first()
+    .evaluate((box) => box.getBoundingClientRect().width / (box.closest('form')?.getBoundingClientRect().width ?? 1));
+  expect(filled).toBeGreaterThan(0.95);
+  await page.goto(consoleUrl('/users?section=roles'));
+  await page.getByRole('button', { name: 'Details platform_admin' }).click();
+  const share = await page
+    .locator('dd > pre.json')
+    .first()
+    .evaluate((pre) => pre.getBoundingClientRect().width / (pre.closest('dl')?.getBoundingClientRect().width ?? 1));
+  expect(share).toBeGreaterThan(0.95);
+
+  // The JSON of a settings document has the width of the page, whatever else is said below it.
   await page.goto(consoleUrl('/admin-panel?section=body_mode_retention_redaction'));
   await page.getByLabel('Largest body to keep').fill('9999999');
   await page.getByRole('button', { name: 'Save changes' }).click();
@@ -94,9 +110,38 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
   await page.getByRole('button', { name: 'JSON', exact: true }).click();
   const text = page.getByLabel('Document (JSON)');
   expect((await text.boundingBox())?.width ?? 0).toBeGreaterThan(700);
+  // It is written in like any text: what is in color stands exactly behind it, wrapped lines included; the next
+  // line starts below the last one; and laying it out can be undone.
+  const document = await text.inputValue();
+  const format = page.getByRole('button', { name: 'Format', exact: true });
+  await text.fill(`{"note": "${'some words '.repeat(60)}", "list": [1, true, null]}`);
+  const heights = await text.evaluate((box: HTMLTextAreaElement) => {
+    const drawn = box.previousElementSibling as HTMLElement;
+    return { box: box.offsetHeight, drawn: drawn.offsetHeight, text: box.scrollHeight, line: parseFloat(getComputedStyle(box).lineHeight) };
+  });
+  expect(heights.drawn).toBeGreaterThan(heights.line * 5);
+  expect(heights).toMatchObject({ box: heights.drawn, text: heights.drawn });
+  await text.fill('');
+  await text.pressSequentially('{');
+  await text.press('Enter');
+  await text.pressSequentially('"a": 1}');
+  expect(await text.inputValue()).toBe('{\n  "a": 1}');
+  await format.click();
+  expect(await text.inputValue()).toBe('{\n  "a": 1\n}');
+  await text.press('ControlOrMeta+z');
+  expect(await text.inputValue()).toBe('{\n  "a": 1}');
+  // Where it is wrong is said once nothing is typed any more, and a click goes there.
+  await text.fill('{\n  "a" 1\n}');
+  await page.getByRole('button', { name: 'Line 2, column 7: a colon is missing after "a".' }).click();
+  await expect(text).toBeFocused();
+  expect(await text.evaluate((box: HTMLTextAreaElement) => box.selectionStart)).toBe(8);
+  await expect(format).toBeDisabled();
+  await text.fill(document);
 
   // In a narrow window whatever is pressed is at least 44px high.
   await page.setViewportSize({ width: 390, height: 844 });
+  expect((await format.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => window.document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.getByRole('button', { name: 'Form', exact: true }).click();
   const small = await page
     .getByRole('main')
