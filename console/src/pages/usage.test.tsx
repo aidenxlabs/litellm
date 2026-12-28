@@ -1489,7 +1489,7 @@ describe('usage', () => {
     expect(panel.path).toBe('/admin/v1/shadow-evals');
     expect(panel.create?.method).toBe('POST');
     expect(panel.create?.path).toBe('/admin/v1/shadow-evals');
-    expect(panel.create?.fields?.filter((field) => field.required === true).map((field) => field.name)).toEqual(['shadow_percentage']);
+    expect(panel.create?.fields?.filter((field) => field.required === true).map((field) => field.name)).toEqual(['router_names', 'shadow_percentage']);
     expect(panel.rowActions?.map((action) => [action.key, action.method, action.path, action.confirm])).toEqual([
       ['stop', 'POST', '/admin/v1/shadow-evals/{id}/stop', true],
     ]);
