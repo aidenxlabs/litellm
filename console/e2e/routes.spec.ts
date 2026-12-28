@@ -293,8 +293,10 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   await open('/chat');
   await expect(page.getByLabel(text('fields.message'))).toBeVisible();
   await look('/chat of a member');
-  // The form is at the foot of the window: the teams open above their button, inside of the window.
+  // The form is at the foot of the window: the teams open above their button, inside of the window. In a low
+  // one, a phone on its side, the field is still below the bar.
   for (const [width, height] of [
+    [844, 390],
     [390, 844],
     [1440, 900],
   ] as const) {
@@ -305,7 +307,8 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
     const box = page.getByRole('group', { name: text('team.choose'), exact: true });
     const [from, at] = [await current.boundingBox(), await box.boundingBox()];
     expect((at?.y ?? Infinity) + (at?.height ?? 0)).toBeLessThanOrEqual(from?.y ?? 0);
-    expect(at?.y).toBeGreaterThanOrEqual(0);
+    const [bar, field] = [await page.getByRole('banner').boundingBox(), await box.getByRole('combobox').boundingBox()];
+    expect(field?.y).toBeGreaterThanOrEqual(bar?.height ?? Infinity);
     expect(at?.x).toBeGreaterThanOrEqual(0);
     expect((at?.x ?? Infinity) + (at?.width ?? 0)).toBeLessThanOrEqual(width);
     for (const wrong of await misfits(page, width === 390)) failing.push(`${width} the teams: ${wrong}`);
