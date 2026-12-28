@@ -545,7 +545,9 @@ describe('tenancy', () => {
     await userEvent.click(field);
     await userEvent.paste(`sk-1a2b3c4d-${rest}`);
     await userEvent.keyboard('{Enter}');
-    await waitFor(() => expect(sent.map((url) => new URL(url).searchParams.get('q'))).toEqual(['1a2b3c4d']));
+    // The names of teams and owners may still be on their way: of the list there is this one read.
+    const asked = () => sent.map((url) => new URL(url)).filter(({ pathname }) => pathname === '/admin/v1/keys');
+    await waitFor(() => expect(asked().map(({ searchParams }) => searchParams.get('q'))).toEqual(['1a2b3c4d']));
     expect(field).toHaveValue('1a2b3c4d');
     expect(address()).toEqual({ q: '1a2b3c4d' });
     // Pasted over its own start, it is cut again.

@@ -6,19 +6,20 @@ import { Outlet } from 'react-router-dom';
 
 import { Aria, useAssistant } from '../aria/Aria';
 import { useMe } from '../auth/AuthProvider';
-import { Icon } from '../components/Icon';
 import { Text } from '../components/Text';
 import { getFullUiConfig } from '../pages/custom/uiConfig';
 import type { UiConfigState } from '../pages/custom/uiConfig';
 import { Notice } from '../pages/kit/Failure';
 import { navGroups, pageOpens } from '../routes';
 import { ErrorBoundary } from './ErrorBoundary';
+import { GroupNav, SectionMarksScope } from './GroupNav';
 import { LicenseBanner } from './LicenseBanner';
 import { Nav } from './Nav';
 import { SkipLink } from './SkipLink';
 import { TopBar } from './TopBar';
 
-/** The frame of every signed-in page: skip link, the bar with the button of the menu, one `main` landmark.
+/** The frame of every signed-in page: skip link, the bar with the button of the menu, the column with the
+ * pages of the group that is open, one `main` landmark.
  * The gateway's banner and the license notice are in `main` before the page; the style sheet shows them
  * below the page's title. The assistant has its place beside `main`. The public UI config it reads once
  * gives the brand and the feature flags. */
@@ -56,19 +57,22 @@ export function Layout() {
         config={config}
       />
       <div className="shell">
-        <main id="main" tabIndex={-1}>
-          <div className="banners">
-            {banner ? (
-              <p role="note" className="banner">
-                <Text>{banner}</Text>
-              </p>
-            ) : null}
-            <LicenseBanner />
-          </div>
-          <ErrorBoundary>
-            <Outlet />
-          </ErrorBoundary>
-        </main>
+        <SectionMarksScope>
+          <GroupNav config={config} />
+          <main id="main" tabIndex={-1}>
+            <div className="banners">
+              {banner ? (
+                <p role="note" className="banner">
+                  <Text>{banner}</Text>
+                </p>
+              ) : null}
+              <LicenseBanner />
+            </div>
+            <ErrorBoundary>
+              <Outlet />
+            </ErrorBoundary>
+          </main>
+        </SectionMarksScope>
         <Aria assistant={assistant} />
       </div>
     </>
@@ -86,19 +90,14 @@ export function TitleActions({ children }: { children: ReactNode }) {
   return slot === null ? children : createPortal(children, slot);
 }
 
-/** The title of page `id`, after the name of the group the navigation lists it in. `slot` is given the
- * element for the `TitleActions` of the page. */
+/** The title of page `id`, below the name of its group: where the column beside the page says that name,
+ * it is only read out. `slot` is given the element for the `TitleActions` of the page. */
 export function PageTitle({ id, slot }: { id: string; slot?: (element: HTMLElement | null) => void }) {
   const { t } = useTranslation();
   const group = navGroups.find(({ pages }) => id in pages);
   return (
     <div className="page-title">
-      {group === undefined ? null : (
-        <p>
-          {t(`shell.navGroup.${group.id}`)}
-          <Icon name="chevron" />
-        </p>
-      )}
+      {group === undefined ? null : <p>{t(`shell.navGroup.${group.id}`)}</p>}
       <h1 id={`${id}-title`}>{t(`nav.${id}`)}</h1>
       {slot === undefined ? null : <div ref={slot} className="title-actions" />}
     </div>

@@ -400,6 +400,47 @@ test('sections_of_a_page_are_tabs', async ({ page }) => {
   await expect(tabs.first()).toBeHidden();
 });
 
+test('the_column_of_a_group_stands_beside_the_page', async ({ page }) => {
+  await signIn(page, seed().admin);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(consoleUrl('/teams'));
+  const column = page.getByRole('navigation', { name: 'Access', exact: true });
+  const title = page.getByRole('heading', { level: 1, name: 'Teams' });
+  const group = page.getByRole('main').getByText('Access', { exact: true });
+  await expect(title).toBeVisible();
+  const at = await column.boundingBox();
+  expect([at?.x, at?.width]).toEqual([0, 256]);
+  expect((await page.getByRole('main').boundingBox())?.x).toBe(256);
+  await expect(column).toHaveCSS('border-right-width', '1px');
+  const open = column.getByRole('link', { name: 'Teams' });
+  await expect(open).toHaveCSS('height', '36px');
+  await expect(open).toHaveCSS('border-radius', '18px');
+  expect(await open.evaluate((link) => getComputedStyle(link).backgroundColor)).not.toBe(
+    await column.getByRole('link', { name: 'Users' }).evaluate((link) => getComputedStyle(link).backgroundColor),
+  );
+  // The column names the group: before the title its name is only read out.
+  expect((await group.boundingBox())?.width).toBeLessThanOrEqual(1);
+
+  // The settings are too many to be tabs: the column lists them below their page.
+  await page.goto(consoleUrl('/admin-panel?section=plugin_list_and_enable'));
+  const sections = page.getByRole('navigation', { name: 'Sections' });
+  await expect(sections.getByRole('link')).toHaveCount(16);
+  expect((await sections.boundingBox())?.width).toBeLessThan(256);
+
+  // A window with no room for the column has the name above the title, and one control for the settings.
+  await page.setViewportSize({ width: 600, height: 800 });
+  await expect(sections.getByRole('combobox')).toBeVisible();
+  await expect(sections.getByRole('link')).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Settings', exact: true })).toBeHidden();
+  await page.goto(consoleUrl('/teams'));
+  await expect(column).toBeHidden();
+  const [above, below] = [await group.boundingBox(), await title.boundingBox()];
+  expect(above?.width).toBeGreaterThan(20);
+  expect((above?.y ?? 0) + (above?.height ?? 0)).toBeLessThanOrEqual(below?.y ?? 0);
+  expect(above?.x).toBe(below?.x);
+  expect((await page.getByRole('main').boundingBox())?.width).toBe(600);
+});
+
 test('narrow_navigation_opens_closes_and_returns_focus', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await signIn(page, seed().admin);

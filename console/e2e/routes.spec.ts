@@ -167,6 +167,8 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
       [1440, 900],
     ] as const) {
       await page.setViewportSize({ width, height });
+      // The page takes note of its new size before it is painted again.
+      await page.evaluate(() => new Promise((painted) => requestAnimationFrame(() => requestAnimationFrame(painted))));
       for (const wrong of await misfits(page, width === 390)) failing.push(`${width} ${at}: ${wrong}`);
     }
   };

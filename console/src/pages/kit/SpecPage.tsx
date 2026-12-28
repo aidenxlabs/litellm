@@ -1,11 +1,13 @@
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { useMe } from '../../auth/AuthProvider';
-import { Icon } from '../../components/Icon';
+import { useNarrow } from '../../components/DataTable';
 import { SidePanelScope } from '../../components/SidePanel';
+import { SectionLinks, SectionMarks, underHeadings } from '../../shell/GroupNav';
+import type { SectionMark } from '../../shell/GroupNav';
 import { PageTitle, TitleSlot } from '../../shell/Layout';
 import { RequirePermission } from '../../shell/RequirePermission';
 import { publicPageIds } from '../../routes';
@@ -26,7 +28,8 @@ export interface SectionItem {
 
 /** The sections of a page, one at a time, with a directory of them. The address names the one shown
  * (`?section=`); without one, or with one the page does not have, it is the first. What else the address
- * says is of that section, and does not go along to another. A section is
+ * says is of that section, and does not go along to another. Sections in `groups` are too many for tabs:
+ * the column beside the page lists them, and in a narrow window one control. A section is
  * rendered when it is first opened and only hidden after that: it keeps what was typed and reads
  * its data once. Its title is not repeated below the tab that says it. */
 export function Sections({
@@ -60,54 +63,58 @@ export function Sections({
     heading.current?.focus();
   }, [shown]);
 
-  const listed = (groups ?? [{ title: undefined, keys: items.map((item) => item.key) }]).map((group) => ({
-    title: group.title,
-    items: group.keys.flatMap((key) => items.filter((item) => item.key === key)),
-  }));
-  const option = (item: SectionItem) => (
-    <option key={item.key} value={item.key}>
-      {unsaved.has(item.key) ? t('kit.unsavedTitle', { title: item.title }) : item.title}
+  const marks = (groups ?? [{ title: undefined, keys: items.map((item) => item.key) }]).flatMap((group) =>
+    group.keys.flatMap((key) =>
+      items
+        .filter((item) => item.key === key)
+        .map(
+          (item): SectionMark => ({
+            key,
+            title: item.title,
+            group: group.title === undefined ? undefined : t(group.title),
+            locked: item.locked,
+            unsaved: unsaved.has(key),
+            shown: key === shown,
+          }),
+        ),
+    ),
+  );
+  const beside = groups !== undefined;
+  const narrow = useNarrow();
+  const { publish } = useContext(SectionMarks);
+  // Told before the page is painted: the column is never a step behind it.
+  useLayoutEffect(() => {
+    if (beside) publish(pageId, marks);
+  });
+  useLayoutEffect(() => (beside ? () => publish(pageId, []) : undefined), [beside, pageId, publish]);
+
+  const option = (mark: SectionMark) => (
+    <option key={mark.key} value={mark.key}>
+      {mark.unsaved ? t('kit.unsavedTitle', { title: mark.title }) : mark.title}
     </option>
   );
   return (
-    <div className={groups === undefined ? 'sections' : 'sections grouped'}>
-      <nav className="directory" aria-label={t('kit.sections')}>
-        <select
-          aria-label={t('kit.sections')}
-          value={shown}
-          onChange={(event) => void navigate({ search: sectionAddress(event.target.value) })}
-        >
-          {listed.map((group) =>
-            group.title === undefined ? (
-              group.items.map(option)
-            ) : (
-              <optgroup key={group.title} label={t(group.title)}>
-                {group.items.map(option)}
-              </optgroup>
-            ),
-          )}
-        </select>
-        {listed.map((group) => (
-          <div key={group.title ?? ''}>
-            {group.title === undefined ? null : <p>{t(group.title)}</p>}
-            <ul>
-              {group.items.map((item) => (
-                <li key={item.key}>
-                  <Link to={{ search: sectionAddress(item.key) }} aria-current={item.key === shown ? 'true' : undefined}>
-                    {item.title}
-                  </Link>
-                  {unsaved.has(item.key) ? <span className="unsaved">{t('kit.unsaved')}</span> : null}
-                  {item.locked === undefined ? null : (
-                    <span role="img" aria-label={t('kit.licenseLocked', { feature: item.locked })}>
-                      <Icon name="lock" />
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </nav>
+    <div className={beside ? 'sections grouped' : 'sections'}>
+      {beside && !narrow ? null : (
+        <nav className="directory" aria-label={t('kit.sections')}>
+          <select
+            aria-label={t('kit.sections')}
+            value={shown}
+            onChange={(event) => void navigate({ search: sectionAddress(event.target.value) })}
+          >
+            {underHeadings(marks).map(({ heading, sections }) =>
+              heading === undefined ? (
+                sections.map(option)
+              ) : (
+                <optgroup key={heading} label={heading}>
+                  {sections.map(option)}
+                </optgroup>
+              ),
+            )}
+          </select>
+          {beside ? null : <SectionLinks sections={marks} />}
+        </nav>
+      )}
       <SettingsPage>
         <div>
           {items
@@ -117,7 +124,7 @@ export function Sections({
                 <h2
                   ref={item.key === shown ? heading : undefined}
                   id={`${pageId}-${item.key}`}
-                  className={groups === undefined ? 'visually-hidden' : undefined}
+                  className={beside ? undefined : 'visually-hidden'}
                   tabIndex={-1}
                 >
                   {item.title}

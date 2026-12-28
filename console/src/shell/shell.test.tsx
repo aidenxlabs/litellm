@@ -209,8 +209,12 @@ describe('shell', () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);
     renderApp('/teams');
-    const nav = await openAllPages();
     const drawingOf = (link: HTMLElement) => (link.firstChild as Element | null)?.querySelector?.('path')?.getAttribute('d');
+    const column = await screen.findByRole('navigation', { name: 'Access' });
+    const beside = within(column).getAllByRole('link').map(drawingOf);
+    const nav = await openAllPages();
+    // The column beside the page draws its pages as the menu does.
+    expect(within(within(nav).getByRole('list', { name: 'Access' })).getAllByRole('link').map(drawingOf)).toEqual(beside);
     for (const list of within(nav).getAllByRole('list')) {
       const drawings = within(list).getAllByRole('link').map(drawingOf);
       expect(drawings).not.toContain(undefined);
@@ -265,8 +269,39 @@ describe('shell', () => {
       // The title is the page's name alone; the group stands before it.
       const title = await screen.findByRole('heading', { level: 1, name });
       expect(title.previousElementSibling?.textContent, path).toBe(group);
+      // It is a line of its own above the title, no step of a path before it.
+      expect(title.parentElement?.querySelector('p svg'), path).toBeNull();
+      expect(screen.queryByRole('navigation', { name: group ?? /./ }) === null, path).toBe(group === undefined);
       cleanup();
     }
+  });
+
+  it('the_group_column_lists_the_pages_of_the_open_page', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    renderApp('/teams');
+    const column = await screen.findByRole('navigation', { name: 'Access' });
+    const named = () => within(column).getAllByRole('link').map((link) => link.textContent);
+    expect(named()).toEqual(['API keys', 'Teams', 'Users', 'Organizations', 'Projects', 'Access groups', 'Budgets', 'Tags']);
+    expect(within(column).getByRole('link', { current: 'page' })).toHaveTextContent('Teams');
+    // It comes before the page, and goes along with it.
+    expect(column.compareDocumentPosition(screen.getByRole('main'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await userEvent.click(within(column).getByRole('link', { name: 'Budgets' }));
+    await screen.findByRole('heading', { level: 1, name: 'Budgets' });
+    expect(within(column).getByRole('link', { current: 'page' })).toHaveTextContent('Budgets');
+
+    // Only what the caller may open is in it.
+    cleanup();
+    await signIn(gateway.member);
+    renderApp('/api-keys');
+    const own = await screen.findByRole('navigation', { name: 'Access' });
+    expect(within(own).queryByRole('link', { name: 'Organizations' })).toBeNull();
+
+    // A page of no group has none.
+    cleanup();
+    renderApp('/change-password');
+    await screen.findByRole('heading', { level: 1, name: 'Change password' });
+    expect(screen.queryAllByRole('navigation')).toEqual([]);
   });
 
   it('nav_search_lists_matching_pages_of_the_caller_only', async () => {

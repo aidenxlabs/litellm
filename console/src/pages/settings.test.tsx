@@ -11,6 +11,7 @@ import type { Who } from '../test/pages';
 import { flatten, readAt, undeclared, writeAt } from './kit/settingDraft';
 import type { SettingField, SettingPanel } from './kit/types';
 import { fillPath } from './kit/write';
+import { adminPanelGroups } from './specs/adminPanel';
 
 beforeEach(async () => {
   await strictI18n();
@@ -489,10 +490,29 @@ describe('settings', () => {
     expect(within(scope).queryByRole('button', { name: say('kit.loadLatest') })).toBeNull();
   });
 
+  it('settings::the_sections_of_the_admin_panel_are_listed_once', async () => {
+    await openSettings('admin-panel.session_limits');
+    const column = screen.getByRole('navigation', { name: say('shell.navGroup.settings') });
+    const directory = screen.getByRole('navigation', { name: say('kit.sections') });
+    // Under the page they are of, not in the page.
+    expect(within(column).getByRole('link', { current: 'page' }).closest('li')).toContainElement(directory);
+    const named = within(directory).getAllByRole('link').map((link) => link.textContent);
+    expect(named).toEqual(adminPanelGroups.flatMap(({ keys }) => keys.map((key) => say(`pages.admin-panel.${key}`))));
+    expect(named).toHaveLength(16);
+    expect([...directory.querySelectorAll('p')].map((title) => title.textContent)).toEqual(
+      adminPanelGroups.map(({ title }) => say(title)),
+    );
+    // They leave with the page.
+    await userEvent.click(within(column).getByRole('link', { name: say('nav.ui-theme') }));
+    await screen.findByRole('heading', { level: 1, name: say('nav.ui-theme') });
+    expect(screen.queryByRole('navigation', { name: say('kit.sections') })).toBeNull();
+  });
+
   it('settings::a_section_with_unsaved_changes_is_marked_in_the_directory', async () => {
     const { scope } = await openSettings('admin-panel.session_limits');
     const item = () => {
-      const directory = screen.getByRole('navigation', { name: say('kit.sections') });
+      const column = screen.getByRole('navigation', { name: say('shell.navGroup.settings') });
+      const directory = within(column).getByRole('navigation', { name: say('kit.sections') });
       const title = say('pages.admin-panel.session_limits');
       return within(directory).getByRole('link', { name: title }).closest('li') as HTMLElement;
     };

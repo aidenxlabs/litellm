@@ -133,7 +133,8 @@ describe('admin-panel', () => {
 
   it('pages_admin_panel::a_section_without_its_license_is_marked_in_the_directory', async () => {
     const item = async (fn: string) => {
-      const directory = await screen.findByRole('navigation', { name: say('kit.sections') });
+      const column = await screen.findByRole('navigation', { name: say('shell.navGroup.settings') });
+      const directory = await within(column).findByRole('navigation', { name: say('kit.sections') });
       return within(directory).getByRole('link', { name: say(`pages.admin-panel.${fn}`) }).closest('li') as HTMLElement;
     };
     const locked = say('kit.licenseLocked').replace('{{feature}}', 'scoped_ip_allowlist');
