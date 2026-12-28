@@ -86,16 +86,17 @@ export function toolText(result: McpToolResult): string {
     .join('\n');
 }
 
-/** Where this browser keeps the team the caller chose last. Only a convenience: it is shared with nobody. */
+/** Where this browser keeps the teams the caller chose, the last one first. Only a convenience: it is shared
+ * with nobody. */
 const CHOSEN = 'litellm.console.team.';
 
-function readChosen(user: string): KnownObject | undefined {
+function readChosen(user: string): KnownObject[] {
   try {
-    const held = JSON.parse(window.localStorage.getItem(CHOSEN + user) ?? '{}') as Partial<Record<keyof KnownObject, unknown>>;
-    return typeof held.id === 'string' && typeof held.name === 'string' ? { id: held.id, name: held.name } : undefined;
+    const held = JSON.parse(window.localStorage.getItem(CHOSEN + user) ?? '[]') as Partial<Record<keyof KnownObject, unknown>>[];
+    return held.flatMap(({ id, name }) => (typeof id === 'string' && typeof name === 'string' ? [{ id, name }] : []));
   } catch {
     // No storage, or something else under this name: no team was chosen.
-    return undefined;
+    return [];
   }
 }
 
@@ -115,6 +116,8 @@ export interface Team {
   joins: boolean;
   /** Whether it was chosen on this page. */
   chosen: boolean;
+  /** Whether another one is being changed to: one at a time, because the caller may be put into it. */
+  busy: boolean;
   reload: () => void;
   change: (id: string) => Promise<void>;
 }
@@ -131,13 +134,15 @@ function useTeam(): Team {
   const own = teamsOf(grants);
   const [picked, setPicked] = useState(() => readChosen(user));
   const [chosen, setChosen] = useState(false);
-  const id = picked !== undefined && (own.includes(picked.id) || holds('org')) ? picked.id : own[0];
+  const [busy, setBusy] = useState(false);
+  const last = picked[0]?.id;
+  const id = last !== undefined && (own.includes(last) || holds('org')) ? last : own[0];
   const adds = can('teams:read') && can('memberships:write');
   const { state: known, reload } = useLoad<readonly KnownObject[]>(
     async (signal) => {
       // A member may not read its own team: that goes by the name it was chosen by, or by its id.
       const nameOf = async (team: string) => {
-        const kept = picked?.id === team ? picked.name : team;
+        const kept = picked.find((one) => one.id === team)?.name ?? team;
         if (!can('teams:read')) return kept;
         return request<KnownObject>('GET', `/admin/v1/teams/${team}`, { signal }).then(({ data }) => data.name, () => kept);
       };
@@ -163,8 +168,7 @@ function useTeam(): Team {
     if (refused !== undefined && !now.includes(team)) throw refused;
   }
 
-  async function change(next: string) {
-    if (next === id) return;
+  async function changeTo(next: string) {
     let name = listed.find((team) => team.id === next)?.name;
     if (!own.includes(next)) {
       let usable = false;
@@ -175,18 +179,29 @@ function useTeam(): Team {
       }
       if (!usable) await join(next);
     }
-    const team = { id: next, name: name ?? next };
-    setPicked(team);
+    // The names of the others the caller is in are kept too: it may not be able to read them.
+    const teams = [{ id: next, name: name ?? next }, ...picked.filter((team) => team.id !== next && own.includes(team.id))];
+    setPicked(teams);
     setChosen(true);
     try {
-      window.localStorage.setItem(CHOSEN + user, JSON.stringify(team));
+      window.localStorage.setItem(CHOSEN + user, JSON.stringify(teams));
     } catch {
       // Storage can be unavailable (private window) or full; the choice then lasts for this page only.
     }
   }
 
+  async function change(next: string) {
+    if (busy || next === id) return;
+    setBusy(true);
+    try {
+      await changeTo(next);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const joins = adds ? holds('platform') : listed.some((team) => !own.includes(team.id));
-  return { id, known, adds, joins, chosen, reload, change };
+  return { id, known, adds, joins, chosen, busy, reload, change };
 }
 
 export function usePlayground() {
@@ -198,31 +213,30 @@ export function usePlayground() {
     const keys = holder.current;
     // Every step reads the signal: a page left while it loads sends no further session request.
     const base = (await getUiConfig(signal)).data.data_plane_base_url;
-    const first = await keys.current(signal);
-    const listed = await listModels(base, first, signal);
-    const send = async (
+    const listed = await keys.call((key) => listModels(base, key, signal), signal);
+    const send = (
       method: string,
       path: string,
       body: unknown,
       extra: Record<string, string>,
       abort?: AbortSignal,
-    ) => {
-      const secret = await keys.current();
-      const headers: Record<string, string> = {
-        authorization: `Bearer ${secret}`,
-        accept: 'application/json, text/event-stream',
-        ...extra,
-      };
-      const init: RequestInit = { method, headers, credentials: 'omit' };
-      if (body !== undefined) {
-        headers['content-type'] = 'application/json';
-        init.body = JSON.stringify(body);
-      }
-      if (abort !== undefined) init.signal = abort;
-      const resp = await runtime.fetch(`${base}${path}`, init);
-      if (!resp.ok) throw await toApiError(resp);
-      return resp;
-    };
+    ) =>
+      keys.call(async (secret) => {
+        const headers: Record<string, string> = {
+          authorization: `Bearer ${secret}`,
+          accept: 'application/json, text/event-stream',
+          ...extra,
+        };
+        const init: RequestInit = { method, headers, credentials: 'omit' };
+        if (body !== undefined) {
+          headers['content-type'] = 'application/json';
+          init.body = JSON.stringify(body);
+        }
+        if (abort !== undefined) init.signal = abort;
+        const resp = await runtime.fetch(`${base}${path}`, init);
+        if (!resp.ok) throw await toApiError(resp);
+        return resp;
+      });
     const narrow = (servers: readonly string[]) => ({ 'x-mcp-servers': servers.join(',') });
     return {
       team: keys.team,
@@ -273,35 +287,35 @@ function TeamField({ team, onDone }: { team: Team; onDone?: () => void }) {
   const id = useId();
   const [value, setValue] = useState('');
   const [wrong, setWrong] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<unknown>(undefined);
+  const said = [team.joins ? `${id}-joins` : '', wrong ? `${id}-wrong` : ''].filter((one) => one !== '').join(' ');
 
   async function choose(next: string) {
-    // One at a time: the caller may be put into the team.
-    if (busy) return;
+    if (team.busy) return;
     setFailure(undefined);
     if (!WHOLE_ID.test(next)) return setWrong(true);
-    setBusy(true);
     try {
       await team.change(next.toUpperCase());
       onDone?.();
     } catch (error) {
       setFailure(error);
-    } finally {
-      setBusy(false);
     }
   }
 
   return (
     <div className="team-field">
-      {team.joins ? <p className="hint">{t('team.joins')}</p> : null}
+      {team.joins ? (
+        <p id={`${id}-joins`} className="hint">
+          {t('team.joins')}
+        </p>
+      ) : null}
       <label htmlFor={id}>{t('fields.team_id')}</label>
       <ObjectPicker
         id={id}
         kind="team"
         value={value}
         onChange={(next) => {
-          if (busy) return;
+          if (team.busy) return;
           setValue(next);
           setWrong(false);
         }}
@@ -309,14 +323,14 @@ function TeamField({ team, onDone }: { team: Team; onDone?: () => void }) {
         known={{ items: team.known.status === 'ready' ? team.known.data : [], only: !team.adds }}
         required={false}
         invalid={wrong}
-        describedBy={wrong ? `${id}-wrong` : undefined}
+        describedBy={said === '' ? undefined : said}
       />
       {wrong ? (
         <p id={`${id}-wrong`} role="alert">
           {t('kit.wholeId')}
         </p>
       ) : null}
-      {busy ? <p role="status">{t('shell.loading')}</p> : null}
+      {team.busy ? <p role="status">{t('shell.loading')}</p> : null}
       {failure === undefined ? null : <TeamFailure error={failure} />}
     </div>
   );
@@ -348,7 +362,8 @@ function TeamPanel({ id, team, onDone }: { id: string; team: Team; onDone: () =>
 function TeamSwitch({ team }: { team: Team }) {
   const { t } = useTranslation();
   const id = useId();
-  const { open, setOpen, close, button, around } = useHanging();
+  // What came of a choice is said in it, so it stays until that is known.
+  const { open, setOpen, close, button, around } = useHanging(team.busy);
   const known = team.known.status === 'ready' ? team.known.data : [];
   const shown = known.length > (team.adds ? 0 : 1);
   useEffect(() => {
@@ -363,7 +378,9 @@ function TeamSwitch({ team }: { team: Team }) {
         type="button"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          if (!open || !team.busy) setOpen(!open);
+        }}
       >
         <span>
           <Text>{t('team.current', { name: known[0]?.name })}</Text>

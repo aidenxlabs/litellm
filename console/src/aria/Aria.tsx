@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { getUiConfig, issuePlaygroundKey, listModels } from '../api/client';
+import { ApiError } from '../api/errors';
 import { JsonText } from '../components/Json';
 import { Text } from '../components/Text';
 import { useMe } from '../auth/AuthProvider';
@@ -38,9 +39,22 @@ export class KeyHolder {
     this.key = { secret: data.secret, expiresAt: Date.parse(data.expires_at) };
     return data.secret;
   }
+
+  /** Makes a call with the key. The gateway keeps one key for a team and its user: when somebody else, such as
+   * the assistant beside a conversation, was given a newer one, this one is refused, and made anew once. */
+  async call<T>(send: (secret: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const secret = await this.current(signal);
+    try {
+      return await send(secret);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) throw error;
+      if (this.key?.secret === secret) this.key = undefined;
+      return send(await this.current(signal));
+    }
+  }
 }
 
-export function firstTeam(grants: { scope: { type: string; id?: string } }[]): string | undefined {
+function firstTeam(grants: { scope: { type: string; id?: string } }[]): string | undefined {
   for (const grant of grants) {
     if (grant.scope.type === 'team' && grant.scope.id !== undefined) return grant.scope.id;
   }
@@ -103,14 +117,12 @@ export function Aria({ assistant }: { assistant: Assistant }) {
   useEffect(() => {
     if (!open || disabled || team === undefined || models.length > 0) return undefined;
     const controller = new AbortController();
-    holder.current ??= new KeyHolder(team);
+    const keys = (holder.current ??= new KeyHolder(team));
     void (async () => {
       try {
         const config = await getUiConfig(controller.signal);
         dataPlane.current = config.data.data_plane_base_url;
-        const key = await holder.current?.current(controller.signal);
-        if (key === undefined) return;
-        const reply = await listModels(dataPlane.current, key, controller.signal);
+        const reply = await keys.call((key) => listModels(dataPlane.current, key, controller.signal), controller.signal);
         const ids = reply.data.data.map((entry) => entry.id);
         setModels(ids);
         setModel((current) => (current === '' ? (ids[0] ?? '') : current));
@@ -149,7 +161,7 @@ export function Aria({ assistant }: { assistant: Assistant }) {
     if (text === '' || model === '' || keys === undefined) return;
     session.current ??= new AgentSession({
       dataPlaneBase: dataPlane.current,
-      playgroundKey: () => keys.current(),
+      withKey: (send) => keys.call(send),
       model,
       allowWrites,
       systemPrompt: SYSTEM_PROMPT,

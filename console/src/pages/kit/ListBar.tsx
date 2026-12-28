@@ -37,19 +37,19 @@ const isWhole = (name: string, value: string): boolean =>
 const filterLabel = (t: TFunction, name: string): string => t([`filters.${name}`, `fields.${name}`]);
 
 /** What opens below its button, over what is there. Its button and Escape close it, which gives the button
- * the focus, and so does going elsewhere, by a click or with the focus. */
-export function useHanging() {
+ * the focus, and so does going elsewhere, by a click or with the focus; while it is `held` nothing does. */
+export function useHanging(held = false) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || held) return undefined;
     const outside = (event: Event) => {
       if (!(event.target instanceof Node && box.current?.contains(event.target))) setOpen(false);
     };
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
-  }, [open]);
+  }, [open, held]);
   const close = () => {
     button.current?.focus();
     setOpen(false);
@@ -62,10 +62,10 @@ export function useHanging() {
       if (event.key !== 'Escape' || !open || event.defaultPrevented || isComposing(event)) return;
       // It closes this, not the panel beside the list.
       event.preventDefault();
-      close();
+      if (!held) close();
     },
     onBlur: ({ relatedTarget, currentTarget }: FocusEvent) => {
-      if (relatedTarget instanceof Node && !currentTarget.contains(relatedTarget)) setOpen(false);
+      if (!held && relatedTarget instanceof Node && !currentTarget.contains(relatedTarget)) setOpen(false);
     },
   };
   return { open, setOpen, close, button, around };

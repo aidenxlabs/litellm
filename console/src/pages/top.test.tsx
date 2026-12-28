@@ -4,6 +4,7 @@ import axe from 'axe-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { request, runtime } from '../api/request';
+import { issuePlaygroundKey } from '../api/client';
 import type { Me } from '../api/client';
 import { ApiError } from '../api/errors';
 import type { FullUiConfig } from './custom/uiConfig';
@@ -844,7 +845,7 @@ describe('top', () => {
       renderApp('/chat');
       const user = userEvent.setup();
       expect(await screen.findByRole('heading', { level: 2, name: say('team.choose') })).toBeInTheDocument();
-      expect(screen.getByText(say('team.joins'))).toBeInTheDocument();
+      expect(teamField()).toHaveAccessibleDescription(say('team.joins'));
       expect(screen.queryByRole('form', { name: say('actions.send') })).toBeNull();
       const writes = watchWrites();
       await user.click(await teamListed(name));
@@ -930,9 +931,15 @@ describe('top', () => {
       expect(await teamButton(name)).toHaveFocus();
       expect(writes.map(({ path }) => path)).toEqual([`/admin/v1/teams/${id}/join`, '/admin/v1/me/playground-keys']);
       expect((await whoAmI()).grants).toContainEqual({ role: 'member', scope: { type: 'team', id } });
-      // The name it was chosen by is what it is called on the next visit too.
+      // The name it was chosen by is what it is called from then on, back in the other team and on the next visit.
+      await user.click(await teamButton(name));
+      await user.click(await teamListed(own));
+      await user.click(await teamButton(own));
+      expect(teamsListed()).toEqual([own, name]);
       cleanup();
       renderApp('/chat');
+      await user.click(await teamButton(own));
+      await user.click(await teamListed(name));
       expect(await teamButton(name)).toBeInTheDocument();
     } finally {
       cleanup();
@@ -1018,7 +1025,7 @@ describe('top', () => {
     renderApp('/chat');
     await teamButton(name);
     const kept = window.localStorage.getItem(`litellm.console.team.${gateway.org_admin.user_id}`);
-    expect(JSON.parse(kept ?? 'null')).toEqual({ id, name });
+    expect(JSON.parse(kept ?? 'null')).toEqual([{ id, name }]);
     for (const call of model.completions()) {
       expect(JSON.stringify({ ...window.localStorage })).not.toContain((call.authorization ?? '').slice('Bearer '.length));
     }
@@ -1061,6 +1068,138 @@ describe('top', () => {
     renderApp('/chat');
     await modelsCome();
     expect(writes.map(({ body }) => body)).toEqual([{ team_id: own }]);
+  });
+
+  it('chat::the_choice_stays_open_until_the_caller_is_in_the_team', async () => {
+    const gateway = wire();
+    wireModel(model, gateway);
+    await signIn(gateway.admin);
+    const base = await newTeam(gateway.org_admin.org_id);
+    const first = await newTeam(gateway.org_admin.org_id);
+    const second = await newTeam(gateway.org_admin.org_id);
+    const { user_id } = await whoAmI();
+    const teamsOfAdmin = async () => (await whoAmI()).grants.flatMap(({ scope }) => (scope.type === 'team' ? [scope.id] : []));
+    await addTo(base.id, user_id, 'member');
+    try {
+      renderApp('/chat');
+      await modelsCome();
+      const user = userEvent.setup();
+      // A team that refuses the caller says why, although they turned away meanwhile.
+      const refused = holdBack('POST', '/admin/v1/teams/');
+      await user.click(await teamButton(base.name));
+      await user.click(await teamListed('platform-system'));
+      await screen.findByText(say('shell.loading'));
+      await user.keyboard('{Escape}');
+      await user.click(screen.getByLabelText(say('fields.message')));
+      await user.click(await teamButton(base.name));
+      expect(teamField()).toBeInTheDocument();
+      refused.go();
+      expect(await screen.findByRole('alert')).toHaveTextContent('a system team has no members');
+      refused.stop();
+      await user.keyboard('{Escape}');
+      cleanup();
+
+      // The sections of the playground work for one team: another cannot be chosen in the next one meanwhile.
+      renderApp('/playground');
+      const held = holdBack('POST', '/admin/v1/teams/');
+      const writes = watchWrites();
+      await user.click(await teamButton(base.name));
+      await user.click(await teamListed(first.name));
+      await screen.findByText(say('shell.loading'));
+      await user.click(
+        screen.getByRole('link', { name: say('pages.playground.endpoint_matrix_chat_responses_messages_images_audio_embeddings_realtime') }),
+      );
+      await user.click(await teamButton(base.name));
+      await user.click(await teamListed(second.name));
+      held.go();
+      await teamButton(first.name);
+      expect(writes.map(({ path }) => path).filter((path) => path.endsWith('/members'))).toEqual([`/admin/v1/teams/${first.id}/members`]);
+      expect((await teamsOfAdmin()).sort()).toEqual([base.id, first.id].sort());
+    } finally {
+      cleanup();
+      for (const { id } of [base, first, second]) await takeOut(gateway, id, user_id);
+    }
+  });
+
+  it('chat::a_key_that_was_replaced_meanwhile_is_made_anew', async () => {
+    const gateway = wire();
+    await signIn(gateway.org_admin);
+    const { team_id } = gateway.org_admin;
+    const own = await nameOfTeam(team_id);
+    // Another window gets a key for the same team before this one was used: the gateway revokes this one.
+    const live = runtime.fetch;
+    const answers: number[] = [];
+    runtime.fetch = async (input, init) => {
+      // The data plane has the origin of the console, which is the gateway.
+      const url = new URL(String(input), gateway.base_url);
+      if (url.pathname !== '/v1/models') return live(url, init);
+      if (answers.length === 0) await issuePlaygroundKey(team_id);
+      const answer = await live(url, init);
+      answers.push(answer.status);
+      return answer;
+    };
+    renderApp('/chat');
+    expect(await teamButton(own)).toBeInTheDocument();
+    expect(composer()).toBeInTheDocument();
+    expect(answers).toEqual([401, 200]);
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat$/);
+  });
+
+  it('chat::the_assistant_and_the_conversation_of_one_team_both_go_on', async () => {
+    const gateway = wire();
+    wireModel(model, gateway);
+    await signIn(gateway.admin);
+    const { id, name } = await newTeam(gateway.org_admin.org_id);
+    const { user_id } = await whoAmI();
+    // The model in the place of the data plane takes the newest key only, as the gateway does.
+    const live = runtime.fetch;
+    let newest = '';
+    let refused = 0;
+    runtime.fetch = async (input, init) => {
+      if (String(input).startsWith(model.url) && new Headers(init?.headers).get('authorization') !== `Bearer ${newest}`) {
+        refused += 1;
+        return new Response('{}', { status: 401 });
+      }
+      const answer = await live(input, init);
+      if (new URL(String(input)).pathname === '/admin/v1/me/playground-keys') {
+        newest = ((await answer.clone().json()) as { secret: string }).secret;
+      }
+      return answer;
+    };
+    try {
+      renderApp('/chat');
+      const user = userEvent.setup();
+      await teamListed(name);
+      await user.keyboard('{Control>}j{/Control}');
+      const assistant = within(await screen.findByRole('complementary', { name: say('aria.title') }));
+      expect(assistant.getByText(say('aria.noTeam'))).toBeInTheDocument();
+      await user.click(await teamListed(name));
+      await modelsCome();
+      await waitFor(() => expect(assistant.getByLabelText(say('aria.model'))).toHaveValue('model-a'));
+      const chat = async (answer: string) => {
+        model.says.push(answer);
+        await user.type(within(composer()).getByLabelText(say('fields.message')), 'a question');
+        await user.click(within(composer()).getByRole('button', { name: say('actions.send') }));
+        await screen.findByText(answer);
+      };
+      const assist = async (content: string) => {
+        model.replies.push({ content });
+        await user.type(assistant.getByLabelText(say('aria.input')), 'a request');
+        await user.click(assistant.getByRole('button', { name: say('aria.send') }));
+        await assistant.findByText(content);
+      };
+      await chat('chat one');
+      await assist('assistant one');
+      await chat('chat two');
+      await assist('assistant two');
+      expect(refused).toBeGreaterThan(2);
+      expect(screen.getByText('chat one')).toBeInTheDocument();
+      expect(assistant.queryByText(say('aria.unreachable'))).toBeNull();
+      expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat$/);
+    } finally {
+      cleanup();
+      await takeOut(gateway, id, user_id);
+    }
   });
 
   it('chat::a_caller_no_team_is_open_to_is_told_whom_to_ask', async () => {

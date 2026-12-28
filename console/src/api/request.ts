@@ -43,7 +43,6 @@ function jsonHeaders(opts: RequestOptions): Headers {
 async function parse<T>(resp: Response): Promise<Reply<T>> {
   if (!resp.ok) {
     const error = await toApiError(resp);
-    if (error.status === 401) runtime.onUnauthorized?.();
     const feature = error.licenseFeature;
     if (feature !== undefined) runtime.onLicenseRequired?.(feature);
     throw error;
@@ -66,7 +65,10 @@ export async function request<T>(
   const init: RequestInit = { method, headers, credentials: 'same-origin' };
   if (opts.body !== undefined) init.body = JSON.stringify(opts.body);
   if (opts.signal !== undefined) init.signal = opts.signal;
-  return parse<T>(await runtime.fetch(`${runtime.base}${path}`, init));
+  const resp = await runtime.fetch(`${runtime.base}${path}`, init);
+  // Only here: a key that is refused says nothing about the session.
+  if (resp.status === 401) runtime.onUnauthorized?.();
+  return parse<T>(resp);
 }
 
 /** A data-plane call (playground, assistant): never a cookie, always the caller's Bearer key. */

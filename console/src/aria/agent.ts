@@ -30,8 +30,8 @@ export type Step =
 
 export interface AgentConfig {
   dataPlaneBase: string;
-  /** The current playground key; called before every model request so an expired one is renewed. */
-  playgroundKey: () => Promise<string>;
+  /** Makes a model request with the current playground key; one that has expired or was replaced is renewed. */
+  withKey: <T>(send: (key: string) => Promise<T>) => Promise<T>;
   model: string;
   /** Whether the license allows changes; without it the model is not even offered the writes. */
   allowWrites: boolean;
@@ -136,19 +136,15 @@ export class AgentSession {
   }
 
   private async complete(signal?: AbortSignal): Promise<Completion['choices'][number]['message']> {
-    const key = await this.config.playgroundKey();
-    const { data } = await dataPlaneRequest<Completion>(
-      'POST',
-      `${this.config.dataPlaneBase}/v1/chat/completions`,
-      key,
-      {
+    const { data } = await this.config.withKey((key) =>
+      dataPlaneRequest<Completion>('POST', `${this.config.dataPlaneBase}/v1/chat/completions`, key, {
         body: {
           model: this.config.model,
           messages: this.messages,
           tools: toolsFor(this.config.allowWrites),
         },
         ...(signal === undefined ? {} : { signal }),
-      },
+      }),
     );
     const message = data.choices[0]?.message;
     if (message === undefined) throw new OperationError('the model returned no message');

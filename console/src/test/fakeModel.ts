@@ -83,7 +83,7 @@ export class FakeModel {
       res.end(JSON.stringify({ content: [{ type: 'text', text: this.toolAnswer(last?.body?.name ?? '') }] }));
       return;
     }
-    if (req.url === '/v1/chat/completions' && last?.body?.stream === false) {
+    if (req.url === '/v1/chat/completions' && last?.body?.stream !== true) {
       res.setHeader('content-type', 'application/json');
       const message = this.replies.shift() ?? { content: 'ok' };
       res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', ...message } }] }));
