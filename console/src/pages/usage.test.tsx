@@ -352,7 +352,7 @@ describe('usage', () => {
     await openAs('org_admin', 'logs');
     const orgSection = await sectionOf('logs', LOGS);
     const orgPanel = await openRow(orgSection, requestId);
-    await within(orgPanel).findByText('request_id', { selector: 'dt' });
+    await within(orgPanel).findAllByText('Request ID', { selector: 'dt' });
     expect(within(orgPanel).queryByRole('button', { name: say('actions.view_body') })).toBeNull();
     const denied = await request('GET', `/admin/v1/request-logs/${requestId}/body`).catch((error: unknown) => error);
     expect((denied as { status?: number }).status).toBe(403);
@@ -512,6 +512,62 @@ describe('usage', () => {
     expect(offered(report)).toEqual(named(['week', 'month', 'dates']));
   });
 
+  it('pages_usage::the_audit_log_names_who_did_what_to_which_object', async () => {
+    const [ann, core, acme, gone] = ['ann', 'core', 'acme', 'gone'].map(idOf) as [string, string, string, string];
+    const entry = { actor_kind: 'user', actor_id: ann, at: new Date().toISOString(), org_id: acme, details: {} };
+    await signIn(connectGateway().admin);
+    stub('/admin/v1/audit-logs', () => ({
+      items: [
+        { ...entry, id: idOf('one'), action: 'team.create', target_kind: 'team', target_id: core },
+        { ...entry, id: idOf('two'), action: 'org.update', target_kind: 'organization', target_id: acme },
+        { ...entry, id: idOf('three'), action: 'mcp_server.delete', target_kind: 'mcp_server', target_id: gone },
+      ],
+      next_cursor: null,
+    }));
+    const listed = (id: string, name: string) => () => ({ items: [{ id, name }], next_cursor: null });
+    stub('/admin/v1/users', listed(ann, 'Ann'));
+    stub('/admin/v1/teams', listed(core, 'Core'));
+    stub('/admin/v1/organizations', listed(acme, 'Acme'));
+    renderApp(entryOf('logs').path);
+    const section = await sectionOf('logs', 'audit_logs');
+    await within(section).findAllByText('Ann');
+    const heads = headings(section);
+    const cells = (at: number) => {
+      const row = within(section).getAllByRole('row')[at] as HTMLElement;
+      const shown = within(row).getAllByRole('cell').map((cell) => cell.textContent);
+      return ['Actor', 'Target kind', 'Target', 'Organization'].map((head) => shown[heads.indexOf(head)]);
+    };
+    expect(cells(1)).toEqual(['Ann', 'Team', 'Core', 'Acme']);
+    expect(cells(2)).toEqual(['Ann', 'Organization', 'Acme', 'Acme']);
+    // What is no longer there has no name but its id.
+    expect(cells(3)).toEqual(['Ann', 'MCP server', gone, 'Acme']);
+    // When it was and what was done come first, and the id of the entry last.
+    expect(heads.slice(0, 2)).toEqual(['At', 'Action']);
+    expect(heads.at(-1)).toBe('ID');
+  });
+
+  it('pages_usage::a_report_starts_with_what_its_numbers_are_of', async () => {
+    await signIn(connectGateway().admin);
+    const figures = { completion_tokens: 3, failed_requests: 0, requests: 34, spend: '0.5' };
+    stub('/admin/v1/analytics/model-insights', () => ({
+      items: [
+        { ...figures, model_group_id: null, period: '2026-12-28', provider: null },
+        { ...figures, model_group_id: null, period: '2026-12-27', provider: 'openai' },
+      ],
+    }));
+    renderApp(entryOf('model-insights').path);
+    const table = await screen.findByRole('table', { name: /model-insights/ });
+    // A column without a value in any row says nothing.
+    expect(within(table).getAllByRole('columnheader').map((head) => head.textContent)).toEqual([
+      'Period',
+      'Provider',
+      'Completion tokens',
+      'Failed requests',
+      'Requests',
+      'Spend',
+    ]);
+  });
+
   it('pages_usage::sampled_rows_show_the_sampled_data_notice', async () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);
@@ -599,7 +655,7 @@ describe('usage', () => {
     // Everything the gateway keeps of the request is still there, folded.
     const whole = within(panel).getByText('All recorded fields').closest('details') as HTMLDetailsElement;
     expect(whole.open).toBe(false);
-    expect(within(whole).getByText('error_code', { selector: 'dt' })).toBeInTheDocument();
+    expect(within(whole).getByText('Error code', { selector: 'dt' })).toBeInTheDocument();
 
     const user = userEvent.setup();
     await user.click(within(panel).getByRole('button', { name: 'Copy the request ID' }));
@@ -664,10 +720,9 @@ describe('usage', () => {
     renderApp(`/logs?team_id=${team}`);
     const section = await logsAsOpened();
     await loggedRow(section, 'req_one');
-    // Nothing is made here: what the title of the page offers is to read the list again.
-    const title = screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement;
-    expect(within(title).getByRole('button', { name: say('actions.reload') })).toBeVisible();
-    expect(within(section).queryByRole('button', { name: say('actions.reload') })).toBeNull();
+    // Nothing is made here: what the title of the list offers is to read it again.
+    const title = within(section).getByRole('heading', { name: say('blocks.request-logs') }).parentElement as HTMLElement;
+    expect(within(title).getAllByRole('button').map((button) => button.textContent)).toEqual([say('actions.reload')]);
     const quick = within(section).getByRole('group', { name: 'Show' });
     const button = (name: string) => within(quick).getByRole('button', { name });
     const names = ['All', 'Key refused', 'Too many requests', 'Provider error', 'Blocked by a guardrail', 'Slow'];
@@ -793,7 +848,7 @@ describe('usage', () => {
     clearBrowserCookies();
     answers.push(403);
     const closed = await show();
-    expect(await within(closed).findByRole('alert')).toHaveTextContent(say('shell.forbidden'));
+    expect(await within(closed).findByRole('alert')).toHaveTextContent(say('shell.refused'));
     expect(within(closed).queryByRole('button', { name: say('actions.retry') })).toBeNull();
   });
 
@@ -1061,8 +1116,8 @@ describe('usage', () => {
     await waitFor(() => expect(urls.some((url) => new URL(url).pathname === '/admin/v1/spend')).toBe(true));
     expect(urls.filter((url) => new URL(url).pathname.startsWith('/admin/v1/analytics'))).toEqual([]);
     expect(dates()).toEqual(before);
-    // The page's title offers the export, which is a tab of its own, and to read the overview again.
-    const title = screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement;
+    // The title of the overview offers the export, which is a tab of its own, and to read it again.
+    const title = within(section).getByRole('heading', { name: say('blocks.spend_overview') }).parentElement as HTMLElement;
     const read = urls.length;
     await userEvent.click(within(title).getByRole('button', { name: say('actions.reload') }));
     await waitFor(() => expect(urls.length).toBeGreaterThan(read));
@@ -1118,7 +1173,7 @@ describe('usage', () => {
     await within(section).findByText(kept.name);
     const urls = spy();
     const panel = await openRow(section, kept.id);
-    await within(panel).findByText('version', { selector: 'dt' });
+    await within(panel).findByText('Version', { selector: 'dt' });
     expect(urls.filter((url) => new URL(url).pathname === `/admin/v1/tags/${kept.id}`)).toHaveLength(1);
     // Another row goes: the panel stays with its own.
     await userEvent.click(await rowAction(section, 'delete', other.id));
@@ -1154,20 +1209,95 @@ describe('usage', () => {
   });
 
   it('lists::a_list_without_a_single_read_shows_the_row_and_sends_nothing', async () => {
-    await openAs('admin', 'users');
+    const limits = Object.fromEntries(Array.from({ length: 12 }, (_, at) => [`limit_of_kind_${String(at)}`, `each-${String(at)}`]));
+    await signIn(connectGateway().admin);
+    stub('/admin/v1/meta/roles', () => ({ roles: [{ name: 'tester', permissions: { short: 'one' }, limits }] }));
+    renderApp(entryOf('users').path);
     const section = await sectionOf('users', 'roles');
     await within(section).findAllByRole('row');
     await settled(section);
     const urls = spy();
     const panel = await openRow(section);
-    const permissions = within(panel).getByText('permissions', { selector: 'dt' }).parentElement?.querySelector('dd');
-    // A list among the values is JSON in color: on lines of its own when it is long, within the line in a table.
-    const held = JSON.parse(permissions?.querySelector('pre.json')?.textContent ?? 'null') as unknown;
-    expect(held).toEqual(expect.arrayContaining(['users:read']));
-    expect(permissions?.querySelectorAll('[data-kind="text"]')).toHaveLength((held as string[]).length);
+    const held = within(panel).getByText('Limits', { selector: 'dt' }).parentElement?.querySelector('dd');
+    // An object among the values is JSON in color: on lines of its own when it is long, within the line in a table.
+    expect(JSON.parse(held?.querySelector('pre.json')?.textContent ?? 'null')).toEqual(limits);
+    expect(held?.querySelectorAll('[data-kind="text"]')).toHaveLength(12);
     expect(section.querySelector('td pre')).toBeNull();
     expect(section.querySelectorAll('td .json [data-kind="text"]').length).toBeGreaterThan(0);
     expect(urls).toEqual([]);
+  });
+
+  it('lists::the_details_of_a_row_are_written_in_words', async () => {
+    await signIn(connectGateway().admin);
+    const row = { name: 'tester', permissions: ['teams:read', 'teams:write', 'spend:read'], platform_role: 'billing_admin', is_builtin: true, used_by: [], note: null };
+    stub('/admin/v1/meta/roles', () => ({ roles: [row, { ...row, name: 'other', is_builtin: false }] }));
+    renderApp(entryOf('users').path);
+    const section = await sectionOf('users', 'roles');
+    await settled(section);
+    const panel = await openRow(section, 'tester');
+    const facts = factsOf(panel);
+    expect(facts).toMatchObject({
+      Name: 'tester',
+      'Platform role': say('options.platform_role.billing_admin'),
+      'Is builtin': say('kit.yes'),
+      'Used by': say('kit.none'),
+      Note: say('kit.none'),
+    });
+    // What it may do stands by what it may do it to.
+    const allowed = within(panel).getByRole('table', { name: 'Permissions' });
+    expect(within(allowed).getAllByRole('row').map((one) => [...one.children].map((cell) => cell.textContent))).toEqual([
+      [say('kit.resource'), say('kit.allowed')],
+      ['Teams', 'Read, write'],
+      ['Spend', 'Read'],
+    ]);
+  });
+
+  it('lists::each_of_several_blocks_has_its_title_and_beside_it_what_it_offers', async () => {
+    await openAs('admin', 'models-and-endpoints');
+    const section = await sectionOf('models-and-endpoints', 'group_and_deployment_crud_enable_disable');
+    for (const of of ['model-groups', 'deployments']) {
+      const block = within(section).getByRole('region', { name: say(`blocks.${of}`) });
+      const head = within(block).getByRole('heading', { level: 3 }).parentElement as HTMLElement;
+      for (const does of ['create', 'reload']) {
+        expect(within(head).getByRole('button', { name: say(`actions.${does}`) })).toBeInTheDocument();
+      }
+    }
+  });
+
+  it('lists::a_section_of_one_block_is_named_by_its_tab_alone', async () => {
+    await openAs('admin', 'users');
+    const roles = await sectionOf('users', 'roles');
+    await settled(roles);
+    expect(within(roles).queryByRole('heading', { level: 3 })).toBeNull();
+  });
+
+  it('lists::a_block_the_caller_is_not_offered_leaves_no_title', async () => {
+    await openAs('org_admin', 'cost-tracking');
+    const section = await sectionOf('cost-tracking', 'catalog_versions_activate_rollback');
+    await settled(section);
+    expect(within(section).queryByRole('form', { name: say('actions.refresh') })).toBeNull();
+    // One block is left, and the tab names it.
+    expect(within(section).queryByRole('heading', { level: 3 })).toBeNull();
+  });
+
+  it('lists::a_list_with_nothing_to_narrow_it_by_has_its_columns_beside_its_actions', async () => {
+    await openAs('admin', 'budgets');
+    const title = (await screen.findByRole('heading', { level: 1 })).parentElement as HTMLElement;
+    const columns = await within(title).findByRole('button', { name: say('kit.columns') });
+    expect(within(title).getByRole('button', { name: say('actions.reload') })).toBeInTheDocument();
+    expect(screen.queryByRole('search', { name: say('kit.filter') })).toBeNull();
+    await userEvent.click(columns);
+    expect(within(title).getAllByRole('checkbox').length).toBeGreaterThan(0);
+  });
+
+  it('lists::a_page_of_one_section_shows_one_title', async () => {
+    await openAs('admin', 'workflows');
+    const section = await sectionOf('workflows', 'runs_list_detail_events_messages');
+    expect(within(section).getByRole('heading', { level: 2 })).toHaveClass('visually-hidden');
+    const blocks = () => within(section).getAllByRole('heading', { level: 3 }).map((title) => title.textContent);
+    expect(blocks()).toEqual([say('blocks.workflows/runs')]);
+    await chooseFor(section, { 'objects.workflow_run': SOME_ID });
+    expect(blocks()).toEqual(['runs', 'runs/{id}/events', 'runs/{id}/messages'].map((of) => say(`blocks.workflows/${of}`)));
   });
 
   it('lists::an_empty_list_says_whether_a_filter_or_the_absence_of_rows_is_why', async () => {
@@ -1235,6 +1365,7 @@ describe('usage', () => {
       ['/admin/v1/analytics/prompt-caching', 31],
       ['/admin/v1/analytics/prompt-caching/leaky-keys', 31],
       ['/admin/v1/spend', 366],
+      ['/admin/v1/subscription-accounts/usage', 3660],
     ]);
     for (const page of PAGES) {
       for (const [fn, entry] of Object.entries(specs[page] ?? {})) {
@@ -1299,7 +1430,7 @@ describe('usage', () => {
     await openAs('org_admin', 'usage');
     const section = await sectionOf('usage', 'subscription_accounts');
     await settled(section);
-    expect(within(section).queryByText(say('shell.failed'))).toBeNull();
+    expect(within(section).queryByRole('alert')).toBeNull();
     const refused = await request('POST', '/admin/v1/subscription-accounts', {
       body: {
         name: 'org-admin-global',
@@ -1311,6 +1442,61 @@ describe('usage', () => {
       idempotencyKey: crypto.randomUUID(),
     }).catch((error: unknown) => error);
     expect((refused as { status?: number }).status).toBe(403);
+  });
+});
+
+describe('what a page opens with', () => {
+  it('pages_usage::subscription_accounts_open_on_the_last_thirty_days', async () => {
+    const asked: string[] = [];
+    await openAs('admin', 'usage', () => {
+      const live = runtime.fetch;
+      runtime.fetch = (input, init) => {
+        const { pathname, search } = new URL(String(input));
+        if (pathname === '/admin/v1/subscription-accounts/usage') asked.push(search);
+        return live(input, init);
+      };
+      return Promise.resolve();
+    });
+    const section = await sectionOf('usage', 'subscription_accounts');
+    await settled(section);
+    const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+    // The gateway counts both days, and calls them by names of its own.
+    expect(asked).toEqual([`?start_date=${day(29)}&end_date=${day(0)}`]);
+    const range = within(section).getByLabelText(say('kit.window'));
+    expect(range).toHaveValue('month');
+    await userEvent.selectOptions(range, 'week');
+    await waitFor(() => expect(asked.at(-1)).toBe(`?start_date=${day(6)}&end_date=${day(0)}`));
+    await settled(section);
+    expect(within(section).queryByRole('alert')).toBeNull();
+  });
+
+  it('pages_usage::a_trace_link_that_is_not_set_can_be_set_beside_it', async () => {
+    // No template was ever saved here; the one this test saves is kept from the other tests.
+    let stored: unknown;
+    await openAs('admin', 'lens', () => {
+      const live = runtime.fetch;
+      runtime.fetch = (input, init) => {
+        if (new URL(String(input)).pathname !== '/admin/v1/settings/observability') return live(input, init);
+        if (init?.method === 'PUT') stored = JSON.parse(String(init.body));
+        return Promise.resolve(
+          stored === undefined
+            ? Response.json({ error: { code: 'not_found', message: 'not found' } }, { status: 404 })
+            : Response.json({ namespace: 'observability', value: stored, version: 1 }, { headers: { etag: '"1"' } }),
+        );
+      };
+      return Promise.resolve();
+    });
+    const section = await sectionOf('lens', 'jump_to_own_otel_backend_via_template');
+    expect(await within(section).findByText(say('widgets.trace_link_unset'))).toBeVisible();
+    const template = await within(section).findByLabelText(say('settings.observability.trace_url_template'));
+    expect(template).toHaveValue('');
+    expect(within(section).queryByRole('alert')).toBeNull();
+    fireEvent.change(template, { target: { value: 'https://traces.example.com/t/{trace_id}' } });
+    await userEvent.click(within(section).getByRole('button', { name: say('actions.save') }));
+    // The link is there as soon as its template is.
+    await userEvent.type(await within(section).findByLabelText(say('fields.trace_id')), 'abc 1');
+    await userEvent.click(within(section).getByRole('button', { name: say('actions.open_trace') }));
+    expect(await within(section).findByRole('link')).toHaveAttribute('href', 'https://traces.example.com/t/abc%201');
   });
 });
 

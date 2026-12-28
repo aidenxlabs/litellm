@@ -52,6 +52,9 @@ fn privileged_actions() -> Vec<Action> {
         Action::UpdateOrgProfile,
         Action::IngestExternalLogs,
         Action::RaiseBodyLimit,
+        Action::Test(AdminResource::Policies),
+        Action::Test(AdminResource::RouterProfiles),
+        Action::MakePublic(AdminResource::Agents),
     ]
 }
 

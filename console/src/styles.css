@@ -294,7 +294,9 @@ button.danger:hover {
 }
 
 button:disabled,
-button:disabled:hover {
+button:disabled:hover,
+button:is(.primary, .danger):disabled,
+button:is(.primary, .danger):disabled:hover {
   border-color: var(--line);
   background: var(--inset);
   color: var(--muted);
@@ -1651,8 +1653,8 @@ dl > div {
   border-bottom: 1px solid var(--line);
 }
 
-/* A document stands below its name: beside it there is no room for its lines. */
-dl > div:has(> dd > pre) {
+/* A document or a table stands below its name: beside it there is no room for its lines. */
+dl > div:has(> dd > :is(pre, .table-scroll)) {
   grid-template-columns: minmax(0, 1fr);
   gap: 0.5rem;
 }
@@ -1680,10 +1682,35 @@ main:not(.auth) {
 }
 
 main:not(.auth) > section,
-.sections section {
+.sections section,
+.block {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
+  align-content: start;
+}
+
+/* One of several blocks of a section: the space before it says that another one starts. */
+.block-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 2.25rem;
+}
+
+.block + * {
+  margin-top: 1rem;
+}
+
+/* Two that are compared stand side by side where there is room for both. */
+.compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  gap: 1.5rem 2rem;
+}
+
+.compare > .block {
+  margin-top: 0;
 }
 
 main:not(.auth) > section + section {
@@ -1701,8 +1728,25 @@ main div[role='group']:not(.table-scroll, .segments, .shortcuts, .chat, .transcr
   gap: 1rem;
 }
 
+/* A field outside of a form is as wide as one in it. */
+main div[role='group'] > select {
+  max-width: 48rem;
+}
+
 main div[role='group'] > button {
   justify-self: start;
+}
+
+/* What opens and closes a realtime session, and how it is. */
+.session {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.session > p {
+  margin-left: 0.5rem;
 }
 
 /* The events of a realtime session. */
@@ -1744,8 +1788,22 @@ main ol[aria-label]:not(.transcript > ol) > li {
   list-style: none;
 }
 
+/* What stands there before the first turn. */
+.transcript-start {
+  margin: auto;
+  padding: 2rem 1rem;
+  color: var(--muted);
+  text-align: center;
+  text-wrap: balance;
+}
+
+.transcript-start > p:first-child {
+  margin-bottom: 0.25rem;
+  color: var(--text);
+  font-size: 1.125rem;
+}
+
 .transcript li {
-  max-width: 48rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1773,7 +1831,7 @@ main ol[aria-label]:not(.transcript > ol) > li {
   display: inline;
 }
 
-.composer {
+form.composer {
   max-width: none;
   padding: 1rem;
   border: 1px solid var(--line);
@@ -1790,6 +1848,12 @@ main ol[aria-label]:not(.transcript > ol) > li {
   .composer > textarea {
     font-size: 0.875rem;
   }
+
+  /* All that stands in the row of the form is as high as its buttons. */
+  .composer-model > select,
+  .composer-tools > .filter > button {
+    min-height: 2.25rem;
+  }
 }
 
 .composer-tools {
@@ -1800,14 +1864,22 @@ main ol[aria-label]:not(.transcript > ol) > li {
   gap: 0.5rem;
 }
 
-.composer-tools > select {
+/* The name of the field stays beside it when the row breaks. */
+.composer-model {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.composer-model > select {
   width: auto;
   margin-top: 0;
   max-width: 100%;
 }
 
 /* In a line of controls a label stands before its own. */
-:is(.composer-tools, .table-foot > div) > label:has(+ select) {
+:is(.composer-model, .table-foot > div) > label:has(+ select) {
   margin: 0;
   padding: 0;
 }
@@ -1845,7 +1917,9 @@ main ol[aria-label]:not(.transcript > ol) > li {
 
 main > .chat {
   flex: 1 0 24rem;
+  width: min(100%, 52rem);
   min-height: 0;
+  margin-inline: auto;
 }
 
 main > .chat > .transcript {
@@ -1853,7 +1927,7 @@ main > .chat > .transcript {
   max-height: none;
 }
 
-main > .chat + .hint {
+.chat > .hint {
   max-width: none;
 }
 

@@ -2,7 +2,6 @@
  * file says, for each key, which management routes the function calls and which controls it
  * shows. Nothing here names data: rows, columns' values and replies come from the gateway. */
 
-import type { ObjectKind } from './ObjectPicker';
 import type { Values } from './write';
 
 /** `secret_json` is a JSON document typed into a masked input and sent once: a credential payload.
@@ -77,6 +76,15 @@ export interface WindowSpec {
   fixed?: boolean;
   /** The gateway takes more than this many `days` only with one of `filters` set. */
   narrowBeyond?: { days: number; filters: readonly string[] };
+  /** What the read calls `from` and `to`, when it calls them something else. */
+  names?: { from: string; to: string };
+}
+
+/** The status that says there is nothing here for the reader, which is no failure, and the text (an `i18n`
+ * key) that is shown for it. */
+export interface Absent {
+  status: 403 | 404;
+  text: string;
 }
 
 /** A query parameter the reader may set: any text, or one of `options` (their texts are
@@ -93,6 +101,7 @@ export interface ListPanel {
   kind: 'list';
   path: string;
   params?: PathOptions;
+  absent?: Absent;
   /** Read again every this many seconds, without showing the loading state. */
   poll?: number;
   window?: WindowSpec;
@@ -132,8 +141,9 @@ export interface ListPanel {
   rowForms?: readonly RowForm[];
   /** The details of a row in tabs, instead of one below the other. */
   tabs?: readonly RowTab[];
-  /** The columns that hold ids and show the names of what they stand for. */
-  names?: readonly { column: string; kind: ObjectKind }[];
+  /** The columns whose values are words of the gateway for something else than the column is called: a `name`
+   * that is one of the `role`s, say. */
+  words?: Readonly<Record<string, string>>;
   /** What another read, of the ids of the page that is shown, says of its rows: the entry with the row's id
    * in `key` is laid over the row. Without the permission it `needs` the `columns` it fills are left out. */
   joined?: { path: string; needs: string; key: string; columns: readonly string[] };
@@ -279,6 +289,7 @@ export interface ReportPanel {
   kind: 'report';
   path: string;
   params?: PathOptions;
+  absent?: Absent;
   window?: WindowSpec;
   /** What the reader may narrow or group the report by: sent only when set. */
   filters?: readonly Filter[];
@@ -347,6 +358,29 @@ export function leadPanel(panels: readonly Panel[]): number {
   if (makes !== -1) return makes;
   const start = panels.findIndex((panel) => panel.kind !== 'note');
   return panels[start]?.kind === 'list' ? start : -1;
+}
+
+/** The text key of the title of a panel where it is one of several blocks of a section, by what it does and
+ * where; none for a text, a way to another page and a picture to upload, which say themselves what they are. */
+export function blockTitle(panel: Panel): string | undefined {
+  // A colon would end the name of a namespace in a text key.
+  const place = (path: string) => path.replace(/^\/(admin\/v1|public)\//, '').replace(/=[^&]*/g, '').replace(':', '/');
+  switch (panel.kind) {
+    case 'note':
+    case 'link':
+    case 'upload':
+      return undefined;
+    case 'form':
+      return `blocks.${panel.action}.${place(panel.submit.path)}`;
+    case 'widget':
+      return `blocks.${panel.name}`;
+    case 'integration_form':
+      return `blocks.${panel.kind}`;
+    case 'list':
+    case 'report':
+    case 'setting':
+      return `blocks.${place(panel.path)}`;
+  }
 }
 
 export function panelsOf(entry: Panel | readonly Panel[] | undefined): readonly Panel[] {

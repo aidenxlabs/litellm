@@ -4,8 +4,9 @@ import { getUiConfig } from '../../api/client';
 import { request } from '../../api/request';
 import { JsonText } from '../../components/Json';
 import { Copy } from '../../components/Text';
-import { Failure } from '../kit/Failure';
+import { Failure, absentText } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
+import { NO_SERVERS } from '../specs/top';
 
 /** What stands where the caller's own key goes. The console never fetches or shows a key here. */
 export const KEY_PLACEHOLDER = '<YOUR_LITELLM_KEY>';
@@ -35,7 +36,10 @@ export function ClientConfig() {
   }, 'client-config');
 
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
+  if (state.status === 'error') {
+    const absent = absentText(state.error, NO_SERVERS);
+    return absent === undefined ? <Failure error={state.error} onRetry={reload} /> : <p>{t(absent)}</p>;
+  }
   const text = state.data;
   return (
     <div>

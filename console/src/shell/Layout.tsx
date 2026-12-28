@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -80,11 +80,26 @@ export function Layout() {
  * section that is not shown, or a panel. */
 export const TitleSlot = createContext<HTMLElement | null>(null);
 
-/** What the leading list of a section offers, beside the title of the page; where it stands when there
- * is no such place. */
+/** What a list offers, beside the title of the page or of the block it is in; where it stands when there is
+ * no such place. */
 export function TitleActions({ children }: { children: ReactNode }) {
   const slot = useContext(TitleSlot);
   return slot === null ? <div className="toolbar">{children}</div> : createPortal(children, slot);
+}
+
+/** One of several blocks of a section: its title with what its list offers beside it, and below them the block. */
+export function Block({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  return (
+    <section className="block" aria-labelledby={id}>
+      <div className="block-title">
+        <h3 id={id}>{title}</h3>
+        <div ref={setSlot} className="title-actions" />
+      </div>
+      <TitleSlot value={slot}>{children}</TitleSlot>
+    </section>
+  );
 }
 
 /** The title of page `id`, below the name of its group: where the column beside the page says that name,

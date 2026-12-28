@@ -1,6 +1,20 @@
 import { describe, expect, it } from 'vitest';
 
-import { clock, keySearch, keyStart, keyStatus, relativeTime, spanOf, withoutKeys } from './cells';
+import { clock, inWords, keySearch, keyStart, keyStatus, relativeTime, spanOf, withoutKeys } from './cells';
+
+describe('a name of the gateway', () => {
+  it.each([
+    ['team_id', 'Team ID'],
+    ['mcp_server', 'MCP server'],
+    ['owner_org_id', 'Owner organization ID'],
+    ['latency_us', 'Latency (µs)'],
+    ['dau', 'Daily active users'],
+    ['doc_kind', 'Document kind'],
+    ['agent_identity_providers_list', 'Agent identity providers list'],
+  ])('%s is written %s', (name, words) => {
+    expect(inWords(name)).toBe(words);
+  });
+});
 
 describe('a key', () => {
   it('is shown by its start', () => {

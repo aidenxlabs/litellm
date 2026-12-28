@@ -265,7 +265,7 @@ describe('top', () => {
     });
     const section = await sectionOf('chat-usage', 'budget_remaining');
     const row = (await within(section).findByText('team-of-the-row')).closest('tr') as HTMLElement;
-    expect(within(row).getByRole('button', { name: `${say('actions.details')} team` })).toBeVisible();
+    expect(within(row).getByRole('button', { name: `${say('actions.details')} ${say('options.scope_type.team')}` })).toBeVisible();
     for (const shown of ['monthly', '50', '12.5']) expect(within(row).getByText(shown)).toBeVisible();
   });
 
@@ -292,6 +292,13 @@ describe('top', () => {
     await openAs('anonymous', 'model_hub');
     expect(await refusal('/public/model_hub')).toBe(404);
     expect(await refusal('/public/model_hub/info')).toBe(404);
+    // A catalog that is off is no fault of the page.
+    for (const fn of ['public_catalog_cards', 'table_view', 'works_without_login_when_enabled']) {
+      const off = await sectionOf('model_hub', fn);
+      await settled(off);
+      expect(within(off).getAllByText(say('hub.off')).length).toBeGreaterThan(0);
+      expect(within(off).queryByRole('alert')).toBeNull();
+    }
   });
 
   it('pages_top::catalog_cards_read_the_model_agent_mcp_and_skill_hubs_and_no_management_route', async () => {
@@ -310,8 +317,8 @@ describe('top', () => {
     renderApp(entryOf('model_hub').path);
     const section = await sectionOf('model_hub', 'public_catalog_cards');
     await settled(section);
-    // Each hub is read without a session; one its own switch turns off answers 404 and shows that
-    // failure, one that answers shows its rows.
+    // Each hub is read without a session; one its own switch turns off answers 404 and is said to be
+    // off, one that answers shows its rows.
     for (const hub of hubs) {
       expect(answered.has(hub)).toBe(true);
       if (answered.get(hub) === 200) expect(within(section).getByRole('table', { name: hub })).toBeInTheDocument();
@@ -605,6 +612,24 @@ describe('top', () => {
     expect(document.body.textContent).not.toContain(typed);
   });
 
+  it('pages_top::who_can_have_no_mcp_servers_is_told_so_once_for_each_section', async () => {
+    // The administrator is no member of an organization: the gateway answers 403.
+    await openAs('admin', 'connect');
+    for (const fn of entryOf('connect').functions) {
+      const section = await sectionOf('connect', fn);
+      await settled(section);
+      expect(within(section).getAllByText(say('connect.none')), fn).toHaveLength(1);
+      expect(within(section).queryByRole('alert'), fn).toBeNull();
+    }
+  });
+
+  it('pages_top::whoever_is_in_no_team_has_no_usage_of_their_own', async () => {
+    await openAs('admin', 'chat-usage');
+    const section = await sectionOf('chat-usage', 'my_usage');
+    expect(await within(section).findByText(say('usage.no_team'))).toBeVisible();
+    expect(within(section).queryByRole('alert')).toBeNull();
+  });
+
   it('connect::client_config_is_built_from_the_server_list_with_a_key_placeholder_and_never_a_secret', async () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
@@ -726,6 +751,48 @@ describe('top', () => {
     // The word about the key is a line under it.
     const note = main.getByText(say('pages.chat.key_note'));
     expect(composer().compareDocumentPosition(note)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it('chat::an_empty_conversation_says_how_it_starts', async () => {
+    const { user } = await openChat();
+    const main = within(screen.getByRole('main'));
+    expect(main.getByText(say('pages.chat.empty'))).toBeInTheDocument();
+    expect(main.getByText(say('pages.chat.empty_hint'))).toBeInTheDocument();
+    await ask(user, 'hello');
+    await waitFor(() => expect(turnsShown()).toHaveLength(2));
+    expect(main.queryByText(say('pages.chat.empty'))).toBeNull();
+  });
+
+  it('chat::send_waits_for_a_message', async () => {
+    const { user } = await openChat();
+    const send = within(composer()).getByRole('button', { name: say('actions.send') });
+    const message = within(composer()).getByLabelText(say('fields.message'));
+    expect(send).toBeDisabled();
+    await user.type(message, '   ');
+    expect(send).toBeDisabled();
+    await user.type(message, 'hello');
+    expect(send).toBeEnabled();
+    await user.click(send);
+    // The button is off again until there is something to send: the next message can be typed at once.
+    expect(message).toHaveFocus();
+    await waitFor(() => expect(turnsShown()).toHaveLength(2));
+    expect(send).toBeDisabled();
+  });
+
+  it('chat::a_team_without_a_model_is_told_so', async () => {
+    const gateway = connectGateway();
+    model.models = [];
+    wireModel(model, gateway);
+    await signIn(gateway.member);
+    renderApp('/chat');
+    const main = within(await screen.findByRole('main'));
+    expect(await main.findByText(say('pages.chat.no_models'))).toBeInTheDocument();
+    expect(main.getByText(say('pages.chat.no_models_hint'))).toBeInTheDocument();
+    expect(main.queryByText(say('pages.chat.empty'))).toBeNull();
+    // No empty box to choose from, and nothing is sent.
+    expect(within(composer()).queryByLabelText(say('fields.model'))).toBeNull();
+    await userEvent.type(within(composer()).getByLabelText(say('fields.message')), 'hello');
+    expect(within(composer()).getByRole('button', { name: say('actions.send') })).toBeDisabled();
   });
 
   it('chat::the_server_button_counts_what_is_attached', async () => {

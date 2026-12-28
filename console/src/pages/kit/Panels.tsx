@@ -17,14 +17,14 @@ import { SidePanel, useSidePanel } from '../../components/SidePanel';
 import { Copy, Text } from '../../components/Text';
 import { ApiError, toApiError } from '../../api/errors';
 import { heldPages, pageOpens } from '../../routes';
-import { TitleActions, TitleSlot } from '../../shell/Layout';
-import { Failure, Notice, Reason } from './Failure';
+import { Block, TitleActions, TitleSlot } from '../../shell/Layout';
+import { Failure, Notice, Reason, absentText } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
 import { outcomeText, outcomeTone } from '../custom/requestOutcome';
 import type { LogRow } from '../custom/requestOutcome';
-import { clock, keyRow, keyStart, relativeTime, spanOf } from './cells';
+import { capital, clock, inWords, keyRow, keyStart, relativeTime, spanOf, wordsOf } from './cells';
 import { wholeMoney } from './decimal';
-import { ListBar, PAGE_SIZES, PageBar, Shortcuts, useHiddenColumns } from './ListBar';
+import { ColumnPicker, ListBar, PAGE_SIZES, PageBar, Shortcuts, isNarrowed, useHiddenColumns } from './ListBar';
 import type { PageSize } from './ListBar';
 import { openAddress, readAddress, writeAddress } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
@@ -34,7 +34,7 @@ import { SecretOnce } from './SecretOnce';
 import { SectionScope, SettingForm, isConflict, useUnsaved } from './SettingForm';
 import { readAt } from './settingDraft';
 import { useLoad } from './useLoad';
-import { leadPanel } from './types';
+import { blockTitle, leadPanel } from './types';
 import type {
   Field,
   FormPanel,
@@ -51,7 +51,7 @@ import type {
   Submit,
   UploadPanel,
 } from './types';
-import { windowNow } from './window';
+import { windowQuery } from './window';
 import { FieldError, applies, fillPath, isSecret, pathParams, perform, prefill, rowBody, versionOf } from './write';
 import type { Read, Values } from './write';
 import { WidgetView } from '../widgets/WidgetView';
@@ -107,17 +107,77 @@ function rowsOf(data: unknown, items: string | undefined): Row[] | undefined {
   return undefined;
 }
 
+const isPlain = (value: unknown): boolean => typeof value !== 'object' || value === null;
+
+/** The columns of `rows`: those that are `wanted` or, when the page names none, what the rows hold as text,
+ * with what they are of before how much it is. A column that is empty in every row is left out. */
 function columnsOf(rows: readonly Row[], wanted: readonly string[] | undefined): string[] {
   if (wanted !== undefined) return [...wanted];
-  const first = rows[0];
-  if (first === undefined) return [];
-  return Object.entries(first)
-    .filter(([, value]) => typeof value !== 'object' || value === null)
-    .map(([name]) => name)
-    .slice(0, 8);
+  const isFilled = (name: string) => rows.some((row) => scalar(row[name]) !== '');
+  const isNumber = (name: string) => rows.every((row) => /^(-?\d+(\.\d+)?)?$/.test(scalar(row[name])));
+  const names = Object.keys(rows[0] ?? {}).filter((name) => rows.every((row) => isPlain(row[name])) && isFilled(name));
+  return [...names.filter((name) => !isNumber(name)), ...names.filter(isNumber)].slice(0, 8);
 }
 
-/** A reply that is one document, not a list: each field, shown as text or, when it is an object or a list, as JSON. */
+/** What someone may do, by what they may do it to: `names` are permissions, each a resource and an action. */
+function PermissionTable({ label, names }: { label: string; names: readonly string[] }) {
+  const { t } = useTranslation();
+  const allowed = new Map<string, string[]>();
+  for (const name of names) {
+    const [resource = '', action = ''] = name.split(':');
+    allowed.set(resource, [...(allowed.get(resource) ?? []), action.replaceAll('_', ' ')]);
+  }
+  return (
+    <TableScroll label={label}>
+      <table aria-label={label}>
+        <thead>
+          <tr>
+            <th scope="col">{t('kit.resource')}</th>
+            <th scope="col">{t('kit.allowed')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {[...allowed].map(([resource, actions]) => (
+            <tr key={resource}>
+              <td>
+                <Text>{inWords(resource)}</Text>
+              </td>
+              <td>
+                <Text>{capital(actions.join(', '))}</Text>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </TableScroll>
+  );
+}
+
+/** Whether `list` is one of permissions: each is a resource and an action. */
+const arePermissions = (list: readonly unknown[]): boolean =>
+  list.every((one) => typeof one === 'string' && /^[a-z_]+:[a-z_]+$/.test(one));
+
+/** One value of a document. */
+function DocumentValue({ name, value }: { name: string; value: unknown }) {
+  const { t } = useTranslation();
+  const plain = usePlain();
+  if (Array.isArray(value) && value.length > 0 && value.every(isPlain)) {
+    if (arePermissions(value)) return <PermissionTable label={inWords(name)} names={value.map(String)} />;
+    return (
+      <ul>
+        {value.map((one, at) => (
+          <li key={at}>
+            <Text>{scalar(one)}</Text>
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  if (isPlain(value) || Object.keys(value as object).length === 0) return <Text>{plain(name, value) || t('kit.none')}</Text>;
+  return <JsonValue value={value} />;
+}
+
+/** A reply that is one document, not a list: each field and its value. */
 function ReplyDocument({ data }: { data: unknown }) {
   if (!isRow(data)) {
     return (
@@ -131,9 +191,11 @@ function ReplyDocument({ data }: { data: unknown }) {
       {Object.entries(data).map(([name, value]) => (
         <div key={name}>
           <dt>
-            <Text>{name}</Text>
+            <Text>{inWords(name)}</Text>
           </dt>
-          <dd>{typeof value === 'object' && value !== null ? <JsonValue value={value} /> : <Text>{scalar(value)}</Text>}</dd>
+          <dd>
+            <DocumentValue name={name} value={value} />
+          </dd>
         </div>
       ))}
     </dl>
@@ -461,8 +523,6 @@ function statusTone(value: string): 'ok' | 'warning' | 'danger' | 'neutral' {
   return 'neutral';
 }
 
-const capital = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);
-
 const SIGNS = { ok: 'ok', warning: 'warning', danger: 'error', neutral: 'info' } as const;
 
 const isState = (name: string): boolean => name === 'state' || name === 'status';
@@ -579,25 +639,29 @@ function useListState(
   ];
 }
 
-/** The words of a field name that a reader sees written otherwise. */
-const WORDS: ReadonlyMap<string, string> = new Map([
-  ['id', 'ID'],
-  ['ids', 'IDs'],
-  ['org', 'organization'],
-  ['api', 'API'],
-  ['http', 'HTTP'],
-  ['ip', 'IP'],
-  ['mcp', 'MCP'],
-  ['url', 'URL'],
-]);
+/** The columns whose values are names of the gateway's, which are shown in words. */
+const CODED = /(^|_)(role|outcome|visibility)$|_kind$/;
+
+/** What `value` of the field `name` reads as when it is not a list or an object that holds something. */
+function usePlain() {
+  const { t, i18n } = useTranslation();
+  return (name: string, value: unknown): string => {
+    if (typeof value === 'boolean') return t(value ? 'kit.yes' : 'kit.no');
+    if (!isPlain(value)) return t('kit.none');
+    const text = scalar(value);
+    if (text === '' || isState(name)) return text;
+    const known = `options.${name}.${text}`;
+    if (i18n.exists(known)) return t(known);
+    return CODED.test(name) && /^[a-z]+(_[a-z]+)*$/.test(text) ? inWords(text) : text;
+  };
+}
 
 /** The heading of the column or series `name`: its words. That it holds an id or a time is left out,
  * unless another one of `all` would read the same. */
 function headingOf(name: string, all: readonly string[] = []): string {
   const short = (of: string) => of.replace(/_(id|at)$/, '');
   const alike = all.some((other) => other !== name && short(other) === short(name));
-  const words = (alike ? name : short(name)).split('_').map((word) => WORDS.get(word) ?? word);
-  return capital(words.join(' '));
+  return inWords(alike ? name : short(name));
 }
 
 function RowsTable({
@@ -612,6 +676,7 @@ function RowsTable({
   menuOf,
   shownAs = (row) => row,
   names,
+  words = {},
   below = [],
   pick,
 }: {
@@ -633,6 +698,7 @@ function RowsTable({
   shownAs?: (row: Row) => Row;
   /** The columns that show names, and the name of each id. */
   names?: { columns: readonly string[]; of: ReadonlyMap<string, string> };
+  words?: ListPanel['words'];
   /** The columns whose values stand below the one that opens the row instead of beside it. */
   below?: readonly string[] | undefined;
   /** The rows that are selected, and what to do when that changes: a box before each row. */
@@ -640,17 +706,29 @@ function RowsTable({
 }) {
   const { t } = useTranslation();
   const picked = rows.filter((row) => pick?.ids.has(idOf(row, idFields)) === true).length;
+  const plain = usePlain();
   const valueOf = (row: Row, name: string): string => {
-    const held = scalar(shownAs(row)[name]);
-    return (names?.columns.includes(name) === true ? names.of.get(held) : undefined) || held;
+    const held = shownAs(row)[name];
+    if (Array.isArray(held) && held.length > 0) {
+      // Of permissions a row tells what they are for.
+      const allowed = arePermissions(held);
+      const texts = allowed ? [...new Set(held.map((one) => wordsOf(String(one).replace(/:.*/, ''))))] : held.map(scalar);
+      const start = texts.slice(0, NAMED).join(', ');
+      const names = allowed ? capital(start) : start;
+      return texts.length > NAMED ? t('kit.andMore', { names, n: texts.length - NAMED }) : names;
+    }
+    const known = names?.columns.includes(name) === true ? names.of.get(scalar(held)) : undefined;
+    return known || plain(words[name] ?? name, held);
   };
   const shownIn = (row: Row, name: string): ReactNode => {
     const held = shownAs(row)[name];
-    if (typeof held === 'object' && held !== null) return <JsonInline text={scalar(held)} />;
-    return <Cell name={name} value={valueOf(row, name)} />;
+    const isJson = Array.isArray(held) ? !held.every(isPlain) : !isPlain(held) && Object.keys(held as object).length > 0;
+    return isJson ? <JsonInline text={scalar(held)} /> : <Cell name={name} value={valueOf(row, name)} />;
   };
-  const called = (does: string, row: Row): string =>
-    calledOf(does, opens === undefined || opens === idFields[0] ? '' : valueOf(row, opens), labelOf(row, idFields));
+  const called = (does: string, row: Row): string => {
+    const [id, name] = [labelOf(row, idFields), opens === undefined ? '' : valueOf(row, opens)];
+    return calledOf(does, opens === idFields[0] && name.toLowerCase() === id.toLowerCase() ? '' : name, id);
+  };
   const opener = (row: Row, at: number, name: string): ReactNode => {
     const value = valueOf(row, name);
     if (onOpen === undefined) return shownIn(row, name);
@@ -1285,18 +1363,16 @@ function RowTabs({
 
 function ListView({
   panel,
-  lead,
   addressed,
   given,
 }: {
   panel: ListPanel;
-  lead: boolean;
   addressed: boolean;
   given: Values | undefined;
 }) {
   return (
     <ParamGate path={panel.path} params={panel.params} given={given}>
-      {(context) => <ListData panel={panel} lead={lead} addressed={addressed} context={context} />}
+      {(context) => <ListData panel={panel} addressed={addressed} context={context} />}
     </ParamGate>
   );
 }
@@ -1360,8 +1436,13 @@ function AnsweredToday({ id }: { id: string }) {
 
 /** How many writes an action on several rows makes at once. */
 const AT_ONCE = 4;
-/** How many rows a sentence names before it only counts them. */
+/** How many of several are written out before the others are only counted. */
 const NAMED = 5;
+/** The columns of what a list `shows` that are made of another field, which holds the id. */
+const MADE_OF: Readonly<Record<NonNullable<ListPanel['shows']>, Readonly<Record<string, string>>>> = {
+  key: { owner: 'owner_user_id' },
+  request: { key: 'key_id' },
+};
 const ACTION_ICONS: Readonly<Record<string, IconName>> = { block: 'block', revoke: 'trash' };
 
 /** What a second read says of the rows of a page, by their ids: nothing yet of an id it was not asked for,
@@ -1393,12 +1474,10 @@ function useJoined(joined: ListPanel['joined'], rows: readonly Row[] | undefined
 
 function ListData({
   panel,
-  lead,
   addressed,
   context,
 }: {
   panel: ListPanel;
-  lead: boolean;
   addressed: boolean;
   context: Readonly<Record<string, string>>;
 }) {
@@ -1422,7 +1501,7 @@ function ListData({
   // time range is of the moment its first page is read, so that reading it again finds what came since.
   const { state, reload, rereading } = useLoad(
     async (signal) => {
-      const path = pages.at(-1)?.path ?? withQuery(base, { ...windowNow(panel.window, span), ...applied, ...limit });
+      const path = pages.at(-1)?.path ?? withQuery(base, { ...windowQuery(panel.window, span), ...applied, ...limit });
       const { data: reply } = await request<unknown>('GET', withQuery(path, { cursor }), { signal });
       return { query, path, pages, reply, filters: applied };
     },
@@ -1462,7 +1541,6 @@ function ListData({
     if (document.activeElement === document.body) said.current?.focus();
   }, [result]);
   const [failure, setFailure] = useState<unknown>(undefined);
-  const titles = useObjectNames([...new Set(panel.names?.map(({ kind }) => kind))]);
   const idField = panel.idField ?? 'id';
   const { scopeField } = panel;
   const idFields = useMemo(() => (scopeField === undefined ? [idField] : [idField, scopeField]), [idField, scopeField]);
@@ -1656,6 +1734,17 @@ function ListData({
       ? all.filter((name, at) => at <= all.indexOf(opens ?? '') || isState(name))
       : all.filter((name) => !optional.includes(name) || !hidden.includes(name));
 
+  /** What the ids in the column `name` are of: some are of the same in every row, of others the row says it. */
+  const kindsIn = (name: string) => {
+    const field = (panel.shows === undefined ? undefined : MADE_OF[panel.shows][name]) ?? name;
+    return (rows ?? []).flatMap((row) => (scalar(row[field]) === '' ? [] : (objectKindOf(field, panel.path, row) ?? [])));
+  };
+  const below = narrow ? panel.secondary : undefined;
+  const titled = [...new Set([...columns, ...(below ?? [])])].filter((name) => kindsIn(name).length > 0);
+  const titles = useObjectNames([...new Set(titled.flatMap(kindsIn))].sort());
+
+  const absent = state.status === 'error' ? absentText(state.error, panel.absent) : undefined;
+  if (absent !== undefined) return <p>{t(absent)}</p>;
   let body: ReactNode;
   if (state.status === 'error') {
     body = <Failure error={state.error} onRetry={reload} />;
@@ -1704,8 +1793,9 @@ function ListData({
             menuOf={actions.length === 0 ? undefined : (row) => itemsOf(row, filters)}
             shownAs={shownAs}
             pick={together.length === 0 ? undefined : { ids: picks.ids, onPick: (ids) => setPicks({ of: place, ids }), nameOf }}
-            names={{ columns: (panel.names ?? []).map(({ column }) => column), of: titles }}
-            below={narrow ? panel.secondary : undefined}
+            names={{ columns: titled, of: titles }}
+            words={panel.words}
+            below={below}
           />
           {rows.length === 0 ? null : (
             <PageBar
@@ -1767,6 +1857,10 @@ function ListData({
       }}
     />
   );
+  const choices = {
+    columns: optional.map((name) => ({ name, label: headingOf(name, all), shown: !hidden.includes(name) })),
+    onToggle: (name: string) => setHidden(hidden.includes(name) ? hidden.filter((other) => other !== name) : [...hidden, name]),
+  };
   const offers = (
     <>
       {panel.createAt === undefined ? null : <LinkView panel={panel.createAt} />}
@@ -1804,6 +1898,7 @@ function ListData({
       {together.length === 0 || picked.length === 0 ? null : (
         <span className="hint">{t('kit.selected', { n: picked.length })}</span>
       )}
+      {isNarrowed(panel) || optional.length === 0 ? null : <ColumnPicker {...choices} />}
     </>
   );
   const items = shown?.kind === 'row' && shown.read ? itemsOf(shown.row, shown.filters) : [];
@@ -1825,7 +1920,7 @@ function ListData({
       : ['status', 'state'].find((name) => scalar(told[name]) !== '');
   return (
     <>
-      {lead ? <TitleActions>{offers}</TitleActions> : <div className="toolbar">{offers}</div>}
+      <TitleActions>{offers}</TitleActions>
       {shown?.kind === 'row' ? null : outcome}
       {result === undefined ? null : (
         <Notice level={result.failed.length === 0 ? 'ok' : 'warning'} role="status" tabIndex={-1} ref={said}>
@@ -1854,13 +1949,7 @@ function ListData({
         <Shortcuts shortcuts={panel.shortcuts} filters={applied} onChange={(filters) => choose({ filters })} />
       )}
       <div className="list" aria-busy={turning}>
-        <ListBar
-          panel={panel}
-          state={chosen}
-          onChange={choose}
-          columns={optional.map((name) => ({ name, label: headingOf(name, all), shown: !hidden.includes(name) }))}
-          onToggle={(name) => setHidden(hidden.includes(name) ? hidden.filter((other) => other !== name) : [...hidden, name])}
-        />
+        <ListBar panel={panel} state={chosen} onChange={choose} {...choices} />
         {together.map(({ action, unfit, hint }) =>
           unfit.length === 0 ? null : (
             <p key={hint} id={hint} className="hint">
@@ -1966,11 +2055,13 @@ function ReportData({ panel, context }: { panel: ReportPanel; context: Readonly<
   const { filters, window: span } = chosen;
   const { state, reload } = useLoad(
     async (signal) => {
-      const path = withQuery(base, { ...windowNow(panel.window, span), ...filters });
+      const path = withQuery(base, { ...windowQuery(panel.window, span), ...filters });
       return { path, reply: (await request<unknown>('GET', path, { signal })).data };
     },
     withQuery(base, { ...span, ...filters }),
   );
+  const absent = state.status === 'error' ? absentText(state.error, panel.absent) : undefined;
+  if (absent !== undefined) return <p>{t(absent)}</p>;
   let body: ReactNode;
   if (state.status === 'loading') body = <p role="status">{t('shell.loading')}</p>;
   else if (state.status === 'error') body = <Failure error={state.error} onRetry={reload} />;
@@ -2068,7 +2159,7 @@ export function PanelView({
   const offered = useOffered();
   switch (panel.kind) {
     case 'list':
-      return <ListView panel={panel} lead={lead} addressed={addressed} given={given} />;
+      return <ListView panel={panel} addressed={addressed} given={given} />;
     case 'setting':
       return <SettingView panel={panel} lead={lead} given={context} />;
     case 'form':
@@ -2106,14 +2197,31 @@ function askedBy(panel: Panel): string {
     .join(' ');
 }
 
-/** The panels of a section. What several of them are of is asked for once, above the first of them. */
+/** The panels of a section, each with its title when there are several. What several of them are of is asked
+ * for once, above the first of them. */
 export function SectionPanels({ panels, addressed }: { panels: readonly Panel[]; addressed: boolean }) {
+  const { t } = useTranslation();
+  const offered = useOffered();
+  /** The title of a panel that is there for the caller; a setting is also shown to who may only read it. */
+  const titleOf = (panel: Panel) => {
+    const submit = panel.kind === 'form' ? panel.submit : panel;
+    return panel.kind === 'setting' || !('needs' in submit) || offered(submit) ? blockTitle(panel) : undefined;
+  };
+  const several = panels.filter((panel) => titleOf(panel) !== undefined).length > 1;
   const lead = leadPanel(panels);
   const firstList = panels.findIndex((panel) => panel.kind === 'list');
   const view = (at: number, context?: Values) => {
     const panel = panels[at];
     if (panel === undefined) return null;
-    return <PanelView key={at} panel={panel} lead={at === lead} addressed={addressed && at === firstList} context={context} />;
+    const shown = <PanelView key={at} panel={panel} lead={at === lead} addressed={addressed && at === firstList} context={context} />;
+    const title = several ? titleOf(panel) : undefined;
+    return title === undefined ? (
+      shown
+    ) : (
+      <Block key={at} title={t(title)}>
+        {shown}
+      </Block>
+    );
   };
   const asked = panels.map(askedBy);
   return panels.map((panel, at) => {

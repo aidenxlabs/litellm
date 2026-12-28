@@ -25,7 +25,7 @@ import type { Parsed } from './settingDraft';
 import type { SettingField, SettingPanel } from './types';
 import { useLoad } from './useLoad';
 
-/** The settings panels open on a page, by their id: how each reads its document again. */
+/** What shows settings on a page, by its id: how each reads its document again. */
 type Neighbours = Map<string, () => Promise<void>>;
 
 const Page = createContext<Neighbours | undefined>(undefined);
@@ -35,6 +35,16 @@ const Page = createContext<Neighbours | undefined>(undefined);
 export function SettingsPage({ children }: { children: ReactNode }) {
   const [neighbours] = useState<Neighbours>(() => new Map());
   return <Page value={neighbours}>{children}</Page>;
+}
+
+/** Has `reread` called each time a setting of the page was saved: for what is not a setting but shows one. */
+export function useSavedSettings(reread: () => void): void {
+  const id = useId();
+  const neighbours = useContext(Page);
+  useEffect(() => {
+    neighbours?.set(id, () => Promise.resolve(reread()));
+    return () => void neighbours?.delete(id);
+  }, [neighbours, id, reread]);
 }
 
 const Section = createContext<(id: string, unsaved: boolean) => void>(() => undefined);

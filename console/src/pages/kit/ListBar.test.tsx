@@ -453,15 +453,9 @@ describe('what a list is narrowed by, in one row', () => {
     expect(field('Tool')).toHaveValue('sea');
   });
 
-  it('is there once there is something in it, for a list that is not narrowed by anything', () => {
-    const bar = (columns: readonly ColumnChoice[]) => (
-      <ListBar panel={{}} state={{ filters: {}, window: {} }} onChange={changed} columns={columns} />
-    );
-    const { rerender } = render(bar([]));
-    expect(screen.queryByRole('search')).toBeNull();
-    rerender(bar([{ name: 'note', label: 'Note', shown: true }]));
-    expect(button('Columns')).toBeInTheDocument();
-    rerender(bar([]));
+  it('is not there for a list that is not narrowed by anything, whatever columns it has', () => {
+    const columns: readonly ColumnChoice[] = [{ name: 'note', label: 'Note', shown: true }];
+    render(<ListBar panel={{}} state={{ filters: {}, window: {} }} onChange={changed} columns={columns} />);
     expect(screen.queryByRole('search')).toBeNull();
   });
 

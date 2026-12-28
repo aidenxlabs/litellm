@@ -636,7 +636,7 @@ describe('settings', () => {
     await signIn(gateway.admin);
     const params = { org_id: gateway.org_admin.org_id, team_id: gateway.org_admin.team_id, id: await newGroup() };
     const panels = settingPanels();
-    expect(new Set(panels.map(({ panel }) => panel.path)).size).toBe(14);
+    expect(new Set(panels.map(({ panel }) => panel.path)).size).toBe(15);
 
     for (const { section, panel } of panels) {
       const path = fillPath(panel.path, params);

@@ -14,7 +14,7 @@ export type Place =
   /** Beside that list, with one of its rows: its actions, or a tab of its details. */
   | { kind: 'row'; part: 'actions' | 'access' | 'spend' }
   /** A control of the page, by its role and the key of its name. */
-  | { kind: 'control'; role: 'button' | 'combobox' | 'list'; name: string }
+  | { kind: 'control'; role: 'button' | 'combobox' | 'group'; name: string }
   /** A line the page says, by its key. */
   | { kind: 'note'; text: string };
 
@@ -41,7 +41,7 @@ const PLACES: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
   },
   chat: {
     model_select: { kind: 'control', role: 'combobox', name: 'fields.model' },
-    multi_turn_stream: { kind: 'control', role: 'list', name: 'pages.chat.transcript' },
+    multi_turn_stream: { kind: 'control', role: 'group', name: 'pages.chat.transcript' },
     mcp_attach: { kind: 'control', role: 'button', name: 'pages.chat.mcp_attach' },
     attachments: { kind: 'control', role: 'button', name: 'fields.attachment' },
     playground_key_in_memory_only: { kind: 'note', text: 'pages.chat.key_note' },

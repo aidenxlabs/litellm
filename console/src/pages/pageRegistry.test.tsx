@@ -2,18 +2,22 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
+import type { Me } from '../api/client';
+import { request } from '../api/request';
 import en from '../i18n/locales/en.json';
 import { builtPageIds, specs } from './registry';
 import { filterName } from './kit/listAddress';
 import { listPathOf, objectKindOf } from './kit/ObjectPicker';
 import type { ObjectKind } from './kit/ObjectPicker';
 import { flatten } from './kit/settingDraft';
-import { panelsOf } from './kit/types';
+import { blockTitle, panelsOf } from './kit/types';
 import type { Field, Filter } from './kit/types';
 import { presetFits, presetsOf } from './kit/window';
 import { pathParams } from './kit/write';
 import { adminPanelGroups } from './specs/adminPanel';
 import { pages, publicPageIds, sectionsOf } from '../routes';
+import { connectGateway } from '../test/gateway';
+import { signIn } from '../test/harness';
 import { settingPanels } from '../test/pages';
 import { placeOf } from '../test/places';
 
@@ -155,6 +159,7 @@ describe('page registry', () => {
       role: ['platform_admin platform_viewer org_admin team_admin project_admin member viewer billing_admin'],
       platform_role: [PLATFORM_ROLES],
     },
+    'users.invite_and_resend': { role: ['org_admin team_admin member viewer'] },
     'logging-and-alerts.alert_settings_thresholds_dedup_silence': { name: ['outage slow hanging budget_alerts'] },
     'logging-and-alerts.email_event_settings': { event: ['user_invited key_created budget_alerts key_rotated'] },
     'guardrails-monitor.compliance_checks': { regulation: ['eu-ai-act gdpr'] },
@@ -236,7 +241,7 @@ describe('page registry', () => {
 
   it('every setting panel declares fields, their labels and their hints', () => {
     const panels = settingPanels();
-    expect(panels).toHaveLength(21);
+    expect(panels).toHaveLength(22);
     for (const { section, panel } of panels) {
       expect(panel.fields.length, section).toBeGreaterThan(0);
       for (const { field } of flatten(panel.fields)) {
@@ -324,9 +329,43 @@ describe('page registry', () => {
     expect([...typed]).toEqual([]);
   });
 
+  it('every permission a page asks for is one the gateway gives', async () => {
+    const asked = new Map<string, Set<string>>();
+    const walk = (value: unknown, at: string): void => {
+      if (typeof value !== 'object' || value === null) return;
+      const { needs } = value as { needs?: unknown };
+      if (typeof needs === 'string') asked.set(needs, (asked.get(needs) ?? new Set()).add(at));
+      for (const one of Object.values(value)) walk(one, at);
+    };
+    for (const [id, spec] of Object.entries(specs)) {
+      for (const [fn, entry] of Object.entries(spec)) walk(entry, `${id}.${fn}`);
+    }
+    const gateway = connectGateway();
+    const given = new Set<string>();
+    for (const who of ['admin', 'org_admin', 'member'] as const) {
+      await signIn(gateway[who]);
+      for (const name of (await request<Me>('GET', '/admin/v1/me')).data.permissions ?? []) given.add(name);
+    }
+    const never = [...asked].filter(([needs]) => !given.has(needs));
+    expect(never.map(([needs, at]) => `${needs}: ${[...at].join(', ')}`)).toEqual([]);
+  });
+
   it('every section that can write the sign-in allowlist asks before it locks the caller out', () => {
     const auth = settingPanels().filter(({ panel }) => panel.path === '/admin/v1/platform-settings/auth');
     expect(auth.map(({ panel }) => panel.confirmLockout)).toEqual([true, true, true]);
+  });
+
+  it('each of several blocks of a section has a title of its own', () => {
+    const sections = Object.entries(specs).flatMap(([id, spec]) =>
+      Object.entries(spec).map(([fn, entry]) => ({
+        at: `${id}.${fn}`,
+        titles: panelsOf(entry).flatMap((panel) => blockTitle(panel) ?? []),
+      })),
+    );
+    const several = sections.filter(({ titles }) => titles.length > 1);
+    expect(several.length).toBeGreaterThan(0);
+    expect(several.flatMap(({ titles }) => titles.filter((key) => messages[key] === undefined || key.includes(':')))).toEqual([]);
+    expect(several.filter(({ titles }) => new Set(titles.map((key) => messages[key])).size < titles.length).map(({ at }) => at)).toEqual([]);
   });
 
   it('no list of requests offers a range the gateway refuses', () => {
@@ -345,25 +384,6 @@ describe('page registry', () => {
     );
     expect(offered.length).toBeGreaterThan(0);
     expect(offered.filter(({ month, narrowed }) => month !== narrowed)).toEqual([]);
-  });
-
-  it('no list shows an id below a name when it can show what the id is of', () => {
-    const shown = Object.entries(specs).flatMap(([id, spec]) =>
-      Object.entries(spec).flatMap(([fn, entry]) =>
-        panelsOf(entry).flatMap((panel) =>
-          panel.kind !== 'list'
-            ? []
-            : (panel.secondary ?? []).flatMap((column) => {
-                const kind = objectKindOf(column);
-                return kind === undefined
-                  ? []
-                  : [{ at: `${id}.${fn}.${column}`, named: panel.names?.some((one) => one.column === column && one.kind === kind) === true }];
-              }),
-        ),
-      ),
-    );
-    expect(shown.length).toBeGreaterThan(0);
-    expect(shown.filter(({ named }) => !named)).toEqual([]);
   });
 
   it('a page that opens without a session requires no permission', () => {

@@ -21,6 +21,8 @@ async fn integration_pages_vitest_suite_passes_against_a_real_gateway() {
             "pages_integrations::every_kind_and_every_scope_is_offered",
             "pages_integrations::destination_and_vendor_secrets_never_render_or_reload",
             "pages_integrations::forms_are_generated_from_the_integration_kinds_schema_and_show_field_paths_on_422",
+            "pages_integrations::a_policy_template_is_listed_by_its_title",
+            "pages_integrations::the_servers_of_the_catalog_are_listed_by_their_titles",
             "mcp_servers::saving_without_static_headers_asks_first_and_names_them",
             "mcp_servers::what_the_gateway_never_changes_is_sent_and_not_offered",
             "tool_policies::a_tool_offers_set_or_replace_by_what_it_has",

@@ -217,7 +217,11 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       form('test', { method: 'POST', path: `${POLICIES}/test-pipeline`, needs: 'policies:test', fields: [body] }),
     ],
     templates_enrich_suggest_test: [
-      list('/admin/v1/policy-templates', { detail: { path: '/admin/v1/policy-templates/{id}' } }),
+      list('/admin/v1/policy-templates', {
+        detail: { path: '/admin/v1/policy-templates/{id}' },
+        columns: ['title', 'description', 'complexity', 'guardrails', 'id'],
+        secondary: ['complexity'],
+      }),
       form('enrich', { method: 'POST', path: '/admin/v1/policy-templates/enrich', needs: 'policies:read', fields: [body] }),
       form('suggest', { method: 'POST', path: '/admin/v1/policy-templates/suggest', needs: 'policies:read', fields: [body] }),
       form('test', { method: 'POST', path: '/admin/v1/policy-templates/test', needs: 'policies:test', fields: [body] }),
@@ -290,7 +294,11 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
         ],
       }),
       list(`${OPENAPI_SPECS}/{spec_id}/tools`),
-      list('/admin/v1/mcp-catalog/discover', { filters: ['query', 'category'] }),
+      list('/admin/v1/mcp-catalog/discover', {
+        columns: ['title', 'description', 'category', 'transport', 'auth', 'homepage', 'id'],
+        filters: ['query', 'category'],
+        secondary: ['category'],
+      }),
       // The upstream authorization of a draft: its state is kept for the callback page to check.
       widget('mcp_draft_oauth'),
     ],
@@ -365,7 +373,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
     // tool is a data plane request with a key (`/mcp-rest/tools/call`), not a management route.
     tool_test_list_call: [
       list(`${MCP}/{server_id}/tools`),
-      form('test_list_tools', { method: 'POST', path: `${MCP}:test-list-tools`, needs: 'mcp_servers:test', fields: [text('server_id', true)] }),
+      form('test_list_tools', { method: 'POST', path: `${MCP}:test-list-tools`, needs: 'mcp_servers:write', fields: [text('server_id', true)] }),
     ],
     gateway_egress_ip: report('/admin/v1/system/egress-ips'),
     make_public: form('make_public', {

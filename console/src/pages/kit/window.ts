@@ -55,6 +55,13 @@ export function windowNow(spec: WindowSpec | undefined, chosen: Values, now: Dat
   return chosen['from'] === undefined ? windowOf(presetIn(spec, chosen), spec, now) : chosen;
 }
 
+/** The query of a read over `spec` for what the reader chose, under the names the read has for it. */
+export function windowQuery(spec: WindowSpec | undefined, chosen: Values = {}): Values {
+  if (spec === undefined) return {};
+  const { from = '', to = '' } = windowNow(spec, chosen);
+  return { [spec.names?.from ?? 'from']: from, [spec.names?.to ?? 'to']: to };
+}
+
 export type WindowFault = 'invalid' | 'order' | 'long' | 'wide';
 
 const DAY_FORM = /^\d{4}-\d{2}-\d{2}$/;

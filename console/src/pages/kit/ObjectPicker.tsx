@@ -53,6 +53,8 @@ const sourceOf = (kind: ObjectKind): Source => SOURCES[kind];
 const FIELDS: ReadonlyMap<string, ObjectKind> = new Map([
   ['team_id', 'team'],
   ['user_id', 'user'],
+  ['owner_user_id', 'user'],
+  ['created_by_user_id', 'user'],
   ['org_id', 'org'],
   ['owner_org_id', 'org'],
   ['project_id', 'project'],
@@ -77,23 +79,21 @@ const FIELDS: ReadonlyMap<string, ObjectKind> = new Map([
   ['tool_id', 'tool'],
 ]);
 
-/** What a scope of each type is; the types that are not here have no list to choose from. */
-const SCOPES: ReadonlyMap<string, ObjectKind> = new Map([
-  ['key', 'key'],
-  ['project', 'project'],
-  ['team', 'team'],
-  ['org', 'org'],
-  ['user', 'user'],
-  ['tag', 'tag'],
-  ['model_group', 'model_group'],
-  ['mcp_server', 'mcp_server'],
-  ['agent', 'agent'],
+/** What an id is of by the type the gateway states beside it; the types that are not here have no list to
+ * choose from. */
+const TYPES: ReadonlyMap<string, ObjectKind> = new Map([
+  ...(Object.keys(SOURCES) as ObjectKind[]).map((kind) => [kind, kind] as const),
+  // The audit log has words of its own for these.
+  ['organization', 'org'],
+  ['limit_template', 'limit_policy_template'],
 ]);
 
 /** The field that says what the id beside it is of. */
 const TYPED_BY: ReadonlyMap<string, string> = new Map([
   ['scope_id', 'scope_type'],
   ['grantee_id', 'grantee_kind'],
+  ['actor_id', 'actor_kind'],
+  ['target_id', 'target_kind'],
 ]);
 
 /** `values` with the field `name` set to `value`: an id is of the type it was chosen for, and goes with it. */
@@ -110,15 +110,15 @@ const LISTS: ReadonlyMap<string, ObjectKind> = new Map([
 
 /** What the field `name` holds the id of, when it can be chosen by its name. A field that is only called
  * `id` is one of the list it stands below in `path`, or of the filter it is the value of; what a scope is
- * follows the type that is chosen beside it, in `values`, or is written in `path`, and so does who is granted
- * something. */
+ * follows the type that is stated beside it, in `values`, or is written in `path`, and so does who is granted
+ * something, and who did what to what in the audit log. */
 export function objectKindOf(
   name: string,
   path = '',
-  values: Readonly<Record<string, string>> = {},
+  values: Readonly<Record<string, unknown>> = {},
 ): ObjectKind | undefined {
   const type = TYPED_BY.get(name);
-  if (type !== undefined) return SCOPES.get(values[type] ?? new RegExp(`[?&]${type}=(\\w+)`).exec(path)?.[1] ?? '');
+  if (type !== undefined) return TYPES.get(String(values[type] ?? new RegExp(`[?&]${type}=(\\w+)`).exec(path)?.[1]));
   const [list, rest] = path.split(`/{${name}}`);
   return (
     FIELDS.get(name) ??

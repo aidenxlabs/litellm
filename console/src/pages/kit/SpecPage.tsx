@@ -185,7 +185,10 @@ export function SpecPage({
         <SidePanelScope>
           {items.map((item) => (
             <section key={item.key} aria-labelledby={`${entry.id}-${item.key}`}>
-              <h2 id={`${entry.id}-${item.key}`}>{item.title}</h2>
+              {/* The title of the page names its only section. */}
+              <h2 id={`${entry.id}-${item.key}`} className={items.length === 1 ? 'visually-hidden' : undefined}>
+                {item.title}
+              </h2>
               {item.body}
             </section>
           ))}

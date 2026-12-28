@@ -5,6 +5,7 @@ import { TableScroll } from '../../components/DataTable';
 import { JsonText } from '../../components/Json';
 import { Text } from '../../components/Text';
 import { Failure } from '../kit/Failure';
+import { inWords } from '../kit/cells';
 import { useLoad } from '../kit/useLoad';
 
 interface OpenApiDocument {
@@ -27,7 +28,7 @@ function operationsOf(document: OpenApiDocument): Operation[] {
       .map(([method, operation]) => ({
         method: method.toUpperCase(),
         path,
-        summary: operation?.summary ?? operation?.operationId ?? '',
+        summary: operation?.summary ?? inWords(operation?.operationId ?? ''),
       })),
   );
 }

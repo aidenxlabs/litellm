@@ -7,6 +7,7 @@ import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
 import { Failure, Notice } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
+import { ModelField } from './playgroundState';
 import type { Playground as Session } from './playgroundState';
 
 /** One server of `GET /admin/v1/me/mcp-servers`: the ones the caller may see. */
@@ -46,7 +47,6 @@ export function AgentBuilder({ pg }: { pg: Session }) {
   const { t } = useTranslation();
   const { me } = useMe();
   const nameId = useId();
-  const modelId = useId();
   const promptId = useId();
   const serversId = useId();
   const messageId = useId();
@@ -116,14 +116,7 @@ export function AgentBuilder({ pg }: { pg: Session }) {
       <form onSubmit={(event) => void save(event)} aria-label={t('actions.save')}>
         <label htmlFor={nameId}>{t('fields.name')}</label>
         <input id={nameId} value={name} required onChange={(event) => setName(event.target.value)} />
-        <label htmlFor={modelId}>{t('fields.model')}</label>
-        <select id={modelId} value={group} onChange={(event) => setGroup(event.target.value)}>
-          {groups.map((model) => (
-            <option key={model} value={model}>
-              {model}
-            </option>
-          ))}
-        </select>
+        <ModelField models={groups} value={group} onChange={setGroup} />
         <label htmlFor={promptId}>{t('fields.system_prompt')}</label>
         <textarea id={promptId} value={prompt} onChange={(event) => setPrompt(event.target.value)} />
         {servers.status === 'loading' ? <p role="status">{t('shell.loading')}</p> : null}

@@ -387,7 +387,8 @@ export interface ColumnChoice {
 }
 
 /** The columns to choose from, behind a button. */
-function ColumnPicker({ columns, onToggle }: { columns: readonly ColumnChoice[]; onToggle: (name: string) => void }) {
+/** Which columns a list shows: a button, and below it a box for each of them. */
+export function ColumnPicker({ columns, onToggle }: { columns: readonly ColumnChoice[]; onToggle: (name: string) => void }) {
   const { t } = useTranslation();
   const id = useId();
   const { open, setOpen, button, around } = useHanging();
@@ -521,6 +522,10 @@ export function Shortcuts({
   );
 }
 
+/** Whether there is anything to narrow a list or a report by. */
+export const isNarrowed = ({ filters = [], window }: Pick<ListPanel, 'filters' | 'window'>) =>
+  filters.length > 0 || (window !== undefined && window.fixed !== true);
+
 /** What a list or a report is narrowed by, in one row: the text it is searched for, its filters, the time
  * range, and which columns it shows. What is chosen is asked for at once and what is typed once it is sent,
  * with the text of the search as it stands then; a time range the gateway would refuse is not. */
@@ -566,7 +571,7 @@ export function ListBar({
     setSeen(state);
     setShortened(spec !== undefined && windowWithin(spec, seen.window, filters) !== seen.window);
   }
-  if (declared.length === 0 && spec === undefined && columns.length === 0) return null;
+  if (!isNarrowed(panel)) return null;
 
   /** Asks for the list with what is `set` anew, and with the text as it stands: never with a whole key, which
    * would be in the address too. */

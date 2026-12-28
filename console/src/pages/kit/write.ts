@@ -152,12 +152,16 @@ export function rowBody(
   return { body: Object.keys(body).length === 0 ? undefined : body, kept };
 }
 
+/** The version a document states in `field`, as an `If-Match` has it. */
+function versionIn(doc: unknown, field: string): string | undefined {
+  const version = readAt(doc, field);
+  return typeof version === 'number' || typeof version === 'string' ? `"${String(version)}"` : undefined;
+}
+
 /** The `If-Match` of a row form: the version that was read, never one read again on saving. */
 export function versionOf(form: RowForm, { doc, etag }: Read): string | undefined {
   if (form.version === undefined) return undefined;
-  if (form.version === 'etag') return etag;
-  const version = readAt(doc, form.version);
-  return typeof version === 'number' || typeof version === 'string' ? `"${String(version)}"` : undefined;
+  return form.version === 'etag' ? etag : versionIn(doc, form.version);
 }
 
 export interface Done {
@@ -183,7 +187,8 @@ export async function perform(
   let ifMatch = held?.ifMatch;
   if (submit.etagFrom !== undefined) {
     const read = await request<unknown>('GET', fillPath(submit.etagFrom, source));
-    if (read.etag !== undefined) ifMatch = read.etag;
+    // Some reads state the version in the document alone.
+    ifMatch = read.etag ?? versionIn(read.data, 'version') ?? ifMatch;
   }
   if (submit.ifMatchFrom !== undefined) {
     const held = source[submit.ifMatchFrom];

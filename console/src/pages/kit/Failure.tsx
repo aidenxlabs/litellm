@@ -6,6 +6,7 @@ import type { Refusal } from '../../api/errors';
 import { Icon } from '../../components/Icon';
 import type { IconName } from '../../components/Icon';
 import { Text } from '../../components/Text';
+import type { Absent } from './types';
 
 type NoticeLevel = 'neutral' | 'warning' | 'error' | 'ok';
 
@@ -33,6 +34,10 @@ export function failureLevel(error: unknown): 'neutral' | 'warning' | 'error' {
   return error.status === 409 || error.status === 412 || error.status === 429 ? 'warning' : 'error';
 }
 
+/** The text of `absent`, when that is what the failed read says. */
+export const absentText = (error: unknown, absent: Absent | undefined): string | undefined =>
+  error instanceof ApiError && error.status === absent?.status ? absent.text : undefined;
+
 /** Why a call failed, in the console's words: refused, changed meanwhile, rate limited, or
  * whatever the gateway's own message is, with the fields it names. `refusals` leaves out those that are
  * said beside their field. */
@@ -45,7 +50,7 @@ export function Reason({
 }) {
   const { t } = useTranslation();
   if (!(error instanceof ApiError)) return t('shell.failed');
-  if (error.status === 403) return t('shell.forbidden');
+  if (error.status === 403) return t('shell.refused');
   if (error.status === 409 || error.status === 412) return t('shell.conflict');
   if (error.status === 429) {
     return error.retryAfterSeconds === undefined

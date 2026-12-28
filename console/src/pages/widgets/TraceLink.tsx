@@ -2,9 +2,10 @@ import { useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { request } from '../../api/request';
+import { ApiError, request } from '../../api/request';
 import { Text } from '../../components/Text';
 import { Failure, Notice } from '../kit/Failure';
+import { useSavedSettings } from '../kit/SettingForm';
 import { useLoad } from '../kit/useLoad';
 
 interface Observability {
@@ -18,20 +19,33 @@ export function traceUrl(template: string, traceId: string): string | undefined 
   return template.replaceAll('{trace_id}', encodeURIComponent(traceId));
 }
 
+/** The template, or null while none was ever saved. */
+async function readTemplate(signal: AbortSignal): Promise<string | null> {
+  try {
+    const { data } = await request<Observability>('GET', '/admin/v1/settings/observability', { signal });
+    return data.value.trace_url_template;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
 export function TraceLink() {
   const { t } = useTranslation();
   const id = useId();
-  const { state, reload } = useLoad(
-    async (signal) => (await request<Observability>('GET', '/admin/v1/settings/observability', { signal })).data,
-    'observability',
-  );
+  const { state, reload } = useLoad(readTemplate, 'observability');
+  useSavedSettings(reload);
   const [traceId, setTraceId] = useState('');
   const [link, setLink] = useState<string | undefined>(undefined);
   const [refused, setRefused] = useState(false);
 
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
-  if (state.status === 'error') return <Failure error={state.error} onRetry={reload} />;
-  const template = state.data.value.trace_url_template;
+  if (state.status === 'error') {
+    // Who may not read the template is told so by the setting itself, which stands below.
+    if (state.error instanceof ApiError && state.error.status === 403) return null;
+    return <Failure error={state.error} onRetry={reload} />;
+  }
+  const template = state.data;
   if (template === null || template === '') return <p>{t('widgets.trace_link_unset')}</p>;
 
   function open(event: FormEvent) {

@@ -214,6 +214,8 @@ describe('models', () => {
     await waitFor(() => expect(within(admin).queryAllByRole('row').length).toBeGreaterThan(1));
     await waitFor(() => expect(within(dataPlane).queryAllByRole('row').length).toBeGreaterThan(1));
     expect(within(admin).getAllByText('/admin/v1/keys').length).toBeGreaterThan(0);
+    // An operation without a summary is told by its name, in words.
+    expect(within(admin).getByText('Agent identity providers list')).toBeInTheDocument();
     // The whole document is available as text, and markup in it stays text.
     const user = userEvent.setup();
     await user.click(within(admin).getByRole('button', { name: say('actions.show_document') }));

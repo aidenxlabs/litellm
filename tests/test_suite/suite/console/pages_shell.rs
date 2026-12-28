@@ -7,7 +7,7 @@ use super::gateway_seed::seed;
 use crate::server::Fixture;
 use crate::server::p6_wiring::with_master_key;
 
-const CASES: [&str; 50] = [
+const CASES: [&str; 49] = [
     "nav_hides_items_without_permission_but_the_server_still_returns_403",
     "brand_logo_and_banner_from_the_ui_config_render_as_an_image_url_and_as_text",
     "brand_theme_and_favicon_apply_to_the_document_and_clear_when_unset",

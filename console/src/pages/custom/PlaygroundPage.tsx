@@ -4,14 +4,14 @@ import { useTranslation } from 'react-i18next';
 
 import { JsonEditor, JsonInline, JsonText } from '../../components/Json';
 import { Text } from '../../components/Text';
-import { PageTitle } from '../../shell/Layout';
+import { Block, PageTitle } from '../../shell/Layout';
 import { Failure } from '../kit/Failure';
 import { PanelView } from '../kit/Panels';
 import { Sections } from '../kit/SpecPage';
 import { form, body, id, list, num, text } from '../specs/helpers';
 import { AgentBuilder } from './AgentBuilder';
 import { McpAttach } from './Chat';
-import { ChatPane, Session, usePlayground } from './playgroundState';
+import { ChatPane, ModelField, Session, usePlayground } from './playgroundState';
 import type { Playground as Held } from './playgroundState';
 
 const ENDPOINTS = [
@@ -97,7 +97,6 @@ type SocketState = 'idle' | 'connecting' | 'open' | 'closed';
  * the gateway relays back (each cut at a fixed length). The socket closes with the page. */
 function RealtimeRunner({ pg }: { pg: Held }) {
   const { t } = useTranslation();
-  const modelId = useId();
   const eventId = useId();
   const [model, setModel] = useState(pg.models[0] ?? '');
   const [socketState, setSocketState] = useState<SocketState>('idle');
@@ -145,21 +144,16 @@ function RealtimeRunner({ pg }: { pg: Held }) {
 
   return (
     <div role="group" aria-label={t('pages.playground.realtime')}>
-      <label htmlFor={modelId}>{t('fields.model')}</label>
-      <select id={modelId} value={model} onChange={(event) => setModel(event.target.value)}>
-        {pg.models.map((name) => (
-          <option key={name} value={name}>
-            {name}
-          </option>
-        ))}
-      </select>
-      <button type="button" disabled={model === '' || socketState === 'connecting'} onClick={() => void connect()}>
-        {t('actions.connect')}
-      </button>
-      <button type="button" disabled={socketState !== 'open'} onClick={() => socket.current?.close()}>
-        {t('actions.disconnect')}
-      </button>
-      <p role="status">{t(`pages.playground.realtime_${socketState}`)}</p>
+      <ModelField models={pg.models} value={model} onChange={setModel} />
+      <div className="session">
+        <button type="button" disabled={model === '' || socketState === 'connecting'} onClick={() => void connect()}>
+          {t('actions.connect')}
+        </button>
+        <button type="button" disabled={socketState !== 'open'} onClick={() => socket.current?.close()}>
+          {t('actions.disconnect')}
+        </button>
+        <p role="status">{t(`pages.playground.realtime_${socketState}`)}</p>
+      </div>
       <form onSubmit={send} aria-label={t('pages.playground.realtime_send')}>
         <label htmlFor={eventId}>{t('fields.body')}</label>
         <JsonEditor
@@ -210,10 +204,19 @@ export function Playground() {
       key: 'chat_compare_agent_builder_compliance_systemone',
       body: withSession((pg) => (
         <>
-          <ChatPane pg={pg} label={t('pages.playground.left')} lead mcpServers={attached} />
-          <ChatPane pg={pg} label={t('pages.playground.right')} lead={false} mcpServers={attached} />
-          <EndpointRunner pg={pg} endpoints={MODES} />
-          <AgentBuilder pg={pg} />
+          <div className="compare">
+            {(['left', 'right'] as const).map((side) => (
+              <Block key={side} title={t(`pages.playground.${side}`)}>
+                <ChatPane pg={pg} label={t(`pages.playground.${side}`)} lead={side === 'left'} mcpServers={attached} />
+              </Block>
+            ))}
+          </div>
+          <Block title={t('pages.playground.decisions')}>
+            <EndpointRunner pg={pg} endpoints={MODES} />
+          </Block>
+          <Block title={t('pages.playground.agent_builder')}>
+            <AgentBuilder pg={pg} />
+          </Block>
         </>
       )),
     },
@@ -221,8 +224,12 @@ export function Playground() {
       key: 'endpoint_matrix_chat_responses_messages_images_audio_embeddings_realtime',
       body: withSession((pg) => (
         <>
-          <EndpointRunner pg={pg} endpoints={ENDPOINTS} />
-          <RealtimeRunner pg={pg} />
+          <Block title={t('pages.playground.endpoint')}>
+            <EndpointRunner pg={pg} endpoints={ENDPOINTS} />
+          </Block>
+          <Block title={t('pages.playground.realtime')}>
+            <RealtimeRunner pg={pg} />
+          </Block>
         </>
       )),
     },

@@ -29,13 +29,14 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
       method: 'POST',
       path: `${AGENTS}/{id}/kill-switch`,
       needs: 'agents:write',
-      fields: [id, body],
+      fields: [id],
     }),
     make_public: form('make_public', {
       method: 'POST',
       path: `${AGENTS}/{id}/make-public`,
+      etagFrom: `${AGENTS}/{id}`,
       needs: 'agents:make_public',
-      fields: [id, body],
+      fields: [id],
     }),
     agent_keys: [
       list('/admin/v1/keys?agent_id={id}', {
@@ -132,7 +133,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
     connection_test: form('test', {
       method: 'POST',
       path: `${SEARCH}/{id}/test-connection`,
-      needs: 'search_tools:test',
+      needs: 'search_tools:write',
       fields: [id],
     }),
   },

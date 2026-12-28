@@ -43,6 +43,8 @@ const PERIODS = ['day', 'week', 'month', 'total'];
 
 const ORG_ROLES = ['org_admin'];
 const TEAM_ROLES = ['team_admin', 'member', 'viewer'];
+/** The roles someone can be invited to: of an organization, or of a team when one is named. */
+const INVITED_ROLES = [...ORG_ROLES, ...TEAM_ROLES];
 const PLATFORM_ROLES = ['platform_admin', 'platform_viewer', 'billing_admin'];
 /** Every role a user can hold, on the platform or by a membership. */
 const ROLES = [
@@ -74,18 +76,12 @@ export function mergedKeys(spec: PageSpec): ListPanel {
   const [keys] = lists;
   const create = panels.find((panel) => panel.kind === 'link');
   if (keys === undefined || create === undefined) throw new Error('a page of keys lists them and makes new ones');
-  const names = [
-    { column: 'team_id', kind: 'team' },
-    { column: 'owner', kind: 'user' },
-  ] as const;
-  const named = names.filter(({ column }) => keys.columns?.includes(column) === true);
   return {
     ...keys,
     shows: 'key',
     select: ['block', 'revoke'],
     joined: USE,
-    names: named,
-    secondary: named.map(({ column }) => column),
+    secondary: ['team_id', 'owner'].filter((column) => keys.columns?.includes(column) === true),
     createAt: create,
     listForms: forms.filter((panel) => panel.action === 'bulk_update'),
     rowActions: lists.flatMap((panel) => panel.rowActions ?? []),
@@ -278,7 +274,6 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       list(`${ORGS}/{org_id}/members`, {
         columns: ['id', 'user_id', 'org_id', 'role', 'version'],
         secondary: ['user_id', 'role'],
-        names: [{ column: 'user_id', kind: 'user' }],
         create: {
           method: 'POST',
           path: `${ORGS}/{org_id}/members`,
@@ -320,7 +315,6 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       detail: { path: `${TEAMS}/{id}` },
       columns: ['name', 'org_id', 'blocked', 'id', 'version'],
       secondary: ['org_id'],
-      names: [{ column: 'org_id', kind: 'org' }],
     }),
   },
   projects: {
@@ -329,7 +323,6 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${PROJECTS}/{id}` },
         columns: ['name', 'org_id', 'team_id', 'allowed_models', 'priority_class', 'id', 'version'],
         secondary: ['org_id'],
-        names: [{ column: 'org_id', kind: 'org' }],
         create: {
           method: 'POST',
           path: PROJECTS,
@@ -384,7 +377,6 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${TAGS}/{id}` },
         columns: ['name', 'org_id', 'id', 'version'],
         secondary: ['org_id'],
-        names: [{ column: 'org_id', kind: 'org' }],
         filters: ['org_id'],
         create: {
           method: 'POST',
@@ -416,7 +408,6 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${TEAMS}/{id}` },
         columns: ['name', 'org_id', 'blocked', 'id', 'version'],
         secondary: ['org_id'],
-        names: [{ column: 'org_id', kind: 'org' }],
         filters: ['q'],
         search: 'team',
         create: {
@@ -469,7 +460,6 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       list(`${TEAMS}/{team_id}/members`, {
         columns: ['id', 'user_id', 'org_id', 'team_id', 'role', 'version'],
         secondary: ['user_id', 'role'],
-        names: [{ column: 'user_id', kind: 'user' }],
         create: {
           method: 'POST',
           path: `${TEAMS}/{team_id}/members`,
@@ -595,9 +585,21 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         fields: [json('items', true)],
       }),
     ],
-    roles: list('/admin/v1/meta/roles', { items: 'roles', idField: 'name', columns: ['name', 'permissions'] }),
-    invite_and_resend: list('/admin/v1/invitations', {
-      create: { method: 'POST', path: '/admin/v1/invitations', needs: 'invitations:write', fields: [body] },
+    roles: list('/admin/v1/meta/roles', {
+      items: 'roles',
+      idField: 'name',
+      columns: ['name', 'permissions'],
+      words: { name: 'role' },
+    }),
+    invite_and_resend: list('/admin/v1/invitations?org_id={org_id}', {
+      create: {
+        method: 'POST',
+        path: '/admin/v1/invitations',
+        needs: 'invitations:write',
+        fields: [text('email', true), choice('role', INVITED_ROLES, true), text('team_id')],
+        // The organization that was chosen above the list.
+        rowFields: ['org_id'],
+      },
       rowActions: [
         row('resend', 'POST', '/admin/v1/invitations/{id}/resend', { needs: 'invitations:write' }),
         row('delete', 'DELETE', '/admin/v1/invitations/{id}', { confirm: true, needs: 'invitations:write' }),

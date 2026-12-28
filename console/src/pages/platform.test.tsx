@@ -60,6 +60,33 @@ async function openPlayground(
 describe('platform', () => {
   for (const id of SPEC_PAGES) describe(id, () => definePageCases(id));
 
+  it('pages_platform::an_agent_is_published_at_the_version_that_is_there', async () => {
+    let agent = '';
+    await openAs('admin', 'agents', async () => {
+      const name = `published-${crypto.randomUUID()}`;
+      const card = { name, description: 'answers', url: 'https://agent.example.com', version: '1.0.0', skills: [], capabilities: {} };
+      const body = { name, card, backend_kind: 'a2a', backend_url: card.url, price: { cost_per_query: '0' } };
+      agent = (await request<{ id: string }>('POST', '/admin/v1/agents', { body, idempotencyKey: crypto.randomUUID() })).data.id;
+    });
+    const section = await sectionOf('agents', 'make_public');
+    fireEvent.change(within(section).getByLabelText(say('objects.agent')), { target: { value: agent } });
+    // The gateway takes no document with it, so none is asked for.
+    expect(within(section).queryByLabelText(say('fields.body'))).toBeNull();
+    await userEvent.click(within(section).getByRole('button', { name: say('actions.make_public') }));
+    await waitFor(async () =>
+      expect((await request<{ visibility: string }>('GET', `/admin/v1/agents/${agent}`)).data.visibility).toBe('public'),
+    );
+    expect(within(section).queryByRole('alert')).toBeNull();
+    const stop = await sectionOf('agents', 'kill_switch');
+    expect(within(stop).queryByLabelText(say('fields.body'))).toBeNull();
+  });
+
+  it('pages_platform::who_may_change_a_search_tool_may_test_it', async () => {
+    await openAs('admin', 'search-tools');
+    const section = await sectionOf('search-tools', 'connection_test');
+    expect(await within(section).findByRole('button', { name: say('actions.test') })).toBeEnabled();
+  });
+
   it('pages_platform::playground_uses_a_short_lived_key_and_never_the_session_cookie', async () => {
     const user = await openPlayground();
     const group = await screen.findByRole('group', { name: say('pages.playground.left') });
@@ -240,6 +267,18 @@ describe('platform', () => {
     expect(sent[0]?.body?.stream).toBe(false);
     expect(sent[0]?.authorization).toMatch(/^Bearer \S+/);
     expect(sent[0]?.cookie).toBeUndefined();
+  });
+
+  it('pages_platform::a_field_of_a_model_says_when_there_is_none', async () => {
+    model.models = [];
+    await openPlayground();
+    const builder = await screen.findByRole('group', { name: say('pages.playground.agent_builder') });
+    const section = await sectionOf('playground', 'endpoint_matrix_chat_responses_messages_images_audio_embeddings_realtime');
+    const realtime = await within(section).findByRole('group', { name: say('pages.playground.realtime') });
+    for (const place of [builder, realtime]) {
+      expect(within(place).getByText(say('pages.chat.no_models'))).toBeInTheDocument();
+      expect(within(place).queryByLabelText(say('fields.model'))).toBeNull();
+    }
   });
 
   it('pages_platform::playground_realtime_carries_the_key_as_a_subprotocol_and_never_in_the_url', async () => {

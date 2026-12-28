@@ -1,5 +1,29 @@
 import { money } from './decimal';
 
+export const capital = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);
+
+/** The words of a field name that a reader sees written otherwise. */
+const WORDS: ReadonlyMap<string, string> = new Map([
+  ['id', 'ID'],
+  ['ids', 'IDs'],
+  ['org', 'organization'],
+  ['api', 'API'],
+  ['doc', 'document'],
+  ['http', 'HTTP'],
+  ['ip', 'IP'],
+  ['mcp', 'MCP'],
+  ['url', 'URL'],
+  ['us', '(µs)'],
+  ['dau', 'daily active users'],
+  ['wau', 'weekly active users'],
+  ['mau', 'monthly active users'],
+]);
+
+/** The words of a name of the gateway's, like `team_id`. */
+export const wordsOf = (name: string): string => name.split('_').map((word) => WORDS.get(word) ?? word).join(' ');
+/** Such a name as one writes it where it stands alone. */
+export const inWords = (name: string): string => capital(wordsOf(name));
+
 /** What the gateway keeps of a key in the clear: this many characters after `sk-`. */
 const KEPT = 8;
 

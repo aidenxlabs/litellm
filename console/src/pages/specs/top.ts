@@ -1,4 +1,4 @@
-import type { PageSpec } from '../kit/types';
+import type { Absent, PageSpec } from '../kit/types';
 import { form, list, note, report, row, secretJson, text, widget } from './helpers';
 import { newKey, revokeKey } from './tenancy';
 import { logs, spend } from './usage';
@@ -6,22 +6,28 @@ import { logs, spend } from './usage';
 const KEYS = '/admin/v1/keys';
 const REQUEST_LOGS = '/admin/v1/request-logs';
 const ME_SERVERS = '/admin/v1/me/mcp-servers';
+/** Who is in no organization is refused the list of the MCP servers they may use. */
+export const NO_SERVERS: Absent = { status: 403, text: 'connect.none' };
 
 const PUBLIC_HUB = '/public/model_hub';
 
+/** A hub that is switched off answers 404. */
+const off = (text: string): Absent => ({ status: 404, text });
+const MODELS_OFF = off('hub.off');
+
 /** The public catalog, read without a session while the hub settings switch it on (a catalog that is
- * off answers 404, which the page shows as the failure it is). The cards and the table read the
+ * off says so). The cards and the table read the
  * same route: the gateway has one catalog, not one per view. The cards also show the public
  * agents, MCP servers and skills, each hub behind its own switch. */
 const modelHub: PageSpec = {
   public_catalog_cards: [
-    list(PUBLIC_HUB, { items: 'items', idField: 'model_group', columns: ['model_group', 'providers', 'health'], secondary: ['health'] }),
-    list('/public/agent_hub', { items: 'items', idField: 'name', columns: ['name', 'description', 'url', 'version'], secondary: ['description'] }),
-    list('/public/mcp_hub', { items: 'items', idField: 'name', columns: ['name', 'description', 'url'], secondary: ['description'] }),
-    list('/public/skill_hub', { items: 'plugins', idField: 'name', columns: ['name', 'version', 'description'], secondary: ['description'] }),
+    list(PUBLIC_HUB, { absent: MODELS_OFF, items: 'items', idField: 'model_group', columns: ['model_group', 'providers', 'health'], secondary: ['health'] }),
+    list('/public/agent_hub', { absent: off('hub.agents_off'), items: 'items', idField: 'name', columns: ['name', 'description', 'url', 'version'], secondary: ['description'] }),
+    list('/public/mcp_hub', { absent: off('hub.servers_off'), items: 'items', idField: 'name', columns: ['name', 'description', 'url'], secondary: ['description'] }),
+    list('/public/skill_hub', { absent: off('hub.skills_off'), items: 'plugins', idField: 'name', columns: ['name', 'version', 'description'], secondary: ['description'] }),
   ],
-  table_view: list(PUBLIC_HUB, { items: 'items', idField: 'model_group', columns: ['model_group', 'providers', 'health'], secondary: ['health'] }),
-  works_without_login_when_enabled: report(`${PUBLIC_HUB}/info`),
+  table_view: list(PUBLIC_HUB, { absent: MODELS_OFF, items: 'items', idField: 'model_group', columns: ['model_group', 'providers', 'health'], secondary: ['health'] }),
+  works_without_login_when_enabled: report(`${PUBLIC_HUB}/info`, { absent: MODELS_OFF }),
 };
 
 /** The top-level pages whose functions are lists and forms over management routes. The pages with
@@ -41,7 +47,11 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
     }),
   },
   'chat-usage': {
-    my_usage: spend('/admin/v1/spend?scope_type=user&scope_id=me', ['resource', 'provider']),
+    // Spend is counted by the team it was made for: who is in none has none.
+    my_usage: {
+      ...spend('/admin/v1/spend?scope_type=user&scope_id=me', ['resource', 'provider']),
+      absent: { status: 404, text: 'usage.no_team' },
+    },
     // An account has no name of its own: what it is of comes first, then what is used of it.
     budget_remaining: list('/admin/v1/budget-balances?scope=me', {
       columns: ['scope_type', 'scope_id', 'resource_id', 'period', 'hard_limit', 'soft_limit', 'settled', 'reserved'],
@@ -72,12 +82,14 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
   },
   connect: {
     pick_server: list(ME_SERVERS, {
+      absent: NO_SERVERS,
       idField: 'server_id',
       columns: ['name', 'transport', 'credential', 'missing_variables', 'server_id'],
       secondary: ['transport', 'credential'],
     }),
     per_server_oauth_or_byok: [
       list(ME_SERVERS, {
+        absent: NO_SERVERS,
         idField: 'server_id',
         columns: ['name', 'credential', 'server_id'],
         secondary: ['credential'],

@@ -1,11 +1,11 @@
 import { createRequire } from 'node:module';
 
 import { expect, test } from '@playwright/test';
-import type { Locator } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { accountButton, openMenu, signIn, violations, watchCsp } from './support/login';
-import { signOut } from './support/pages';
+import { signOut, text } from './support/pages';
 
 test('cookie_login_sets_csrf_and_survives_reload', async ({ page, context }) => {
   await signIn(page, seed().member);
@@ -94,8 +94,7 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
     .first()
     .evaluate((box) => box.getBoundingClientRect().width / (box.closest('form')?.getBoundingClientRect().width ?? 1));
   expect(filled).toBeGreaterThan(0.95);
-  await page.goto(consoleUrl('/users?section=roles'));
-  await page.getByRole('button', { name: 'Details platform_admin' }).click();
+  await page.goto(consoleUrl('/router-settings?section=fields_schema'));
   const share = await page
     .locator('dd > pre.json')
     .first()
@@ -354,7 +353,7 @@ test('controls_have_the_sizes_of_the_design', async ({ page }) => {
     await main.getByLabel('Time range').first().selectOption('dates');
     const field = main.getByLabel('From').first();
     await expect(field).toBeVisible();
-    const button = main.getByRole('button', { name: 'Load' }).first();
+    const button = main.getByRole('button', { name: text('actions.apply_window'), exact: true }).first();
     expect((await button.boundingBox())?.height).toBe(36);
     await expect(button).toHaveCSS('border-top-left-radius', '12px');
     await expect(button).toHaveCSS('border-top-color', await colorOf('--line-strong'));
@@ -489,6 +488,38 @@ test('sections_of_a_page_are_tabs', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(directory.getByRole('combobox')).toBeVisible();
   await expect(tabs.first()).toBeHidden();
+});
+
+test('what_belongs_together_stands_in_one_row', async ({ page }) => {
+  await page.setViewportSize({ width: 1800, height: 970 });
+  await signIn(page, seed().org_admin);
+  const box = async (what: Locator) => (await what.boundingBox()) ?? { x: NaN, y: NaN, width: NaN, height: NaN };
+  const middle = async (what: Locator) => box(what).then(({ y, height }) => y + height / 2);
+  const button = (of: Locator | Page, key: string) => of.getByRole('button', { name: text(key), exact: true });
+
+  // A list with nothing to narrow it by: its columns are chosen beside what else it offers.
+  await page.goto(consoleUrl('/budgets'));
+  await expect(button(page, 'kit.columns')).toBeVisible();
+  expect(Math.abs((await middle(button(page, 'kit.columns'))) - (await middle(button(page, 'actions.reload'))))).toBeLessThanOrEqual(1);
+
+  // A block of several: its title and what it offers.
+  await page.goto(consoleUrl('/workflows'));
+  const runs = page.getByRole('region', { name: text('blocks.workflows/runs'), exact: true });
+  await expect(button(runs, 'actions.reload')).toBeVisible();
+  expect(Math.abs((await middle(runs.getByRole('heading'))) - (await middle(button(runs, 'actions.reload'))))).toBeLessThanOrEqual(1);
+
+  // Two conversations to compare stand beside each other, each as wide as the other.
+  await page.goto(consoleUrl('/playground'));
+  const [left, right] = ['left', 'right'].map((side) =>
+    page.getByRole('region', { name: text(`pages.playground.${side}`), exact: true }),
+  ) as [Locator, Locator];
+  await expect(right).toBeVisible();
+  const [one, other] = [await box(left), await box(right)];
+  expect(other.y).toBe(one.y);
+  expect(other.x).toBeGreaterThan(one.x + one.width);
+  expect(Math.abs(other.width - one.width)).toBeLessThanOrEqual(1);
+  await page.getByRole('link', { name: text('pages.playground.endpoint_matrix_chat_responses_messages_images_audio_embeddings_realtime') }).click();
+  expect(await middle(button(page, 'actions.connect'))).toBe(await middle(button(page, 'actions.disconnect')));
 });
 
 test('the_column_of_a_group_stands_beside_the_page', async ({ page }) => {

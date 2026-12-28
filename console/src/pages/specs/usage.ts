@@ -1,5 +1,6 @@
 import type { ListPanel, PageSpec, WindowSpec } from '../kit/types';
-import { choice, form, id, list, names, note, num, remove, report, row, text, widget } from './helpers';
+import { choice, form, id, list, names, note, num, remove, report, row, setting, text, widget } from './helpers';
+import { settingFields } from './settingFields';
 
 /** Contracts below mirror feature/p10-reqlogs (request-logs, sessions, analytics), feature/p10-spend
  * (spend, spend exports) and feature/p10-tenancy (audit-logs, deleted keys and teams); the generated
@@ -16,6 +17,14 @@ const MONTH: WindowSpec = { days: 7, maxDays: 31, inclusive: true };
 const SPEND: WindowSpec = { days: 30, maxDays: 366 };
 /** Request logs: instants, at most 31 days (a window over 7 days needs a narrowing filter). */
 const INSTANTS: WindowSpec = { days: 1, maxDays: 31, timestamps: true };
+
+/** The use of subscription accounts: both days count, and the gateway has names of its own for them. */
+const SUBSCRIBED: WindowSpec = {
+  days: 30,
+  maxDays: 3660,
+  inclusive: true,
+  names: { from: 'start_date', to: 'end_date' },
+};
 
 const TOOL_POLICIES = ['allow', 'deny', 'require_approval'];
 
@@ -80,10 +89,6 @@ const REQUESTS: Omit<ListPanel, 'kind' | 'path'> = {
   opens: 'what_happened',
   extra: LOG_EXTRA,
   secondary: ['key'],
-  names: [
-    { column: 'key_id', kind: 'key' },
-    { column: 'team_id', kind: 'team' },
-  ],
   detail: DETAIL,
   flag: SAMPLED,
 };
@@ -176,7 +181,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
     ],
     user_agent_analytics: report('/admin/v1/analytics/user-agents', { window: DAYS }),
     subscription_accounts: [
-      report(`${SUBSCRIPTION_ACCOUNTS}/usage`, { filters: ['start_date', 'end_date'] }),
+      report(`${SUBSCRIPTION_ACCOUNTS}/usage`, { window: SUBSCRIBED }),
       list(SUBSCRIPTION_ACCOUNTS, {
         detail: { path: `${SUBSCRIPTION_ACCOUNTS}/{id}` },
         columns: ['name', 'provider', 'account_id', 'label', 'monthly_fee', 'currency', 'billing_period_start', 'org_id', 'id', 'version'],
@@ -240,8 +245,8 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
     audit_logs: list('/admin/v1/audit-logs', {
       detail: { path: '/admin/v1/audit-logs/{id}' },
       filters: ['org_id', 'actor_id', 'target_kind', 'target_id', 'action'],
-      columns: ['id', 'at', 'actor_kind', 'actor_id', 'action', 'target_kind', 'target_id', 'org_id'],
-      secondary: ['at', 'action'],
+      columns: ['at', 'action', 'target_kind', 'target_id', 'actor_kind', 'actor_id', 'org_id', 'id'],
+      opens: 'action',
       window: { days: 7, maxDays: 31, timestamps: true },
     }),
     deleted_keys: list('/admin/v1/keys?state=deleted', { columns: ['name', 'state', 'team_id', 'key', 'expires_at', 'id'], shows: 'key', secondary: ['key'] }),
@@ -377,6 +382,13 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       logs(`${REQUEST_LOGS}?trace_id={trace_id}`),
       sessionLogs(),
     ],
-    jump_to_own_otel_backend_via_template: widget('trace_link'),
+    jump_to_own_otel_backend_via_template: [
+      widget('trace_link'),
+      setting('/admin/v1/settings/observability', {
+        value: 'value',
+        needs: 'settings:write',
+        ...settingFields('observability', 'lens.jump_to_own_otel_backend_via_template'),
+      }),
+    ],
   },
 };

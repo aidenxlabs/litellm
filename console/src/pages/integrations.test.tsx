@@ -8,6 +8,7 @@ import { renderApp, signIn, strictI18n } from '../test/harness';
 import {
   definePageCases,
   entryOf,
+  headings,
   openAs,
   openRow,
   plantSecrets,
@@ -259,6 +260,21 @@ describe('integrations', () => {
     expect(openers.map((opener) => opener.getAttribute('aria-label'))).toEqual(
       names.map((name) => `${say('actions.details')} ${name}`),
     );
+  });
+
+  it('pages_integrations::a_policy_template_is_listed_by_its_title', async () => {
+    await openAs('admin', 'policies');
+    const section = await sectionOf('policies', 'templates_enrich_suggest_test');
+    await within(section).findByText('Baseline PII Protection');
+    expect(headings(section)).toEqual(['Title', 'Description', 'Complexity', 'Guardrails', 'ID']);
+  });
+
+  it('pages_integrations::the_servers_of_the_catalog_are_listed_by_their_titles', async () => {
+    await openAs('admin', 'mcp-servers');
+    const section = await sectionOf('mcp-servers', 'server_crud_import_discover_openapi');
+    const catalog = within(section).getByRole('region', { name: say('blocks.mcp-catalog/discover') });
+    await settled(catalog);
+    expect(headings(catalog)).toEqual(['Title', 'Description', 'Category', 'Transport', 'Auth', 'Homepage', 'ID']);
   });
 
   it('alert_detectors::the_settings_of_an_organization_are_saved_for_that_organization', async () => {

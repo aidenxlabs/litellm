@@ -293,6 +293,31 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   await open('/chat');
   await expect(page.getByLabel(text('fields.message'))).toBeVisible();
   await look('/chat of a member');
+  // In a wide window the conversation is a column in the middle: what is said, the form and the word about the
+  // key are as wide as each other, and what stands in the row of the form is as high.
+  await page.setViewportSize({ width: 1800, height: 970 });
+  await page.route('**/v1/models', (route) => route.fulfill({ json: { data: [{ id: 'model-a' }] } }));
+  await open('/chat');
+  await expect(page.getByLabel(text('fields.model'), { exact: true })).toHaveValue('model-a');
+  const column = page.getByRole('group', { name: text('nav.chat'), exact: true });
+  const [frame, middle] = [await page.getByRole('main').boundingBox(), await column.boundingBox()];
+  expect(middle?.width).toBeLessThanOrEqual(840);
+  expect(Math.abs((middle?.x ?? 0) + (middle?.width ?? 0) / 2 - ((frame?.x ?? 0) + (frame?.width ?? 0) / 2))).toBeLessThanOrEqual(1);
+  for (const part of [column.getByRole('group'), column.getByRole('form'), column.getByText(text('pages.chat.key_note'))]) {
+    const at = await part.boundingBox();
+    expect([at?.x, at?.width]).toEqual([middle?.x, middle?.width]);
+  }
+  // A solid button that is off does not look like one that can be pressed.
+  const send = column.getByRole('button', { name: text('actions.send'), exact: true });
+  await expect(send).toBeDisabled();
+  const off = await send.evaluate((one) => getComputedStyle(one).backgroundColor);
+  await column.getByLabel(text('fields.message')).fill('hello');
+  await expect(send).toBeEnabled();
+  await expect(send).not.toHaveCSS('background-color', off);
+  await column.getByLabel(text('fields.message')).fill('');
+  const row = column.getByRole('form').locator('.composer-tools').locator('button:visible, select:visible');
+  expect(new Set(await row.evaluateAll((all) => all.map((one) => Math.round(one.getBoundingClientRect().height)))).size).toBe(1);
+  await page.unroute('**/v1/models');
   // The form is at the foot of the window: the teams open above their button, inside of the window. In a low
   // one, a phone on its side, the field is still below the bar.
   for (const [width, height] of [

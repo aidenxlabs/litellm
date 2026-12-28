@@ -456,6 +456,27 @@ describe('tenancy', () => {
     expect(within(section).getByRole('table')).toBeInTheDocument();
   });
 
+  it('pages_tenancy::invitations_are_those_of_the_organization_that_is_chosen', async () => {
+    const { gateway } = await openAs('admin', 'users');
+    const section = await sectionOf('users', 'invite_and_resend');
+    const asked = watchReads('/admin/v1/invitations');
+    expect(within(section).queryByRole('alert')).toBeNull();
+    await chooseFor(section, { 'fields.org_id': gateway.org_admin.org_id });
+    await within(section).findByRole('table');
+    expect(asked.map((query) => query.get('org_id'))).toEqual([gateway.org_admin.org_id]);
+    // Nobody is written to: what the form sends is what matters.
+    const live = runtime.fetch;
+    runtime.fetch = (input, init) =>
+      init?.method === 'POST' ? Promise.resolve(new Response('{}', { status: 201 })) : live(input, init);
+    const sent = watchWrites();
+    const invite = await openCreate(section);
+    await userEvent.type(within(invite).getByLabelText(say('fields.email')), 'new@example.com');
+    await userEvent.selectOptions(within(invite).getByLabelText(say('fields.role')), 'member');
+    await userEvent.click(within(invite).getByRole('button', { name: say('actions.create') }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.body).toEqual({ email: 'new@example.com', role: 'member', org_id: gateway.org_admin.org_id });
+  });
+
   it('pages_tenancy::a_role_is_chosen_not_typed', async () => {
     const { gateway } = await openAs('admin', 'teams');
     const live = runtime.fetch;
@@ -768,6 +789,15 @@ describe('tenancy', () => {
     expect(within(section).queryByLabelText(say('kit.pageSize'))).toBeNull();
     // Two columns are nothing to choose from.
     expect(within(section).queryByRole('button', { name: say('kit.columns') })).toBeNull();
+  });
+
+  it('pages_tenancy::the_roles_are_listed_with_the_words_for_them', async () => {
+    await openAs('admin', 'users');
+    const section = await sectionOf('users', 'roles');
+    const name = say('options.role.platform_admin');
+    const row = (await within(section).findByText(name)).closest('tr') as HTMLElement;
+    // Of what it may do a row tells the start; the details have it whole.
+    expect(within(row).getAllByRole('cell')[1]).toHaveTextContent(/^Access groups, agents, .+ and \d+ more$/);
   });
 
   it('pages_tenancy::hidden_columns_stay_hidden', async () => {
@@ -1255,7 +1285,7 @@ describe('tenancy', () => {
     expect(sent).toEqual([{ path: `/admin/v1/teams/${id}`, body: { name: `${name}-2` }, ifMatch: held }]);
     // The list shows it, and the next save goes out at the version this one made.
     await within(section).findByText(`${name}-2`, { selector: 'td button' });
-    await waitFor(() => expect(within(section).getByText('version', { selector: 'dt' }).nextSibling).toHaveTextContent('3'));
+    await waitFor(() => expect(within(section).getByText('Version', { selector: 'dt' }).nextSibling).toHaveTextContent('3'));
     await retype(field('name'), `${name}-3`);
     await save();
     await within(section).findByText(`${name}-3`, { selector: 'td button' });

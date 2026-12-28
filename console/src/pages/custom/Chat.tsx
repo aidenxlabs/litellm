@@ -78,17 +78,15 @@ function Conversation({ pg, team }: { pg: Playground; team: ReactNode }) {
   const { t } = useTranslation();
   const [attached, setAttached] = useState<string[]>([]);
   return (
-    <>
-      <ChatPane
-        pg={pg}
-        label={t('nav.chat')}
-        lead
-        mcpServers={attached}
-        team={team}
-        tools={<ServerButton attached={attached} onChange={setAttached} />}
-      />
-      <p className="hint">{t('pages.chat.key_note')}</p>
-    </>
+    <ChatPane
+      pg={pg}
+      label={t('nav.chat')}
+      lead
+      mcpServers={attached}
+      team={team}
+      tools={<ServerButton attached={attached} onChange={setAttached} />}
+      note={t('pages.chat.key_note')}
+    />
   );
 }
 

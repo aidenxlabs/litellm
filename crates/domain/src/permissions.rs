@@ -161,7 +161,8 @@ pub fn permission_name(action: &Action) -> &'static str {
     }
 }
 
-/// The privileged actions that stand alone (not bound to a resource).
+/// The actions beside the read and the write of a resource: those that stand alone, and the tests
+/// and publications of a resource that the gateway asks for by a name of their own.
 const PRIVILEGED: &[Action] = &[
     Action::RotateKey,
     Action::ClaimKey,
@@ -188,10 +189,13 @@ const PRIVILEGED: &[Action] = &[
     Action::UpdateOrgProfile,
     Action::IngestExternalLogs,
     Action::RaiseBodyLimit,
+    Action::Test(AdminResource::Policies),
+    Action::Test(AdminResource::RouterProfiles),
+    Action::MakePublic(AdminResource::Agents),
 ];
 
-/// Every permission name `subject` holds at `at`: each resource read and write and each
-/// privileged action is put through [`authorize`], so the list can never say more than the server
+/// Every permission name `subject` holds at `at`: each resource read and write and each action of
+/// [`PRIVILEGED`] is put through [`authorize`], so the list can never say more than the server
 /// would allow at that target.
 pub fn permissions_of(subject: &Subject, at: &Target) -> BTreeSet<&'static str> {
     ALL_RESOURCES

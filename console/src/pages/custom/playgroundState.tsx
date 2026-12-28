@@ -532,6 +532,33 @@ async function answerWithTools(
   throw new Error('the model kept asking for tools');
 }
 
+/** The field of the model a request goes to. Where the team has none, that is said in its place. */
+export function ModelField({
+  models,
+  value,
+  onChange,
+}: {
+  models: readonly string[];
+  value: string;
+  onChange: (model: string) => void;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  if (models.length === 0) return <p>{t('pages.chat.no_models')}</p>;
+  return (
+    <>
+      <label htmlFor={id}>{t('fields.model')}</label>
+      <select id={id} value={value} onChange={(event) => onChange(event.target.value)}>
+        {models.map((model) => (
+          <option key={model} value={model}>
+            {model}
+          </option>
+        ))}
+      </select>
+    </>
+  );
+}
+
 /** One conversation: the turns so far and, under them, the form with the model, an optional image and
  * the message; the answer is streamed. With MCP servers attached it is not: it comes after the tool
  * calls. */
@@ -542,6 +569,7 @@ export function ChatPane({
   mcpServers = [],
   team,
   tools: controls,
+  note,
 }: {
   pg: Playground;
   label: string;
@@ -552,10 +580,12 @@ export function ChatPane({
   team?: ReactNode;
   /** Controls of the page itself, beside the model. */
   tools?: ReactNode;
+  /** A line below the form. */
+  note?: string;
 }) {
   const { t } = useTranslation();
-  const modelId = useId();
   const inputId = useId();
+  const message = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const attach = useRef<HTMLButtonElement>(null);
   const [model, setModel] = useState(pg.models[0] ?? '');
@@ -565,12 +595,16 @@ export function ChatPane({
   const [failure, setFailure] = useState<unknown>(undefined);
   const [busy, setBusy] = useState(false);
   const next = useRef(0);
+  const ready = input.trim() !== '' && model !== '' && !busy;
+  const start = pg.models.length === 0 ? 'no_models' : 'empty';
 
   async function send(event: FormEvent) {
     event.preventDefault();
-    if (input.trim() === '' || model === '') return;
+    if (!ready) return;
     setFailure(undefined);
     setBusy(true);
+    // Its button goes off with what is sent; the next message is typed where this one was.
+    message.current?.focus();
     const asked = input;
     const attached = image === undefined ? undefined : await dataUrl(image);
     const mine: Turn = { id: next.current++, role: 'user', text: asked };
@@ -616,19 +650,26 @@ export function ChatPane({
   return (
     <div role="group" aria-label={label} className="chat">
       <div className="transcript" role="group" aria-label={t('pages.chat.transcript')} tabIndex={0}>
-        <ol aria-label={t('pages.chat.transcript')}>
-          {turns.map((turn) => (
-            <li key={turn.id} className={turn.role}>
-              <strong>{t(`pages.chat.${turn.role}`)} </strong>
-              <Text>{turn.text}</Text>
-            </li>
-          ))}
-        </ol>
+        {turns.length === 0 ? (
+          <div className="transcript-start">
+            <p>{t(`pages.chat.${start}`)}</p>
+            <p>{t(`pages.chat.${start}_hint`)}</p>
+          </div>
+        ) : (
+          <ol aria-label={t('pages.chat.transcript')}>
+            {turns.map((turn) => (
+              <li key={turn.id} className={turn.role}>
+                <strong>{t(`pages.chat.${turn.role}`)} </strong>
+                <Text>{turn.text}</Text>
+              </li>
+            ))}
+          </ol>
+        )}
       </div>
       {failure === undefined ? null : <Failure error={failure} />}
       <form className="composer" onSubmit={(event) => void send(event)} aria-label={t('actions.send')}>
         <label htmlFor={inputId}>{t('fields.message')}</label>
-        <textarea id={inputId} value={input} onChange={(event) => setInput(event.target.value)} />
+        <textarea ref={message} id={inputId} value={input} onChange={(event) => setInput(event.target.value)} />
         {image === undefined ? null : (
           <p className="chosen">
             <Text>{image.name}</Text>
@@ -647,14 +688,11 @@ export function ChatPane({
         )}
         <div className="composer-tools">
           {team}
-          <label htmlFor={modelId}>{t('fields.model')}</label>
-          <select id={modelId} value={model} onChange={(event) => setModel(event.target.value)}>
-            {pg.models.map((id) => (
-              <option key={id} value={id}>
-                {id}
-              </option>
-            ))}
-          </select>
+          {pg.models.length === 0 ? null : (
+            <div className="composer-model">
+              <ModelField models={pg.models} value={model} onChange={setModel} />
+            </div>
+          )}
           {controls}
           <button ref={attach} type="button" onClick={() => file.current?.click()}>
             {t('fields.attachment')}
@@ -671,11 +709,12 @@ export function ChatPane({
               event.target.value = '';
             }}
           />
-          <button type="submit" className={lead ? 'primary' : undefined} disabled={busy}>
+          <button type="submit" className={lead ? 'primary' : undefined} disabled={!ready}>
             {t('actions.send')}
           </button>
         </div>
       </form>
+      {note === undefined ? null : <p className="hint">{note}</p>}
     </div>
   );
 }

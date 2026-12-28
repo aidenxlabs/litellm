@@ -6,6 +6,7 @@ export type DocumentName =
   | 'auth'
   | 'ui'
   | 'request_logging'
+  | 'observability'
   | 'websearch'
   | 'logging_policy'
   | 'team_defaults'
@@ -122,6 +123,14 @@ const documents: Readonly<Record<DocumentName, Declared>> = {
       ]),
     },
     initial: { theme: null, nav_visibility: [], page_access: [], banner: null, default_language: 'en' },
+  },
+  observability: {
+    sections: {
+      'lens.jump_to_own_otel_backend_via_template': named('settings.observability', [
+        { path: 'trace_url_template', type: 'text', optional: true },
+      ]),
+    },
+    initial: { trace_url_template: null },
   },
   request_logging: {
     sections: {

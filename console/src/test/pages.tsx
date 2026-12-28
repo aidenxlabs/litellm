@@ -10,8 +10,8 @@ import en from '../i18n/locales/en.json';
 import registry from '../../pages.json';
 import { specs } from '../pages/registry';
 import { panelsOf } from '../pages/kit/types';
-import type { ListPanel, PageSpec, Panel, SettingPanel } from '../pages/kit/types';
-import { defaultWindow } from '../pages/kit/window';
+import type { ListPanel, PageSpec, Panel, ReportPanel, SettingPanel } from '../pages/kit/types';
+import { windowQuery } from '../pages/kit/window';
 import { fieldText, objectKindOf } from '../pages/kit/ObjectPicker';
 import { fillPath, pathParams } from '../pages/kit/write';
 import { connectGateway } from './gateway';
@@ -499,6 +499,10 @@ export async function chooseFor(scope: HTMLElement, values: Readonly<Record<stri
   if (load !== null) await userEvent.click(load);
 }
 
+/** How often `scope` says that the gateway has nothing of what `panel` reads for the caller. */
+const saidAbsent = (scope: HTMLElement, { absent }: ListPanel | ReportPanel): number =>
+  absent === undefined ? 0 : within(scope).queryAllByText(say(absent.text)).length;
+
 /** What one panel shows a caller who holds `can`. */
 export async function expectPanel(
   scope: HTMLElement,
@@ -520,7 +524,8 @@ export async function expectPanel(
       const state =
         within(scope).queryAllByRole('table').length +
         within(scope).queryAllByRole('definition').length +
-        within(scope).queryAllByRole('alert').length;
+        within(scope).queryAllByRole('alert').length +
+        saidAbsent(scope, panel);
       expect(state).toBeGreaterThan(0);
       if (panel.create !== undefined) {
         const shown = offered(panel.create, can);
@@ -570,7 +575,8 @@ export async function expectPanel(
       const state =
         within(scope).queryAllByRole('table').length +
         within(scope).queryAllByRole('definition').length +
-        within(scope).queryAllByRole('alert').length;
+        within(scope).queryAllByRole('alert').length +
+        saidAbsent(scope, panel);
       expect(state).toBeGreaterThan(0);
       return;
     }
@@ -650,7 +656,7 @@ export function definePageCases(id: string, open: 'session' | 'member' | 'public
     if (probe !== undefined && (probe.kind === 'list' || probe.kind === 'setting' || probe.kind === 'report')) {
       runtime.fetch = live;
       // A read over a window is checked after its window is, so the probe names the default one.
-      const span = probe.kind === 'setting' || probe.window === undefined ? {} : defaultWindow(probe.window);
+      const span = probe.kind === 'setting' ? {} : windowQuery(probe.window);
       const refused = await request('GET', withWindow(probe.path.split('?')[0] ?? probe.path, span)).catch(
         (error: unknown) => error,
       );
@@ -673,6 +679,10 @@ export function definePageCases(id: string, open: 'session' | 'member' | 'public
       );
       const scope = await sectionOf(id, fn);
       for (const panel of panels) await expectInList(scope, place, panel, holds(me));
+      // Whoever may open a section is not met by an error there.
+      await settled(scope);
+      const failed = [...scope.querySelectorAll('.notice[data-level="error"]')].map((notice) => notice.textContent);
+      expect(failed).toEqual([]);
     });
   }
 
