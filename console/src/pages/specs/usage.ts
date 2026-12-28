@@ -57,6 +57,14 @@ const LOG_FILTERS = [
   'trace_id',
 ];
 
+/** The filters of requests that are not asked for every day. */
+const LOG_MORE = [
+  { key: 'sender', filters: ['org_id', 'user_id'] },
+  { key: 'answer', filters: ['provider', 'route_family', 'http_status', 'min_duration_ms'] },
+  { key: 'trace', filters: ['session_id', 'request_id_prefix', 'trace_id'] },
+  { key: 'used', filters: ['tag', 'guardrail_id', 'tool'] },
+];
+
 const DETAIL = {
   path: `${REQUEST_LOGS}/{request_id}`,
   body: { path: `${REQUEST_LOGS}/{request_id}/body`, needs: 'request_logs:read_body' },
@@ -226,7 +234,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
   logs: {
     request_logs_filter_detail_session_body_permission: [
       note('logs.cost_display_note'),
-      logs(REQUEST_LOGS, { filters: LOG_FILTERS, shortcuts: LOG_SHORTCUTS, window: NARROWED }),
+      logs(REQUEST_LOGS, { filters: LOG_FILTERS, more: LOG_MORE, shortcuts: LOG_SHORTCUTS, window: NARROWED }),
       sessionLogs(),
     ],
     audit_logs: list('/admin/v1/audit-logs', {

@@ -249,7 +249,7 @@ export function ObjectPicker({
       event.preventDefault();
       choose(item);
       onChoose?.(item.id);
-    } else if (event.key === 'Escape' && shown) {
+    } else if (event.key === 'Escape' && shown && !alone) {
       // Only the list closes, not what it stands on.
       event.preventDefault();
       setOpen(false);

@@ -1,10 +1,11 @@
 import type { TFunction } from 'i18next';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FocusEvent, FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
 
 import { useMe } from '../../auth/AuthProvider';
+import { useNarrow } from '../../components/DataTable';
 import { Icon } from '../../components/Icon';
 import { RowMenu } from '../../components/RowMenu';
 import { Text } from '../../components/Text';
@@ -55,8 +56,10 @@ function useHanging() {
   };
   const around = {
     ref: box,
+    // A click between its fields is one in it.
+    tabIndex: -1,
     onKeyDown: (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !open) return;
+      if (event.key !== 'Escape' || !open || event.defaultPrevented) return;
       // It closes this, not the panel beside the list.
       event.preventDefault();
       close();
@@ -68,7 +71,8 @@ function useHanging() {
   return { open, setOpen, close, button, around };
 }
 
-/** The name and the control of a filter. With `onChoose` it is the only one that is asked for. */
+/** The name and the control of a filter. With `onChoose` it is the only one that is asked for; without, one
+ * of a few values can be none of them. */
 function FilterField({
   filter,
   value,
@@ -90,7 +94,16 @@ function FilterField({
   return (
     <div>
       <label htmlFor={id}>{filterLabel(t, name)}</label>
-      {kind === undefined ? (
+      {typeof filter !== 'string' ? (
+        <select id={id} value={value} onChange={(event) => onChange(event.target.value)}>
+          <option value="">{t('kit.any')}</option>
+          {filter.options.map((option) => (
+            <option key={option} value={option}>
+              {t(`options.${name}.${option}`)}
+            </option>
+          ))}
+        </select>
+      ) : kind === undefined ? (
         <input id={id} type="text" autoComplete="off" value={value} onChange={(event) => onChange(event.target.value)} />
       ) : (
         <ObjectPicker
@@ -113,9 +126,20 @@ function FilterField({
   );
 }
 
-/** What hangs below the button of a filter and asks for its value. It takes the focus, and what is in the
- * field gives way to what is typed. It stays within the row, whose end may be near. */
-function HangingForm({ id, onSubmit, children }: { id: string; onSubmit: () => void; children: ReactNode }) {
+/** What hangs below a button of the row and asks for values. It stays within the row, whose end may be near.
+ * Its one field takes the focus, and what is in it gives way to what is typed; with a `label` there are
+ * several, and the form takes the focus itself. */
+function HangingForm({
+  id,
+  label,
+  onSubmit,
+  children,
+}: {
+  id: string;
+  label?: string;
+  onSubmit: () => void;
+  children: ReactNode;
+}) {
   const form = useRef<HTMLFormElement>(null);
   useLayoutEffect(() => {
     const own = form.current;
@@ -123,6 +147,7 @@ function HangingForm({ id, onSubmit, children }: { id: string; onSubmit: () => v
     if (own === null || row === null || row === undefined) return;
     const over = own.getBoundingClientRect().right - row.getBoundingClientRect().right;
     if (over > 0) own.style.left = `${String(-over)}px`;
+    if (label !== undefined) return own.focus();
     const field = own.querySelector('input');
     field?.focus();
     field?.select();
@@ -132,6 +157,8 @@ function HangingForm({ id, onSubmit, children }: { id: string; onSubmit: () => v
       ref={form}
       id={id}
       className="filter-form"
+      aria-label={label}
+      tabIndex={-1}
       onSubmit={(event) => {
         event.preventDefault();
         onSubmit();
@@ -227,6 +254,93 @@ function FilterBox({ filter, value, onSet }: { filter: Filter; value: string; on
     </div>
   );
 }
+
+/** The filters that have no place of their own in the row, behind one button that says how many of them are
+ * set. They are asked for together, or not at all while one of them is no object. */
+function MoreFilters({
+  label,
+  groups,
+  values,
+  onSet,
+}: {
+  label: string;
+  groups: readonly { key?: string; filters: readonly Filter[] }[];
+  values: Values;
+  onSet: (values: Values) => void;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  const { open, setOpen, close, button, around } = useHanging();
+  const [draft, setDraft] = useState<Values>({});
+  const [wrong, setWrong] = useState<readonly string[]>([]);
+  useEffect(() => {
+    if (wrong.length > 0) document.getElementById(id)?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [id, wrong]);
+  const names = groups.flatMap(({ filters }) => filters.map(filterName));
+  const n = names.filter((name) => (values[name] ?? '') !== '').length;
+
+  function apply() {
+    const next = Object.fromEntries(names.map((name) => [name, (draft[name] ?? '').trim()]));
+    const unknown = names.filter((name) => !isWhole(name, next[name] ?? ''));
+    setWrong(unknown);
+    if (unknown.length > 0) return;
+    close();
+    onSet(next);
+  }
+
+  return (
+    <div className="filter filter-more" {...around}>
+      <button
+        ref={button}
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => {
+          setDraft(values);
+          setWrong([]);
+          setOpen(!open);
+        }}
+      >
+        <span>{n === 0 ? label : t('kit.filtersSet', { label, n })}</span>
+        <Icon name="chevron" />
+      </button>
+      {open ? (
+        <HangingForm id={id} label={label} onSubmit={apply}>
+          {groups.map(({ key, filters }) => {
+            const fields = filters.map((filter) => {
+              const name = filterName(filter);
+              return (
+                <FilterField
+                  key={name}
+                  filter={filter}
+                  value={draft[name] ?? ''}
+                  onChange={(value) => setDraft((held) => ({ ...held, [name]: value }))}
+                  wrong={wrong.includes(name)}
+                />
+              );
+            });
+            if (key === undefined) return <Fragment key="row">{fields}</Fragment>;
+            return (
+              <fieldset key={key}>
+                <legend>{t(`filterGroups.${key}`)}</legend>
+                {fields}
+              </fieldset>
+            );
+          })}
+          <div className="filter-foot">
+            <button type="submit">{t('actions.filter')}</button>
+            <button type="button" className="text" onClick={close}>
+              {t('dialog.cancel')}
+            </button>
+          </div>
+        </HangingForm>
+      ) : null}
+    </div>
+  );
+}
+
+/** How many filters stand in the row of a narrow window by themselves. */
+const FEW = 2;
 
 const HIDDEN = 'litellm.console.columns.';
 
@@ -418,7 +532,7 @@ export function ListBar({
   columns = [],
   onToggle = () => undefined,
 }: {
-  panel: Omit<Addressed, 'detail'>;
+  panel: Omit<Addressed, 'detail'> & Pick<ListPanel, 'more'>;
   state: Omit<ListState, 'open'>;
   onChange: (next: Omit<ListState, 'open'>) => void;
   /** The columns the reader may hide, if any. */
@@ -483,6 +597,21 @@ export function ListBar({
 
   const others = declared.filter((filter) => filterName(filter) !== 'q');
   const valueOf = (filter: Filter): string => filters[filterName(filter)] ?? '';
+  const grouped = (panel.more ?? []).map(({ key, filters: names }) => ({
+    key,
+    filters: others.filter((filter) => names.includes(filterName(filter))),
+  }));
+  const direct = others.filter((filter) => !grouped.some((group) => group.filters.includes(filter)));
+  const together = useNarrow() && others.length > FEW;
+  const groups = together ? [{ filters: direct }, ...grouped] : grouped;
+  // What is set stands in the row, wherever it was set; the rest of it only where there is room.
+  const staying = together ? [] : direct;
+  const boxes = [...staying, ...others.filter((filter) => !staying.includes(filter) && valueOf(filter) !== '')];
+  /** Gives the focus to what is still there once `gone` was taken off, or all of them were. */
+  const focusOn = (gone?: Filter) => {
+    if (gone === undefined ? !together : staying.includes(gone)) return;
+    row.current?.querySelector<HTMLElement>('.filter-more > button')?.focus();
+  };
   const wide = spec?.narrowBeyond;
   const allowing = {
     days: wide?.days,
@@ -513,14 +642,25 @@ export function ListBar({
           />
         </form>
       )}
-      {others.map((filter) => (
+      {boxes.map((filter) => (
         <FilterBox
           key={filterName(filter)}
           filter={filter}
           value={valueOf(filter)}
-          onSet={(value) => commit({ [filterName(filter)]: value })}
+          onSet={(value) => {
+            if (value === '') focusOn(filter);
+            commit({ [filterName(filter)]: value });
+          }}
         />
       ))}
+      {groups.length === 0 ? null : (
+        <MoreFilters
+          label={t(together ? 'kit.allFilters' : 'kit.moreFilters')}
+          groups={groups}
+          values={filters}
+          onSet={commit}
+        />
+      )}
       {others.every((filter) => valueOf(filter) === '') ? null : (
         <button
           type="button"
@@ -528,6 +668,7 @@ export function ListBar({
           onClick={() => {
             // This button goes with the filters.
             row.current?.querySelector<HTMLElement>('.filter button')?.focus();
+            focusOn();
             setText('');
             onChange({ filters: {}, window: chosen });
           }}

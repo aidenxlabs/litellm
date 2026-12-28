@@ -122,7 +122,7 @@ describe('a field where one object is chosen and nothing else', () => {
 });
 
 describe('what a list is narrowed by, in one row', () => {
-  type Panel = Pick<ListPanel, 'filters' | 'window' | 'search'>;
+  type Panel = Pick<ListPanel, 'filters' | 'more' | 'window' | 'search'>;
   const KEYS: Panel = {
     search: 'key',
     filters: ['q', { name: 'state', options: ['active', 'expired', 'blocked'] }, 'team_id', 'tool'],
@@ -312,5 +312,93 @@ describe('what a list is narrowed by, in one row', () => {
     await press('Organization');
     await userEvent.click(await screen.findByRole('option', { name: /^acme/ }));
     expect(now()).toEqual({ key_id: PROD, grantee_org_id: SUPPORT });
+  });
+
+  describe('with more filters than the row has room for', () => {
+    const LOGS: Panel = {
+      filters: ['team_id', { name: 'outcome', options: ['success', 'upstream_error'] }, 'user_id', 'provider', { name: 'source', options: ['probe', 'manual'] }],
+      more: [
+        { key: 'sender', filters: ['user_id'] },
+        { key: 'answer', filters: ['provider', 'source'] },
+      ],
+    };
+    const buttons = () => within(screen.getByRole('search')).getAllByRole('button').map((one) => one.textContent || one.getAttribute('aria-label'));
+    const form = () => screen.getByRole('form');
+
+    it('asks for several of the others at once', async () => {
+      render(<Bar panel={LOGS} />);
+      expect(buttons()).toEqual(['Team', 'Result', 'More filters']);
+      await press('More filters');
+      expect(form()).toHaveAccessibleName('More filters');
+      expect(form()).toHaveFocus();
+      expect(within(form()).getAllByRole('group').map((group) => group.querySelector('legend')?.textContent)).toEqual([
+        'Who sent it',
+        'How it was answered',
+      ]);
+      expect(within(form()).queryByLabelText('Team')).toBeNull();
+      await userEvent.type(field('Provider'), 'openai');
+      await userEvent.selectOptions(field('Source'), 'Probe');
+      expect(changed).not.toHaveBeenCalled();
+      await userEvent.click(within(form()).getByRole('button', { name: 'Apply' }));
+      expect(now()).toEqual({ provider: 'openai', source: 'probe' });
+      expect(changed).toHaveBeenCalledOnce();
+      expect(buttons()).toEqual([
+        'Team',
+        'Result',
+        'Provider: openai',
+        'Remove filter: Provider',
+        'Source: Probe',
+        'Remove filter: Source',
+        'More filters (2)',
+        'Clear all',
+      ]);
+      expect(button('More filters (2)')).toHaveFocus();
+      // What is set can be changed where it is shown, taken off there, or here.
+      await press('Remove filter: Provider');
+      expect(button('More filters (1)')).toHaveFocus();
+      await press('More filters (1)');
+      expect(field('Source')).toHaveValue('probe');
+      await userEvent.selectOptions(field('Source'), 'Any');
+      await userEvent.click(within(form()).getByRole('button', { name: 'Apply' }));
+      expect(now()).toEqual({});
+    });
+
+    it('sends none of them while one is no object, and none that was given up', async () => {
+      render(<Bar panel={LOGS} start={{ provider: 'openai' }} />);
+      await press('More filters (1)');
+      await userEvent.clear(field('Provider'));
+      await userEvent.type(field('User'), 'nobody{Escape}');
+      // Escape closed the list of users alone.
+      await userEvent.click(within(form()).getByRole('button', { name: 'Apply' }));
+      expect(within(form()).getByRole('alert')).toHaveTextContent('Choose one from the list, or paste a whole ID.');
+      expect(field('User')).toHaveFocus();
+      expect(changed).not.toHaveBeenCalled();
+      await userEvent.click(within(form()).getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('form')).toBeNull();
+      expect(button('More filters (1)')).toHaveFocus();
+      expect(changed).not.toHaveBeenCalled();
+      await press('More filters (1)');
+      expect(field('Provider')).toHaveValue('openai');
+    });
+
+    it('has one button for all of them in a narrow window, if they are more than two', async () => {
+      const wide = window.matchMedia;
+      window.matchMedia = (media) => Object.assign(wide(media), { matches: true });
+      try {
+        render(<Bar panel={LOGS} start={{ team_id: SUPPORT }} />);
+        await waitFor(() => expect(buttons()).toEqual(['Team: support', 'Remove filter: Team', 'Filters (1)', 'Clear all']));
+        await press('Filters (1)');
+        const labels = [...form().querySelectorAll('label')].map((label) => label.textContent);
+        expect(labels).toEqual(['Team', 'Result', 'User', 'Provider', 'Source']);
+        await userEvent.selectOptions(field('Result'), 'Provider error');
+        await userEvent.type(field('Provider'), 'openai{Enter}');
+        expect(now()).toEqual({ team_id: SUPPORT, outcome: 'upstream_error', provider: 'openai' });
+        cleanup();
+        render(<Bar panel={{ filters: ['q', 'org_id', { name: 'state', options: ['active'] }] }} />);
+        expect(buttons()).toEqual(['Organization', 'Status']);
+      } finally {
+        window.matchMedia = wide;
+      }
+    });
   });
 });

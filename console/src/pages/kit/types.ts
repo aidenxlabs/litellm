@@ -115,6 +115,9 @@ export interface ListPanel {
   extra?: readonly string[];
   /** What the reader may narrow the list by: sent only when set. */
   filters?: readonly Filter[];
+  /** Those of `filters` that have no place of their own in the row above the list, in groups that are named
+   * `filterGroups.<key>`: they are asked for together. */
+  more?: readonly { key: string; filters: readonly string[] }[];
   /** Filters that are one click away, each a button named `shortcuts.<key>`; the one before them takes off
    * all that they set. */
   shortcuts?: readonly { key: string; filters: Values }[];

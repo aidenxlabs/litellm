@@ -92,10 +92,11 @@ describe('page registry', () => {
     const missing = new Set<string>();
     const walk = (value: unknown, at: string): void => {
       if (typeof value !== 'object' || value === null) return;
-      const held = value as { kind?: unknown; path?: unknown; filters?: unknown; search?: unknown; fields?: unknown };
+      const held = value as { kind?: unknown; path?: unknown; filters?: unknown; more?: unknown; search?: unknown; fields?: unknown };
       // The fields of a setting are named by their place in its document: the next case has them.
       if (held.kind === 'setting') return;
       const filters = Array.isArray(held.filters) ? (held.filters as Filter[]) : [];
+      const more = Array.isArray(held.more) ? (held.more as { key: string; filters: string[] }[]) : [];
       const names = [
         ...(typeof held.path === 'string' ? pathParams(held.path) : []),
         ...filters.map(filterName),
@@ -107,8 +108,13 @@ describe('page registry', () => {
           typeof filter === 'string' ? [] : filter.options.map((option) => `options.${filter.name}.${option}`),
         ),
         ...(typeof held.search === 'string' ? [`search.${held.search}`] : []),
+        ...more.map(({ key }) => `filterGroups.${key}`),
       ];
       for (const text of texts) if (messages[text] === undefined) missing.add(`${at}: ${text}`);
+      // What is asked for together is a filter of the list, and in one group.
+      const grouped = more.flatMap((group) => group.filters);
+      expect(filters.map(filterName)).toEqual(expect.arrayContaining(grouped));
+      expect(new Set(grouped).size).toBe(grouped.length);
       for (const one of Object.values(value)) walk(one, at);
     };
     for (const [id, spec] of Object.entries(specs)) {
