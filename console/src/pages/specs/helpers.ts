@@ -40,6 +40,9 @@ export const setting = (path: string, rest: Omit<SettingPanel, 'kind' | 'path'>)
   ...rest,
 });
 
+/** Who may see a model group or a skill. */
+export const VISIBILITY = ['public', 'private'];
+
 export const row = (key: string, method: RowAction['method'], path: string, rest: Omit<RowAction, 'key' | 'method' | 'path'> = {}): RowAction => ({
   key,
   method,
@@ -51,6 +54,8 @@ export const row = (key: string, method: RowAction['method'], path: string, rest
 export const body: Field = { name: 'body', type: 'json', required: true };
 export const id: Field = { name: 'id', required: true };
 export const text = (name: string, required = false): Field => ({ name, required });
+/** A field that takes one of the values the gateway accepts. */
+export const choice = (name: string, options: readonly string[], required = false): Field => ({ name, type: 'choice', options, required });
 export const names = (name: string): Field => ({ name, type: 'list' });
 
 /** A narrowing row action every list of a deletable resource shows. */

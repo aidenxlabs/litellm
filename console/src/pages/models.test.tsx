@@ -62,7 +62,7 @@ describe('models', () => {
     const user = userEvent.setup();
     const typed = 'sk-typed-in-the-form-9876543210';
     await user.type(within(panel).getByLabelText(say('fields.name')), 'typed-credential');
-    await user.type(within(panel).getByLabelText(say('fields.kind')), 'api_key');
+    await user.selectOptions(within(panel).getByLabelText(say('fields.kind')), 'api_key');
     await user.type(payload, JSON.stringify({ api_key: typed }).replaceAll('{', '{{'));
     await user.click(within(panel).getByRole('button', { name: say('actions.create') }));
     await within(section).findByText('typed-credential', { selector: 'td button' });

@@ -1,6 +1,7 @@
 import type { Panel, PageSpec, When } from '../kit/types';
-import { form, id, json, list, names, num, remove, report, row, secretJson, setting, text, widget } from './helpers';
+import { VISIBILITY, choice, form, id, json, list, names, num, remove, report, row, secretJson, setting, text, widget } from './helpers';
 import { settingFields } from './settingFields';
+import { SPEND_SCOPES } from './usage';
 
 const GROUPS = '/admin/v1/model-groups';
 const DEPLOYMENTS = '/admin/v1/deployments';
@@ -11,6 +12,30 @@ const ROUTER_PROFILES = '/admin/v1/router-profiles';
 const ADJUSTMENTS = '/admin/v1/cost-adjustments';
 const OVERRIDES = '/admin/v1/price-overrides';
 const KEYS = '/admin/v1/keys';
+
+/** What a credential can be (`credentials.credential_kind`). */
+const CREDENTIAL_KINDS = [
+  'api_key',
+  'aws',
+  'gcp_service_account',
+  'azure_client_secret',
+  'azure_api_key',
+  'oauth_device',
+  'oauth_client_credentials',
+  'ibm_iam',
+  'oci_api_key',
+  'gdch_service_account',
+  'workload_identity',
+  'integration_secret',
+  'tls_client',
+  'databricks_oauth',
+  'identity_secret',
+  'saml_sp_keypair',
+  'oauth_private_key',
+  'webhook_url',
+];
+const ROUTER_KINDS = ['semantic', 'complexity', 'adaptive', 'quality'];
+const PASSTHROUGH_AUTH = ['required', 'none'];
 
 // A price in the list says nothing of whose it is: the organization the list was read for does. Under
 // one, the rows are its own; without one, they are the gateway's.
@@ -26,7 +51,7 @@ const OF_AN_ORGANIZATION: When = { filter: { name: 'org_id', present: true } };
 const catalogList = (switching: boolean): Panel =>
   list(CATALOG, {
     detail: { path: `${CATALOG}/{id}` },
-    filters: ['doc_kind'],
+    filters: [{ name: 'doc_kind', options: ['price_catalog', 'beta_headers'] }],
     columns: ['id', 'doc_kind', 'is_active', 'source', 'source_url', 'entry_count', 'created_at', 'activated_at'],
     secondary: ['doc_kind', 'created_at'],
     ...(switching
@@ -56,7 +81,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: GROUPS,
           needs: 'models:write',
-          fields: [text('name', true), text('owner_org_id'), names('aliases'), text('kind'), text('visibility')],
+          fields: [text('name', true), text('owner_org_id'), names('aliases'), choice('kind', ['exact', 'wildcard']), choice('visibility', VISIBILITY)],
         },
         rowActions: [remove(`${GROUPS}/{id}`, 'models:write')],
         rowForms: [
@@ -133,7 +158,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           needs: 'credentials:write',
           fields: [
             text('name', true),
-            text('kind', true),
+            choice('kind', CREDENTIAL_KINDS, true),
             secretJson('payload', true),
             text('owner_org_id'),
             text('allowed_provider'),
@@ -175,7 +200,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
       }),
       list(`${DEPLOYMENTS}/{id}/health-checks`, {
         idField: 'check_id',
-        filters: ['source'],
+        filters: [{ name: 'source', options: ['probe', 'manual', 'circuit'] }],
         columns: ['check_id', 'checked_at', 'source', 'status', 'latency_ms', 'error_class', 'error_message'],
         secondary: ['checked_at'],
       }),
@@ -218,7 +243,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: ROUTER_PROFILES,
           needs: 'router_profiles:write',
-          fields: [text('name', true), text('kind', true), json('config', true), text('default_target'), names('tags'), text('org_id')],
+          fields: [text('name', true), choice('kind', ROUTER_KINDS, true), json('config', true), text('default_target'), names('tags'), text('org_id')],
         },
         rowActions: [
           row('delete', 'DELETE', `${ROUTER_PROFILES}/{id}`, {
@@ -244,7 +269,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
         method: 'POST',
         path: `${ROUTER_PROFILES}/validate`,
         needs: 'router_profiles:write',
-        fields: [text('kind', true), json('config', true), text('default_target'), text('org_id')],
+        fields: [choice('kind', ROUTER_KINDS, true), json('config', true), text('default_target'), text('org_id')],
       }),
       // No `needs`: a team administrator tests in their own team; the gateway refuses everyone else.
       form('test_routing', {
@@ -273,7 +298,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
             text('path', true),
             text('target', true),
             text('credential_id'),
-            text('auth'),
+            choice('auth', PASSTHROUGH_AUTH),
             text('cost_per_request', true),
             text('max_cost_per_request'),
             names('methods'),
@@ -297,7 +322,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
                 text('path'),
                 text('target'),
                 text('credential_id'),
-                text('auth'),
+                choice('auth', PASSTHROUGH_AUTH),
                 text('cost_per_request'),
                 text('max_cost_per_request'),
                 names('methods'),
@@ -351,6 +376,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     ],
     k8s_pods_poll_every_10s: list(`${DEPLOYMENTS}/{id}/k8s-pods`, { poll: 10 }),
     per_model_spend: list('/admin/v1/spend?scope_type={scope_type}&scope_id={scope_id}&group_by=resource', {
+      params: { scope_type: SPEND_SCOPES },
       idField: 'resource_id',
       columns: ['period_start', 'resource_kind', 'resource_id', 'provider', 'cost', 'requests', 'input_tokens', 'output_tokens'],
       window: { days: 30, maxDays: 366 },

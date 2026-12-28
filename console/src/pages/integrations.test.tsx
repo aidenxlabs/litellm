@@ -232,11 +232,10 @@ describe('integrations', () => {
       expect(within(panel).queryByRole('form', { name: say(`actions.${lacks}`) })).toBeNull();
       const policy = within(form).getByLabelText(say('fields.policy'));
       expect(policy).toHaveValue(holds);
-      await user.clear(policy);
-      await user.type(policy, 'trusted');
+      await user.selectOptions(policy, 'allow');
       await user.click(within(form).getByRole('button', { name: say(`actions.${has}`) }));
       await waitFor(() =>
-        expect(sent.at(-1)).toEqual({ path: `/admin/v1/tools/${id}/policy`, body: { policy: 'trusted' }, ifMatch }),
+        expect(sent.at(-1)).toEqual({ path: `/admin/v1/tools/${id}/policy`, body: { policy: 'allow' }, ifMatch }),
       );
     }
     expect(sent).toHaveLength(2);

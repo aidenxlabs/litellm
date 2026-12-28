@@ -13,7 +13,7 @@ test('credential_create_shows_no_secret_afterwards', async ({ page }) => {
   const section = await openSection(page, 'models-and-endpoints', SECTION);
   const panel = await openCreate(section);
   await panel.getByLabel('Name').fill('e2e-credential');
-  await panel.getByLabel('Kind').fill('api_key');
+  await panel.getByLabel('Kind').selectOption('API key');
   const payload = panel.getByLabel('Payload (JSON, never shown again)');
   // The payload goes into a masked field.
   await expect(payload).toHaveAttribute('type', 'password');

@@ -1,6 +1,6 @@
 import type { PageSpec } from '../kit/types';
 import type { Field } from '../kit/types';
-import { body, form, id, integrationForm, json, list, names, num, remove, report, row, secretJson, setting, text, widget } from './helpers';
+import { body, choice, form, id, integrationForm, json, list, names, num, remove, report, row, secretJson, setting, text, widget } from './helpers';
 import { settingFields } from './settingFields';
 
 const INTEGRATIONS = '/admin/v1/integrations';
@@ -10,6 +10,18 @@ const MCP = '/admin/v1/mcp-servers';
 const OPENAPI_SPECS = '/admin/v1/mcp-openapi-specs';
 const TOOLSETS = '/admin/v1/mcp-toolsets';
 
+/** When a guardrail runs (`guardrails::Mode`). */
+const GUARDRAIL_MODES = [
+  'pre_call',
+  'post_call',
+  'during_call',
+  'logging_only',
+  'pre_mcp_call',
+  'during_mcp_call',
+  'post_mcp_call',
+  'realtime_input_transcription',
+];
+
 /** What defines an MCP server: its auth and static headers may hold credentials, so they are typed
  * into masked fields and sent once. */
 const SERVER_FIELDS: readonly Field[] = [
@@ -17,7 +29,7 @@ const SERVER_FIELDS: readonly Field[] = [
   text('owner_org'),
   text('alias'),
   text('short_prefix'),
-  text('transport', true),
+  choice('transport', ['http', 'sse', 'stdio', 'openapi'], true),
   text('url'),
   text('protocol_version'),
   text('stdio_spec_id'),
@@ -25,8 +37,8 @@ const SERVER_FIELDS: readonly Field[] = [
   secretJson('auth', true),
   secretJson('static_headers'),
   names('forward_headers'),
-  text('visibility'),
-  text('network_exposure'),
+  choice('visibility', ['granted', 'all_keys']),
+  choice('network_exposure', ['public', 'internal_only']),
   // Every server states its default per-call price; "0" is a free server (ruling 108).
   text('default_cost_per_query', true),
 ];
@@ -98,7 +110,12 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
         path: '/admin/v1/email-event-settings',
         needs: 'alerts:write',
         widens: 'email_branding',
-        fields: [text('event', true), { name: 'enabled', type: 'bool' }, text('template'), text('org_id')],
+        fields: [
+          choice('event', ['user_invited', 'key_created', 'budget_alerts', 'key_rotated'], true),
+          { name: 'enabled', type: 'bool' },
+          text('template'),
+          text('org_id'),
+        ],
       }),
       form('reset', {
         method: 'POST',
@@ -134,7 +151,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       method: 'POST',
       path: `${GUARDRAILS}/test`,
       needs: 'guardrails:write',
-      fields: [json('draft', true), text('mode', true), names('texts')],
+      fields: [json('draft', true), choice('mode', GUARDRAIL_MODES, true), names('texts')],
     }),
     blocked_words_validate: [
       list('/admin/v1/content-filter-lists', { detail: { path: '/admin/v1/content-filter-lists/{id}' } }),

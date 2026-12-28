@@ -221,9 +221,9 @@ describe('tenancy', () => {
     const field = (key: string) => within(tab).getByLabelText(say(`fields.${key}`));
     expect(field('scope_type')).toHaveValue('key');
     expect(field('scope_id')).toHaveValue(id);
-    await retype(field('scope_type'), 'team');
+    await userEvent.selectOptions(field('scope_type'), 'team');
     await retype(field('scope_id'), gateway.org_admin.team_id);
-    await retype(field('period'), 'total');
+    await userEvent.selectOptions(field('period'), 'total');
     await retype(field('amount'), '1.50');
     await retype(field('reason'), 'spend tab');
     await userEvent.click(within(tab).getByRole('button', { name: say('actions.adjust') }));
@@ -387,6 +387,51 @@ describe('tenancy', () => {
     const asked = watchReads('/admin/v1/keys');
     await userEvent.click(within(section).getByRole('button', { name: say('actions.load') }));
     await waitFor(() => expect(asked.map((query) => query.get('team_id'))).toEqual([foreign.team]));
+  });
+
+  it('pages_tenancy::a_role_is_chosen_not_typed', async () => {
+    const { gateway } = await openAs('admin', 'teams');
+    const live = runtime.fetch;
+    // What is sent is what matters here: no member and no user is made.
+    runtime.fetch = (input, init) =>
+      init?.method === 'POST' ? Promise.resolve(new Response('{}', { status: 201 })) : live(input, init);
+    const sent = watchWrites();
+    const members = await sectionOf('teams', 'members_incl_bulk');
+    await userEvent.type(within(members).getByLabelText(say('fields.team_id')), gateway.member.team_id);
+    await userEvent.click(within(members).getByRole('button', { name: say('actions.load') }));
+    const add = await openCreate(members);
+    const role = within(add).getByRole('combobox', { name: say('fields.role') });
+    // Nothing is chosen for the reader, and a role that has to be chosen has no way to be left out.
+    expect(role).toHaveValue('');
+    expect(role).toBeRequired();
+    expect(within(role).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      say('kit.chooseOne'),
+      'Team admin',
+      'Member',
+      'Viewer',
+    ]);
+    await userEvent.selectOptions(role, 'Team admin');
+    expect(within(role).queryByRole('option', { name: say('kit.chooseOne') })).toBeNull();
+    await userEvent.type(within(add).getByLabelText(say('fields.user_id')), gateway.member.user_id);
+    await userEvent.click(within(add).getByRole('button', { name: say('actions.create') }));
+    await waitFor(() =>
+      expect(sent.map(({ body }) => body)).toEqual([{ user_id: gateway.member.user_id, role: 'team_admin' }]),
+    );
+    cleanup();
+
+    await openAs('admin', 'users');
+    const make = runtime.fetch;
+    runtime.fetch = (input, init) =>
+      init?.method === 'POST' ? Promise.resolve(new Response('{}', { status: 201 })) : make(input, init);
+    const written = watchWrites();
+    const user = await openCreate(await sectionOf('users', 'crud'));
+    const platform = within(user).getByRole('combobox', { name: say('fields.platform_role') });
+    expect(platform).not.toBeRequired();
+    await userEvent.type(within(user).getByLabelText(say('fields.email')), 'chosen@example.com');
+    await userEvent.selectOptions(platform, 'Billing admin');
+    await userEvent.selectOptions(platform, say('kit.notSet'));
+    await userEvent.click(within(user).getByRole('button', { name: say('actions.create') }));
+    await waitFor(() => expect(written.map(({ body }) => body)).toEqual([{ email: 'chosen@example.com' }]));
   });
 
   it('pages_tenancy::a_picker_without_the_permission_is_a_text_field', async () => {
@@ -963,7 +1008,7 @@ describe('tenancy', () => {
     const { gateway } = await openAs('org_admin', 'access-groups');
     const section = await sectionOf('access-groups', 'group_budget');
     const user = userEvent.setup();
-    await user.type(within(section).getByLabelText(say('fields.scope_type')), 'team');
+    await user.selectOptions(within(section).getByLabelText(say('fields.scope_type')), 'team');
     await user.type(within(section).getByLabelText(say('fields.scope_id')), gateway.org_admin.team_id);
     await user.click(within(section).getByRole('button', { name: say('actions.load') }));
     await waitFor(() => expect(within(section).queryAllByText(say('shell.loading'))).toEqual([]));
@@ -1049,7 +1094,9 @@ describe('tenancy', () => {
       const typedIn = list === undefined || required.length > 0 ? required : fields.slice(0, 1);
       for (const field of typedIn) {
         const value = field.type === 'json' || field.type === 'secret_json' ? '{{}' : field.type === 'number' ? '1' : 'x';
-        await user.type(within(form).getByLabelText(say(`fields.${field.label ?? field.name}`)), value);
+        const control = within(form).getByLabelText(say(`fields.${field.label ?? field.name}`));
+        if (field.type === 'choice') await user.selectOptions(control, field.options?.[0] ?? '');
+        else await user.type(control, value);
       }
       await user.click(within(form).getByRole('button', { name: say(`actions.${edit.action}`) }));
       await within(form).findByText(say('shell.conflict'));

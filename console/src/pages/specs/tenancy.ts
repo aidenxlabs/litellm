@@ -1,6 +1,6 @@
 import { panelsOf } from '../kit/types';
 import type { ListPanel, PageSpec } from '../kit/types';
-import { body, form, id, json, list, names, note, num, remove, report, row, setting, text } from './helpers';
+import { body, choice, form, id, json, list, names, note, num, remove, report, row, setting, text } from './helpers';
 import { DAYS, spend } from './usage';
 import { settingFields } from './settingFields';
 
@@ -21,6 +21,37 @@ export const revokeKey = row('revoke', 'POST', `${KEYS}/{id}/revoke`, {
   when: { state: ['active', 'rotating', 'pending_claim', 'blocked'] },
   needs: 'keys:write',
 });
+
+/** What a budget is counted for (`budget_adjustments.scope_kind`), and over how long. */
+const SCOPES = [
+  'key',
+  'project',
+  'team',
+  'membership',
+  'org',
+  'end_user',
+  'tag',
+  'model_group',
+  'agent_session',
+  'mcp_server',
+  'shadow_eval_job',
+];
+const PERIODS = ['day', 'week', 'month', 'total'];
+
+const ORG_ROLES = ['org_admin'];
+const TEAM_ROLES = ['team_admin', 'member', 'viewer'];
+const PLATFORM_ROLES = ['platform_admin', 'platform_viewer', 'billing_admin'];
+/** Every role a user can hold, on the platform or by a membership. */
+const ROLES = [
+  'platform_admin',
+  'platform_viewer',
+  'org_admin',
+  'team_admin',
+  'project_admin',
+  'member',
+  'viewer',
+  'billing_admin',
+];
 
 /** What was made of each key of a page this month. */
 const USE = {
@@ -152,15 +183,17 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       needs: 'keys:write',
       fields: [{ name: 'items', type: 'json', required: true }],
     }),
-    period_spend: report('/admin/v1/budget-balances?scope_type={scope_type}&scope_id={scope_id}'),
+    period_spend: report('/admin/v1/budget-balances?scope_type={scope_type}&scope_id={scope_id}', {
+      params: { scope_type: SCOPES },
+    }),
     reset_spend_via_adjustment: form('adjust', {
       method: 'POST',
       path: '/admin/v1/budget-adjustments',
       needs: 'billing:adjust',
       fields: [
-        text('scope_type', true),
+        choice('scope_type', SCOPES, true),
         text('scope_id', true),
-        text('period', true),
+        choice('period', PERIODS, true),
         text('amount', true),
         text('reason', true),
       ],
@@ -211,14 +244,16 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: GRANTS,
           needs: 'grants:write',
-          fields: [text('model_group_id', true), text('grantee_kind', true), text('grantee_id', true)],
+          fields: [text('model_group_id', true), choice('grantee_kind', ['org', 'team', 'project'], true), text('grantee_id', true)],
         },
         rowActions: [remove(`${GRANTS}/{id}`, 'grants:write')],
       }),
     ],
     // Read only: an access group holds no limit of its own. The budgets set on a scope for access
     // groups are its balance rows of resource kind access_group (the group is the resource_id).
-    group_budget: report('/admin/v1/budget-balances?scope_type={scope_type}&scope_id={scope_id}&resource_kind=access_group'),
+    group_budget: report('/admin/v1/budget-balances?scope_type={scope_type}&scope_id={scope_id}&resource_kind=access_group', {
+      params: { scope_type: SCOPES },
+    }),
   },
   budgets: {
     template_crud: [
@@ -265,7 +300,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: `${ORGS}/{org_id}/members`,
           needs: 'memberships:write',
-          fields: [text('user_id', true), text('role', true)],
+          fields: [text('user_id', true), choice('role', ORG_ROLES, true)],
         },
         rowActions: [remove(`${ORGS}/{org_id}/members/{id}`, 'memberships:write')],
         rowForms: [
@@ -275,7 +310,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PATCH',
               path: `${ORGS}/{org_id}/members/{membership_id}`,
               needs: 'memberships:write',
-              fields: [text('role', true)],
+              fields: [choice('role', ORG_ROLES, true)],
             },
             version: 'version',
           },
@@ -451,7 +486,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: `${TEAMS}/{team_id}/members`,
           needs: 'memberships:write',
-          fields: [text('user_id', true), text('role', true)],
+          fields: [text('user_id', true), choice('role', TEAM_ROLES, true)],
         },
         listForms: [
           form('bulk_add', {
@@ -469,7 +504,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PATCH',
               path: `${TEAMS}/{team_id}/members/{membership_id}`,
               needs: 'memberships:write',
-              fields: [text('role', true)],
+              fields: [choice('role', TEAM_ROLES, true)],
             },
             version: 'version',
           },
@@ -482,9 +517,9 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       path: '/admin/v1/budget-adjustments',
       needs: 'billing:adjust',
       fields: [
-        text('scope_type', true),
+        choice('scope_type', SCOPES, true),
         text('scope_id', true),
-        text('period', true),
+        choice('period', PERIODS, true),
         text('amount', true),
         text('reason', true),
       ],
@@ -525,7 +560,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       detail: { path: `${KEYS}/{id}` },
       columns: ['name', 'state', 'team_id', 'id'],
     }),
-    spend_by_member: spend(`/admin/v1/spend?scope_type=team&scope_id={team_id}&group_by=user`),
+    spend_by_member: spend(`/admin/v1/spend?scope_type=team&scope_id={team_id}&group_by=user`, []),
     deleted_teams_view: list('/admin/v1/teams?state=deleted', {
       columns: ['name', 'org_id', 'deleted', 'id'],
     }),
@@ -536,9 +571,9 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${USERS}/{id}` },
         columns: ['email', 'status', 'platform_role', 'display_name', 'id', 'version'],
         secondary: ['display_name', 'platform_role'],
-        filters: ['q', 'role', 'org_id'],
+        filters: ['q', { name: 'role', options: ROLES }, 'org_id'],
         search: 'user',
-        create: { method: 'POST', path: USERS, needs: 'users:write', fields: [text('email', true), text('platform_role')] },
+        create: { method: 'POST', path: USERS, needs: 'users:write', fields: [text('email', true), choice('platform_role', PLATFORM_ROLES)] },
         rowActions: [
           row('block', 'POST', `${USERS}/{id}/block`, { confirm: true, needs: 'users:write' }),
           row('unblock', 'POST', `${USERS}/{id}/unblock`, { needs: 'users:write' }),
@@ -551,7 +586,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PATCH',
               path: `${USERS}/{id}`,
               needs: 'users:write',
-              fields: [text('email'), text('display_name'), text('platform_role')],
+              fields: [text('email'), text('display_name'), choice('platform_role', PLATFORM_ROLES)],
             },
             version: 'etag',
           },

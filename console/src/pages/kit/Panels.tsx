@@ -34,6 +34,7 @@ import type {
   FormPanel,
   ListPanel,
   Panel,
+  PathOptions,
   ReportPanel,
   RowAction,
   RowDetail,
@@ -207,6 +208,23 @@ function FieldInput({
         <input id={id} type="number" value={value} onChange={(event) => onChange(event.target.value)} {...common} />
       );
       break;
+    case 'choice': {
+      const known = field.options ?? [];
+      // A value the console does not know yet is shown and kept all the same.
+      const options = value === '' || known.includes(value) ? known : [...known, value];
+      input = (
+        <select id={id} value={value} onChange={(event) => onChange(event.target.value)} {...common}>
+          {field.required !== true ? <option value="">{t('kit.notSet')}</option> : null}
+          {field.required === true && value === '' ? <option value="">{t('kit.chooseOne')}</option> : null}
+          {options.map((option) => (
+            <option key={option} value={option}>
+              {known.includes(option) ? t(`options.${field.name}.${option}`) : option}
+            </option>
+          ))}
+        </select>
+      );
+      break;
+    }
     default:
       input =
         kind === undefined ? (
@@ -320,10 +338,12 @@ export function WriteForm({
  * are all `given`. */
 function ParamGate({
   path,
+  params = {},
   given = {},
   children,
 }: {
   path: string;
+  params?: PathOptions | undefined;
   given?: Values | undefined;
   children: (context: Values) => ReactNode;
 }) {
@@ -343,7 +363,7 @@ function ParamGate({
       {names.map((name) => (
         <FieldInput
           key={name}
-          field={{ name, required: true }}
+          field={{ name, required: true, ...(params[name] === undefined ? {} : { type: 'choice', options: params[name] }) }}
           value={typed[name] ?? ''}
           onChange={(value) => setTyped((held) => ({ ...held, [name]: value }))}
           invalid={false}
@@ -1092,7 +1112,7 @@ function ListView({
   return (
     <>
       <LicenseNotice feature={panel.create?.widens} />
-      <ParamGate path={panel.path} given={given}>
+      <ParamGate path={panel.path} params={panel.params} given={given}>
         {(context) => <ListData panel={panel} lead={lead} addressed={addressed} context={context} />}
       </ParamGate>
     </>
@@ -1708,7 +1728,11 @@ function ListData({
 }
 
 function ReportView({ panel, given }: { panel: ReportPanel; given: Values | undefined }) {
-  return <ParamGate path={panel.path} given={given}>{(context) => <ReportData panel={panel} context={context} />}</ParamGate>;
+  return (
+    <ParamGate path={panel.path} params={panel.params} given={given}>
+      {(context) => <ReportData panel={panel} context={context} />}
+    </ParamGate>
+  );
 }
 
 function ReportData({ panel, context }: { panel: ReportPanel; context: Readonly<Record<string, string>> }) {

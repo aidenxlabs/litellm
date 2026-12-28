@@ -7,7 +7,7 @@ import { builtPageIds, specs } from './registry';
 import { filterName } from './kit/listAddress';
 import { flatten } from './kit/settingDraft';
 import { panelsOf } from './kit/types';
-import type { Filter } from './kit/types';
+import type { Field, Filter } from './kit/types';
 import { pathParams } from './kit/write';
 import { adminPanelGroups } from './specs/adminPanel';
 import { pages, publicPageIds } from '../routes';
@@ -104,6 +104,114 @@ describe('page registry', () => {
       for (const [fn, entry] of Object.entries(spec)) walk(entry, `${id}.${fn}`);
     }
     expect([...missing]).toEqual([]);
+  });
+
+  /** What the gateway accepts and nothing else, by page and function: fields, filters and path values.
+   * A name that occurs more than once in a function has one entry for each set of values. */
+  const SCOPES = 'key project team membership org end_user tag model_group agent_session mcp_server shadow_eval_job';
+  const SPEND_SCOPES = 'user team org key project end_user agent tag membership';
+  const CREDENTIAL_KINDS =
+    'api_key aws gcp_service_account azure_client_secret azure_api_key oauth_device oauth_client_credentials ibm_iam ' +
+    'oci_api_key gdch_service_account workload_identity integration_secret tls_client databricks_oauth identity_secret ' +
+    'saml_sp_keypair oauth_private_key webhook_url';
+  const ROUTER_KINDS = 'semantic complexity adaptive quality';
+  const PLATFORM_ROLES = 'platform_admin platform_viewer billing_admin';
+  const MCP_SERVER = {
+    transport: ['http sse stdio openapi'],
+    visibility: ['granted all_keys'],
+    network_exposure: ['public internal_only'],
+  };
+  const FIXED: Record<string, Record<string, string[]>> = {
+    'chat-usage.my_usage': { group_by: ['resource provider'], granularity: ['day month'] },
+    'api-keys.list_filter_search': { state: ['active expired rotating blocked revoked'] },
+    'api-keys.period_spend': { scope_type: [SCOPES] },
+    'api-keys.reset_spend_via_adjustment': { scope_type: [SCOPES], period: ['day week month total'] },
+    'access-groups.grant_to_org_team_key': { grantee_kind: ['org team project'] },
+    'access-groups.group_budget': { scope_type: [SCOPES] },
+    'organizations.members_add_remove_role': { role: ['org_admin'] },
+    'teams.members_incl_bulk': { role: ['team_admin member viewer'] },
+    'teams.member_budget_adjustment': { scope_type: [SCOPES], period: ['day week month total'] },
+    // Grouped by its path: a second `group_by` would make the gateway read neither.
+    'teams.spend_by_member': { granularity: ['day month'] },
+    'users.crud': {
+      role: ['platform_admin platform_viewer org_admin team_admin project_admin member viewer billing_admin'],
+      platform_role: [PLATFORM_ROLES],
+    },
+    'logging-and-alerts.email_event_settings': { event: ['user_invited key_created budget_alerts key_rotated'] },
+    'guardrails.cel_rule_test': {
+      mode: ['pre_call post_call during_call logging_only pre_mcp_call during_mcp_call post_mcp_call realtime_input_transcription'],
+    },
+    'mcp-servers.server_crud_import_discover_openapi': MCP_SERVER,
+    'mcp-servers.submissions_and_toolsets': MCP_SERVER,
+    // The spend of an agent has one grouping.
+    'agents.agent_spend': { granularity: ['day month'] },
+    'skills.hosted_skills': { visibility: ['public private'] },
+    'workflows.runs_list_detail_events_messages': { status: ['pending running paused completed failed'] },
+    'model-hub-table.visibility_toggles_for_groups_agents_servers': { visibility: ['public private'] },
+    'models-and-endpoints.group_and_deployment_crud_enable_disable': {
+      kind: ['exact wildcard'],
+      visibility: ['public private'],
+    },
+    'models-and-endpoints.credentials_without_payload_readback': { kind: [CREDENTIAL_KINDS] },
+    'models-and-endpoints.health_manual_latest_history': { source: ['probe manual circuit'] },
+    'models-and-endpoints.catalog_source_and_reload': { doc_kind: ['price_catalog beta_headers'] },
+    'models-and-endpoints.smart_router_config_test_validate': { kind: [ROUTER_KINDS] },
+    'models-and-endpoints.passthrough_endpoints': { auth: ['required none'] },
+    'models-and-endpoints.per_model_spend': { scope_type: [SPEND_SCOPES] },
+    'cost-tracking.catalog_versions_activate_rollback': { doc_kind: ['price_catalog beta_headers'] },
+    'usage.cost_models_keys_users_mcp_endpoints_errors_tabs': {
+      scope_type: [SPEND_SCOPES],
+      group_by: ['resource provider user tag', 'route_family status'],
+      granularity: ['day month'],
+    },
+    'usage.entity_views_team_org_tag_customer_agent': {
+      scope_type: [SPEND_SCOPES],
+      group_by: ['resource provider user tag'],
+      granularity: ['day month'],
+    },
+    'model-insights.daily_weekly_share_and_change': { granularity: ['day week'] },
+    'logs.request_logs_filter_detail_session_body_permission': {
+      outcome: [
+        'success client_cancelled rejected_auth rejected_forbidden rejected_invalid rejected_rate_limit rejected_budget ' +
+          'upstream_error gateway_error unavailable blocked_by_guardrail aborted_by_plugin',
+      ],
+    },
+    'cost-optimization.shadow_eval': { direction: ['forward reverse'] },
+    'tool-policies.registry_and_default_policy': { policy: ['allow deny require_approval'] },
+    'tool-policies.per_key_team_overrides': { policy: ['allow deny require_approval'] },
+  };
+
+  it('every fixed value of the gateway is a choice', () => {
+    const offered: Record<string, Record<string, string[]>> = {};
+    const typed = new Set<string>();
+    const walk = (value: unknown, at: string): void => {
+      if (typeof value !== 'object' || value === null) return;
+      const held = value as { kind?: unknown; path?: unknown; params?: Record<string, readonly string[]>; filters?: unknown; fields?: unknown };
+      if (held.kind === 'setting') return;
+      const add = (name: string, options: readonly string[] | undefined) => {
+        if (options === undefined) {
+          if (FIXED[at]?.[name] !== undefined) typed.add(`${at}: ${name}`);
+          return;
+        }
+        const sets = ((offered[at] ??= {})[name] ??= []);
+        if (!sets.includes(options.join(' '))) sets.push(options.join(' '));
+        for (const option of options) expect(messages[`options.${name}.${option}`], `${at}: ${name} ${option}`).toBeDefined();
+      };
+      for (const name of typeof held.path === 'string' && held.kind !== undefined ? pathParams(held.path) : []) add(name, held.params?.[name]);
+      for (const filter of Array.isArray(held.filters) ? (held.filters as Filter[]) : []) {
+        add(filterName(filter), typeof filter === 'string' ? undefined : filter.options);
+      }
+      for (const field of Array.isArray(held.fields) ? (held.fields as Field[]) : []) {
+        if ((field.type ?? 'text') === 'text' || field.type === 'choice') add(field.name, field.type === 'choice' ? (field.options ?? []) : undefined);
+      }
+      for (const one of Object.values(value)) walk(one, at);
+    };
+    for (const [id, spec] of Object.entries(specs)) {
+      for (const [fn, entry] of Object.entries(spec)) walk(entry, `${id}.${fn}`);
+    }
+    // None of them is left to be typed, anywhere in the function.
+    expect([...typed]).toEqual([]);
+    expect(offered).toEqual(FIXED);
   });
 
   it('every setting panel declares fields, their labels and their hints', () => {

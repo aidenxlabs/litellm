@@ -45,6 +45,7 @@ async fn tenancy_pages_vitest_suite_passes_against_a_real_gateway() {
             "pages_tenancy::a_part_that_failed_stays_selected",
             "pages_tenancy::an_action_that_does_not_fit_is_off",
             "pages_tenancy::one_key_says_what_it_answered_today",
+            "pages_tenancy::a_role_is_chosen_not_typed",
             "row_forms::a_patch_sends_only_what_was_changed",
             "row_forms::a_cleared_list_is_sent_empty_and_another_cleared_field_is_kept_with_a_note",
             "row_forms::an_entry_with_a_comma_is_left_whole",

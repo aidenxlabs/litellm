@@ -1,5 +1,5 @@
 import type { PageSpec } from '../kit/types';
-import { body, form, id, list, num, remove, report, row, setting, text, upload } from './helpers';
+import { VISIBILITY, body, choice, form, id, list, num, remove, report, row, setting, text, upload } from './helpers';
 import { spend } from './usage';
 import { settingFields } from './settingFields';
 
@@ -51,7 +51,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
         fields: [id, text('name', true), text('team_id', true), { name: 'scopes', type: 'list', required: true }, text('project_id'), text('expires_at'), { name: 'owner', type: 'json' }],
       }),
     ],
-    agent_spend: spend('/admin/v1/spend?scope_type=agent&scope_id={scope_id}'),
+    agent_spend: spend('/admin/v1/spend?scope_type=agent&scope_id={scope_id}', []),
   },
   memory: {
     list_edit_delete_by_user_and_team: [
@@ -95,7 +95,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PUT',
               path: `${SKILLS}/{id}/visibility`,
               needs: 'skills:write',
-              fields: [text('visibility', true)],
+              fields: [choice('visibility', VISIBILITY, true)],
             },
           },
         ],
@@ -106,7 +106,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
     runs_list_detail_events_messages: [
       list(RUNS, {
         idField: 'run_id',
-        filters: ['workflow_type', 'status'],
+        filters: ['workflow_type', { name: 'status', options: ['pending', 'running', 'paused', 'completed', 'failed'] }],
         columns: ['run_id', 'workflow_type', 'status', 'created_by', 'team_id', 'created_at', 'updated_at'],
         secondary: ['workflow_type', 'created_at'],
         detail: { path: `${RUNS}/{run_id}` },
@@ -153,7 +153,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PUT',
               path: '/admin/v1/model-groups/{id}/visibility',
               needs: 'models:write',
-              fields: [text('visibility', true)],
+              fields: [choice('visibility', VISIBILITY, true)],
             },
             version: 'etag',
           },

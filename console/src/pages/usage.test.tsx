@@ -222,7 +222,7 @@ describe('usage', () => {
     await openAs('admin', 'usage');
     const usage = await sectionOf('usage', 'cost_models_keys_users_mcp_endpoints_errors_tabs');
     const user = userEvent.setup();
-    await user.type(within(usage).getByLabelText(say('fields.scope_type')), 'team');
+    await user.selectOptions(within(usage).getByLabelText(say('fields.scope_type')), 'team');
     await user.type(within(usage).getByLabelText(say('fields.scope_id')), gateway.member.team_id);
     await user.click(within(usage).getAllByRole('button', { name: say('actions.load') })[0] as HTMLElement);
     await within(usage).findByRole('columnheader', { name: 'Cost' });

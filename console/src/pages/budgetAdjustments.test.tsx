@@ -55,11 +55,10 @@ describe('budget adjustments', () => {
     const tab = await openTab(panel, 'spend');
     const user = userEvent.setup();
     // The form starts at the key; the credit is the team's.
-    await user.clear(within(tab).getByLabelText(say('fields.scope_type')));
-    await user.type(within(tab).getByLabelText(say('fields.scope_type')), 'team');
+    await user.selectOptions(within(tab).getByLabelText(say('fields.scope_type')), 'team');
     await user.clear(within(tab).getByLabelText(say('fields.scope_id')));
     await user.type(within(tab).getByLabelText(say('fields.scope_id')), gateway.org_admin.team_id);
-    await user.type(within(tab).getByLabelText(say('fields.period')), 'total');
+    await user.selectOptions(within(tab).getByLabelText(say('fields.period')), 'total');
     await user.type(within(tab).getByLabelText(say('fields.amount')), '1.50');
     await user.type(within(tab).getByLabelText(say('fields.reason')), 'console reset test');
     await user.click(within(tab).getByRole('button', { name: say('actions.adjust') }));

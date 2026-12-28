@@ -1,5 +1,5 @@
 import type { ListPanel, PageSpec, WindowSpec } from '../kit/types';
-import { form, id, list, names, note, num, remove, report, row, text, widget } from './helpers';
+import { choice, form, id, list, names, note, num, remove, report, row, text, widget } from './helpers';
 
 /** Contracts below mirror feature/p10-reqlogs (request-logs, sessions, analytics), feature/p10-spend
  * (spend, spend exports) and feature/p10-tenancy (audit-logs, deleted keys and teams); the generated
@@ -16,6 +16,24 @@ const MONTH: WindowSpec = { days: 7, maxDays: 31, inclusive: true };
 const SPEND: WindowSpec = { days: 30, maxDays: 366 };
 /** Request logs: instants, at most 31 days (a window over 7 days needs a narrowing filter). */
 const INSTANTS: WindowSpec = { days: 1, maxDays: 31, timestamps: true };
+
+const TOOL_POLICIES = ['allow', 'deny', 'require_approval'];
+
+/** How a request can end (`request_logs.outcome`). */
+const OUTCOMES = [
+  'success',
+  'client_cancelled',
+  'rejected_auth',
+  'rejected_forbidden',
+  'rejected_invalid',
+  'rejected_rate_limit',
+  'rejected_budget',
+  'upstream_error',
+  'gateway_error',
+  'unavailable',
+  'blocked_by_guardrail',
+  'aborted_by_plugin',
+];
 
 const LOG_COLUMNS = [
   'request_id',
@@ -41,7 +59,7 @@ const LOG_FILTERS = [
   'model_group_id',
   'provider',
   'route_family',
-  'outcome',
+  { name: 'outcome', options: OUTCOMES },
   'http_status',
   'session_id',
   'tag',
@@ -67,12 +85,22 @@ const sessionLogs = (): ListPanel =>
 export const logs = (path: string, rest: Omit<ListPanel, 'kind' | 'path'> = {}): ListPanel =>
   list(path, { idField: 'request_id', columns: LOG_COLUMNS, window: INSTANTS, detail: DETAIL, flag: SAMPLED, ...rest });
 
+/** Whose spend the gateway adds up. */
+export const SPEND_SCOPES = ['user', 'team', 'org', 'key', 'project', 'end_user', 'agent', 'tag', 'membership'];
+
+/** Spend rollups. `groups` are the groupings the gateway has for the scope of `path`; none where there
+ * is one only, or where `path` names it: the gateway reads no parameter that is there twice. */
 export const spend = (
   path = '/admin/v1/spend?scope_type={scope_type}&scope_id={scope_id}',
+  groups: readonly string[] = ['resource', 'provider', 'user', 'tag'],
 ): ListPanel =>
   list(path, {
+    params: { scope_type: SPEND_SCOPES },
     idField: 'resource_id',
-    filters: ['group_by', 'granularity'],
+    filters: [
+      ...(groups.length === 0 ? [] : [{ name: 'group_by', options: groups }]),
+      { name: 'granularity', options: ['day', 'month'] },
+    ],
     columns: [
       'period_start',
       'resource_kind',
@@ -106,7 +134,10 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
   usage: {
     cost_models_keys_users_mcp_endpoints_errors_tabs: [
       spend(),
-      report('/admin/v1/analytics/requests', { filters: ['group_by'], window: DAYS }),
+      report('/admin/v1/analytics/requests', {
+        filters: [{ name: 'group_by', options: ['route_family', 'status'] }],
+        window: DAYS,
+      }),
       report('/admin/v1/analytics/errors', { window: DAYS }),
       report('/admin/v1/analytics/tools', { window: DAYS }),
     ],
@@ -168,7 +199,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
   },
   'model-insights': {
     daily_weekly_share_and_change: report('/admin/v1/analytics/model-insights', {
-      filters: ['granularity'],
+      filters: [{ name: 'granularity', options: ['day', 'week'] }],
       window: { days: 30, maxDays: 366, inclusive: true },
     }),
   },
@@ -236,7 +267,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
         fields: [
           names('router_names'),
           text('shadow_percentage', true),
-          text('direction'),
+          choice('direction', ['forward', 'reverse']),
           text('org_id'),
           names('key_ids'),
           names('team_ids'),
@@ -274,7 +305,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PUT',
               path: '/admin/v1/tools/{id}/policy',
               needs: 'tools:write',
-              fields: [{ name: 'policy', required: true }],
+              fields: [choice('policy', TOOL_POLICIES, true)],
             },
             when: { row: { field: 'policy', present: false } },
           },
@@ -284,7 +315,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PUT',
               path: '/admin/v1/tools/{id}/policy',
               needs: 'tools:write',
-              fields: [{ name: 'policy', required: true }],
+              fields: [choice('policy', TOOL_POLICIES, true)],
             },
             version: 'policy.version',
             from: { policy: 'policy.policy' },
@@ -301,7 +332,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
         method: 'POST',
         path: '/admin/v1/tools/{tool_id}/overrides',
         needs: 'tools:write',
-        fields: [{ name: 'key_id' }, { name: 'team_id' }, { name: 'policy', required: true }],
+        fields: [{ name: 'key_id' }, { name: 'team_id' }, choice('policy', TOOL_POLICIES, true)],
       },
       rowActions: [remove('/admin/v1/tools/{tool_id}/overrides/{id}', 'tools:write')],
     }),
