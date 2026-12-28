@@ -42,6 +42,7 @@ const CASES: [&str; 36] = [
     "refusals_name_their_fields_in_whatever_form_the_gateway_lists_them",
     "side_panel_takes_the_focus_and_gives_it_back",
     "row_menu_moves_with_the_arrow_keys_and_closes_with_escape",
+    "a_row_menu_stays_until_its_button_is_scrolled_away",
     "escape_closes_only_the_topmost_of_a_dialog_a_menu_and_the_panel",
     "side_panel_that_holds_a_secret_ignores_escape_and_says_why",
 ];

@@ -658,6 +658,22 @@ describe('shell', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('a_row_menu_stays_until_its_button_is_scrolled_away', async () => {
+    const user = userEvent.setup();
+    render(<Row />);
+    await user.click(screen.getByRole('button', { name: 'Details' }));
+    const button = screen.getByRole('button', { name: 'Actions 7' });
+    let top = 300;
+    button.getBoundingClientRect = () => new DOMRect(500, top, 40, 40);
+    await user.click(button);
+    // A row that had to be scrolled to before the click: the browser tells of it only afterwards.
+    fireEvent.scroll(document.body);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    top = 260;
+    fireEvent.scroll(document.body);
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
   it('escape_closes_only_the_topmost_of_a_dialog_a_menu_and_the_panel', async () => {
     const user = userEvent.setup();
     render(<Row />);

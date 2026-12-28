@@ -14,8 +14,8 @@ export interface MenuItem {
 }
 
 /** The actions of one row behind a “…” button, or what else can be chosen behind one that says `text`.
- * Arrow keys, Home and End move in the menu; Escape, a click elsewhere and scrolling close it. Without
- * items there is no button. */
+ * Arrow keys, Home and End move in the menu; Escape, a click elsewhere and scrolling its button away close
+ * it. Without items there is no button. */
 export function RowMenu({ label, text, items }: { label: string; text?: string; items: readonly MenuItem[] }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -41,17 +41,24 @@ export function RowMenu({ label, text, items }: { label: string; text?: string; 
       if (event.target instanceof Node && menu.current?.parentElement?.contains(event.target) === true) return;
       setOpen(false);
     };
-    const moved = (event: Event) => {
-      // A long menu scrolls itself.
-      if (event.target !== menu.current) setOpen(false);
+    const dismiss = () => setOpen(false);
+    // A scroll is told of a moment after it was made: one made before the menu opened does not close it,
+    // nor does the scrolling of a long menu.
+    const place = () => {
+      const at = button.current?.getBoundingClientRect();
+      return `${String(at?.left)} ${String(at?.top)}`;
+    };
+    const opened = place();
+    const moved = () => {
+      if (place() !== opened) dismiss();
     };
     document.addEventListener('pointerdown', outside);
     window.addEventListener('scroll', moved, true);
-    window.addEventListener('resize', moved);
+    window.addEventListener('resize', dismiss);
     return () => {
       document.removeEventListener('pointerdown', outside);
       window.removeEventListener('scroll', moved, true);
-      window.removeEventListener('resize', moved);
+      window.removeEventListener('resize', dismiss);
     };
   }, [open]);
 
