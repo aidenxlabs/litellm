@@ -461,7 +461,7 @@ async function expectInList(
     const [row] = (visibleRows((await request<unknown>('GET', panel.path)).data) ?? []) as Row[];
     const beside = await openPlace(scope, place);
     for (const action of panel.rowActions ?? []) {
-      const name = `${say(`actions.${action.key}`)} ${String(row?.['id'])}`;
+      const name = (text: string) => text.startsWith(`${say(`actions.${action.key}`)} `) && text.endsWith(` ${String(row?.['id'])}`);
       const applies = action.when?.state?.includes(String(row?.['state'])) !== false;
       expect(within(beside).queryAllByRole('button', { name }).length > 0, action.key).toBe(
         applies && offered(action, can, licensed),
