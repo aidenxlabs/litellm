@@ -311,8 +311,9 @@ async fn an_org_admin_creates_changes_and_deletes_a_provider_of_every_kind() {
                 );
             }
             assert_eq!(env.admin.delete(actor, id).await, Ok(()), "delete {name}");
+            let listed = env.admin.list(actor, None).await.unwrap();
+            assert!(!listed.iter().any(|row| row.id == id), "deleted {name}");
         }
-        assert_eq!(env.count("providers").await, 0);
         env.close().await;
     })
     .await;

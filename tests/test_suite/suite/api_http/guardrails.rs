@@ -947,9 +947,9 @@ async fn a_scoped_mount_is_created_widened_narrowed_and_deleted() {
 async fn every_driver_can_be_created() {
     bounded(async {
         let site = Site::open("gr_admin_every_driver").await;
-        for driver in vendor_names() {
+        for (n, driver) in vendor_names().into_iter().enumerate() {
             let (status, body) = site
-                .create_with(PLATFORM, None, driver, driver, json!({}))
+                .create_with(PLATFORM, None, &format!("g{n}"), driver, json!({}))
                 .await;
             assert_eq!(status, StatusCode::CREATED, "{driver}: {body}");
         }

@@ -35,7 +35,8 @@ use crate::session::{
     read_cookies, read_json, redirect, retry_seconds, set_session_cookies, single_cookie,
 };
 
-const LOGIN_PAGE: &str = "/ui/login";
+/// The sign-in page, told that the attempt failed and nothing about why.
+const LOGIN_FAILED_PAGE: &str = "/ui/login?error=login_failed";
 const OIDC_BINDING_COOKIE: &str = "litellm_oidc_binding";
 const OIDC_BINDING_PATH: &str = "/auth/v1/oidc";
 const SAML_BINDING_COOKIE: &str = "litellm_saml_binding";
@@ -94,10 +95,6 @@ where
         .route_layer(axum::middleware::from_fn(crate::inbound::public_body))
 }
 
-fn failure_target(code: &str) -> String {
-    format!("{LOGIN_PAGE}?error={code}")
-}
-
 /// A flow's binding cookie: where it is kept and with which `SameSite`.
 struct Binding {
     name: &'static str,
@@ -141,13 +138,8 @@ impl Binding {
     }
 }
 
-fn ended_with_error(
-    status: StatusCode,
-    code: &str,
-    binding: &Binding,
-    edge: &PublicEdge,
-) -> Response {
-    let mut resp = redirect(status, &failure_target(code));
+fn ended_with_error(status: StatusCode, binding: &Binding, edge: &PublicEdge) -> Response {
+    let mut resp = redirect(status, LOGIN_FAILED_PAGE);
     match binding.clear(&mut resp, edge) {
         Ok(()) => resp,
         Err(failed) => *failed,
@@ -208,7 +200,7 @@ async fn oidc_login<A: SsoFlows>(
     };
     let binding = Binding::oidc();
     let Some(provider) = provider_id(&raw) else {
-        return ended_with_error(StatusCode::FOUND, "login_failed", &binding, &st.edge);
+        return ended_with_error(StatusCode::FOUND, &binding, &st.edge);
     };
     let return_to = requested_return_to(&parts);
     match st
@@ -222,7 +214,7 @@ async fn oidc_login<A: SsoFlows>(
             &binding,
             &st.edge,
         ),
-        Err(_) => ended_with_error(StatusCode::FOUND, "login_failed", &binding, &st.edge),
+        Err(_) => ended_with_error(StatusCode::FOUND, &binding, &st.edge),
     }
 }
 
@@ -251,7 +243,7 @@ async fn oidc_callback<A: SsoFlows>(State(st): State<Surface<A>>, parts: Parts) 
         only(&pairs, "code"),
         only(&pairs, "error"),
     ) else {
-        return ended_with_error(StatusCode::FOUND, "login_failed", &binding, &st.edge);
+        return ended_with_error(StatusCode::FOUND, &binding, &st.edge);
     };
     let held = single_cookie(&parts.headers, binding.name).unwrap_or_else(|| SecretValue::new(""));
     match st
@@ -262,7 +254,7 @@ async fn oidc_callback<A: SsoFlows>(State(st): State<Surface<A>>, parts: Parts) 
         Ok((issued, return_to)) => {
             ended_with_session(StatusCode::FOUND, &return_to, &issued, &binding, &st.edge)
         }
-        Err(_) => ended_with_error(StatusCode::FOUND, "login_failed", &binding, &st.edge),
+        Err(_) => ended_with_error(StatusCode::FOUND, &binding, &st.edge),
     }
 }
 
@@ -277,7 +269,7 @@ async fn saml_login<A: SsoFlows>(
     };
     let binding = Binding::saml(&st.edge);
     let Some(provider) = provider_id(&raw) else {
-        return ended_with_error(StatusCode::FOUND, "login_failed", &binding, &st.edge);
+        return ended_with_error(StatusCode::FOUND, &binding, &st.edge);
     };
     let return_to = requested_return_to(&parts);
     match st
@@ -291,7 +283,7 @@ async fn saml_login<A: SsoFlows>(
             &binding,
             &st.edge,
         ),
-        Err(_) => ended_with_error(StatusCode::FOUND, "login_failed", &binding, &st.edge),
+        Err(_) => ended_with_error(StatusCode::FOUND, &binding, &st.edge),
     }
 }
 
@@ -323,7 +315,7 @@ async fn saml_acs<A: SsoFlows>(
     let binding = Binding::saml(&st.edge);
     let pairs = form_pairs(&bytes);
     let (Some(provider), Some(response)) = (provider_id(&raw), only(&pairs, "SAMLResponse")) else {
-        return ended_with_error(StatusCode::SEE_OTHER, "login_failed", &binding, &st.edge);
+        return ended_with_error(StatusCode::SEE_OTHER, &binding, &st.edge);
     };
     let held = single_cookie(&parts.headers, binding.name);
     let outcome = st
@@ -344,7 +336,7 @@ async fn saml_acs<A: SsoFlows>(
             &binding,
             &st.edge,
         ),
-        Err(_) => ended_with_error(StatusCode::SEE_OTHER, "login_failed", &binding, &st.edge),
+        Err(_) => ended_with_error(StatusCode::SEE_OTHER, &binding, &st.edge),
     }
 }
 

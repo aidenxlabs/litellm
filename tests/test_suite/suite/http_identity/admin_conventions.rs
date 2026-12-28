@@ -16,7 +16,7 @@ use litellm_app::admin::failure::{AdminFailure, FieldError};
 use serde_json::{Value, json};
 
 /// How many variants `AdminFailure` has; [`documented`] numbers each of them below this.
-const FAILURE_VARIANTS: usize = 23;
+const FAILURE_VARIANTS: usize = 22;
 
 /// The ordinal, status and code plan P10 D2 (and the design §8.11 table) gives each failure. The
 /// match names every variant, so a new one does not compile until its answer is stated here.
@@ -47,25 +47,25 @@ fn documented(failure: &AdminFailure) -> (usize, StatusCode, &'static str) {
         }
         AdminFailure::InvalidRequest { .. } => (11, StatusCode::BAD_REQUEST, "invalid_request"),
         AdminFailure::IdempotencyInProgress => {
-            (13, StatusCode::CONFLICT, "idempotency_in_progress")
+            (12, StatusCode::CONFLICT, "idempotency_in_progress")
         }
-        AdminFailure::PayloadTooLarge => (14, StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
+        AdminFailure::PayloadTooLarge => (13, StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
         AdminFailure::UnsupportedMediaType => (
-            15,
+            14,
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "unsupported_media_type",
         ),
-        AdminFailure::RateLimited { .. } => (16, StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
-        AdminFailure::Lockout { .. } => (17, StatusCode::CONFLICT, "lockout_warning"),
+        AdminFailure::RateLimited { .. } => (15, StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        AdminFailure::Lockout { .. } => (16, StatusCode::CONFLICT, "lockout_warning"),
         AdminFailure::Persistence => (
-            18,
+            17,
             StatusCode::SERVICE_UNAVAILABLE,
             "persistence_unavailable",
         ),
-        AdminFailure::StateConflict { .. } => (19, StatusCode::CONFLICT, "state_conflict"),
-        AdminFailure::QueryTimeout => (20, StatusCode::SERVICE_UNAVAILABLE, "query_timeout"),
-        AdminFailure::KekRotating => (21, StatusCode::SERVICE_UNAVAILABLE, "kek_rotating"),
-        AdminFailure::UpstreamUnavailable => (22, StatusCode::BAD_GATEWAY, "upstream_unavailable"),
+        AdminFailure::StateConflict { .. } => (18, StatusCode::CONFLICT, "state_conflict"),
+        AdminFailure::QueryTimeout => (19, StatusCode::SERVICE_UNAVAILABLE, "query_timeout"),
+        AdminFailure::KekRotating => (20, StatusCode::SERVICE_UNAVAILABLE, "kek_rotating"),
+        AdminFailure::UpstreamUnavailable => (21, StatusCode::BAD_GATEWAY, "upstream_unavailable"),
     }
 }
 

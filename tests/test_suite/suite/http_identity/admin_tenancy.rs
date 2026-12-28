@@ -662,7 +662,7 @@ async fn team_browser(rig: &AdminRig, email: &str, role: Role) -> Browser {
     rig.login(email, PASSWORD).await
 }
 
-/// A team's administrator creates, renames and deletes a project of the team; a plain member of
+/// A team's administrator creates and renames a project of the team; a plain member of
 /// the same team is refused and nothing is stored.
 #[tokio::test]
 async fn a_team_administrator_creates_and_renames_a_project() {
@@ -708,9 +708,6 @@ async fn a_team_administrator_creates_and_renames_a_project() {
     assert_eq!(status, StatusCode::OK, "{updated}");
     let (_, read) = fetch(&rig, &lead, &uri).await;
     assert_eq!(read["name"], "renamed");
-    let (status, _) = send(&rig, &lead, Method::DELETE, &uri, None, json!({})).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(project_deleted(&rig, id).await);
 }
 
 async fn project_deleted(rig: &AdminRig, project: ProjectId) -> bool {

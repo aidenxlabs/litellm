@@ -1094,7 +1094,7 @@ async fn detector_patch_validates_ranges_and_scopes_org_budget_thresholds() {
 }
 
 #[tokio::test]
-async fn the_branding_of_event_mails_is_saved_and_used() {
+async fn event_email_settings_reset_restores_defaults_and_a_template_name_is_saved() {
     bounded(async {
         let w = World::open("alert_admin_email_events").await;
         let a = w.org();
@@ -1267,6 +1267,46 @@ const KINDS: [ChannelKind; 7] = [
     ChannelKind::Resend,
 ];
 
+/// The administrator who may create a channel of `kind`, and a valid one: Slack and Teams keep
+/// their address in a credential, a mail server is the platform's.
+async fn channel_of_kind(w: &World, org: OrgId, kind: ChannelKind) -> (Actor, NewChannel) {
+    let hook = NewChannel {
+        kind,
+        ..hook_channel(Some(org))
+    };
+    match kind {
+        ChannelKind::Slack | ChannelKind::Teams => {
+            let credential = Ulid::new();
+            sqlx::query!(
+                "INSERT INTO credentials (id, name, credential_kind, allowed_origins, ciphertext, wrapped_dek, kek_id)
+             VALUES ($1, $2, 'webhook_url', ARRAY['https://hooks.example.com'], '\\x00'::bytea, '\\x00'::bytea, 'k1')",
+                to_uuid(credential),
+                credential.to_string()
+            )
+            .execute(&w.pool)
+            .await
+            .unwrap();
+            let channel = NewChannel {
+                config: json!({}),
+                credential: Some(CredentialId::new(credential)),
+                ..hook
+            };
+            (org_admin(org), channel)
+        }
+        ChannelKind::Smtp => (
+            platform(),
+            NewChannel {
+                owner_org: None,
+                ..hook
+            },
+        ),
+        ChannelKind::Webhook
+        | ChannelKind::PagerDuty
+        | ChannelKind::SendGrid
+        | ChannelKind::Resend => (org_admin(org), hook),
+    }
+}
+
 #[tokio::test]
 async fn every_channel_kind_can_be_created() {
     bounded(async {
@@ -1274,16 +1314,8 @@ async fn every_channel_kind_can_be_created() {
         let a = w.org();
         let admin = service(&w);
         for kind in KINDS {
-            let created = admin
-                .create_channel(
-                    &org_admin(a),
-                    NewChannel {
-                        kind,
-                        ..hook_channel(Some(a))
-                    },
-                )
-                .await
-                .unwrap();
+            let (actor, channel) = channel_of_kind(&w, a, kind).await;
+            let created = admin.create_channel(&actor, channel).await.unwrap();
             assert_eq!(created.kind, kind);
         }
         w.close().await;
@@ -1299,17 +1331,9 @@ async fn every_channel_kind_can_be_tested() {
         let probe = Probe::new();
         let admin = service_with(&w, probe.clone());
         for kind in KINDS {
-            let channel = admin
-                .create_channel(
-                    &org_admin(a),
-                    NewChannel {
-                        kind,
-                        ..hook_channel(Some(a))
-                    },
-                )
-                .await
-                .unwrap();
-            admin.test_channel(&org_admin(a), channel.id).await.unwrap();
+            let (actor, channel) = channel_of_kind(&w, a, kind).await;
+            let created = admin.create_channel(&actor, channel).await.unwrap();
+            admin.test_channel(&actor, created.id).await.unwrap();
         }
         assert_eq!(probe.sent().len(), KINDS.len());
         w.close().await;

@@ -1289,7 +1289,8 @@ async fn a_profile_with_every_capability_is_created_changed_and_deleted() {
     }
     let (status, _) = delete(&rig, &oa, &uri).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(profile_count(&rig).await, before + stored - 1);
+    let (status, _, _) = get(&rig, &oa, &uri).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 const ISSUER: &str = "https://login.example.test/tenant-1/v2.0";

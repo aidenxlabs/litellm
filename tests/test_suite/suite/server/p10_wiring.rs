@@ -782,6 +782,11 @@ async fn the_admin_mcp_server_is_mounted_only_when_enabled() {
         "admin_mcp.read_only",
         toml::Value::Boolean(true),
     );
+    set(
+        &mut config,
+        "mcp.allowed_hosts",
+        toml::Value::Array(vec![text("127.0.0.1")]),
+    );
     let server = fx.spawn("server_p10_admin_mcp", &config, &[]);
     server.wait_ready(STARTUP).await.unwrap();
     let mounted = server
@@ -790,9 +795,24 @@ async fn the_admin_mcp_server_is_mounted_only_when_enabled() {
         .unwrap();
     assert_eq!(mounted["fields"]["read_only"], true, "{mounted}");
     assert_eq!(mounted["fields"]["allowed_tools"], 0, "{mounted}");
+    let (status, body) = bearer_json(
+        &server,
+        "POST",
+        "/admin/v1/bootstrap",
+        &[],
+        &json!({"email": ADMIN_EMAIL, "password": "initial-admin-password"}),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
     let (status, body) = admin_mcp_call(&server).await;
-    assert_ne!(status, 404, "{body}");
-    assert_ne!(status, 403, "{body}");
+    assert_eq!(status, 200, "{body}");
+    let listed: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        listed["result"]["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty()),
+        "{body}"
+    );
     drop(server);
 
     let off = fx.spawn("server_p10_admin_mcp_off", &with_master_key(&fx), &[]);

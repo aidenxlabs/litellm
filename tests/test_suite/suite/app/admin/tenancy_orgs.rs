@@ -532,7 +532,12 @@ async fn a_team_administrator_creates_and_renames_a_project() {
         rig.admin.get_project(&lead, created).await.unwrap().name,
         "renamed"
     );
-    rig.admin.delete_project(&lead, created).await.unwrap();
+    assert_eq!(
+        rig.admin.delete_project(&lead, created).await.unwrap_err(),
+        TenancyError::Forbidden,
+        "a project goes with the right that creates teams"
+    );
+    rig.admin.delete_project(&rig.root, created).await.unwrap();
     assert_eq!(
         rig.admin.get_project(&lead, created).await,
         Err(TenancyError::NotFound)
