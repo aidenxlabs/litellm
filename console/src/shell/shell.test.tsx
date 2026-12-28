@@ -23,6 +23,7 @@ import { accountPages, navGroups, pages, unlistedPages } from '../routes';
 import { legacyPageRedirect } from '../routes/legacy';
 import { clearBrowserCookies, connectGateway } from '../test/gateway';
 import { openAllPages, openMenu, renderApp, signIn, strictI18n } from '../test/harness';
+import { createKey } from '../test/pages';
 
 beforeEach(async () => {
   await strictI18n();
@@ -319,14 +320,14 @@ describe('shell', () => {
     expect(found()).toEqual(['My API keysMy workspace', 'API keysAccess']);
     await user.clear(search);
     await user.type(search, 'zzz');
-    expect(screen.getByText('No page matches')).toBeInTheDocument();
+    expect(await screen.findByText('Nothing matches')).toBeInTheDocument();
     // Escape empties the field and closes the list.
     await user.keyboard('{Escape}');
     expect(search).toHaveValue('');
-    expect(screen.queryByText('No page matches')).toBeNull();
+    expect(screen.queryByText('Nothing matches')).toBeNull();
     // The arrow keys choose and Enter opens; the list does not stay.
     await user.type(search, 'key');
-    await user.keyboard('{ArrowUp}');
+    await user.keyboard('{ArrowDown}');
     expect(search).toHaveAttribute('aria-activedescendant', screen.getByRole('option', { name: /^API keys/ }).id);
     await user.keyboard('{Enter}');
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/api-keys$/));
@@ -341,7 +342,162 @@ describe('shell', () => {
     await signIn(other.bare);
     renderApp('/change-password');
     await user.type(await screen.findByRole('combobox', { name: SEARCH }), 'admin');
-    expect(screen.getByText('No page matches')).toBeInTheDocument();
+    expect(await screen.findByText('Nothing matches')).toBeInTheDocument();
+  });
+
+  /** A team and a key of the seeded organization, whose names begin with a word nothing else has. */
+  async function findable({ org_id, team_id, user_id }: ReturnType<typeof connectGateway>['org_admin']) {
+    const word = `w${crypto.randomUUID().slice(0, 8)}`;
+    const { data: team } = await request<{ id: string }>('POST', '/admin/v1/teams', { body: { org_id, name: `${word}-team` } });
+    return { word, team: team.id, key: await createKey(team_id, `${word}-key`, user_id) };
+  }
+
+  /** What the search asked the gateway for among `calls`. */
+  const askedIn = (calls: readonly { url: string }[]) =>
+    calls.map(({ url }) => new URL(url)).filter(({ searchParams }) => searchParams.has('q')).map(({ pathname, search }) => pathname + search);
+
+  it('search_finds_settings_teams_and_keys', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    const { word, team, key } = await findable(gateway.org_admin);
+    renderApp('/change-password');
+    const search = await screen.findByRole('combobox', { name: SEARCH });
+    const user = userEvent.setup();
+    const optionsOf = async (name: string) => within(await screen.findByRole('group', { name })).getAllByRole('option');
+
+    await user.type(search, 'retention');
+    const [setting, ...others] = await optionsOf('Settings');
+    expect(others).toEqual([]);
+    expect(setting).toHaveTextContent('Request logging and retentionAdmin panel');
+    await user.click(setting as HTMLElement);
+    await waitFor(() =>
+      expect(screen.getByTestId('location')).toHaveTextContent(/^\/admin-panel\?section=body_mode_retention_redaction$/),
+    );
+
+    await user.type(search, word);
+    const [found, ...more] = await optionsOf('Teams');
+    expect(more).toEqual([]);
+    expect(found).toHaveTextContent(`${word}-team`);
+    expect(screen.queryByRole('group', { name: 'Pages' })).toBeNull();
+    await user.click(found as HTMLElement);
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/teams?open=${team}`));
+    await screen.findByRole('heading', { level: 2, name: `Details: ${word}-team` });
+
+    // A key is found by less than its whole name; how is said beside the heading.
+    await user.type(search, word);
+    const keys = await screen.findByRole('group', { name: 'API keys' });
+    expect(keys).toHaveTextContent('By the start of the name or of the key');
+    expect(within(keys).getByRole('option')).toHaveTextContent(new RegExp(`^${word}-keysk-.{8}…$`));
+    await user.keyboard('{ArrowUp}{Enter}');
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`/api-keys?open=${key}`));
+    expect(search).toHaveValue('');
+  });
+
+  it('search_asks_only_for_what_may_be_read', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.member);
+    renderApp('/change-password');
+    const user = userEvent.setup();
+    const search = await screen.findByRole('combobox', { name: SEARCH });
+    const calls = spyOnFetch();
+    // It waits for the reader to stop, and asks for a few.
+    await user.type(search, 'memb');
+    await waitFor(() => expect(askedIn(calls)).toEqual(['/admin/v1/keys?q=memb&limit=5']));
+    await waitFor(() => expect(screen.queryByText('Loading')).toBeNull());
+    expect(screen.queryByRole('group', { name: 'Teams' })).toBeNull();
+    // One character is too little to ask for.
+    await user.clear(search);
+    await user.type(search, 'm');
+    await new Promise((later) => setTimeout(later, 400));
+    expect(askedIn(calls)).toHaveLength(1);
+
+    cleanup();
+    await signIn(gateway.bare);
+    renderApp('/change-password');
+    await user.type(await screen.findByRole('combobox', { name: SEARCH }), 'memb');
+    await new Promise((later) => setTimeout(later, 400));
+    expect(askedIn(calls)).toHaveLength(1);
+  });
+
+  it('search_shows_the_rest_when_a_part_fails', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    const { word } = await findable(gateway.org_admin);
+    const live = runtime.fetch;
+    runtime.fetch = (input, init) =>
+      String(input).includes('/admin/v1/teams?')
+        ? Promise.resolve(Response.json({ error: { code: 'internal', message: 'broken' } }, { status: 500 }))
+        : live(input, init);
+    renderApp('/change-password');
+    await userEvent.type(await screen.findByRole('combobox', { name: SEARCH }), word);
+    expect(within(await screen.findByRole('group', { name: 'API keys' })).getByRole('option')).toHaveTextContent(`${word}-key`);
+    expect(await screen.findByText('Teams could not be searched')).toBeInTheDocument();
+    expect(screen.queryByText('Nothing matches')).toBeNull();
+  });
+
+  it('search_keeps_the_entry_the_reader_is_at', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    const { word } = await findable(gateway.org_admin);
+    const live = runtime.fetch;
+    let answer = () => {};
+    const asked = new Promise<void>((resolve) => (answer = resolve));
+    runtime.fetch = (input, init) =>
+      String(input).includes('/admin/v1/teams?') ? asked.then(() => live(input, init)) : live(input, init);
+    renderApp('/change-password');
+    const search = await screen.findByRole('combobox', { name: SEARCH });
+    await userEvent.type(search, word);
+    const key = await screen.findByRole('option', { name: new RegExp(`^${word}-key`) });
+    await userEvent.keyboard('{ArrowDown}');
+    expect(key).toHaveAttribute('aria-selected', 'true');
+    // The teams come late, and stand before the keys.
+    answer();
+    const team = await screen.findByRole('option', { name: new RegExp(`^${word}-team`) });
+    expect(team).toHaveAttribute('aria-selected', 'false');
+    expect(search).toHaveAttribute('aria-activedescendant', screen.getByRole('option', { selected: true }).id);
+    expect(screen.getByRole('option', { selected: true })).toHaveTextContent(`${word}-key`);
+  });
+
+  it('search_sends_the_start_of_a_pasted_key_only', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    renderApp('/change-password');
+    const search = await screen.findByRole('combobox', { name: SEARCH });
+    const calls = spyOnFetch();
+    const rest = 'x'.repeat(32);
+    await userEvent.click(search);
+    await userEvent.paste(`sk-1a2b3c4d-${rest}`);
+    expect(search).toHaveValue('sk-1a2b3c4d');
+    await waitFor(() => expect(askedIn(calls)).toContain('/admin/v1/keys?q=1a2b3c4d&limit=5'));
+    await screen.findByText('Nothing matches');
+    expect(calls.map(({ url }) => url).join()).not.toContain('xxx');
+    // What begins like a key and has nothing of one yet asks for no key.
+    await userEvent.clear(search);
+    await userEvent.type(search, 'sk-');
+    await waitFor(() => expect(askedIn(calls)).toContain('/admin/v1/teams?q=sk-&limit=5'));
+    expect(askedIn(calls).filter((url) => url.startsWith('/admin/v1/keys'))).toHaveLength(1);
+  });
+
+  it('slash_opens_the_search_but_not_while_typing', async () => {
+    const gateway = connectGateway();
+    await signIn(gateway.admin);
+    renderApp('/change-password');
+    const search = await screen.findByRole('combobox', { name: SEARCH });
+    expect(screen.getByRole('search')).toHaveTextContent('/');
+    await userEvent.keyboard('/');
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue('');
+    // There, and in any other field, it is a character like the others.
+    await userEvent.keyboard('/');
+    expect(search).toHaveValue('/');
+    const [password] = screen.getAllByLabelText(/password/i, { selector: 'input' });
+    await userEvent.type(password as HTMLElement, 'a/b');
+    expect(password).toHaveValue('a/b');
+    expect(password).toHaveFocus();
+    // The menu is over the bar: nothing leaves it.
+    const menu = await openMenu();
+    await userEvent.keyboard('/');
+    expect(menu.closest('[role="dialog"]') ?? menu).toContainElement(document.activeElement as HTMLElement);
   });
 
   it('account_area_shows_the_role_and_user_id_and_signs_out', async () => {

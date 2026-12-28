@@ -237,6 +237,13 @@ test('the_search_fills_the_bar_on_a_phone', async ({ page }) => {
   await field.fill('budgets');
   const found = page.getByRole('option', { name: /^Budgets/ });
   expect((await found.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  // However much it finds, all of it is below the field and on the screen.
+  await field.fill('e');
+  await expect(page.getByRole('option').nth(12)).toBeAttached();
+  const list = await bar.locator('.search .picker').boundingBox();
+  expect(list?.y ?? 0).toBeGreaterThanOrEqual(56);
+  expect((list?.y ?? 0) + (list?.height ?? 0)).toBeLessThanOrEqual(844);
+  await field.fill('budgets');
   await found.click();
   await expect(page.getByRole('heading', { level: 1, name: 'Budgets' })).toBeVisible();
   await expect(field).toHaveCount(0);

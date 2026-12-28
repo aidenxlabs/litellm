@@ -102,7 +102,7 @@ export function useObjectNames(kinds: readonly ObjectKind[]): ReadonlyMap<string
 }
 
 /** `value` once it has stayed the same for a moment; it is not followed while `on` is false. */
-function usePaused(value: string, on: boolean): string {
+export function usePaused(value: string, on: boolean): string {
   const [held, setHeld] = useState(value);
   useEffect(() => {
     if (!on) return undefined;
@@ -110,6 +110,15 @@ function usePaused(value: string, on: boolean): string {
     return () => clearTimeout(timer);
   }, [value, on]);
   return held;
+}
+
+/** Scrolls the list `box` no further than it takes to show all of `entry`. */
+export function keepInView(box: HTMLElement, entry: HTMLElement): void {
+  const above = entry.offsetTop - box.offsetTop;
+  if (above < box.scrollTop) box.scrollTop = above;
+  else if (above + entry.offsetHeight > box.scrollTop + box.clientHeight) {
+    box.scrollTop = above + entry.offsetHeight - box.clientHeight;
+  }
 }
 
 /** The control of a field that holds one id: the reader finds the object by its name, or pastes the id.
@@ -172,12 +181,7 @@ export function ObjectPicker({
   useEffect(() => {
     const box = list.current;
     const entry = box?.children[at];
-    if (box === null || !(entry instanceof HTMLElement)) return;
-    const above = entry.offsetTop - box.offsetTop;
-    if (above < box.scrollTop) box.scrollTop = above;
-    else if (above + entry.offsetHeight > box.scrollTop + box.clientHeight) {
-      box.scrollTop = above + entry.offsetHeight - box.clientHeight;
-    }
+    if (box !== null && entry instanceof HTMLElement) keepInView(box, entry);
   }, [at]);
 
   function show() {

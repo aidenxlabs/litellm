@@ -10,8 +10,9 @@ import { panelsOf } from './kit/types';
 import type { Field, Filter } from './kit/types';
 import { pathParams } from './kit/write';
 import { adminPanelGroups } from './specs/adminPanel';
-import { pages, publicPageIds } from '../routes';
+import { pages, publicPageIds, sectionsOf } from '../routes';
 import { settingPanels } from '../test/pages';
+import { placeOf } from '../test/places';
 
 const messages = en as Record<string, string>;
 
@@ -38,6 +39,14 @@ describe('page registry', () => {
         expect(entry, `${page.id}.${fn}`).toBeDefined();
         if (entry !== undefined) expect(panelsOf(entry).length, `${page.id}.${fn}`).toBeGreaterThan(0);
       }
+    }
+  });
+
+  it('every section a page has is one the search can open', () => {
+    for (const page of pages) {
+      const opened = page.functions.filter((fn) => placeOf(page, fn).kind === 'section');
+      expect(sectionsOf(page), page.id).toEqual(opened);
+      for (const fn of opened) expect(messages[`pages.${page.id}.${fn}`], `${page.id}.${fn}`).toBeDefined();
     }
   });
 

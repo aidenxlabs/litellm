@@ -10,7 +10,7 @@ import { SectionLinks, SectionMarks, underHeadings } from '../../shell/GroupNav'
 import type { SectionMark } from '../../shell/GroupNav';
 import { PageTitle, TitleSlot } from '../../shell/Layout';
 import { RequirePermission } from '../../shell/RequirePermission';
-import { publicPageIds } from '../../routes';
+import { publicPageIds, sectionsOf } from '../../routes';
 import type { PageEntry } from '../../routes';
 import { sectionAddress } from './listAddress';
 import { PanelView, SectionShown } from './Panels';
@@ -188,7 +188,7 @@ export function SpecPage({
             <PanelView key={entry.id} panel={list} lead addressed />
           </section>
         </SidePanelScope>
-      ) : items.length > 1 && !publicPageIds.has(entry.id) ? (
+      ) : sectionsOf(entry).length > 0 ? (
         <Sections key={entry.id} pageId={entry.id} items={items} groups={groups} />
       ) : (
         <SidePanelScope>

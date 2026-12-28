@@ -1585,10 +1585,40 @@ main.auth {
   text-overflow: ellipsis;
 }
 
-.search p[id] {
+.search > kbd {
+  position: absolute;
+  top: 50%;
+  right: 0.625rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.375rem;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8125rem;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.search > .picker {
+  top: 100%;
+}
+
+.search [role='listbox'] {
+  max-height: min(32rem, calc(100dvh - var(--bar) - 5rem));
+}
+
+.search [role='group'] > p {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 1rem;
   padding: 0.25rem 1rem;
   color: var(--muted);
   font-size: 0.8125rem;
+}
+
+.search [role='group'] + [role='group'] {
+  margin-top: 0.5rem;
 }
 
 .search [role='option'] > .icon {
@@ -2505,11 +2535,11 @@ div:has(> .picker) {
   padding: 0.5rem 0;
 }
 
-.picker > p:not(:empty) {
+.picker > [role='status']:not(:empty) {
   padding: 0.75rem 1rem;
 }
 
-.picker > [role='listbox']:not(:empty) + p:not(:empty) {
+.picker > [role='listbox']:not(:empty) + [role='status']:not(:empty) {
   border-top: 1px solid var(--line);
 }
 

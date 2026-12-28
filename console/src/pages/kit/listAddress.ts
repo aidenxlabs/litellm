@@ -53,5 +53,8 @@ export function writeAddress(params: URLSearchParams, panel: Addressed, next: Li
   return written;
 }
 
+/** The address of a page whose list has the details of `id` open. */
+export const openAddress = (id: string): string => `?${new URLSearchParams({ [OPEN]: id }).toString()}`;
+
 /** The address of section `key` of the page: what another section had there is not of this one. */
 export const sectionAddress = (key: string): string => `?${new URLSearchParams({ section: key }).toString()}`;

@@ -29,6 +29,14 @@ export function isPublicPath(pathname: string): boolean {
   return publicPaths.has(pathname);
 }
 
+/** The signed-in pages with several functions that show no sections: a list each, or a conversation. */
+const wholePages: ReadonlySet<string> = new Set(['login', 'chat', 'chat-api-keys', 'api-keys']);
+
+/** The functions page `page` shows one at a time, each at an address of its own (`?section=`); none when
+ * it shows all it has at once. */
+export const sectionsOf = (page: PageEntry): readonly string[] =>
+  page.functions.length < 2 || publicPageIds.has(page.id) || wholePages.has(page.id) ? [] : page.functions;
+
 /** Pages that exist only while the gateway's console feature flag of that name is on (OD-14). */
 export const flaggedPages: ReadonlyMap<string, string> = new Map([
   ['telemetry', 'telemetry'],
