@@ -183,13 +183,13 @@ describe('settings', () => {
     await press(scope, 'kit.json');
     put(box(scope), '{');
     await press(scope, 'kit.form');
-    expect(within(scope).getByRole('alert')).toHaveTextContent(say('kit.invalidJson'));
+    expect(within(scope).getByRole('alert')).toHaveTextContent('Line 1, column 2: the { on line 1 is never closed.');
     expect(box(scope)).toHaveValue('{');
     const wrong = '{"session":{"idle_s":"5"}}';
     put(box(scope), wrong);
     expect(within(scope).queryByRole('alert')).toBeNull();
     await press(scope, 'kit.form');
-    expect(within(scope).getByRole('alert')).toHaveTextContent('session.idle_s');
+    expect(within(scope).getByRole('alert')).toHaveTextContent(/^Line 1, column 22: .*session\.idle_s/);
     expect(box(scope)).toHaveValue(wrong);
   });
 
@@ -216,6 +216,14 @@ describe('settings', () => {
     put(within(cache).getByLabelText(say('fields.id')), id);
     await press(cache, 'actions.load');
     await settled(cache);
+    // A field that takes JSON says where it is none, and says it once.
+    const marks = input(cache, 'cache_policy.cache_control_injection_points');
+    put(marks, '{"a" 1}');
+    await press(cache, 'kit.json');
+    expect(within(cache).getByRole('alert')).toHaveTextContent('Line 1, column 6: a colon is missing after "a".');
+    expect(marks).toHaveFocus();
+    put(marks, '[]');
+    expect(within(cache).queryByRole('alert')).toBeNull();
     await userEvent.click(input(cache, 'cache_policy.semantic'));
     await press(cache, 'kit.json');
     const threshold = input(cache, 'cache_policy.semantic.threshold_milli');

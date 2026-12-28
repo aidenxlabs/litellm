@@ -94,6 +94,7 @@ export function JsonEditor({
   readOnly = false,
   disabled = false,
   required = false,
+  invalid = false,
   describedBy,
   wrong,
   judge,
@@ -108,6 +109,8 @@ export function JsonEditor({
   readOnly?: boolean;
   disabled?: boolean;
   required?: boolean;
+  /** Its value was refused, and that is said elsewhere. */
+  invalid?: boolean;
   /** What else is said of the box, for its `aria-describedby`. */
   describedBy?: string | undefined;
   /** What was found wrong when the reader tried to go on. A place in the text is said rather than this. */
@@ -197,7 +200,7 @@ export function JsonEditor({
             readOnly={readOnly}
             disabled={disabled}
             required={required}
-            aria-invalid={shown?.tone === 'error'}
+            aria-invalid={invalid || shown?.tone === 'error'}
             aria-describedby={said || undefined}
             value={value}
             onChange={(event) => onChange(event.target.value)}

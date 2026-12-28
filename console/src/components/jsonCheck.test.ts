@@ -84,7 +84,7 @@ describe('checkJson', () => {
   });
 
   it('shows no more than the start of what it found', () => {
-    expect(wrongWith(`[1 "${'x'.repeat(50)}"]`)).toMatchObject({ found: `"${'x'.repeat(19)}…` });
+    expect(wrongWith(`[1 "${'x'.repeat(50)}"]`)).toMatchObject({ found: `"${'x'.repeat(39)}…` });
   });
 
   it('finds a name that is given twice in one object, however it is written', () => {

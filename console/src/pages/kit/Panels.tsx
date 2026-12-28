@@ -7,6 +7,7 @@ import { request, runtime } from '../../api/request';
 import { readCsrfToken } from '../../auth/csrf';
 import { useMe } from '../../auth/AuthProvider';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { JsonEditor } from '../../components/Json';
 import { TableCaption, TableScroll, useNarrow } from '../../components/DataTable';
 import { Icon } from '../../components/Icon';
 import type { IconName } from '../../components/Icon';
@@ -184,7 +185,7 @@ function FieldInput({
   let input: ReactNode;
   const lines = field.type === 'list' && perLine;
   const kind = (field.type ?? 'text') === 'text' ? objectKindOf(field.name) : undefined;
-  switch (lines ? 'json' : (field.type ?? 'text')) {
+  switch (lines ? 'lines' : (field.type ?? 'text')) {
     case 'bool':
       input = (
         <input
@@ -196,14 +197,20 @@ function FieldInput({
         />
       );
       break;
+    case 'lines':
+      input = (
+        <textarea id={id} className="lines" value={value} onChange={(event) => onChange(event.target.value)} {...common} />
+      );
+      break;
     case 'json':
       input = (
-        <textarea
+        <JsonEditor
           id={id}
-          className={lines ? 'lines' : undefined}
           value={value}
-          onChange={(event) => onChange(event.target.value)}
-          {...common}
+          onChange={onChange}
+          required={common.required}
+          describedBy={common['aria-describedby']}
+          wrong={invalid ? t('kit.invalidField', { field: label }) : undefined}
         />
       );
       break;
@@ -267,7 +274,7 @@ function FieldInput({
           {hint}
         </p>
       )}
-      {invalid ? <p role="alert">{t('kit.invalidField', { field: label })}</p> : null}
+      {invalid && field.type !== 'json' ? <p role="alert">{t('kit.invalidField', { field: label })}</p> : null}
     </div>
   );
 }
@@ -333,7 +340,10 @@ export function WriteForm({
           key={field.name}
           field={field}
           value={values[field.name] ?? ''}
-          onChange={(value) => setValues((held) => ({ ...held, [field.name]: value }))}
+          onChange={(value) => {
+            setInvalid((held) => (held === field.name ? undefined : held));
+            setValues((held) => ({ ...held, [field.name]: value }));
+          }}
           invalid={invalid === field.name}
         />
       ))}
@@ -822,6 +832,7 @@ function RowFormView({
 
   function change(name: string, value: string) {
     setSaid(undefined);
+    setInvalid((held) => (held === name ? undefined : held));
     setKept((held) => held.filter((other) => other !== name));
     setEdit((held) => ({ ...held, values: { ...held.values, [name]: value } }));
   }

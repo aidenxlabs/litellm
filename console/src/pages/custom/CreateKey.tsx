@@ -10,6 +10,7 @@ import { ApiError, request } from '../../api/request';
 import { useMe } from '../../auth/AuthProvider';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Icon } from '../../components/Icon';
+import { JsonEditor } from '../../components/Json';
 import { Meter } from '../../components/Meter';
 import { Copy, Text } from '../../components/Text';
 import { money } from '../kit/decimal';
@@ -921,13 +922,21 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
     setWritten({ text, from: text });
   }
 
+  /** Why the form cannot show `doc`, and which part of it. */
+  function judge(doc: unknown): { path: string; message: string } | undefined {
+    if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return { path: '', message: t('kit.wrongDocument') };
+    const found = misread(doc);
+    if (found === undefined) return undefined;
+    return { path: found.path, message: t('kit.wrongType', { path: found.path, expected: t(`kit.expected.${found.expected}`) }) };
+  }
+
   function showForm() {
     if (written === undefined) return;
     const doc = parsed(written.text);
     if (doc === undefined) return;
-    const found = misread(doc);
+    const found = judge(doc);
     if (found !== undefined) {
-      setUnreadable(t('kit.wrongType', { path: found.path, expected: t(`kit.expected.${found.expected}`) }));
+      setUnreadable(found.message);
       return;
     }
     const next = draftOf(doc, today);
@@ -1015,21 +1024,21 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
   }
 
   const editor = written === undefined ? null : (
-    <Field id={`${id}-document`} label={t('kit.document')} wrong={unreadable}>
-      {(held) => (
-        <textarea
-          {...held}
-          className="document"
-          spellCheck={false}
-          value={written.text}
-          onChange={(event) => {
-            setFailure(undefined);
-            setUnreadable(undefined);
-            setWritten({ ...written, text: event.target.value });
-          }}
-        />
-      )}
-    </Field>
+    <div>
+      <label htmlFor={`${id}-document`}>{t('kit.document')}</label>
+      <JsonEditor
+        id={`${id}-document`}
+        tall
+        value={written.text}
+        onChange={(text) => {
+          setFailure(undefined);
+          setUnreadable(undefined);
+          setWritten({ ...written, text });
+        }}
+        wrong={unreadable}
+        judge={judge}
+      />
+    </div>
   );
 
   const issuedId = (issued?.details as { key_id?: unknown } | null | undefined)?.key_id;

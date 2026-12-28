@@ -1600,11 +1600,14 @@ describe('tenancy', () => {
     };
     await write('{');
     await seeAs('form');
-    expect(screen.getByText(say('kit.invalidJson'))).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Line 1, column 2: the { on line 1 is never closed.');
     expect(written()).toHaveValue('{');
-    await write(JSON.stringify({ ...body, expires_at: 'soon' }));
+    await write(JSON.stringify({ ...body, expires_at: 'soon' }, null, 2));
+    const line = `Line ${String(written().value.split('\n').findIndex((one) => one.includes('expires_at')) + 1)}, column 17: `;
+    const unshown = await screen.findByText((said) => said.startsWith(`${line}The form cannot show expires_at`));
+    expect(unshown.closest('[role="alert"]')).toBeNull();
     await seeAs('form');
-    expect(screen.getByRole('alert')).toHaveTextContent('expires_at');
+    expect(screen.getByRole('alert')).toHaveTextContent(line);
     await write(JSON.stringify({ ...body, allowed_cache_controls: ['no-store'], allowed_tags: [] }));
     await seeAs('form');
     expect(within(form).getByText(`${say('kit.onlyInJson')} allowed_cache_controls`)).toBeInTheDocument();

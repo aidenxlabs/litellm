@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { dataPlaneRequest } from '../../api/request';
 import { getUiConfig, issuePlaygroundKey } from '../../api/client';
+import { JsonEditor } from '../../components/Json';
 import { Text } from '../../components/Text';
 import { Failure } from '../kit/Failure';
 
@@ -53,8 +54,15 @@ export function TransformRequest() {
       <label htmlFor={teamId}>{t('fields.team_id')}</label>
       <input id={teamId} type="text" required value={team} onChange={(event) => setTeam(event.target.value)} />
       <label htmlFor={bodyId}>{t('fields.body')}</label>
-      <textarea id={bodyId} value={text} aria-invalid={invalid} onChange={(event) => setText(event.target.value)} />
-      {invalid ? <p role="alert">{t('kit.invalidJson')}</p> : null}
+      <JsonEditor
+        id={bodyId}
+        value={text}
+        onChange={(typed) => {
+          setInvalid(false);
+          setText(typed);
+        }}
+        wrong={invalid ? t('kit.invalidJson') : undefined}
+      />
       <button type="submit" className="primary">
         {t('actions.preview')}
       </button>

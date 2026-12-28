@@ -85,12 +85,22 @@ describe('integrations', () => {
     for (const property of properties) {
       expect(within(section).getByLabelText(property)).toBeInTheDocument();
     }
-    // A request missing its required fields is refused with the path of the field.
+    // What is no JSON in a field that takes an object is said here; nothing is sent.
     await user.type(within(section).getByLabelText(say('fields.name')), 'schema-form-test');
+    const headers = within(section).getByLabelText('headers');
+    const sent = watchWrites();
+    fireEvent.change(headers, { target: { value: '{"x-team": a}' } });
+    await user.click(within(section).getByRole('button', { name: say('actions.create') }));
+    expect(within(section).getByRole('alert')).toHaveTextContent(/^Line 1, column 12: a goes in double quotes/);
+    expect(sent).toEqual([]);
+    fireEvent.change(headers, { target: { value: '{"x-team": "a"}' } });
+    expect(within(section).queryByRole('alert')).toBeNull();
+    // A request missing its required fields is refused with the path of the field.
     await user.click(within(section).getByRole('button', { name: say('actions.create') }));
     const refused = await within(section).findByRole('alert');
     expect(refused.getAttribute('data-field-path') ?? '').toMatch(new RegExp(`${required[0] ?? ''}$`));
     expect(within(section).getByLabelText(required[0] ?? '')).toBeInvalid();
+    expect(sent.map(({ body }) => (body as { config: unknown }).config)).toEqual([{ headers: { 'x-team': 'a' } }]);
   });
 
   it('pages_integrations::store_ingest_search_and_guardrail_dry_runs_are_forms_of_their_management_routes', async () => {

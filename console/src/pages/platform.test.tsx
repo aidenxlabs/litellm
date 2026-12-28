@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -148,8 +148,15 @@ describe('platform', () => {
     ]);
     await user.selectOptions(select, '/compliance/gdpr');
     const field = within(section).getByLabelText(say('fields.body'));
+    // A body that is no JSON is not sent; once it is put right, nothing is said of it any more.
+    await user.clear(field);
+    await user.type(field, '{{"request_id" "req-1"}{Enter}');
+    fireEvent.submit(field);
+    expect(within(section).getByRole('alert')).toHaveTextContent('Line 1, column 15: a colon is missing after "request_id".');
+    expect(model.seen.filter((entry) => entry.url === '/compliance/gdpr')).toEqual([]);
     await user.clear(field);
     await user.type(field, '{{"request_id": "req-1"}');
+    expect(within(section).queryByRole('alert')).toBeNull();
     model.says.push('gdpr report');
     const runner = select.closest('form');
     if (runner === null) throw new Error('the endpoint select is outside its form');
@@ -261,6 +268,9 @@ describe('platform', () => {
     await within(group).findByText(say('pages.playground.realtime_closed'));
     const sendEvent = within(group).getByRole('form', { name: say('pages.playground.realtime_send') });
     expect(within(sendEvent).getByRole('button', { name: say('actions.send') })).toBeDisabled();
+    fireEvent.change(within(sendEvent).getByLabelText(say('fields.body')), { target: { value: '{' } });
+    fireEvent.submit(sendEvent);
+    expect(within(sendEvent).getByRole('alert')).toHaveTextContent('Line 1, column 2: the { on line 1 is never closed.');
     expect(document.body.textContent).not.toContain(bearer ?? '');
   });
 

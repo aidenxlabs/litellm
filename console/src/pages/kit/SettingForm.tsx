@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 
 import { ApiError, request } from '../../api/request';
 import type { Refusal } from '../../api/errors';
+import { JsonEditor } from '../../components/Json';
 import { Text } from '../../components/Text';
 import { Failure, Notice } from './Failure';
 import {
@@ -329,6 +330,15 @@ function Editor({
     return true;
   }
 
+  /** Why the form cannot show `doc`, and which part of it. */
+  function judge(doc: unknown): { path: string; message: string } | undefined {
+    const found = misfit(panel.fields, doc, panel.nullable === true);
+    if (found === undefined) return undefined;
+    const { path } = found;
+    const expected = t(`kit.expected.${found.expected}`);
+    return { path, message: path === '' ? t('kit.wrongDocument') : t('kit.wrongType', { path, expected }) };
+  }
+
   function show(next: 'form' | 'json') {
     if (next === view) return;
     if (next === 'json') {
@@ -336,13 +346,8 @@ function Editor({
       setEdit((held) => ({ ...held, raw: {} }));
     } else if (text !== undefined) {
       if (!parsed.ok) return setMisread(t('kit.invalidJson'));
-      const found = misfit(panel.fields, parsed.value, panel.nullable === true);
-      if (found !== undefined) {
-        const expected = t(`kit.expected.${found.expected}`);
-        return setMisread(
-          found.path === '' ? t('kit.wrongDocument') : t('kit.wrongType', { path: found.path, expected }),
-        );
-      }
+      const found = judge(parsed.value);
+      if (found !== undefined) return setMisread(found.message);
       setEdit((held) => ({ ...held, draft: parsed.value, text: undefined }));
     }
     setMisread(undefined);
@@ -433,25 +438,19 @@ function Editor({
       {view === 'json' ? (
         <div>
           <label htmlFor={textId}>{t('kit.document')}</label>
-          <textarea
+          <JsonEditor
             id={textId}
-            className="document"
-            spellCheck={false}
+            tall
             readOnly={!writable}
-            aria-invalid={misread !== undefined}
-            aria-describedby={noteId}
+            describedBy={noteId}
             value={text ?? JSON.stringify(draft, null, 2)}
-            onChange={(event) => {
-              const typed = event.target.value;
+            onChange={(typed) => {
               setMisread(undefined);
               change((held) => ({ ...held, text: typed }));
             }}
+            wrong={misread}
+            judge={judge}
           />
-          {misread === undefined ? null : (
-            <p role="alert">
-              <Text>{misread}</Text>
-            </p>
-          )}
           <p id={noteId} className="hint">
             {panel.others.length === 0
               ? t('kit.wholeDocument')
@@ -646,7 +645,7 @@ function Fields({ fields, host, above = '' }: { fields: readonly SettingField[];
         label={t(field.text)}
         hint={t(`${field.text}.hint`)}
         was={host.changed.has(path) ? wasText(field, readAt(host.edit.base.doc, path), t) : undefined}
-        wrong={host.wrong.get(path)}
+        wrong={field.type === 'json' ? undefined : host.wrong.get(path)}
       >
         <Control field={field} path={path} host={host} />
       </Row>
@@ -727,12 +726,13 @@ function Control({ field, path, host }: { field: SettingField; path: string; hos
       );
     case 'json':
       return (
-        <textarea
-          {...common}
-          className="document"
-          spellCheck={false}
+        <JsonEditor
+          id={id}
+          disabled={host.disabled}
+          describedBy={describedBy(id, { was: host.changed.has(path) })}
           value={shown}
-          onChange={(event) => type(event.target.value)}
+          onChange={type}
+          wrong={wrong}
         />
       );
     case 'bool':

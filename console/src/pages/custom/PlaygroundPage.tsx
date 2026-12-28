@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { JsonEditor } from '../../components/Json';
 import { Text } from '../../components/Text';
 import { PageTitle } from '../../shell/Layout';
 import { Failure } from '../kit/Failure';
@@ -74,8 +75,15 @@ function EndpointRunner({ pg, endpoints }: { pg: Session; endpoints: readonly st
         ))}
       </select>
       <label htmlFor={bodyId}>{t('fields.body')}</label>
-      <textarea id={bodyId} value={text} aria-invalid={invalid} onChange={(event) => setText(event.target.value)} />
-      {invalid ? <p role="alert">{t('kit.invalidJson')}</p> : null}
+      <JsonEditor
+        id={bodyId}
+        value={text}
+        onChange={(typed) => {
+          setInvalid(false);
+          setText(typed);
+        }}
+        wrong={invalid ? t('kit.invalidJson') : undefined}
+      />
       <button type="submit">{t('actions.send')}</button>
       {failure === undefined ? null : <Failure error={failure} />}
       {reply === undefined ? null : (
@@ -158,8 +166,15 @@ function RealtimeRunner({ pg }: { pg: Session }) {
       <p role="status">{t(`pages.playground.realtime_${socketState}`)}</p>
       <form onSubmit={send} aria-label={t('pages.playground.realtime_send')}>
         <label htmlFor={eventId}>{t('fields.body')}</label>
-        <textarea id={eventId} value={draft} aria-invalid={invalid} onChange={(event) => setDraft(event.target.value)} />
-        {invalid ? <p role="alert">{t('kit.invalidJson')}</p> : null}
+        <JsonEditor
+          id={eventId}
+          value={draft}
+          onChange={(typed) => {
+            setInvalid(false);
+            setDraft(typed);
+          }}
+          wrong={invalid ? t('kit.invalidJson') : undefined}
+        />
         <button type="submit" disabled={socketState !== 'open'}>
           {t('actions.send')}
         </button>

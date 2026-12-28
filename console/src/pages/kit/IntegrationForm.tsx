@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import { request } from '../../api/request';
 import { useMe } from '../../auth/AuthProvider';
+import { JsonEditor } from '../../components/Json';
+import { checkJson } from '../../components/jsonCheck';
 import { Text } from '../../components/Text';
 import { Failure, Notice } from './Failure';
 import { SCOPED_FEATURE } from './types';
@@ -31,8 +33,12 @@ interface Kind {
 
 const SCOPES = ['global', 'org', 'team', 'key'] as const;
 
-/** The config object the schema's fields make: each value typed as the schema says. A value the
- * schema types and the text does not fit is left for the gateway to refuse, with the field path. */
+/** Whether `raw` is no JSON where the schema takes an object. */
+const unreadable = (property: Property, raw: string): boolean =>
+  property.enum === undefined && property.type === 'object' && raw.trim() !== '' && checkJson(raw).problem !== undefined;
+
+/** The config object the schema's fields make: each value typed as the schema says, none of them `unreadable`. A
+ * value the schema types and the text does not fit is left for the gateway to refuse, with the field path. */
 function configOf(schema: Schema, values: Record<string, string>): Record<string, unknown> {
   const config: Record<string, unknown> = {};
   for (const [name, property] of Object.entries(schema.properties ?? {})) {
@@ -54,11 +60,7 @@ function configOf(schema: Schema, values: Record<string, string>): Record<string
           .filter((item) => item !== '');
         break;
       case 'object':
-        try {
-          config[name] = JSON.parse(raw) as unknown;
-        } catch {
-          config[name] = raw;
-        }
+        config[name] = JSON.parse(raw) as unknown;
         break;
       default:
         config[name] = raw;
@@ -79,6 +81,7 @@ function SchemaField({
   required,
   value,
   invalid,
+  wrong,
   onChange,
 }: {
   name: string;
@@ -86,6 +89,8 @@ function SchemaField({
   required: boolean;
   value: string;
   invalid: boolean;
+  /** Why the form was not sent: the text is no JSON. */
+  wrong: string | undefined;
   onChange: (value: string) => void;
 }) {
   const id = useId();
@@ -112,7 +117,7 @@ function SchemaField({
       />
     );
   } else if (property.type === 'object') {
-    input = <textarea {...common} value={value} onChange={(event) => onChange(event.target.value)} />;
+    input = <JsonEditor id={id} required={required} invalid={invalid} value={value} onChange={onChange} wrong={wrong} />;
   } else {
     input = (
       <input
@@ -156,6 +161,8 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
   const [values, setValues] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState<unknown>(undefined);
   const [created, setCreated] = useState(false);
+  // Whether the reader tried to send a text that is no JSON.
+  const [tried, setTried] = useState(false);
 
   if (panel.needs !== undefined && !can(panel.needs)) return null;
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
@@ -173,6 +180,11 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
     if (chosen === undefined || !scopeAllowed) return;
     setFailure(undefined);
     setCreated(false);
+    const stuck = Object.entries(chosen.schema?.properties ?? {}).some(([property, definition]) =>
+      unreadable(definition, values[property] ?? ''),
+    );
+    setTried(stuck);
+    if (stuck) return;
     const scopeBody =
       scope === 'global' ? { type: 'global' } : { type: scope, [`${scope}_id`]: scopeValue };
     const body: Record<string, unknown> = {
@@ -244,6 +256,7 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
               required={chosen.schema?.required?.includes(property) ?? false}
               value={values[property] ?? ''}
               invalid={refuses(fieldPath, property)}
+              wrong={tried && unreadable(definition, values[property] ?? '') ? t('kit.invalidJson') : undefined}
               onChange={(value) => setValues((held) => ({ ...held, [property]: value }))}
             />
           ))}

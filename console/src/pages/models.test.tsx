@@ -168,7 +168,11 @@ describe('models', () => {
     expect(offered(panel)).toEqual(['edit']);
     expect(actionsOf(panel)).toEqual(['remove']);
     const own = within(panel).getByRole('form', { name: say('actions.edit') });
+    fireEvent.change(priceIn(own), { target: { value: '{"output_cost_per_token" 0.5}' } });
+    await user.click(within(own).getByRole('button', { name: say('actions.edit') }));
+    expect(within(own).getByRole('alert')).toHaveTextContent('Line 1, column 26: a colon is missing after "output_cost_per_token".');
     fireEvent.change(priceIn(own), { target: { value: '{"output_cost_per_token": 0.5}' } });
+    expect(within(own).queryByRole('alert')).toBeNull();
 
     // Applied, the open row is the organization's: its price, and nothing of what was typed before.
     await apply();

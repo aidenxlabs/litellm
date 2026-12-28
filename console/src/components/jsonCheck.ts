@@ -44,7 +44,7 @@ export interface Checked {
 }
 
 /** How much of what was found is said. */
-const FOUND_CHARS = 20;
+const FOUND_CHARS = 40;
 const NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const QUOTE = /^['`\u2018\u2019\u201c\u201d]/;
 const COMMENT = /^(?:\/[/*]|#)/;

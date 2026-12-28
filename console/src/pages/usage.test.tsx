@@ -1329,7 +1329,10 @@ describe('guardrail evaluation settings', () => {
   it('pages_usage::evaluation_settings_without_stored_values_show_the_reference_defaults', () => {
     render(<EvaluationSettings owner={OWNER} />);
     expect(screen.getByLabelText(say('widgets.evaluation_settings_prompt'))).toHaveValue(DEFAULT_PROMPT);
+    // The schema only looks like JSON: it is in color, and nothing is said to be wrong with it.
     expect(screen.getByLabelText(say('widgets.evaluation_settings_schema'))).toHaveValue(DEFAULT_SCHEMA);
+    expect(document.querySelectorAll('[data-kind="name"]').length).toBeGreaterThan(0);
+    expect(document.querySelector('[data-tone="error"]')).toBeNull();
     expect(screen.getByLabelText(say('widgets.evaluation_settings_model'))).toHaveValue('');
   });
 

@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { JsonEditor } from '../../components/Json';
 import { Notice } from '../kit/Failure';
 
 /** Where the settings are kept: this browser only, never sent to the gateway, one entry per signed-in
@@ -99,7 +100,7 @@ export function EvaluationSettings({ owner }: { owner: string }) {
       </button>
       <div>
         <label htmlFor={ids.schema}>{t('widgets.evaluation_settings_schema')}</label>
-        <textarea id={ids.schema} rows={6} value={value.schema} onChange={(event) => change('schema')(event.target.value)} />
+        <JsonEditor id={ids.schema} check={false} value={value.schema} onChange={change('schema')} />
       </div>
       <div>
         <label htmlFor={ids.model}>{t('widgets.evaluation_settings_model')}</label>
