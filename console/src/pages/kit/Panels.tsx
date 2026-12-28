@@ -16,6 +16,7 @@ import { ApiError, toApiError } from '../../api/errors';
 import { TitleActions, TitleSlot } from '../../shell/Layout';
 import { Failure, Notice } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
+import { ObjectPicker, objectKindOf } from './ObjectPicker';
 import { SecretOnce } from './SecretOnce';
 import { SettingForm, isConflict } from './SettingForm';
 import { readAt } from './settingDraft';
@@ -158,6 +159,7 @@ function FieldInput({
   };
   let input: ReactNode;
   const lines = field.type === 'list' && perLine;
+  const kind = (field.type ?? 'text') === 'text' ? objectKindOf(field.name) : undefined;
   switch (lines ? 'json' : (field.type ?? 'text')) {
     case 'bool':
       input = (
@@ -200,9 +202,20 @@ function FieldInput({
       );
       break;
     default:
-      input = (
-        <input id={id} type="text" value={value} onChange={(event) => onChange(event.target.value)} {...common} />
-      );
+      input =
+        kind === undefined ? (
+          <input id={id} type="text" value={value} onChange={(event) => onChange(event.target.value)} {...common} />
+        ) : (
+          <ObjectPicker
+            kind={kind}
+            id={id}
+            value={value}
+            onChange={onChange}
+            required={common.required}
+            invalid={invalid}
+            describedBy={common['aria-describedby']}
+          />
+        );
   }
   return (
     <div>

@@ -1,0 +1,282 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent } from 'react';
+import { useTranslation } from 'react-i18next';
+
+import { request } from '../../api/request';
+import { useMe } from '../../auth/AuthProvider';
+import { Text } from '../../components/Text';
+import { useLoad } from './useLoad';
+
+/** What a field of one id stands for. A key is only named, never chosen. */
+export type ObjectKind = 'team' | 'user' | 'org' | 'project' | 'credential' | 'model_group' | 'key';
+
+interface Source {
+  path: string;
+  /** The permission its list needs. */
+  needs: string;
+  /** The gateway searches the list; the others are read once and searched here. */
+  searched: boolean;
+}
+
+const SOURCES: Readonly<Record<ObjectKind, Source>> = {
+  team: { path: '/admin/v1/teams', needs: 'teams:read', searched: true },
+  user: { path: '/admin/v1/users', needs: 'users:read', searched: true },
+  org: { path: '/admin/v1/organizations', needs: 'organizations:read', searched: false },
+  project: { path: '/admin/v1/projects', needs: 'projects:read', searched: false },
+  credential: { path: '/admin/v1/credentials', needs: 'credentials:read', searched: false },
+  model_group: { path: '/admin/v1/model-groups', needs: 'models:read', searched: false },
+  key: { path: '/admin/v1/keys', needs: 'keys:read', searched: true },
+};
+
+const FIELDS: ReadonlyMap<string, ObjectKind> = new Map([
+  ['team_id', 'team'],
+  ['user_id', 'user'],
+  ['org_id', 'org'],
+  ['owner_org_id', 'org'],
+  ['project_id', 'project'],
+  ['credential_id', 'credential'],
+  ['model_group_id', 'model_group'],
+]);
+
+/** What the field `name` holds the id of, when it can be chosen by its name. */
+export const objectKindOf = (name: string): ObjectKind | undefined => FIELDS.get(name);
+
+/** The most one read of a list returns. */
+const LISTED = 200;
+/** How long the reader has to stop typing before the gateway is asked. */
+const PAUSE_MS = 250;
+const WHOLE_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
+
+interface Named {
+  id: string;
+  name: string;
+  /** What tells two of the same name apart. */
+  detail: string;
+}
+
+interface Found {
+  items: readonly Named[];
+  /** The list goes on after these. */
+  more: boolean;
+}
+
+const NOTHING: Found = { items: [], more: false };
+
+function named(row: Readonly<Record<string, unknown>>): Named {
+  const text = (field: string) => (typeof row[field] === 'string' ? row[field] : '');
+  const id = text('id');
+  const email = text('email');
+  const name = text('display_name') || text('name') || email || id;
+  return { id, name, detail: email === '' || email === name ? id : email };
+}
+
+async function readObjects(kind: ObjectKind, search: string, signal: AbortSignal): Promise<Found> {
+  const query = new URLSearchParams({ limit: String(LISTED) });
+  if (search !== '') query.set('q', search);
+  const { data } = await request<{ items: Readonly<Record<string, unknown>>[]; next_cursor?: string | null }>(
+    'GET',
+    `${SOURCES[kind].path}?${query.toString()}`,
+    { signal },
+  );
+  return { items: data.items.map(named), more: typeof data.next_cursor === 'string' };
+}
+
+/** The names of `ids`, as far as the first page of their list has them. Nothing is read for no ids, nor
+ * for a caller who may not read the list. */
+export function useObjectNames(kind: ObjectKind, ids: readonly string[]): ReadonlyMap<string, string> {
+  const { can } = useMe();
+  const wanted = ids.length > 0 && can(SOURCES[kind].needs);
+  const { state } = useLoad(
+    async (signal) => (wanted ? readObjects(kind, '', signal) : NOTHING),
+    wanted ? kind : '',
+  );
+  return useMemo(
+    () => new Map(state.status === 'ready' ? state.data.items.map(({ id, name }) => [id, name]) : []),
+    [state],
+  );
+}
+
+/** `value` once it has stayed the same for a moment; it is not followed while `on` is false. */
+function usePaused(value: string, on: boolean): string {
+  const [held, setHeld] = useState(value);
+  useEffect(() => {
+    if (!on) return undefined;
+    const timer = setTimeout(() => setHeld(value), PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [value, on]);
+  return held;
+}
+
+/** The control of a field that holds one id: the reader finds the object by its name, or pastes the id.
+ * What is typed is the value until an entry is chosen, so nothing typed is dropped unsaid. For a caller
+ * who may not read the list, and when it cannot be read, it is a plain text field. */
+export function ObjectPicker({
+  kind,
+  id,
+  value,
+  onChange,
+  required,
+  invalid,
+  describedBy,
+}: {
+  kind: ObjectKind;
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  required: boolean;
+  invalid: boolean;
+  describedBy?: string | undefined;
+}) {
+  const { t } = useTranslation();
+  const { can } = useMe();
+  const { needs, searched } = SOURCES[kind];
+  const [open, setOpen] = useState(false);
+  // The list is read when it is first opened, not with the form.
+  const [opened, setOpened] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [at, setAt] = useState(-1);
+  const [chosen, setChosen] = useState<Named | undefined>(undefined);
+  const list = useRef<HTMLUListElement>(null);
+
+  const whole = WHOLE_ID.test(value);
+  const names = useObjectNames(kind, whole && chosen?.id !== value ? [value] : []);
+  const name = chosen?.id === value ? chosen.name : names.get(value);
+  const typed = whole ? '' : value.trim();
+  const search = usePaused(searched ? typed : '', open);
+  const listed = can(needs) && !failed;
+  const { state } = useLoad(
+    async (signal) => {
+      if (!listed || !opened) return NOTHING;
+      try {
+        return await readObjects(kind, search, signal);
+      } catch (error) {
+        if (!signal.aborted) setFailed(true);
+        throw error;
+      }
+    },
+    listed && opened ? `${kind} ${search}` : '',
+  );
+  // Until the gateway has answered a search, what it listed before is searched here.
+  const [found, setFound] = useState(NOTHING);
+  if (state.status === 'ready' && state.data !== found) setFound(state.data);
+  const wanted = typed.toLowerCase();
+  const items = found.items.filter((item) => `${item.name}\n${item.detail}\n${item.id}`.toLowerCase().includes(wanted));
+  const shown = listed && open;
+
+  // The entry the arrow keys are at stays in view.
+  useEffect(() => {
+    const box = list.current;
+    const entry = box?.children[at];
+    if (box === null || !(entry instanceof HTMLElement)) return;
+    const above = entry.offsetTop - box.offsetTop;
+    if (above < box.scrollTop) box.scrollTop = above;
+    else if (above + entry.offsetHeight > box.scrollTop + box.clientHeight) {
+      box.scrollTop = above + entry.offsetHeight - box.clientHeight;
+    }
+  }, [at]);
+
+  function show() {
+    setOpen(true);
+    setOpened(true);
+  }
+
+  function choose(item: Named) {
+    setChosen(item);
+    onChange(item.id);
+    setOpen(false);
+    setAt(-1);
+  }
+
+  /** The one entry whose name is what was typed. */
+  function meant(): Named | undefined {
+    const same = typed === '' ? [] : items.filter((item) => item.name.toLowerCase() === wanted);
+    return same.length === 1 ? same[0] : undefined;
+  }
+
+  function onKeyDown(event: KeyboardEvent) {
+    if (!listed) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      if (!shown) show();
+      else if (items.length > 0) setAt((from) => (Math.max(from, step === 1 ? -1 : 0) + step + items.length) % items.length);
+    } else if (event.key === 'Enter' && shown) {
+      const item = items[at] ?? meant();
+      if (item === undefined) return;
+      // The key chooses; it does not send the form.
+      event.preventDefault();
+      choose(item);
+    } else if (event.key === 'Escape' && shown) {
+      // Only the list closes, not what it stands on.
+      event.preventDefault();
+      setOpen(false);
+    }
+  }
+
+  return (
+    <>
+      <input
+        id={id}
+        type="text"
+        autoComplete="off"
+        spellCheck={false}
+        value={name ?? value}
+        onChange={(event) => {
+          const text = event.target.value;
+          const pasted = WHOLE_ID.test(text.trim());
+          onChange(pasted ? text.trim() : text);
+          setAt(-1);
+          if (pasted) setOpen(false);
+          else show();
+        }}
+        onClick={show}
+        onKeyDown={onKeyDown}
+        onBlur={() => {
+          const item = shown ? meant() : undefined;
+          if (item !== undefined) choose(item);
+          setOpen(false);
+        }}
+        required={required}
+        aria-invalid={invalid}
+        aria-describedby={describedBy}
+        {...(listed
+          ? {
+              role: 'combobox',
+              'aria-autocomplete': 'list' as const,
+              'aria-expanded': shown,
+              'aria-controls': shown ? `${id}-list` : undefined,
+              'aria-activedescendant': shown && items[at] !== undefined ? `${id}-${String(at)}` : undefined,
+            }
+          : {})}
+      />
+      {shown ? (
+        // The field keeps the focus while the list is used.
+        <div className="picker" onMouseDown={(event) => event.preventDefault()}>
+          <ul ref={list} id={`${id}-list`} role="listbox" aria-label={t(`pickers.${kind}`)}>
+            {items.map((item, index) => (
+              <li
+                key={item.id}
+                id={`${id}-${String(index)}`}
+                role="option"
+                aria-selected={item.id === value}
+                data-at={index === at ? true : undefined}
+                onClick={() => choose(item)}
+              >
+                <Text>{item.name}</Text> <span className="hint"><Text>{item.detail}</Text></span>
+              </li>
+            ))}
+          </ul>
+          <p role="status" className="hint">
+            {state.status === 'loading' && items.length === 0
+              ? t('shell.loading')
+              : found.more
+                ? t('pickers.first', { n: LISTED })
+                : items.length === 0
+                  ? t('pickers.none')
+                  : null}
+          </p>
+        </div>
+      ) : null}
+    </>
+  );
+}

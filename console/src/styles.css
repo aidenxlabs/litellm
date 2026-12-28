@@ -1786,6 +1786,64 @@ main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
   }
 }
 
+/* The list of a field that takes an object by its name. It stands where it would follow the field, over
+ * what is below. */
+div:has(> .picker) {
+  position: relative;
+}
+
+.picker {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  left: 0;
+  margin-top: 0.25rem;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+.picker > ul {
+  max-height: 16rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.picker > ul:not(:empty) {
+  padding: 0.5rem 0;
+}
+
+.picker > p:not(:empty) {
+  padding: 0.75rem 1rem;
+}
+
+.picker > ul:not(:empty) + p:not(:empty) {
+  border-top: 1px solid var(--line);
+}
+
+[role='option'] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.25rem 1rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+[role='option'][aria-selected='true'] {
+  color: var(--link);
+}
+
+[role='option']:is(:hover, [data-at]) {
+  background: var(--hover);
+}
+
 /* The menu stands on the window: `RowMenu` places it at its button. */
 [role='menu'] {
   position: fixed;

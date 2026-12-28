@@ -303,6 +303,109 @@ describe('tenancy', () => {
     expect(within(again).queryByText('console-team-key')).toBeNull();
   });
 
+  /** The queries of the reads of `path` the console sends from now on. */
+  function watchReads(path: string): URLSearchParams[] {
+    const asked: URLSearchParams[] = [];
+    const live = runtime.fetch;
+    runtime.fetch = (input, init) => {
+      const { pathname, searchParams } = new URL(String(input));
+      if (pathname === path && (init?.method ?? 'GET') === 'GET') asked.push(searchParams);
+      return live(input, init);
+    };
+    return asked;
+  }
+
+  /** The form of a new project, which asks for a team, and a new team; the reader is on the page. */
+  async function newProject(): Promise<{ form: HTMLElement; field: HTMLElement; team: { id: string; name: string } }> {
+    const team = { id: '', name: `chosen-${crypto.randomUUID()}` };
+    await openAs('admin', 'projects', { projects: true }, async (gateway) => {
+      const body = { org_id: gateway.org_admin.org_id, name: team.name };
+      team.id = (await request<{ id: string }>('POST', '/admin/v1/teams', { body })).data.id;
+    });
+    const form = await openCreate(await sectionOf('projects', 'crud'));
+    return { form, field: within(form).getByRole('combobox', { name: say('fields.team_id') }), team };
+  }
+
+  it('pages_tenancy::a_team_is_chosen_by_its_name', async () => {
+    const { form, field, team } = await newProject();
+    const asked = watchReads('/admin/v1/teams');
+    const start = team.name.slice(0, 16);
+    await userEvent.type(field, start);
+    // The list is read when it opens and once for what was typed, not for every key.
+    await waitFor(() => expect(asked.map((query) => query.get('q'))).toEqual([null, start]));
+    const listed = await within(form).findAllByRole('option');
+    expect(listed.map((option) => option.textContent?.startsWith(start))).toEqual(listed.map(() => true));
+    await userEvent.click(within(form).getByRole('option', { name: (text) => text.startsWith(team.name) }));
+    expect(field).toHaveValue(team.name);
+    expect(within(form).queryByRole('listbox')).toBeNull();
+    await userEvent.type(within(form).getByLabelText(say('fields.name')), 'of-the-chosen-team');
+    const sent = watchWrites();
+    await userEvent.click(within(form).getByRole('button', { name: say('actions.create') }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ path: '/admin/v1/projects', body: { team_id: team.id, name: 'of-the-chosen-team' } });
+    // Nothing more was read for what was chosen.
+    expect(asked).toHaveLength(2);
+  });
+
+  it('pages_tenancy::a_team_is_chosen_with_the_keyboard', async () => {
+    const { form, field, team } = await newProject();
+    const sent = watchWrites();
+    await userEvent.type(field, team.name);
+    const entry = await within(form).findByRole('option', { name: (text) => text.startsWith(team.name) });
+    // Escape closes the list, not the panel the form is in.
+    await userEvent.keyboard('{Escape}');
+    expect(within(form).queryByRole('listbox')).toBeNull();
+    expect(form).toBeInTheDocument();
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+    expect(within(form).getByRole('option', { name: entry.textContent ?? '' })).toHaveAttribute(
+      'id',
+      field.getAttribute('aria-activedescendant'),
+    );
+    await userEvent.keyboard('{Enter}');
+    expect(field).toHaveValue(team.name);
+    expect(sent).toEqual([]);
+  });
+
+  it('pages_tenancy::an_id_can_still_be_pasted', async () => {
+    // A team of an organization the caller does not see is in no list it reads.
+    const foreign = await foreignOrganization();
+    await openAs('org_admin', 'teams');
+    const section = await sectionOf('teams', 'team_keys');
+    const field = within(section).getByRole('combobox', { name: say('fields.team_id') });
+    await userEvent.click(field);
+    await userEvent.paste(` ${foreign.team}\n`);
+    expect(field).toHaveValue(foreign.team);
+    expect(within(section).queryByRole('listbox')).toBeNull();
+    const asked = watchReads('/admin/v1/keys');
+    await userEvent.click(within(section).getByRole('button', { name: say('actions.load') }));
+    await waitFor(() => expect(asked.map((query) => query.get('team_id'))).toEqual([foreign.team]));
+  });
+
+  it('pages_tenancy::a_picker_without_the_permission_is_a_text_field', async () => {
+    const { me } = await openAs('member', 'api-keys');
+    expect(holds(me)('teams:read')).toBe(false);
+    const asked = watchReads('/admin/v1/teams');
+    const form = await openCreate(await sectionOf('api-keys', 'list_filter_search'), 'create_key');
+    const field = within(form).getByLabelText(say('fields.team_id'));
+    await userEvent.type(field, 'any');
+    expect(within(form).queryByRole('combobox', { name: say('fields.team_id') })).toBeNull();
+    expect(within(form).queryByRole('listbox')).toBeNull();
+    expect(field).toHaveValue('any');
+    expect(asked).toEqual([]);
+  });
+
+  it('pages_tenancy::a_picker_whose_list_cannot_be_read_is_a_text_field', async () => {
+    const { form, field } = await newProject();
+    const live = runtime.fetch;
+    runtime.fetch = async (input, init) =>
+      new URL(String(input)).pathname === '/admin/v1/teams' ? new Response('{}', { status: 503 }) : live(input, init);
+    await userEvent.type(field, 'typed-');
+    await waitFor(() => expect(within(form).queryByRole('combobox')).toBeNull());
+    // It is the same field: the focus and what was typed are still there.
+    await userEvent.keyboard('on');
+    expect(within(form).getByRole('textbox', { name: say('fields.team_id') })).toHaveValue('typed-on');
+  });
+
   it('pages_tenancy::group_budget_is_a_read_only_report_of_the_scopes_access_group_balances', async () => {
     const { gateway } = await openAs('org_admin', 'access-groups');
     const section = await sectionOf('access-groups', 'group_budget');
