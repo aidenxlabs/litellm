@@ -331,13 +331,15 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   await look('the menu of a key');
   await page.keyboard.press('Escape');
   // What is open stays within the row when the window is made narrow, as a tablet that is turned.
-  await page.setViewportSize({ width: 1000, height: 900 });
-  await open(`/api-keys?project_id=${seed().org_admin.team_id}`);
-  await keys.getByRole('button', { name: new RegExp(`^${text('fields.project_id')}: `) }).click();
-  await expect(keys.getByLabel(text('fields.project_id'), { exact: true })).toBeFocused();
+  await page.setViewportSize({ width: 1070, height: 900 });
+  await open(`/api-keys?team_id=${seed().org_admin.team_id}`);
+  await keys.getByRole('button', { name: `${text('fields.team_id')}: console-team`, exact: true }).click();
+  // It is at the end of the row, and had to make way for that.
+  await expect(box).toHaveAttribute('style', /--over/);
+  for (const wrong of await misfits(page, false)) failing.push(`a filter at the end of its row: ${wrong}`);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(keys.getByRole('button', { name: new RegExp(`^${text('kit.allFilters')}`) })).toBeVisible();
-  await expect(keys.locator('.filter-form')).toBeVisible();
+  await expect(box).toBeVisible();
   for (const wrong of await misfits(page, true)) failing.push(`a filter in a window made narrow: ${wrong}`);
   await page.setViewportSize({ width: 1440, height: 900 });
   await open('/api-keys?new=1');
