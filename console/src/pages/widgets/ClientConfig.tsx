@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 
 import { getUiConfig } from '../../api/client';
 import { request } from '../../api/request';
+import { JsonText } from '../../components/Json';
 import { Copy } from '../../components/Text';
 import { Failure } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
@@ -39,7 +40,7 @@ export function ClientConfig() {
   return (
     <div>
       <p>{t('widgets.client_config_hint')}</p>
-      <pre aria-label={t('widgets.client_config')}>{text}</pre>
+      <JsonText label={t('widgets.client_config')} text={text} />
       <Copy text={text} label={t('actions.copy')} />
     </div>
   );

@@ -341,6 +341,7 @@ describe('usage', () => {
     // The body is text: the markup in it is not markup, and nothing in it ran.
     expect(body.textContent ?? '').toContain(marker);
     expect(body.querySelector('script')).toBeNull();
+    expect(body.querySelectorAll('[data-kind="name"]').length).toBeGreaterThan(0);
     expect((window as unknown as { __consolePwned?: number }).__consolePwned).toBeUndefined();
 
     // An organization administrator reads the request but is not offered its body, and the
@@ -1159,7 +1160,13 @@ describe('usage', () => {
     await settled(section);
     const urls = spy();
     const panel = await openRow(section);
-    expect(within(panel).getByText('permissions', { selector: 'dt' })).toBeInTheDocument();
+    const permissions = within(panel).getByText('permissions', { selector: 'dt' }).parentElement?.querySelector('dd');
+    // A list among the values is JSON in color: on lines of its own when it is long, within the line in a table.
+    const held = JSON.parse(permissions?.querySelector('pre.json')?.textContent ?? 'null') as unknown;
+    expect(held).toEqual(expect.arrayContaining(['users:read']));
+    expect(permissions?.querySelectorAll('[data-kind="text"]')).toHaveLength((held as string[]).length);
+    expect(section.querySelector('td pre')).toBeNull();
+    expect(section.querySelectorAll('td .json [data-kind="text"]').length).toBeGreaterThan(0);
     expect(urls).toEqual([]);
   });
 

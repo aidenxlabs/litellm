@@ -54,7 +54,7 @@ function Lines({ text, tone, marked }: { text: string; tone?: Tone | undefined; 
 export function JsonText({ text, label }: { text: string; label?: string }) {
   return (
     <pre className="json" aria-label={label}>
-      {text.length > COLORED_CHARS ? <Text>{text}</Text> : <Lines text={text} />}
+      {text.length <= COLORED_CHARS ? <Lines text={text} /> : <Text>{text}</Text>}
     </pre>
   );
 }
@@ -71,7 +71,7 @@ export function JsonInline({ text }: { text: string }) {
 /** An object or a list among other values: within the line while it is short. */
 export function JsonValue({ value }: { value: unknown }) {
   const line = JSON.stringify(value);
-  return line.length > LINE_CHARS ? <JsonText text={JSON.stringify(value, null, 2)} /> : <JsonInline text={line} />;
+  return line.length <= LINE_CHARS ? <JsonInline text={line} /> : <JsonText text={JSON.stringify(value, null, 2)} />;
 }
 
 /** Puts `text` in the place of what is between `from` and `to`, as if it was typed: this is the one way that

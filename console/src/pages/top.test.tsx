@@ -602,6 +602,7 @@ describe('top', () => {
       mcpServers: Record<string, { url: string; headers: { Authorization: string } }>;
     };
     expect(Object.keys(config.mcpServers)).toEqual(['docs', 'my server']);
+    expect(shown.querySelectorAll('[data-kind="name"]').length).toBeGreaterThan(0);
     const base = (await request<{ data_plane_base_url: string }>('GET', '/ui/v1/config')).data.data_plane_base_url;
     expect(config.mcpServers['docs']?.url).toBe(`${base}/docs/mcp`);
     expect(config.mcpServers['my server']?.url).toBe(`${base}/my%20server/mcp`);

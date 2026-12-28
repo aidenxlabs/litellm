@@ -4,8 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { dataPlaneRequest } from '../../api/request';
 import { getUiConfig, issuePlaygroundKey } from '../../api/client';
-import { JsonEditor } from '../../components/Json';
-import { Text } from '../../components/Text';
+import { JsonEditor, JsonText } from '../../components/Json';
 import { Failure } from '../kit/Failure';
 
 const SHOWN_CHARS = 20_000;
@@ -67,11 +66,7 @@ export function TransformRequest() {
         {t('actions.preview')}
       </button>
       {failure === undefined ? null : <Failure error={failure} />}
-      {reply === undefined ? null : (
-        <pre>
-          <Text>{reply}</Text>
-        </pre>
-      )}
+      {reply === undefined ? null : <JsonText text={reply} />}
     </form>
   );
 }

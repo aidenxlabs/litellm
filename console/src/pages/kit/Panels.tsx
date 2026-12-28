@@ -7,7 +7,7 @@ import { request, runtime } from '../../api/request';
 import { readCsrfToken } from '../../auth/csrf';
 import { useMe } from '../../auth/AuthProvider';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
-import { JsonEditor } from '../../components/Json';
+import { JsonEditor, JsonInline, JsonText, JsonValue } from '../../components/Json';
 import { TableCaption, TableScroll, useNarrow } from '../../components/DataTable';
 import { Icon } from '../../components/Icon';
 import type { IconName } from '../../components/Icon';
@@ -131,7 +131,7 @@ function columnsOf(rows: readonly Row[], wanted: readonly string[] | undefined):
     .slice(0, 8);
 }
 
-/** A reply that is one document, not a list: each field, shown as text. */
+/** A reply that is one document, not a list: each field, shown as text or, when it is an object or a list, as JSON. */
 function ReplyDocument({ data }: { data: unknown }) {
   if (!isRow(data)) {
     return (
@@ -147,9 +147,7 @@ function ReplyDocument({ data }: { data: unknown }) {
           <dt>
             <Text>{name}</Text>
           </dt>
-          <dd>
-            <Text>{scalar(value)}</Text>
-          </dd>
+          <dd>{typeof value === 'object' && value !== null ? <JsonValue value={value} /> : <Text>{scalar(value)}</Text>}</dd>
         </div>
       ))}
     </dl>
@@ -598,11 +596,16 @@ function RowsTable({
     const held = scalar(shownAs(row)[name]);
     return (names?.columns.includes(name) === true ? names.of.get(held) : undefined) || held;
   };
+  const shownIn = (row: Row, name: string): ReactNode => {
+    const held = shownAs(row)[name];
+    if (typeof held === 'object' && held !== null) return <JsonInline text={scalar(held)} />;
+    return <Cell name={name} value={valueOf(row, name)} />;
+  };
   const called = (does: string, row: Row): string =>
     calledOf(does, opens === undefined || opens === idFields[0] ? '' : valueOf(row, opens), labelOf(row, idFields));
   const opener = (row: Row, at: number, name: string): ReactNode => {
     const value = valueOf(row, name);
-    if (onOpen === undefined) return <Cell name={name} value={value} />;
+    if (onOpen === undefined) return shownIn(row, name);
     const label = labelOf(row, idFields);
     return (
       <button
@@ -611,12 +614,12 @@ function RowsTable({
         aria-label={called(t('actions.details'), row)}
         onClick={(event) => onOpen(row, at, event.currentTarget)}
       >
-        {value === '' ? label || t('actions.details') : <Cell name={name} value={value} />}
+        {value === '' ? label || t('actions.details') : shownIn(row, name)}
       </button>
     );
   };
   const cell = (row: Row, at: number, name: string): ReactNode => {
-    if (name !== opens) return <Cell name={name} value={valueOf(row, name)} />;
+    if (name !== opens) return shownIn(row, name);
     const more = below.filter((other) => valueOf(row, other) !== '');
     return (
       <>
@@ -626,7 +629,7 @@ function RowsTable({
             {more.map((other, nth) => (
               <Fragment key={other}>
                 {nth === 0 ? null : ', '}
-                <Cell name={other} value={valueOf(row, other)} />
+                {shownIn(row, other)}
               </Fragment>
             ))}
           </p>
@@ -1148,11 +1151,7 @@ function RowDetailView({
         </button>
       )}
       {failure === undefined ? null : <Failure error={failure} />}
-      {shown === undefined ? null : (
-        <pre>
-          <Text>{shown}</Text>
-        </pre>
-      )}
+      {shown === undefined ? null : <JsonText text={shown} />}
     </>
   );
 }

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { TableScroll } from '../../components/DataTable';
+import { JsonText } from '../../components/Json';
 import { Text } from '../../components/Text';
 import { Failure } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
@@ -81,11 +82,7 @@ function Document({ name }: { name: keyof typeof DOCUMENTS }) {
       <button type="button" aria-expanded={raw} onClick={() => setRaw((shown) => !shown)}>
         {t(raw ? 'actions.hide_document' : 'actions.show_document')}
       </button>
-      {raw ? (
-        <pre>
-          <Text>{JSON.stringify(state.data, null, 2)}</Text>
-        </pre>
-      ) : null}
+      {raw ? <JsonText text={JSON.stringify(state.data, null, 2)} /> : null}
     </div>
   );
 }

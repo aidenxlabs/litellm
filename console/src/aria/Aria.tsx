@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { getUiConfig, issuePlaygroundKey, listModels } from '../api/client';
+import { JsonText } from '../components/Json';
 import { Text } from '../components/Text';
 import { useMe } from '../auth/AuthProvider';
 import { Notice } from '../pages/kit/Failure';
@@ -203,9 +204,7 @@ export function Aria({ assistant }: { assistant: Assistant }) {
           <p>
             <Text>{change.name}</Text>
           </p>
-          <pre>
-            <Text>{resultText(change.args)}</Text>
-          </pre>
+          <JsonText text={resultText(change.args)} />
           <button type="button" onClick={() => void answerCard(false)}>
             {t('aria.cancel')}
           </button>

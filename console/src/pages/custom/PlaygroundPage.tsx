@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { JsonEditor } from '../../components/Json';
+import { JsonEditor, JsonInline, JsonText } from '../../components/Json';
 import { Text } from '../../components/Text';
 import { PageTitle } from '../../shell/Layout';
 import { Failure } from '../kit/Failure';
@@ -86,11 +86,7 @@ function EndpointRunner({ pg, endpoints }: { pg: Session; endpoints: readonly st
       />
       <button type="submit">{t('actions.send')}</button>
       {failure === undefined ? null : <Failure error={failure} />}
-      {reply === undefined ? null : (
-        <pre>
-          <Text>{reply}</Text>
-        </pre>
-      )}
+      {reply === undefined ? null : <JsonText text={reply} />}
     </form>
   );
 }
@@ -183,7 +179,7 @@ function RealtimeRunner({ pg }: { pg: Session }) {
       <ol aria-label={t('pages.playground.realtime_events')}>
         {events.map((item) => (
           <li key={item.id}>
-            <Text>{item.text}</Text>
+            <JsonInline text={item.text} />
           </li>
         ))}
       </ol>

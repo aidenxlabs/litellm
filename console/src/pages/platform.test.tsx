@@ -161,7 +161,7 @@ describe('platform', () => {
     const runner = select.closest('form');
     if (runner === null) throw new Error('the endpoint select is outside its form');
     await user.click(within(runner).getByRole('button', { name: say('actions.send') }));
-    await within(runner).findByText(/gdpr report/);
+    expect(await within(runner).findByText(/gdpr report/)).toHaveAttribute('data-kind', 'text');
     const sent = model.seen.filter((entry) => entry.url === '/compliance/gdpr');
     expect(sent.map((entry) => [entry.method, entry.body])).toEqual([['POST', { request_id: 'req-1' }]]);
     for (const entry of sent) {

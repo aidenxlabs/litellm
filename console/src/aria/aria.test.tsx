@@ -192,6 +192,8 @@ describe('aria', () => {
     await ask(user, 'invite someone');
     const card = await screen.findByRole('group', { name: 'Confirm this change' });
     expect(within(card).getByText('create_invitation')).toBeInTheDocument();
+    expect(JSON.parse(card.querySelector('pre')?.textContent ?? '')).toEqual(invitation(gateway));
+    expect(card.querySelectorAll('pre [data-kind="name"]').length).toBeGreaterThan(0);
     expect(invitationPosts()).toHaveLength(0);
     await user.click(within(card).getByRole('button', { name: 'Cancel' }));
     await screen.findByText('Understood, nothing changed.');
