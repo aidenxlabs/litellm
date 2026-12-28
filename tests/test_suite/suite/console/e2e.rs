@@ -261,7 +261,12 @@ async fn admin_panel() {
     run_batch(
         &litellm_test_suite::test_id!(),
         "admin-panel.spec.ts",
-        &[&batch_case("admin_panel")],
+        &[
+            &batch_case("admin_panel"),
+            "the_save_bar_covers_no_field",
+            "the_answer_to_a_save_is_in_view",
+            "a_refused_field_is_shown_whole",
+        ],
     )
     .await;
 }

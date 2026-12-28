@@ -569,10 +569,35 @@ fieldset {
 
 /* ---- Settings: one document as a form or as JSON ------------------------------------------- */
 
+/* No grid: in one, what sticks stays in its own row. */
 form.setting {
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 1rem;
   max-width: 64rem;
+}
+
+/* The bar at the foot of the form covers nothing that takes the focus. */
+form.setting :is(input, select, textarea, button, .setting-row, .setting-answer) {
+  scroll-margin: 1rem 0 5rem;
+}
+
+.setting-foot {
+  position: sticky;
+  bottom: 0;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+  background: var(--page);
+}
+
+.setting-answer {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+}
+
+.setting-answer:focus {
+  outline: none;
 }
 
 .setting-head,

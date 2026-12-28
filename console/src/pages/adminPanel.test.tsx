@@ -8,6 +8,7 @@ import { clearBrowserCookies } from '../test/gateway';
 import { renderApp, strictI18n } from '../test/harness';
 import { definePageCases, entryOf, openAs, openCreate, plantSecrets, rowAction, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
 import { signIn } from '../test/harness';
+import { adminPanelGroups } from './specs/adminPanel';
 
 beforeEach(async () => {
   await strictI18n();
@@ -129,6 +130,34 @@ describe('admin-panel', () => {
     renderApp('/admin-panel?section=nope');
     await heading('idp_crud_and_test');
     expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
+  });
+
+  it('pages_admin_panel::every_section_says_what_it_is_for', async () => {
+    await openAs('admin', 'admin-panel', Object.fromEntries(entryOf('admin-panel').gated.map((feature) => [feature, true])));
+    const said: string[][] = [];
+    for (const fn of adminPanelGroups.flatMap((group) => group.keys)) {
+      const section = await sectionOf('admin-panel', fn);
+      const heading = within(section).getByRole('heading', { level: 2 });
+      said.push([heading.textContent, heading.nextElementSibling?.textContent ?? '']);
+    }
+    expect(said).toEqual([
+      ['Identity providers', 'The single sign-on and token providers the gateway trusts.'],
+      ['Group-to-role mappings', "The role that members of a provider's group get here."],
+      ['Organization email domains', 'Email domains that organizations claim, and whether each is verified and approved.'],
+      ['SCIM tokens', 'Tokens an identity provider uses to manage users here. Each is shown once.'],
+      ['SCIM guard', 'Stops an identity provider that removes many users at once, until someone approves it.'],
+      ['IP allowlist', 'Which addresses may call the gateway and sign in to the console.'],
+      ['Sign-in throttling and password policy', 'When repeated failed sign-ins are blocked, and what a password must contain.'],
+      ['Session limits', 'How long a console session lasts.'],
+      ['Request logging and retention', 'What the gateway keeps about each request, and for how long.'],
+      ['Organization and team logging policies', 'Stricter logging rules for one organization or team.'],
+      ['Navigation and page access', 'Which pages the menu lists, and which pages people can open.'],
+      ['User banner', 'A message shown to everyone who uses the console.'],
+      ['Default language', 'The language the console starts in.'],
+      ['Console plugins', 'Pages of your own services, shown inside the console.'],
+      ['Secret backends', 'Whether the gateway can reach the places it reads secrets from.'],
+      ['Web search interception', 'Lets the gateway run the web search a model asks for.'],
+    ]);
   });
 
   it('pages_admin_panel::a_section_without_its_license_is_marked_in_the_directory', async () => {

@@ -15,6 +15,7 @@ async fn admin_panel_vitest_suite_passes_against_a_real_gateway() {
             "pages_admin_panel::secret_values_never_render_in_any_tab",
             "pages_admin_panel::scim_token_plaintext_is_shown_once_and_not_after_reload",
             "pages_admin_panel::sections_open_by_address_keep_drafts_and_read_once",
+            "pages_admin_panel::every_section_says_what_it_is_for",
             "pages_admin_panel::a_section_without_its_license_is_marked_in_the_directory",
         ],
     )
@@ -50,6 +51,9 @@ async fn settings_vitest_suite_passes_against_a_real_gateway() {
             "settings::a_lockout_warning_is_not_shown_as_a_conflict",
             "settings::the_sections_of_the_admin_panel_are_listed_once",
             "settings::a_section_with_unsaved_changes_is_marked_in_the_directory",
+            "settings::the_save_bar_counts_what_changed",
+            "settings::a_changed_setting_says_what_it_was",
+            "settings::two_policies_have_a_save_bar_each",
             "settings::a_number_says_its_unit_and_range",
         ],
     )

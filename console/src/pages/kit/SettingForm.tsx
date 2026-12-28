@@ -8,6 +8,7 @@ import type { Refusal } from '../../api/errors';
 import { Text } from '../../components/Text';
 import { Failure, Notice } from './Failure';
 import {
+  changedFields,
   mergePatch,
   misfit,
   parseField,
@@ -164,6 +165,8 @@ export const isConflict = (error: unknown): boolean =>
 interface Host {
   id: string;
   edit: Edit;
+  /** The paths of the fields that are not as they were read. */
+  changed: ReadonlySet<string>;
   disabled: boolean;
   /** Why the content of a field cannot stay as it is, by its path. */
   wrong: ReadonlyMap<string, string>;
@@ -226,7 +229,11 @@ function Editor({
   // The field to point at. A new object each time: the same field can be pointed at again.
   const [pointed, setPointed] = useState<{ path: string } | undefined>(undefined);
   useEffect(() => {
-    if (pointed !== undefined) document.getElementById(`${id}-${pointed.path}`)?.focus();
+    const field = pointed === undefined ? null : document.getElementById(`${id}-${pointed.path}`);
+    if (field === null) return;
+    field.focus();
+    // To take the focus, a long text shows no more than the line it is typed in. What is wrong stands below it.
+    field.closest('.setting-row, .setting-answer')?.scrollIntoView({ block: 'nearest' });
   }, [id, pointed]);
 
   const { base, draft, text, raw } = edit;
@@ -235,6 +242,11 @@ function Editor({
   const invalid = invalidPaths(fields, edit);
   const parsed: Parsed = text === undefined ? { ok: true, value: draft } : parseJson(text);
   const unsaved = !parsed.ok || !same(parsed.value, base.doc) || invalid.some((at) => raw[at] !== undefined);
+  // A policy that is turned on or off is one change, whatever is in it.
+  const switched = panel.nullable === true && isOn(base.doc) !== isOn(draft);
+  const changed = new Set(switched ? [] : changedFields(fields, base.doc, draft));
+  if (!switched) for (const at of invalid) if (raw[at] !== undefined) changed.add(at);
+  const count = switched ? 1 : changed.size;
 
   const refusals = failure instanceof ApiError ? failure.refusals : [];
   const { beside, rest } = placeRefusals(refusals, view === 'form' ? fields : [], panel.value);
@@ -288,6 +300,7 @@ function Editor({
   const host: Host = {
     id,
     edit,
+    changed,
     disabled: !writable,
     wrong,
     type: (field, at, typed) =>
@@ -383,9 +396,11 @@ function Editor({
         setFailure(error);
         if (view === 'form' && error instanceof ApiError) {
           const [first] = placeRefusals(error.refusals, fields, panel.value).beside.keys();
-          if (first !== undefined) setPointed({ path: first });
+          if (first !== undefined) return setPointed({ path: first });
         }
       }
+      // It may have been saved from anywhere in the form: the answer to it is at the end.
+      setPointed({ path: 'answer' });
     }
   }
 
@@ -400,6 +415,7 @@ function Editor({
     send(parsed.value, false);
   }
 
+  const answered = failure !== undefined && (beside.size === 0 || rest.length > 0);
   const textId = `${id}-document`;
   const noteId = `${id}-note`;
   return (
@@ -445,11 +461,16 @@ function Editor({
       ) : (
         <>
           {panel.nullable === true ? (
-            <Row id={`${id}-policy`} label={t('kit.setPolicy')} hint={t('kit.setPolicy.hint')}>
+            <Row
+              id={`${id}-policy`}
+              label={t('kit.setPolicy')}
+              hint={t('kit.setPolicy.hint')}
+              was={switched ? t(isOn(base.doc) ? 'kit.was.on' : 'kit.was.off') : undefined}
+            >
               <input
                 id={`${id}-policy`}
                 type="checkbox"
-                aria-describedby={`${id}-policy-hint`}
+                aria-describedby={describedBy(`${id}-policy`, { was: switched })}
                 disabled={!writable}
                 checked={!absent}
                 onChange={(event) => {
@@ -467,40 +488,51 @@ function Editor({
           <OnlyInJson panel={panel} doc={draft} onOpen={() => show('json')} />
         </>
       )}
+      {answered || lockout !== undefined ? (
+        <div id={`${id}-answer`} className="setting-answer" tabIndex={-1}>
+          {answered ? <Failure error={failure} refusals={rest} /> : null}
+          {isConflict(failure) ? (
+            <button type="button" disabled={busy} onClick={() => void loadLatest()}>
+              {t('kit.loadLatest')}
+            </button>
+          ) : null}
+          {lockout === undefined ? null : (
+            <Notice level="warning" role="alert" data-lockout="true">
+              <p>{t('kit.lockoutWarning', { ip: lockout.clientIp })}</p>
+              <ul>
+                {lockout.allowlist.map((entry) => (
+                  <li key={entry}>
+                    <Text>{entry}</Text>
+                  </li>
+                ))}
+              </ul>
+              <button type="button" className="danger" onClick={() => send(lockout.sent, true)}>
+                {t('actions.confirm_lockout')}
+              </button>
+            </Notice>
+          )}
+        </div>
+      ) : null}
       {writable ? (
         <div className="setting-foot">
-          <button type="button" disabled={!unsaved || busy} onClick={discard}>
-            {t('actions.discard')}
-          </button>
           <button type="submit" className={lead ? 'primary' : undefined} disabled={busy}>
             {t('actions.save')}
           </button>
+          <button type="button" disabled={!unsaved || busy} onClick={discard}>
+            {t('actions.discard')}
+          </button>
+          {unsaved ? (
+            <p>
+              {view === 'json' || count === 0
+                ? t('kit.unsavedChanges')
+                : count === 1
+                  ? t('kit.oneUnsavedChange')
+                  : t('kit.manyUnsavedChanges', { n: count })}
+            </p>
+          ) : null}
           {saved ? <p role="status">{t('kit.saved')}</p> : null}
         </div>
       ) : null}
-      {failure === undefined || (beside.size > 0 && rest.length === 0) ? null : (
-        <Failure error={failure} refusals={rest} />
-      )}
-      {isConflict(failure) ? (
-        <button type="button" disabled={busy} onClick={() => void loadLatest()}>
-          {t('kit.loadLatest')}
-        </button>
-      ) : null}
-      {lockout === undefined ? null : (
-        <Notice level="warning" role="alert" data-lockout="true">
-          <p>{t('kit.lockoutWarning', { ip: lockout.clientIp })}</p>
-          <ul>
-            {lockout.allowlist.map((entry) => (
-              <li key={entry}>
-                <Text>{entry}</Text>
-              </li>
-            ))}
-          </ul>
-          <button type="button" className="danger" onClick={() => send(lockout.sent, true)}>
-            {t('actions.confirm_lockout')}
-          </button>
-        </Notice>
-      )}
     </form>
   );
 }
@@ -537,20 +569,45 @@ function OnlyInJson({ panel, doc, onOpen }: { panel: SettingPanel; doc: unknown;
   );
 }
 
-/** One setting: its name and what it does at the left, its control at the right. */
+/** What is said of a control, for its `aria-describedby`: its hint, and what else of `said` there is. */
+const describedBy = (id: string, said: Readonly<Record<string, boolean>>): string =>
+  ['hint', ...Object.keys(said).filter((part) => said[part])].map((part) => `${id}-${part}`).join(' ');
+
+/** How much of an old value is said beside the new one. */
+const WAS_LENGTH = 80;
+
+/** What a field held before it was changed, in a few words. */
+function wasText(field: SettingField, value: unknown, t: TFunction): string {
+  if (field.type === 'bool') return t(value === true ? 'kit.was.on' : 'kit.was.off');
+  if (field.type === 'group') return t(isOn(value) ? 'kit.was.on' : 'kit.was.off');
+  if (field.type === 'optional_list' && Array.isArray(value) && value.length === 0) return t('kit.was.emptyList');
+  const entries = textOf(field, value).split('\n');
+  const named = (entry: string) =>
+    field.optionText === 'nav' && field.options?.includes(entry) === true ? t(`nav.${entry}`) : entry.trim();
+  const text = entries.map(named).join(field.type === 'json' ? ' ' : ', ');
+  if (text === '') return t('kit.was.nothing');
+  const letters = [...text];
+  return letters.length > WAS_LENGTH ? `${letters.slice(0, WAS_LENGTH).join('')}…` : text;
+}
+
+/** One setting: its name and what it does at the left, its control at the right, and below that what it
+ * `was` when it is not that any more. */
 function Row({
   id,
   label,
   hint,
+  was,
   wrong,
   children,
 }: {
   id: string;
   label: string;
   hint: string;
+  was?: string | undefined;
   wrong?: string | undefined;
   children: ReactNode;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="setting-row">
       <div>
@@ -563,6 +620,11 @@ function Row({
       </div>
       <div>
         {children}
+        {was === undefined ? null : (
+          <p id={`${id}-was`} className="hint">
+            <Text>{t('kit.changedFrom', { value: was })}</Text>
+          </p>
+        )}
         {wrong === undefined ? null : (
           <p id={`${id}-wrong`} role="alert">
             <Text>{wrong}</Text>
@@ -577,9 +639,15 @@ function Fields({ fields, host, above = '' }: { fields: readonly SettingField[];
   const { t } = useTranslation();
   return fields.map((field) => {
     const path = `${above}${field.path}`;
-    const wrong = host.wrong.get(path);
     return (
-      <Row key={path} id={`${host.id}-${path}`} label={t(field.text)} hint={t(`${field.text}.hint`)} wrong={wrong}>
+      <Row
+        key={path}
+        id={`${host.id}-${path}`}
+        label={t(field.text)}
+        hint={t(`${field.text}.hint`)}
+        was={host.changed.has(path) ? wasText(field, readAt(host.edit.base.doc, path), t) : undefined}
+        wrong={host.wrong.get(path)}
+      >
         <Control field={field} path={path} host={host} />
       </Row>
     );
@@ -610,7 +678,7 @@ function Control({ field, path, host }: { field: SettingField; path: string; hos
     id,
     disabled: host.disabled,
     'aria-invalid': wrong !== undefined,
-    'aria-describedby': `${id}-hint${wrong === undefined ? '' : ` ${id}-wrong`}`,
+    'aria-describedby': describedBy(id, { was: host.changed.has(path), wrong: wrong !== undefined }),
   };
   const type = (typed: string) => host.type(field, path, typed);
   switch (field.type) {
@@ -773,7 +841,13 @@ function Choices({ field, path, host }: { field: SettingField; path: string; hos
   const known = field.options ?? [];
   const others = [...new Set([...entries(host.edit.base.doc), ...chosen])].filter((entry) => !known.includes(entry));
   return (
-    <ul id={id} className="choices" tabIndex={-1} aria-labelledby={`${id}-label`} aria-describedby={`${id}-hint`}>
+    <ul
+      id={id}
+      className="choices"
+      tabIndex={-1}
+      aria-labelledby={`${id}-label`}
+      aria-describedby={describedBy(id, { was: host.changed.has(path) })}
+    >
       {[...known, ...others].map((entry) => (
         <li key={entry} className="check">
           <input

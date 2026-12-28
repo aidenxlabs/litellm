@@ -23,6 +23,8 @@ export interface SectionItem {
   title: string;
   /** The licensed feature the section lacks, if any. */
   locked?: string | undefined;
+  /** What the section is for, in a sentence. */
+  about?: string | undefined;
   body: ReactNode;
 }
 
@@ -129,6 +131,7 @@ export function Sections({
                 >
                   {item.title}
                 </h2>
+                {item.about === undefined ? null : <p className="hint">{item.about}</p>}
                 <SectionScope onUnsaved={(on) => mark(item.key, on)}>
                   <TitleSlot value={item.key === shown ? slot : null}>
                     <SectionShown value={item.key === shown}>
@@ -168,6 +171,7 @@ export function SpecPage({
     return {
       key: name,
       title: t(`pages.${entry.id}.${name}`),
+      about: groups === undefined ? undefined : t(`pages.${entry.id}.${name}.about`),
       locked: panels.map(widenedBy).find((feature) => feature !== undefined && !licensed(feature)),
       body: panels.map((panel, at) => (
         <PanelView

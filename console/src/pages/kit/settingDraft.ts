@@ -182,6 +182,20 @@ export function flatten(fields: readonly SettingField[], above = ''): { path: st
   });
 }
 
+/** The paths of the fields that hold another value in `draft` than in `base`. A group that is on in both is
+ * looked into; one that is on in one of them only is itself what changed. A key that is missing holds as
+ * little as one that is null. */
+export function changedFields(fields: readonly SettingField[], base: unknown, draft: unknown, above = ''): string[] {
+  return fields.flatMap((field) => {
+    const path = `${above}${field.path}`;
+    const [was, is] = [readAt(base, path) ?? null, readAt(draft, path) ?? null];
+    if (field.type === 'group' && was !== null && is !== null) {
+      return changedFields(field.fields ?? [], base, draft, `${path}.`);
+    }
+    return same(was, is) ? [] : [path];
+  });
+}
+
 /** Sorts what a refusal names: the reasons that belong beside a field of the form, by its path, and
  * the rest. The gateway may lead a path with the name of the document. */
 export function placeRefusals(

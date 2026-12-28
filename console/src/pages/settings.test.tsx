@@ -527,6 +527,76 @@ describe('settings', () => {
     await waitFor(() => expect(within(item()).queryByText(say('kit.unsaved'))).toBeNull());
   });
 
+  it('settings::the_save_bar_counts_what_changed', async () => {
+    const { scope } = await openSettings('admin-panel.session_limits');
+    const idle = input(scope, 'auth.session.idle_s').value;
+    const absolute = input(scope, 'auth.session.absolute_s').value;
+    expect(within(scope).queryByText(/unsaved change/i)).toBeNull();
+    put(input(scope, 'auth.session.idle_s'), '1234');
+    put(input(scope, 'auth.session.absolute_s'), '4321');
+    expect(within(scope).getByText('2 unsaved changes')).toBeInTheDocument();
+    put(input(scope, 'auth.session.absolute_s'), absolute);
+    expect(within(scope).getByText('1 unsaved change')).toBeInTheDocument();
+    // What cannot be read as a value is a change too.
+    put(input(scope, 'auth.session.absolute_s'), 'soon');
+    expect(within(scope).getByText('2 unsaved changes')).toBeInTheDocument();
+    put(input(scope, 'auth.session.absolute_s'), absolute);
+    // A document is not counted in fields.
+    await press(scope, 'kit.json');
+    expect(within(scope).getByText('Unsaved changes')).toBeInTheDocument();
+    // Nor is what it changed that no field shows.
+    put(box(scope), JSON.stringify({ ...(shown(scope) as object), later: 1 }));
+    await press(scope, 'kit.form');
+    put(input(scope, 'auth.session.idle_s'), idle);
+    expect(within(scope).getByText('Unsaved changes')).toBeInTheDocument();
+    await press(scope, 'actions.discard');
+    expect(within(scope).queryByText(/unsaved change/i)).toBeNull();
+  });
+
+  it('settings::a_changed_setting_says_what_it_was', async () => {
+    const { scope } = await openSettings('admin-panel.body_mode_retention_redaction');
+    const changed = (field: string) => (input(scope, field).closest('.setting-row') as HTMLElement).textContent;
+    const mode = input(scope, 'request_logging.body_mode');
+    const before = mode.value;
+    const other = before === 'all' ? 'none' : 'all';
+    expect(scope).not.toHaveTextContent('Changed from');
+    await userEvent.selectOptions(mode, other);
+    expect(changed('request_logging.body_mode')).toContain(`Changed from ${before}`);
+    expect(mode).toHaveAccessibleDescription(expect.stringContaining(`Changed from ${before}`));
+    const ip = input(scope, 'request_logging.store_client_ip');
+    const was = ip.checked ? 'on' : 'off';
+    await userEvent.click(ip);
+    expect(changed('request_logging.store_client_ip')).toContain(`Changed from ${was}`);
+    const patterns = input(scope, 'request_logging.redaction.extra_patterns');
+    const held = patterns.value;
+    put(patterns, `${held}\nnew-pattern`);
+    expect(changed('request_logging.redaction.extra_patterns')).toContain(
+      held === '' ? 'Changed from nothing' : `Changed from ${held.split('\n').join(', ')}`,
+    );
+    await userEvent.selectOptions(mode, before);
+    expect(changed('request_logging.body_mode')).not.toContain('Changed from');
+    expect(within(scope).getByText('2 unsaved changes')).toBeInTheDocument();
+  });
+
+  it('settings::two_policies_have_a_save_bar_each', async () => {
+    const { gateway, scope } = await openSettings('admin-panel.org_and_team_overrides_only_tighten');
+    for (const name of ['org_id', 'team_id'] as const) {
+      const field = within(scope).getByLabelText(say(`fields.${name}`));
+      put(field, gateway.org_admin[name]);
+      fireEvent.submit(field.closest('form') as HTMLFormElement);
+    }
+    await waitFor(() => expect(within(scope).getAllByRole('form', { name: say('actions.save') })).toHaveLength(2));
+    await settled(scope);
+    const [first, second] = within(scope).getAllByRole('form', { name: say('actions.save') }) as [HTMLElement, HTMLElement];
+    for (const form of [first, second]) {
+      const bar = form.lastElementChild as HTMLElement;
+      expect(within(bar).getAllByRole('button').map((button) => button.textContent)).toEqual(['Save changes', 'Discard']);
+    }
+    await userEvent.click(within(first).getByRole('checkbox', { name: say('kit.setPolicy') }));
+    expect(within(first).getByText('1 unsaved change')).toBeInTheDocument();
+    expect(within(second).queryByText(/unsaved change/i)).toBeNull();
+  });
+
   it('settings::the_declared_fields_match_every_document_of_the_gateway', async () => {
     const gateway = connectGateway();
     await signIn(gateway.admin);

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { toApiError } from '../../api/errors';
 import {
+  changedFields,
   mergePatch,
   misfit,
   parseField,
@@ -19,6 +20,30 @@ const field = (path: string, type: SettingFieldType, more: Partial<SettingField>
   type,
   text: `settings.test.${path}`,
   ...more,
+});
+
+describe('what a draft changed', () => {
+  const fields = [
+    field('mode', 'select'),
+    field('limits.idle', 'number'),
+    field('hosts', 'list'),
+    field('guard', 'group', { optional: true, fields: [field('on', 'bool'), field('max', 'number')] }),
+  ];
+  const before = { mode: 'all', limits: { idle: 5 }, hosts: ['a'], guard: { on: true, max: 1 }, other: 1 };
+
+  it('names the fields that hold another value, and nothing no field shows', () => {
+    expect(changedFields(fields, before, before)).toEqual([]);
+    expect(changedFields(fields, before, { ...before, mode: 'none', hosts: ['a', 'b'], other: 2 })).toEqual(['mode', 'hosts']);
+    expect(changedFields(fields, before, { ...before, limits: { idle: 6 } })).toEqual(['limits.idle']);
+  });
+
+  it('looks into a group that stays on, and counts one that is switched as one', () => {
+    expect(changedFields(fields, before, { ...before, guard: { on: false, max: 2 } })).toEqual(['guard.on', 'guard.max']);
+    expect(changedFields(fields, before, { ...before, guard: null })).toEqual(['guard']);
+    expect(changedFields(fields, { ...before, guard: null }, before)).toEqual(['guard']);
+    // Off is off, however the document says it.
+    expect(changedFields(fields, { mode: 'all' }, { mode: 'all', guard: null, limits: {} })).toEqual([]);
+  });
 });
 
 describe('reading and writing a path', () => {

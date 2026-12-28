@@ -16,3 +16,6 @@ window.matchMedia = (media) => {
     removeListener: nothing,
   });
 };
+
+// Nor does it scroll.
+Element.prototype.scrollIntoView = () => undefined;
