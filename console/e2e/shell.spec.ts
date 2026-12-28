@@ -136,6 +136,15 @@ test('type_scale_and_buttons_follow_the_design', async ({ page }) => {
   await expect(text).toBeFocused();
   expect(await text.evaluate((box: HTMLTextAreaElement) => box.selectionStart)).toBe(8);
   await expect(format).toBeDisabled();
+  // A click on a word puts the caret in it, on the line that is wrong too: the text area lies on top.
+  for (const [word, caret] of [['{', 0], ['"a"', 5]] as const) {
+    await text.blur();
+    const spot = await page.locator('.json-scroll [data-kind]', { hasText: word }).first().boundingBox();
+    if (spot === null) throw new Error(`${word} is not drawn`);
+    await page.mouse.click(spot.x + (word === '{' ? 1 : spot.width / 2), spot.y + spot.height / 2);
+    await expect(text).toBeFocused();
+    expect(Math.abs((await text.evaluate((box: HTMLTextAreaElement) => box.selectionStart)) - caret)).toBeLessThanOrEqual(1);
+  }
   await text.fill(document);
 
   // In a narrow window whatever is pressed is at least 44px high.

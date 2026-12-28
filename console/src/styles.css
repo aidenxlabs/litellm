@@ -1307,7 +1307,10 @@ pre.json:has(> .json-line) {
   padding-right: 0.875rem;
 }
 
+/* On top of the lines, which have a place of their own: it takes the clicks, and shows the caret and what is
+ * selected on a line that is marked. */
 .json-scroll > textarea {
+  position: relative;
   height: 100%;
   outline: none;
   caret-color: var(--text);
