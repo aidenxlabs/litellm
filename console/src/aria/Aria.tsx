@@ -124,7 +124,7 @@ export function Aria({ assistant }: { assistant: Assistant }) {
         const reply = await keys.call((key) => listModels(dataPlane.current, key, controller.signal), controller.signal);
         const ids = reply.data.data.map((entry) => entry.id);
         setModels(ids);
-        setModel((current) => (current === '' ? (ids[0] ?? '') : current));
+        setModel((current) => (ids.length === 0 ? '' : ids.includes(current) ? current : (ids[0] ?? '')));
       } catch {
         note('note', t('aria.unreachable'));
       }

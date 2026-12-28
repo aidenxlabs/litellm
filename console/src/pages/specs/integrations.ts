@@ -158,7 +158,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       method: 'POST',
       path: `${GUARDRAILS}/test`,
       needs: 'guardrails:write',
-      fields: [json('draft', true), choice('mode', GUARDRAIL_MODES, true), names('texts')],
+      fields: [json('draft', true), choice('mode', GUARDRAIL_MODES, true), names('texts', true)],
     }),
     blocked_words_validate: [
       list('/admin/v1/content-filter-lists', { detail: { path: '/admin/v1/content-filter-lists/{id}' } }),
@@ -181,7 +181,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       path: `${GUARDRAILS}/test`,
       needs: 'guardrails:write',
       body: { mode: 'realtime_input_transcription' },
-      fields: [json('draft', true), names('texts')],
+      fields: [json('draft', true), names('texts', true)],
     }),
   },
   policies: {

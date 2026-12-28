@@ -28,7 +28,7 @@ import { ColumnPicker, ListBar, PAGE_SIZES, PageBar, Shortcuts, isNarrowed, useH
 import type { PageSize } from './ListBar';
 import { openAddress, readAddress, writeAddress } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
-import { ObjectPicker, WHOLE_ID, fieldText, objectKindOf, useObjectNames, withValue } from './ObjectPicker';
+import { ObjectPicker, WHOLE_ID, fieldText, listNeeds, objectKindOf, useObjectNames, withValue } from './ObjectPicker';
 import type { ObjectKind } from './ObjectPicker';
 import { SecretOnce } from './SecretOnce';
 import { SectionScope, SettingForm, isConflict, useUnsaved } from './SettingForm';
@@ -37,6 +37,7 @@ import { useLoad } from './useLoad';
 import { blockTitle, isThere, leadPanel } from './types';
 import type {
   Field,
+  Filter,
   FormPanel,
   LinkPanel,
   ListPanel,
@@ -434,27 +435,40 @@ function ParamGate({
   children: (context: Values) => ReactNode;
 }) {
   const { t } = useTranslation();
+  const { can, organization } = useMe();
   const beside = useSidePanel();
   const names = pathParams(path);
-  const [typed, setTyped] = useState<Values>({});
-  const [chosen, setChosen] = useState<Values | undefined>(undefined);
+  const kindOf = (name: string, values: Values) =>
+    params[name] === undefined ? objectKindOf(name, path, values) : undefined;
+  const start: Values =
+    organization === undefined
+      ? {}
+      : Object.fromEntries(names.flatMap((name) => (kindOf(name, {}) === 'org' ? [[name, organization]] : [])));
+  const [typed, setTyped] = useState<Values>(start);
+  const [chosen, setChosen] = useState<Values | undefined>(() =>
+    names.length > 0 && names.every((name) => name in start) ? start : undefined,
+  );
   const [wrong, setWrong] = useState<string | undefined>(undefined);
   const [unsaved, setUnsaved] = useState(false);
   if (names.every((name) => name in given)) return <>{children(given)}</>;
 
-  const kindOf = (name: string, values: Values) =>
-    params[name] === undefined ? objectKindOf(name, path, values) : undefined;
-  /** Whether a value of `name` is there: of an object no less than its whole id. */
+  const isListed = (name: string, values: Values) => {
+    const kind = kindOf(name, values);
+    return kind !== undefined && can(listNeeds(kind));
+  };
+  /** Whether a value of `name` is there: of an object no less than its whole id, or `me` for user spend. */
   const isSet = (name: string, values: Values) => {
     const value = (values[name] ?? '').trim();
-    return kindOf(name, values) === undefined ? value !== '' : WHOLE_ID.test(value);
+    const kind = kindOf(name, values);
+    if (kind === undefined) return value !== '';
+    return WHOLE_ID.test(value) || (kind === 'user' && path.startsWith('/admin/v1/spend') && value === 'me');
   };
   /** The values that can be asked for by now: which scope it is comes after its type. */
   const askedFor = (values: Values) =>
     names.filter((name) => name !== 'scope_id' || !names.includes('scope_type') || isSet('scope_type', values));
   /** Whether one of them is a text, of which only the reader knows when it is whole. */
   const isTyped = (values: Values) =>
-    askedFor(values).some((name) => params[name] === undefined && kindOf(name, values) === undefined);
+    askedFor(values).some((name) => params[name] === undefined && !isListed(name, values));
 
   function take(values: Values) {
     // A panel that is open is of what was chosen before; one that shows a secret stays, and so does that.
@@ -615,11 +629,12 @@ export const SectionShown = createContext(true);
 function useListState(
   panel: Addressed,
   addressed: boolean,
+  declared: readonly Filter[] | undefined = panel.filters,
 ): [ListState, (next: Partial<ListState>, step?: 'push' | 'replace') => void] {
   const [params, setParams] = useSearchParams();
   const shown = useContext(SectionShown);
   const [held, setHeld] = useState('');
-  const written = (state: ListState) => writeAddress(new URLSearchParams(), panel, state).toString();
+  const written = (state: ListState) => writeAddress(new URLSearchParams(), panel, state, declared).toString();
   const now = addressed && shown ? written(readAddress(params, panel)) : held;
   if (now !== held) setHeld(now);
   const own = useOwnOrganization(panel);
@@ -642,7 +657,7 @@ function useListState(
       const at = latest.current;
       if (at === undefined) return;
       const whole = { ...at.state, ...next };
-      if (at.inAddress) at.setParams((before) => writeAddress(before, panel, whole), { replace: step === 'replace' });
+      if (at.inAddress) at.setParams((before) => writeAddress(before, panel, whole, declared), { replace: step === 'replace' });
       else setHeld(written(whole));
     },
   ];
@@ -1484,6 +1499,18 @@ function useJoined(joined: ListPanel['joined'], rows: readonly Row[] | undefined
   return { ...said, retry: () => setRound((n) => n + 1) };
 }
 
+function filtersFor<T extends Pick<ListPanel, 'filters'>>(panel: T, context: Values): T {
+  if (panel.filters === undefined || !panel.filters.some((f) => typeof f !== 'string' && f.optionsFor !== undefined)) {
+    return panel;
+  }
+  const filters = panel.filters.flatMap((filter): Filter[] => {
+    if (typeof filter === 'string' || filter.optionsFor === undefined) return [filter];
+    const options = filter.optionsFor(context);
+    return options.length === 0 ? [] : [{ name: filter.name, options }];
+  });
+  return { ...panel, filters };
+}
+
 function ListData({
   panel,
   addressed,
@@ -1498,7 +1525,8 @@ function ListData({
   const offered = useOffered();
   const beside = useSidePanel();
   const base = fillPath(panel.path, context);
-  const [chosen, choose] = useListState(panel, addressed);
+  const scoped = useMemo(() => filtersFor(panel, context), [panel, context]);
+  const [chosen, choose] = useListState(scoped, addressed, panel.filters);
   const { filters: applied, window: span, open } = chosen;
   const own = useOwnOrganization(panel);
   const [size, setSize] = useState<PageSize>(PAGE_SIZES[0]);
@@ -1959,7 +1987,7 @@ function ListData({
         <Shortcuts shortcuts={panel.shortcuts} filters={applied} onChange={(filters) => choose({ filters })} />
       )}
       <div className="list" aria-busy={turning}>
-        <ListBar panel={panel} state={chosen} onChange={choose} {...choices} />
+        <ListBar panel={scoped} state={chosen} onChange={choose} {...choices} />
         {together.map(({ action, unfit, hint }) =>
           unfit.length === 0 ? null : (
             <p key={hint} id={hint} className="hint">

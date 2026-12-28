@@ -57,7 +57,7 @@ export const id: Field = { name: 'id', required: true };
 export const text = (name: string, required = false): Field => ({ name, required });
 /** A field that takes one of the values the gateway accepts. */
 export const choice = (name: string, options: readonly string[], required = false): Field => ({ name, type: 'choice', options, required });
-export const names = (name: string): Field => ({ name, type: 'list' });
+export const names = (name: string, required = false): Field => ({ name, type: 'list', required });
 
 /** A narrowing row action every list of a deletable resource shows. */
 export const remove = (path: string, needs?: string): RowAction =>

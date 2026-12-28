@@ -9,7 +9,7 @@ import { JsonEditor } from '../../components/Json';
 import { checkJson } from '../../components/jsonCheck';
 import { Text } from '../../components/Text';
 import { Failure, Notice } from './Failure';
-import { ObjectPicker, fieldText } from './ObjectPicker';
+import { ObjectPicker, WHOLE_ID, fieldText } from './ObjectPicker';
 import type { IntegrationFormPanel } from './types';
 import { useLoad } from './useLoad';
 
@@ -162,6 +162,7 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
   const [created, setCreated] = useState(false);
   // Whether the reader tried to send a text that is no JSON.
   const [tried, setTried] = useState(false);
+  const [wrongId, setWrongId] = useState<'scope' | 'credential' | undefined>(undefined);
 
   if (panel.needs !== undefined && !can(panel.needs)) return null;
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
@@ -175,13 +176,22 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
     if (chosen === undefined) return;
     setFailure(undefined);
     setCreated(false);
+    setWrongId(undefined);
+    if (scope !== 'global' && !WHOLE_ID.test(scopeValue.trim())) {
+      setWrongId('scope');
+      return;
+    }
+    if (credential.trim() !== '' && !WHOLE_ID.test(credential.trim())) {
+      setWrongId('credential');
+      return;
+    }
     const stuck = Object.entries(chosen.schema?.properties ?? {}).some(([property, definition]) =>
       unreadable(definition, values[property] ?? ''),
     );
     setTried(stuck);
     if (stuck) return;
     const scopeBody =
-      scope === 'global' ? { type: 'global' } : { type: scope, [`${scope}_id`]: scopeValue };
+      scope === 'global' ? { type: 'global' } : { type: scope, [`${scope}_id`]: scopeValue.trim() };
     const body: Record<string, unknown> = {
       scope: scopeBody,
       kind: chosen.id,
@@ -223,6 +233,7 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
           value={scope}
           onChange={(event) => {
             setScope(event.target.value as (typeof SCOPES)[number]);
+            setWrongId((held) => (held === 'scope' ? undefined : held));
             // An id is of what it was chosen for.
             setScopeValue('');
           }}
@@ -242,11 +253,17 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
             kind={scope}
             id={scopeValueId}
             value={scopeValue}
-            onChange={setScopeValue}
+            onChange={(next) => {
+              setWrongId((held) => (held === 'scope' ? undefined : held));
+              setScopeValue(next);
+            }}
             required
-            invalid={false}
+            invalid={wrongId === 'scope'}
             placeholder={t('kit.chooseOne')}
           />
+          {wrongId === 'scope' ? (
+            <p role="alert">{t('kit.invalidField', { field: t(fieldText('scope_id', scope)) })}</p>
+          ) : null}
         </div>
       )}
       <div>
@@ -255,11 +272,17 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
           kind="credential"
           id={credentialId}
           value={credential}
-          onChange={setCredential}
+          onChange={(next) => {
+            setWrongId((held) => (held === 'credential' ? undefined : held));
+            setCredential(next);
+          }}
           required={false}
-          invalid={false}
+          invalid={wrongId === 'credential'}
           placeholder={t('kit.notSet')}
         />
+        {wrongId === 'credential' ? (
+          <p role="alert">{t('kit.invalidField', { field: t('fields.credential_id') })}</p>
+        ) : null}
       </div>
       {chosen === undefined
         ? null

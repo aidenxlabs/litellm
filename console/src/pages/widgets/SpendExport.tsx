@@ -7,7 +7,7 @@ import { toApiError } from '../../api/errors';
 import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
 import { Failure, Notice } from '../kit/Failure';
-import { ObjectPicker } from '../kit/ObjectPicker';
+import { ObjectPicker, WHOLE_ID } from '../kit/ObjectPicker';
 import type { WindowSpec } from '../kit/types';
 import { defaultWindow, windowFault } from '../kit/window';
 import type { WindowFault } from '../kit/window';
@@ -37,6 +37,7 @@ export function SpendExport() {
   const ids = { org: useId(), format: useId(), from: useId(), to: useId() };
   const [values, setValues] = useState<Record<string, string>>({ org_id: organization, format: 'csv', ...defaultWindow(WINDOW) });
   const [fault, setFault] = useState<WindowFault | undefined>(undefined);
+  const [wrongOrg, setWrongOrg] = useState(false);
   const [view, setView] = useState<ExportView | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
   const id = view?.id;
@@ -53,11 +54,19 @@ export function SpendExport() {
     return () => clearInterval(timer);
   }, [id, working]);
 
-  const set = (name: string) => (value: string) => setValues((held) => ({ ...held, [name]: value }));
+  const set = (name: string) => (value: string) => {
+    if (name === 'org_id') setWrongOrg(false);
+    setValues((held) => ({ ...held, [name]: value }));
+  };
 
   async function create(event: FormEvent) {
     event.preventDefault();
     setFailure(undefined);
+    setWrongOrg(false);
+    if (!WHOLE_ID.test((values['org_id'] ?? '').trim())) {
+      setWrongOrg(true);
+      return;
+    }
     const found = windowFault(WINDOW, values);
     setFault(found);
     if (found !== undefined) return;
@@ -100,7 +109,7 @@ export function SpendExport() {
 
   return (
     <>
-      <form onSubmit={(event) => void create(event)} aria-label={t('actions.export')}>
+      <form noValidate onSubmit={(event) => void create(event)} aria-label={t('actions.export')}>
         <label htmlFor={ids.org}>{t('fields.org_id')}</label>
         <ObjectPicker
           id={ids.org}
@@ -108,9 +117,10 @@ export function SpendExport() {
           value={values['org_id'] ?? ''}
           onChange={set('org_id')}
           required
-          invalid={false}
+          invalid={wrongOrg}
           placeholder={t('kit.chooseOne')}
         />
+        {wrongOrg ? <p role="alert">{t('kit.invalidField', { field: t('fields.org_id') })}</p> : null}
         <label htmlFor={ids.format}>{t('fields.format')}</label>
         <select id={ids.format} value={values['format'] ?? 'csv'} onChange={(e) => set('format')(e.target.value)}>
           <option value="csv">{'csv'}</option>

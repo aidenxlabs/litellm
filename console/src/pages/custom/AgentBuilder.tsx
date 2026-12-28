@@ -53,6 +53,9 @@ export function AgentBuilder({ pg }: { pg: Session }) {
   const groups = pg.models.filter((model) => !model.startsWith(AGENT_PREFIX));
   const [name, setName] = useState('');
   const [group, setGroup] = useState(groups[0] ?? '');
+  if (groups.length === 0 ? group !== '' : !groups.includes(group)) {
+    setGroup(groups[0] ?? '');
+  }
   const [prompt, setPrompt] = useState('');
   const [chosen, setChosen] = useState<string[]>([]);
   const [saved, setSaved] = useState<StoredAgent | undefined>(undefined);

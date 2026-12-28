@@ -12,7 +12,7 @@ import { listPathOf, objectKindOf } from './kit/ObjectPicker';
 import type { ObjectKind } from './kit/ObjectPicker';
 import { flatten } from './kit/settingDraft';
 import { blockTitle, isOffered, panelsOf } from './kit/types';
-import type { Field, Filter } from './kit/types';
+import type { Field, Filter, Submit } from './kit/types';
 import { presetFits, presetsOf } from './kit/window';
 import { pathParams } from './kit/write';
 import { adminPanelGroups } from './specs/adminPanel';
@@ -477,5 +477,51 @@ describe('page registry', () => {
 
   it('a page that requires a permission is never public', () => {
     for (const page of pages.filter((p) => p.requires.length > 0)) expect(publicPageIds.has(page.id), page.id).toBe(false);
+  });
+
+  it('every required property of a typed admin write form is required or fixed', () => {
+    interface ApiDoc {
+      paths: Record<string, Record<string, { requestBody?: { content?: { 'application/json'?: { schema?: { $ref?: string } } } } }>>;
+      components: { schemas: Record<string, { required?: string[] }> };
+    }
+    const api = JSON.parse(readFileSync('openapi/admin.json', 'utf8')) as ApiDoc;
+    const unnamed = (path: string) => path.replace(/\{\w+\}/g, '{}');
+    const byShape = new Map(Object.entries(api.paths).map(([path, ops]) => [unnamed(path), ops]));
+    const missing: string[] = [];
+
+    const check = (at: string, submit: Submit | undefined) => {
+      if (submit === undefined) return;
+      const fields = submit.fields ?? [];
+      if (fields.some((field) => field.name === 'body' && field.type === 'json')) return;
+      const route = submit.path.split('?')[0] ?? '';
+      const op = byShape.get(unnamed(route))?.[submit.method.toLowerCase()];
+      const ref = op?.requestBody?.content?.['application/json']?.schema?.$ref;
+      if (ref === undefined) return;
+      const schemaName = ref.replace(/^#\/components\/schemas\//, '');
+      const required = api.components.schemas[schemaName]?.required ?? [];
+      const inPath = new Set(pathParams(submit.path));
+      for (const prop of required) {
+        const supplied =
+          prop in (submit.body ?? {}) ||
+          (submit.rowFields ?? []).includes(prop) ||
+          inPath.has(prop) ||
+          fields.some((field) => field.name === prop && (field.required === true || field.type === 'bool'));
+        if (!supplied) missing.push(`${at} (${submit.method} ${route}): ${prop}`);
+      }
+    };
+
+    for (const [id, spec] of Object.entries(specs)) {
+      for (const [fn, entry] of Object.entries(spec)) {
+        const at = `${id}.${fn}`;
+        for (const panel of panelsOf(entry)) {
+          if (panel.kind === 'form') check(at, panel.submit);
+          if (panel.kind === 'list') {
+            check(at, panel.create);
+            for (const form of panel.listForms ?? []) check(at, form.submit);
+          }
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 });

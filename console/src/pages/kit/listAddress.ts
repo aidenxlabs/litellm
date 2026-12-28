@@ -48,9 +48,14 @@ export function readAddress(params: URLSearchParams, panel: Addressed): ListStat
 
 /** `params` with what they say of `panel` replaced by `next`. A range its filters do not allow gives way to
  * one they do, so that it does not come back with the next filter. */
-export function writeAddress(params: URLSearchParams, panel: Addressed, next: ListState): URLSearchParams {
+export function writeAddress(
+  params: URLSearchParams,
+  panel: Addressed,
+  next: ListState,
+  declared: readonly Filter[] | undefined = panel.filters,
+): URLSearchParams {
   const written = new URLSearchParams(params);
-  for (const name of [...(panel.filters ?? []).map(filterName), ...WINDOW, OPEN]) written.delete(name);
+  for (const name of [...(declared ?? []).map(filterName), ...WINDOW, OPEN]) written.delete(name);
   const span = panel.window === undefined ? next.window : windowWithin(panel.window, next.window, next.filters);
   const values = { ...next.filters, ...span, ...(next.open === undefined ? {} : { [OPEN]: next.open }) };
   for (const [name, value] of Object.entries(values)) {

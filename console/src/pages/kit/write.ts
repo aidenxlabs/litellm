@@ -77,6 +77,7 @@ export function bodyOf(submit: Submit, values: Values): Record<string, unknown> 
     const raw = values[field.name] ?? '';
     if (raw.trim() === '' && field.type !== 'bool') {
       if (field.required === true) throw new FieldError(field.name);
+      if (submit.method === 'PUT' && field.type === 'list') put(body, field, []);
       continue;
     }
     put(body, field, typed(field, raw));

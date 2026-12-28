@@ -148,7 +148,9 @@ function useTeam(): Team {
       };
       const held = [...new Set(id === undefined ? own : [id, ...own])];
       const named = await Promise.all(held.map(async (team) => ({ id: team, name: await nameOf(team) })));
-      return adds ? named : [...named, ...(await readAll<KnownObject>('/admin/v1/teams', { joinable: 'true' }, signal))];
+      if (adds) return named;
+      const joinable = await readAll<KnownObject>('/admin/v1/teams', { joinable: 'true' }, signal);
+      return [...named, ...joinable.filter((team) => !held.includes(team.id))];
     },
     JSON.stringify([id, own, adds]),
   );
@@ -589,6 +591,9 @@ export function ChatPane({
   const file = useRef<HTMLInputElement>(null);
   const attach = useRef<HTMLButtonElement>(null);
   const [model, setModel] = useState(pg.models[0] ?? '');
+  if (pg.models.length === 0 ? model !== '' : !pg.models.includes(model)) {
+    setModel(pg.models[0] ?? '');
+  }
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState('');
   const [image, setImage] = useState<File | undefined>(undefined);

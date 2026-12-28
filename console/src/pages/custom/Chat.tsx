@@ -54,7 +54,7 @@ export function McpAttach({ attached, onChange }: { attached: readonly string[];
 }
 
 /** The button of the composer that says how many MCP servers are attached and opens their list. */
-function ServerButton({ attached, onChange }: { attached: readonly string[]; onChange: (names: string[]) => void }) {
+export function ServerButton({ attached, onChange }: { attached: readonly string[]; onChange: (names: string[]) => void }) {
   const { t } = useTranslation();
   const listId = useId();
   const [open, setOpen] = useState(false);

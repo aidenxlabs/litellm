@@ -90,7 +90,14 @@ export interface Absent {
 
 /** A query parameter the reader may set: any text, or one of `options` (their texts are
  * `options.<name>.<value>`). `q` is the text field of the list. */
-export type Filter = string | { name: string; options: readonly string[] };
+export type Filter =
+  | string
+  | {
+      name: string;
+      options: readonly string[];
+      /** Which of `options` the gateway has for the `{name}` values chosen above; empty leaves the filter out. */
+      optionsFor?: (context: Readonly<Record<string, string>>) => readonly string[];
+    };
 
 /** A row's own read: its document, and the body of a request log under its own permission. */
 export interface RowDetail {

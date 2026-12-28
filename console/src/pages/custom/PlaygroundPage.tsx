@@ -13,7 +13,7 @@ import { blockTitle, isThere } from '../kit/types';
 import type { Panel } from '../kit/types';
 import { form, body, id, list, num, text } from '../specs/helpers';
 import { AgentBuilder } from './AgentBuilder';
-import { McpAttach } from './Chat';
+import { McpAttach, ServerButton } from './Chat';
 import { ChatPane, ModelField, Session, usePlayground } from './playgroundState';
 import type { Playground as Held } from './playgroundState';
 
@@ -57,20 +57,31 @@ const KEPT_EVENTS = 50;
 
 /** One request to a data-plane endpoint with a JSON body the reader writes; the reply is shown as
  * text, cut at a fixed length. */
-function EndpointRunner({ pg, endpoints }: { pg: Held; endpoints: readonly string[] }) {
+function EndpointRunner({
+  pg,
+  endpoints,
+  lead = false,
+}: {
+  pg: Held;
+  endpoints: readonly string[];
+  lead?: boolean;
+}) {
   const { t } = useTranslation();
   const selectId = useId();
   const bodyId = useId();
   const [path, setPath] = useState<string>(endpoints[0] ?? '');
   const [text, setText] = useState('{}');
   const [reply, setReply] = useState<string | undefined>(undefined);
+  const [binary, setBinary] = useState<string | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
   const [invalid, setInvalid] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   async function run(event: FormEvent) {
     event.preventDefault();
     setFailure(undefined);
     setReply(undefined);
+    setBinary(undefined);
     setInvalid(false);
     let parsed: unknown;
     try {
@@ -79,12 +90,27 @@ function EndpointRunner({ pg, endpoints }: { pg: Held; endpoints: readonly strin
       setInvalid(true);
       return;
     }
+    setBusy(true);
     try {
       const resp = await pg.call(path, parsed);
-      const raw = await resp.text();
-      setReply(raw.slice(0, SHOWN_CHARS));
+      const type = (resp.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+      const isText =
+        type === '' ||
+        type.startsWith('text/') ||
+        type.includes('json') ||
+        type.includes('xml') ||
+        type.includes('yaml');
+      if (!isText) {
+        const bytes = (await resp.arrayBuffer()).byteLength;
+        setBinary(t('pages.playground.endpoint_binary', { type, bytes }));
+      } else {
+        const raw = await resp.text();
+        setReply(raw.slice(0, SHOWN_CHARS));
+      }
     } catch (error) {
       setFailure(error);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -108,8 +134,11 @@ function EndpointRunner({ pg, endpoints }: { pg: Held; endpoints: readonly strin
         }}
         wrong={invalid ? t('kit.invalidJson') : undefined}
       />
-      <button type="submit">{t('actions.send')}</button>
+      <button type="submit" className={lead ? 'primary' : undefined} disabled={busy}>
+        {t('actions.send')}
+      </button>
       {failure === undefined ? null : <Failure error={failure} />}
+      {binary === undefined ? null : <p role="status">{binary}</p>}
       {reply === undefined ? null : <JsonText text={reply} />}
     </form>
   );
@@ -123,6 +152,9 @@ function RealtimeRunner({ pg }: { pg: Held }) {
   const { t } = useTranslation();
   const eventId = useId();
   const [model, setModel] = useState(pg.models[0] ?? '');
+  if (pg.models.length === 0 ? model !== '' : !pg.models.includes(model)) {
+    setModel(pg.models[0] ?? '');
+  }
   const [socketState, setSocketState] = useState<SocketState>('idle');
   const [events, setEvents] = useState<{ id: number; text: string }[]>([]);
   const [draft, setDraft] = useState('{"type": "session.update", "session": {}}');
@@ -241,7 +273,13 @@ export function Playground() {
           <div className="compare">
             {(['left', 'right'] as const).map((side) => (
               <Block key={side} title={t(`pages.playground.${side}`)}>
-                <ChatPane pg={pg} label={t(`pages.playground.${side}`)} lead={side === 'left'} mcpServers={attached} />
+                <ChatPane
+                  pg={pg}
+                  label={t(`pages.playground.${side}`)}
+                  lead={side === 'left'}
+                  mcpServers={attached}
+                  tools={<ServerButton attached={attached} onChange={setAttached} />}
+                />
               </Block>
             ))}
           </div>
@@ -259,7 +297,7 @@ export function Playground() {
       body: withSession((pg) => (
         <>
           <Block title={t('pages.playground.endpoint')}>
-            <EndpointRunner pg={pg} endpoints={ENDPOINTS} />
+            <EndpointRunner pg={pg} endpoints={ENDPOINTS} lead />
           </Block>
           <Block title={t('pages.playground.realtime')}>
             <RealtimeRunner pg={pg} />

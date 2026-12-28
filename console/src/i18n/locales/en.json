@@ -1615,6 +1615,8 @@
   "blocks.workflows/runs": "Runs",
   "blocks.workflows/runs/{id}/events": "Events of one run",
   "blocks.workflows/runs/{id}/messages": "Messages of one run",
+  "fields.until": "Approved until",
   "pages.playground.decisions": "Decisions and compliance checks",
-  "pages.playground.endpoint": "Send a request"
+  "pages.playground.endpoint": "Send a request",
+  "pages.playground.endpoint_binary": "(binary reply: {{type}}, {{bytes}} bytes)"
 }

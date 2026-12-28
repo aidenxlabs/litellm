@@ -6,7 +6,7 @@ import { dataPlaneRequest } from '../../api/request';
 import { getUiConfig, issuePlaygroundKey } from '../../api/client';
 import { JsonEditor, JsonText } from '../../components/Json';
 import { Failure } from '../kit/Failure';
-import { ObjectPicker } from '../kit/ObjectPicker';
+import { ObjectPicker, WHOLE_ID } from '../kit/ObjectPicker';
 
 const SHOWN_CHARS = 20_000;
 
@@ -21,12 +21,18 @@ export function TransformRequest() {
   const [reply, setReply] = useState<string | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
   const [invalid, setInvalid] = useState(false);
+  const [wrongTeam, setWrongTeam] = useState(false);
 
   async function preview(event: FormEvent) {
     event.preventDefault();
     setFailure(undefined);
     setReply(undefined);
     setInvalid(false);
+    setWrongTeam(false);
+    if (!WHOLE_ID.test(team.trim())) {
+      setWrongTeam(true);
+      return;
+    }
     let body: unknown;
     try {
       body = JSON.parse(text) as unknown;
@@ -50,17 +56,21 @@ export function TransformRequest() {
   }
 
   return (
-    <form onSubmit={(event) => void preview(event)} aria-label={t('actions.preview')}>
+    <form noValidate onSubmit={(event) => void preview(event)} aria-label={t('actions.preview')}>
       <label htmlFor={teamId}>{t('fields.team_id')}</label>
       <ObjectPicker
         id={teamId}
         kind="team"
         value={team}
-        onChange={setTeam}
+        onChange={(next) => {
+          setWrongTeam(false);
+          setTeam(next);
+        }}
         required
-        invalid={false}
+        invalid={wrongTeam}
         placeholder={t('kit.chooseOne')}
       />
+      {wrongTeam ? <p role="alert">{t('kit.invalidField', { field: t('fields.team_id') })}</p> : null}
       <label htmlFor={bodyId}>{t('fields.body')}</label>
       <JsonEditor
         id={bodyId}

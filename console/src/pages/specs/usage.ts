@@ -120,6 +120,13 @@ export const logs = (path: string, rest: Omit<ListPanel, 'kind' | 'path'> = {}):
 /** Whose spend the gateway adds up. */
 export const SPEND_SCOPES = ['user', 'team', 'org', 'key', 'project', 'end_user', 'agent', 'tag', 'membership'];
 
+/** Which `group_by` dimensions `SpendAdmin` accepts for scopes that differ from `[resource, provider]`. */
+const SPEND_GROUPS: Readonly<Record<string, readonly string[]>> = {
+  team: ['resource', 'provider', 'user'],
+  tag: ['resource', 'provider', 'tag'],
+  agent: [],
+};
+
 /** Spend rollups. `groups` are the groupings the gateway has for the scope of `path`; none where there
  * is one only, or where `path` names it: the gateway reads no parameter that is there twice. */
 export const spend = (
@@ -130,7 +137,20 @@ export const spend = (
     params: { scope_type: SPEND_SCOPES },
     idField: 'resource_id',
     filters: [
-      ...(groups.length === 0 ? [] : [{ name: 'group_by', options: groups }]),
+      ...(groups.length === 0
+        ? []
+        : [
+            {
+              name: 'group_by',
+              options: groups,
+              ...(path.includes('{scope_type}')
+                ? {
+                    optionsFor: ({ scope_type = '' }: Readonly<Record<string, string>>) =>
+                      SPEND_GROUPS[scope_type] ?? ['resource', 'provider'],
+                  }
+                : {}),
+            },
+          ]),
       { name: 'granularity', options: ['day', 'month'] },
     ],
     columns: [
@@ -301,7 +321,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
         method: 'POST',
         path: SHADOW_EVALS,
         fields: [
-          names('router_names'),
+          names('router_names', true),
           text('shadow_percentage', true),
           choice('direction', ['forward', 'reverse']),
           text('org_id'),

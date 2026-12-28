@@ -108,7 +108,12 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
     }),
     scim_guard_approve_reset: list(`${IDP}/{idp_id}/scim-guard`, {
       listForms: [
-        form('approve', { method: 'POST', path: `${IDP}/{idp_id}/scim-guard/approve`, needs: 'scim_guard:approve' }),
+        form('approve', {
+          method: 'POST',
+          path: `${IDP}/{idp_id}/scim-guard/approve`,
+          needs: 'scim_guard:approve',
+          fields: [text('until', true)],
+        }),
         form('reset', { method: 'POST', path: `${IDP}/{idp_id}/scim-guard/reset`, needs: 'scim_guard:approve' }),
       ],
     }),
