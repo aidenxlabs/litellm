@@ -398,6 +398,7 @@ label:has(+ .json-box textarea[aria-invalid='true']) {
 /* What has a ground of its own gives it to its fields. */
 .auth,
 .composer,
+.choose-team,
 .aria-panel,
 .filter-form,
 .side-panel > [role='group'],
@@ -1760,6 +1761,7 @@ main ol[aria-label]:not(.transcript > ol) > li {
 }
 
 .composer-tools {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2910,6 +2912,62 @@ main.auth {
   box-shadow: none;
 }
 
+/* The team an inference page works for: chosen in the page while there is none, and from a button after that. */
+.choose-team {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 32rem;
+  padding: 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.choose-team > :is(h2, p) {
+  margin: 0;
+}
+
+.team-field > :is(p, .notice) {
+  margin: 0.5rem 0 0;
+}
+
+.team-field > .hint {
+  margin: 0 0 0.75rem;
+}
+
+/* What came of a choice is said below the teams, so their list ends before it. */
+:is(.choose-team, .filter:not(.filter-more)) .team-field .picker {
+  position: static;
+  margin: 0.5rem 0 0;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  box-shadow: none;
+}
+
+.team-bar {
+  position: relative;
+  display: flex;
+}
+
+.team-bar:empty {
+  display: none;
+}
+
+:is(.composer-tools, .team-bar) > .filter {
+  position: static;
+}
+
+:is(.composer-tools, .team-bar) > .filter > .filter-form {
+  left: 0;
+}
+
+/* The composer is at the foot of the window: what its row opens stands above it. */
+.composer-tools > .filter > .filter-form {
+  top: auto;
+  bottom: 100%;
+  margin: 0 0 0.25rem;
+}
+
 /* The filters that are asked for together have the width of the row, a column for each group. */
 .filter-more {
   position: static;
@@ -3503,6 +3561,10 @@ button[role^='menuitem'] {
     left: 1rem;
     grid-template-columns: minmax(0, 1fr);
     width: auto;
+  }
+
+  :is(.composer-tools, .team-bar) > .filter > .filter-form {
+    right: 0;
   }
 
   .filter-foot {

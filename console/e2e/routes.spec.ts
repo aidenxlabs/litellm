@@ -269,6 +269,15 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   await limits.getByLabel(text('settings.auth.session.idle_s'), { exact: true }).fill('1234');
   await expect(limits.getByText(text('kit.oneUnsavedChange'), { exact: true })).toBeVisible();
   await look('a changed setting');
+  // Who is in no team chooses one: the teams stand in the page, inside of what asks for one.
+  await open('/chat');
+  const choose = page.getByRole('region', { name: text('team.choose'), exact: true });
+  const teams = page.getByRole('listbox', { name: text('pickers.team') });
+  await expect(choose.getByRole('option').first()).toBeVisible();
+  await look('/chat without a team');
+  const [card, list] = [await choose.boundingBox(), await teams.boundingBox()];
+  expect(list?.x).toBeGreaterThan(card?.x ?? Infinity);
+  expect((list?.y ?? Infinity) + (list?.height ?? 0)).toBeLessThan((card?.y ?? 0) + (card?.height ?? 0));
 
   await page.setViewportSize({ width: 390, height: 844 });
   const menu = await openMenu(page);
@@ -284,6 +293,26 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
   await open('/chat');
   await expect(page.getByLabel(text('fields.message'))).toBeVisible();
   await look('/chat of a member');
+  // The form is at the foot of the window: the teams open above their button, inside of the window.
+  for (const [width, height] of [
+    [390, 844],
+    [1440, 900],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    const current = page.getByRole('button', { name: text('team.current').replace('{{name}}', 'console-team'), exact: true });
+    await current.click();
+    await expect(teams.getByRole('option').first()).toBeVisible();
+    const box = page.getByRole('group', { name: text('team.choose'), exact: true });
+    const [from, at] = [await current.boundingBox(), await box.boundingBox()];
+    expect((at?.y ?? Infinity) + (at?.height ?? 0)).toBeLessThanOrEqual(from?.y ?? 0);
+    expect(at?.y).toBeGreaterThanOrEqual(0);
+    expect(at?.x).toBeGreaterThanOrEqual(0);
+    expect((at?.x ?? Infinity) + (at?.width ?? 0)).toBeLessThanOrEqual(width);
+    for (const wrong of await misfits(page, width === 390)) failing.push(`${width} the teams: ${wrong}`);
+    await page.keyboard.press('Escape');
+    await expect(box).toHaveCount(0);
+    await expect(current).toBeFocused();
+  }
   const csrf = (await page.context().cookies()).find((cookie) => cookie.name === 'litellm_csrf');
   const made = await page.request.post(`${seed().base_url}/admin/v1/keys`, {
     data: { team_id: seed().org_admin.team_id, name: 'e2e-phone', scopes: ['inference'] },

@@ -293,7 +293,8 @@ function TeamField({ team, onDone }: { team: Team; onDone?: () => void }) {
   }
 
   return (
-    <div>
+    <div className="team-field">
+      {team.joins ? <p className="hint">{t('team.joins')}</p> : null}
       <label htmlFor={id}>{t('fields.team_id')}</label>
       <ObjectPicker
         id={id}
@@ -317,7 +318,6 @@ function TeamField({ team, onDone }: { team: Team; onDone?: () => void }) {
       ) : null}
       {busy ? <p role="status">{t('shell.loading')}</p> : null}
       {failure === undefined ? null : <TeamFailure error={failure} />}
-      {team.joins ? <p className="hint">{t('team.joins')}</p> : null}
     </div>
   );
 }
