@@ -98,6 +98,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       detail: { path: `${REQUEST_LOGS}/{request_id}` },
       idField: 'request_id',
       columns: ['request_id', 'started_at', 'outcome', 'http_status', 'requested_model', 'provider', 'duration_ms'],
+      secondary: ['started_at', 'outcome', 'requested_model'],
       window: { days: 6, maxDays: 31, timestamps: true, fixed: true },
     }),
     bundled_release_notes_without_network: widget('release_notes'),
@@ -119,7 +120,8 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       report(`${SUBSCRIPTION_ACCOUNTS}/usage`, { filters: ['start_date', 'end_date'] }),
       list(SUBSCRIPTION_ACCOUNTS, {
         detail: { path: `${SUBSCRIPTION_ACCOUNTS}/{id}` },
-        columns: ['id', 'name', 'provider', 'account_id', 'label', 'monthly_fee', 'currency', 'billing_period_start', 'org_id', 'version'],
+        columns: ['name', 'provider', 'account_id', 'label', 'monthly_fee', 'currency', 'billing_period_start', 'org_id', 'id', 'version'],
+        secondary: ['provider', 'account_id'],
         create: {
           method: 'POST',
           path: SUBSCRIPTION_ACCOUNTS,
@@ -180,9 +182,10 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       detail: { path: '/admin/v1/audit-logs/{id}' },
       filters: ['org_id', 'actor_id', 'target_kind', 'target_id', 'action'],
       columns: ['id', 'at', 'actor_kind', 'actor_id', 'action', 'target_kind', 'target_id', 'org_id'],
+      secondary: ['at', 'action'],
       window: { days: 7, maxDays: 31, timestamps: true },
     }),
-    deleted_keys: list('/admin/v1/keys?state=deleted', { columns: ['id', 'name', 'state', 'team_id', 'prefix', 'expires_at'] }),
+    deleted_keys: list('/admin/v1/keys?state=deleted', { columns: ['name', 'state', 'team_id', 'prefix', 'expires_at', 'id'], secondary: ['prefix'] }),
     deleted_teams: list('/admin/v1/teams?state=deleted'),
     sampled_data_notice: note('logs.sampled_notice'),
   },
@@ -195,6 +198,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
     prompt_compression: list('/admin/v1/plugins', {
       detail: { path: '/admin/v1/plugins/{id}' },
       columns: ['id', 'kind', 'enabled', 'position', 'owner_org', 'credential_id', 'version'],
+      secondary: ['kind'],
       create: {
         method: 'POST',
         path: '/admin/v1/plugins',
@@ -225,6 +229,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
     shadow_eval: list(SHADOW_EVALS, {
       detail: { path: `${SHADOW_EVALS}/{id}` },
       columns: ['id', 'direction', 'router_group_ids', 'models', 'judge_model', 'shadow_percentage', 'active', 'created_at', 'org_id'],
+      secondary: ['direction', 'created_at'],
       create: {
         method: 'POST',
         path: SHADOW_EVALS,
@@ -259,7 +264,8 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
       list('/admin/v1/tools', {
         detail: { path: '/admin/v1/tools/{id}' },
         filters: ['name'],
-        columns: ['id', 'name', 'kind', 'server_id', 'owner_org', 'policy'],
+        columns: ['name', 'kind', 'owner_org', 'policy', 'id', 'server_id'],
+        secondary: ['kind', 'policy'],
         // The first policy of a tool is set without a version; a policy is replaced at the version read.
         rowForms: [
           {
@@ -290,6 +296,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
     ],
     per_key_team_overrides: list('/admin/v1/tools/{tool_id}/overrides', {
       columns: ['id', 'target', 'policy', 'version'],
+      secondary: ['target', 'policy'],
       create: {
         method: 'POST',
         path: '/admin/v1/tools/{tool_id}/overrides',

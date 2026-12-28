@@ -29,6 +29,10 @@ export function say(key: string): string {
   return text;
 }
 
+/** A state as a list shows it: `pending_claim` as “Pending claim”. */
+export const words = (state: string): string =>
+  state.charAt(0).toUpperCase() + state.slice(1).replaceAll('_', ' ');
+
 /** Values a real gateway holds that no page may ever show: a key secret issued now, the admin's
  * password, and the CSRF token of the session. The key is the seeded member's: a key's owner must
  * be a member of its team, and the administrator holds no membership. */

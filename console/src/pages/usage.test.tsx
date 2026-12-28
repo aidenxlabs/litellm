@@ -20,6 +20,7 @@ import {
   sectionOf,
   settled,
   wire,
+  words,
 } from '../test/pages';
 import { panelsOf } from './kit/types';
 import { defaultWindow, presetsOf, windowFault, windowOf } from './kit/window';
@@ -386,7 +387,7 @@ describe('usage', () => {
     renderApp(entryOf('logs').path);
     const section = await sectionOf('logs', 'deleted_keys');
     for (const [state, tone] of Object.entries(states)) {
-      expect(await within(section).findByText(state)).toHaveAttribute('data-tone', tone);
+      expect(await within(section).findByText(words(state))).toHaveAttribute('data-tone', tone);
       // The same word in another column is a word like any other.
       expect(within(section).getByText(state.toUpperCase()).closest('[data-tone]')).toBeNull();
     }
@@ -404,12 +405,12 @@ describe('usage', () => {
     await within(section).findByText('req_first');
     expect(within(section).queryByText('req_second')).toBeNull();
     const user = userEvent.setup();
-    await user.click(within(section).getByRole('button', { name: say('actions.load_more') }));
+    await user.click(within(section).getByRole('button', { name: say('kit.nextPage') }));
     await within(section).findByText('req_second');
-    expect(within(section).getByText('req_first')).toBeInTheDocument();
+    expect(within(section).queryByText('req_first')).toBeNull();
     expect(seen.some((search) => search.includes('cursor=cursor-1'))).toBe(true);
     // The last page ends the paging.
-    expect(within(section).queryByRole('button', { name: say('actions.load_more') })).toBeNull();
+    expect(within(section).getByRole('button', { name: say('kit.nextPage') })).toBeDisabled();
   });
 
   /** Answers `path` with what `reply` makes of the method and the query. */
@@ -585,10 +586,9 @@ describe('usage', () => {
     });
     renderApp(entryOf('logs').path);
     const section = await sectionOf('logs', LOGS);
-    const count = (key: string, n: number) => say(key).replace('{{n}}', String(n));
-    await within(section).findByText(count('kit.loadedMore', 2));
-    await userEvent.click(within(section).getByRole('button', { name: say('actions.load_more') }));
-    await within(section).findByText(count('kit.loaded', 3));
+    await within(section).findByText('1 to 2');
+    await userEvent.click(within(section).getByRole('button', { name: say('kit.nextPage') }));
+    await within(section).findByText('3 to 3');
     // The section also says the window that was read, to the millisecond: no part of it has six digits.
     expect(section.textContent).not.toContain('987654');
   });

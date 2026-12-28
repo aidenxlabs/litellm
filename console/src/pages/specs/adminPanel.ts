@@ -156,7 +156,8 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
     plugin_list_and_enable: [
       list(UI_PLUGINS, {
         detail: { path: `${UI_PLUGINS}/{id}` },
-        columns: ['id', 'name', 'display_name', 'url', 'enabled', 'version'],
+        columns: ['name', 'display_name', 'url', 'enabled', 'id', 'version'],
+        secondary: ['display_name'],
         create: {
           method: 'POST',
           path: UI_PLUGINS,

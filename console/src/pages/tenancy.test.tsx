@@ -1,7 +1,7 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiError } from '../api/errors';
 import { request, runtime } from '../api/request';
@@ -26,6 +26,7 @@ import {
   stubRows,
   watchWrites,
   wire,
+  words,
 } from '../test/pages';
 import { specs } from './registry';
 import { panelsOf } from './kit/types';
@@ -39,6 +40,7 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   clearBrowserCookies();
+  window.localStorage.clear();
 });
 
 const PAGES = [
@@ -138,7 +140,7 @@ describe('tenancy', () => {
         await settled(panel);
         // The state stands beside the title, and the actions have a heading of their own.
         const title = within(panel).getByRole('heading', { level: 2 });
-        expect(within(title.parentElement as HTMLElement).getByText(state)).toHaveClass('status');
+        expect(within(title.parentElement as HTMLElement).getByText(words(state))).toHaveClass('status');
         expect(within(panel).queryByRole('heading', { level: 3, name: say('kit.actions') }) !== null).toBe(wanted.length > 0);
         const beside = within(panel).queryAllByRole('button', { name: (name) => name.endsWith(` ${id}`) });
         expect(beside.map((button) => button.getAttribute('aria-label')), `${page}: ${state}`).toEqual(wanted);
@@ -548,6 +550,147 @@ describe('tenancy', () => {
     await waitFor(() => expect(within(section).getByLabelText(say('fields.q'))).toHaveValue('console'));
   });
 
+  it('pages_tenancy::the_name_of_a_row_opens_it', async () => {
+    await openAs('org_admin', 'api-keys', undefined, async () => {
+      stubRows('/admin/v1/keys', [
+        { id: 'key-1', name: 'with-a-name', state: 'active', team_id: null },
+        { id: 'key-2', name: '', state: 'pending_claim', team_id: null },
+      ]);
+    });
+    const section = await keyList();
+    await within(section).findByText('with-a-name');
+    const [head, first, second] = within(section).getAllByRole('row') as [HTMLElement, HTMLElement, HTMLElement];
+    expect(within(head).getAllByRole('columnheader')[0]).toHaveTextContent(/^Name$/);
+    const nameOf = (row: HTMLElement) => within(within(row).getAllByRole('cell')[0] as HTMLElement).getByRole('button');
+    expect(nameOf(first)).toHaveTextContent(/^with-a-name$/);
+    expect(nameOf(second)).toHaveTextContent(/^key-2$/);
+    // A state is a sign and words, never a color alone.
+    for (const [row, state] of [[first, 'active'], [second, 'pending_claim']] as const) {
+      expect(within(row).getByText(words(state)).closest('[data-tone]')?.querySelector('svg')).toBeInTheDocument();
+    }
+    await userEvent.click(nameOf(first));
+    await within(section).findByRole('group', details('with-a-name'));
+  });
+
+  it('pages_tenancy::pages_go_forward_and_back', async () => {
+    const gateway = wire();
+    await signIn(gateway.admin);
+    const word = `paged-${crypto.randomUUID()}`;
+    for (const n of [1, 2, 3]) {
+      await request('POST', '/admin/v1/teams', { body: { org_id: gateway.org_admin.org_id, name: `${word}-${String(n)}` } });
+    }
+    // The gateway's own pages, but of two rows where the console names no length: a page of the usual
+    // fifty would take more writes than a caller has in a minute.
+    const live = runtime.fetch;
+    runtime.fetch = (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/admin/v1/teams' && !url.searchParams.has('limit')) url.searchParams.set('limit', '2');
+      return live(url.href, init);
+    };
+    renderApp('/teams');
+    const section = await sectionOf('teams', 'crud');
+    await searchList(section, word);
+    await within(section).findByText(`${word}-1`);
+    const listed = () =>
+      within(section)
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => within(row).getAllByRole('cell')[0]?.textContent);
+    const turn = (to: string) => within(section).getByRole('button', { name: say(`kit.${to}`) });
+    const length = (rows: string) => userEvent.selectOptions(within(section).getByLabelText(say('kit.pageSize')), rows);
+    await within(section).findByText('1 to 2');
+    const first = listed();
+    expect(first).toEqual([`${word}-1`, `${word}-2`]);
+    expect(turn('previousPage')).toBeDisabled();
+
+    await userEvent.click(turn('nextPage'));
+    await within(section).findByText('3 to 3');
+    expect(listed()).toEqual([`${word}-3`]);
+    expect(turn('nextPage')).toBeDisabled();
+    await userEvent.click(turn('previousPage'));
+    await within(section).findByText('1 to 2');
+    expect(listed()).toEqual(first);
+
+    // Another length starts again at the first row; which page is shown is not in the address.
+    await userEvent.click(turn('nextPage'));
+    await within(section).findByText('3 to 3');
+    await length('100');
+    await within(section).findByText('1 to 3');
+    expect(turn('previousPage')).toBeDisabled();
+    expect(turn('nextPage')).toBeDisabled();
+    expect(address()).toEqual({ section: 'crud', q: word });
+
+    // A page that loses its last row is not left empty.
+    await length('50');
+    await within(section).findByText('1 to 2');
+    await userEvent.click(turn('nextPage'));
+    await within(section).findByText('3 to 3');
+    await userEvent.click(within(section).getByRole('button', { name: new RegExp(`^${say('kit.actions')} `) }));
+    await userEvent.click(
+      within(section).getByRole('menuitem', { name: new RegExp(`^${say('actions.delete_revoke_keys')} `) }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: say('dialog.confirm') }));
+    await within(section).findByText('1 to 2');
+    expect(turn('nextPage')).toBeDisabled();
+  });
+
+  it('pages_tenancy::a_list_without_a_cursor_only_counts', async () => {
+    await openAs('admin', 'users');
+    const section = await sectionOf('users', 'roles');
+    await settled(section);
+    const rows = within(section).getAllByRole('row').length - 1;
+    expect(within(section).getByText(`1 to ${String(rows)}`)).toBeInTheDocument();
+    for (const to of ['previousPage', 'nextPage']) {
+      expect(within(section).getByRole('button', { name: say(`kit.${to}`) })).toBeDisabled();
+    }
+    expect(within(section).queryByLabelText(say('kit.pageSize'))).toBeNull();
+    // Two columns are nothing to choose from.
+    expect(within(section).queryByRole('button', { name: say('kit.columns') })).toBeNull();
+  });
+
+  it('pages_tenancy::hidden_columns_stay_hidden', async () => {
+    const show = async (who: 'admin' | 'org_admin') => {
+      cleanup();
+      clearBrowserCookies();
+      await openAs(who, 'api-keys');
+      const section = await keyList();
+      await settled(section);
+      return section;
+    };
+    const heads = (section: HTMLElement) => within(section).getAllByRole('columnheader').map((head) => head.textContent);
+    const choose = async (section: HTMLElement, column: string) => {
+      await userEvent.click(within(section).getByRole('button', { name: say('kit.columns') }));
+      const box = within(section).getByRole('checkbox', { name: column });
+      await userEvent.click(box);
+      return box;
+    };
+    const section = await show('org_admin');
+    const all = heads(section);
+    expect(all).toContain('Team');
+    expect(await choose(section, 'Team')).not.toBeChecked();
+    // The name stays: it is what opens the row.
+    expect(within(section).queryByRole('checkbox', { name: 'Name' })).toBeNull();
+    const left = all.filter((name) => name !== 'Team');
+    expect(heads(section)).toEqual(left);
+    await userEvent.keyboard('{Escape}');
+    expect(within(section).queryByRole('checkbox')).toBeNull();
+    expect(within(section).getByRole('button', { name: say('kit.columns') })).toHaveFocus();
+
+    // It lasts in this browser, for this caller.
+    expect(heads(await show('org_admin'))).toEqual(left);
+    expect(heads(await show('admin'))).toEqual(all);
+
+    // Without a storage it lasts as long as the page.
+    const refused = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    const other = await show('admin');
+    await choose(other, 'Team');
+    expect(heads(other)).toEqual(left);
+    refused.mockRestore();
+    expect(heads(await show('admin'))).toEqual(all);
+  });
+
   it('pages_tenancy::group_budget_is_a_read_only_report_of_the_scopes_access_group_balances', async () => {
     const { gateway } = await openAs('org_admin', 'access-groups');
     const section = await sectionOf('access-groups', 'group_budget');
@@ -699,11 +842,11 @@ describe('tenancy', () => {
     await within(form).findByText(say('kit.saved'));
     expect(sent).toEqual([{ path: `/admin/v1/teams/${id}`, body: { name: `${name}-2` }, ifMatch: held }]);
     // The list shows it, and the next save goes out at the version this one made.
-    await within(section).findByText(`${name}-2`, { selector: 'td' });
+    await within(section).findByText(`${name}-2`, { selector: 'td button' });
     await waitFor(() => expect(within(section).getByText('version', { selector: 'dt' }).nextSibling).toHaveTextContent('3'));
     await retype(field('name'), `${name}-3`);
     await save();
-    await within(section).findByText(`${name}-3`, { selector: 'td' });
+    await within(section).findByText(`${name}-3`, { selector: 'td button' });
     expect(sent[1]).toEqual({ path: `/admin/v1/teams/${id}`, body: { name: `${name}-3` }, ifMatch: '"3"' });
   });
 

@@ -65,7 +65,7 @@ describe('models', () => {
     await user.type(within(panel).getByLabelText(say('fields.kind')), 'api_key');
     await user.type(payload, JSON.stringify({ api_key: typed }).replaceAll('{', '{{'));
     await user.click(within(panel).getByRole('button', { name: say('actions.create') }));
-    await within(section).findByText('typed-credential', { selector: 'td' });
+    await within(section).findByText('typed-credential', { selector: 'td button' });
     expect(payload).toHaveValue('');
     const text = document.body.textContent ?? '';
     for (const secret of [CANARY, typed, ...replies.secrets()]) expect(text).not.toContain(secret);

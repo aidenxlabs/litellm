@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Fragment, createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
@@ -7,7 +7,7 @@ import { request, runtime } from '../../api/request';
 import { readCsrfToken } from '../../auth/csrf';
 import { useMe } from '../../auth/AuthProvider';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
-import { TableCaption, TableScroll } from '../../components/DataTable';
+import { TableCaption, TableScroll, useNarrow } from '../../components/DataTable';
 import { Icon } from '../../components/Icon';
 import { RowMenu } from '../../components/RowMenu';
 import type { MenuItem } from '../../components/RowMenu';
@@ -17,10 +17,12 @@ import { ApiError, toApiError } from '../../api/errors';
 import { TitleActions, TitleSlot } from '../../shell/Layout';
 import { Failure, Notice } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
-import { ListBar } from './ListBar';
+import { relativeTime } from './cells';
+import { ListBar, PAGE_SIZES, PageBar, useHiddenColumns } from './ListBar';
+import type { PageSize } from './ListBar';
 import { readAddress, writeAddress } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
-import { ObjectPicker, objectKindOf } from './ObjectPicker';
+import { ObjectPicker, objectKindOf, useObjectNames } from './ObjectPicker';
 import { SecretOnce } from './SecretOnce';
 import { SettingForm, isConflict } from './SettingForm';
 import { readAt } from './settingDraft';
@@ -365,14 +367,48 @@ function statusTone(value: string): 'ok' | 'warning' | 'danger' | 'neutral' {
   return 'neutral';
 }
 
-/** One value of a row; a state is a badge. */
+const capital = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);
+
+const SIGNS = { ok: 'ok', warning: 'warning', danger: 'error', neutral: 'info' } as const;
+
+const isState = (name: string): boolean => name === 'state' || name === 'status';
+
+/** The columns that hold an amount of money. */
+const AMOUNTS: ReadonlySet<string> = new Set([
+  'cost',
+  'metered_only_cost',
+  'cost_per_request',
+  'max_cost_per_request',
+  'default_cost_per_query',
+  'monthly_fee',
+  'hard_limit',
+  'soft_limit',
+  'settled',
+  'reserved',
+]);
+
+/** One value of a row: a state is a sign and its words, a time is how far it is from now. */
 function Cell({ name, value }: { name: string; value: string }) {
-  if ((name !== 'state' && name !== 'status') || value === '') return <Text>{value}</Text>;
-  return (
-    <span className="status" data-tone={statusTone(value)}>
-      <Text>{value}</Text>
-    </span>
-  );
+  const { i18n } = useTranslation();
+  if (isState(name) && value !== '') {
+    const tone = statusTone(value);
+    return (
+      <span className="status" data-tone={tone}>
+        <Icon name={SIGNS[tone]} />
+        <Text>{capital(value.replaceAll('_', ' '))}</Text>
+      </span>
+    );
+  }
+  if (/(^|_)at$/.test(name) && !Number.isNaN(Date.parse(value))) {
+    const language = i18n.language;
+    const far = relativeTime(value, new Date());
+    return (
+      <time dateTime={value} title={new Date(value).toLocaleString(language, { dateStyle: 'medium', timeStyle: 'long' })}>
+        {new Intl.RelativeTimeFormat(language, { numeric: 'auto', style: 'short' }).format(far.value, far.unit)}
+      </time>
+    );
+  }
+  return <Text>{value}</Text>;
 }
 
 /** What a row is called: what it has in the fields that name it. */
@@ -423,20 +459,6 @@ function useListState(
   ];
 }
 
-/** The names a column shows for ids, by id. */
-function useNames(names: ListPanel['names']): ReadonlyMap<string, string> {
-  const { can } = useMe();
-  const from = names !== undefined && can(names.needs) ? names.from : '';
-  const { state } = useLoad(
-    async (signal) => (from === '' ? [] : (rowsOf((await request<unknown>('GET', from, { signal })).data, undefined) ?? [])),
-    from,
-  );
-  return useMemo(
-    () => new Map(state.status === 'ready' ? state.data.map((row) => [scalar(row['id']), scalar(row['name'])]) : []),
-    [state],
-  );
-}
-
 /** The words of a field name that a reader sees written otherwise. */
 const WORDS: ReadonlyMap<string, string> = new Map([
   ['id', 'ID'],
@@ -455,8 +477,7 @@ function headingOf(name: string, all: readonly string[] = []): string {
   const short = (of: string) => of.replace(/_(id|at)$/, '');
   const alike = all.some((other) => other !== name && short(other) === short(name));
   const words = (alike ? name : short(name)).split('_').map((word) => WORDS.get(word) ?? word);
-  const heading = words.join(' ');
-  return heading.charAt(0).toUpperCase() + heading.slice(1);
+  return capital(words.join(' '));
 }
 
 function RowsTable({
@@ -469,6 +490,7 @@ function RowsTable({
   onOpen,
   menuOf,
   names,
+  below = [],
 }: {
   caption: string;
   rows: readonly Row[];
@@ -478,18 +500,25 @@ function RowsTable({
   empty?: ReactNode;
   /** The row whose details are open. */
   open?: string | undefined;
-  /** Makes the first cell of a row the button that opens its details. */
+  /** Makes the first cell of a row the button that opens its details: the row's name, or what tells it
+   * from the others when it has none. */
   onOpen?: (row: Row, at: number, opener: HTMLElement) => void;
   menuOf?: ((row: Row) => readonly MenuItem[]) | undefined;
-  /** The column that shows names, and the name of each id. */
-  names?: { column: string | undefined; of: ReadonlyMap<string, string> };
+  /** The columns that show names, and the name of each id. */
+  names?: { columns: readonly string[]; of: ReadonlyMap<string, string> };
+  /** The columns whose values stand below the first one instead of beside it. */
+  below?: readonly string[] | undefined;
 }) {
   const { t } = useTranslation();
-  const cell = (row: Row, at: number, name: string): ReactNode => {
+  const valueOf = (row: Row, name: string): string => {
     const held = scalar(row[name]);
-    const value = (name === names?.column ? names.of.get(held) : undefined) || held;
-    if (onOpen === undefined || name !== columns[0]) return <Cell name={name} value={value} />;
-    const named = [t('actions.details'), name === idFields[0] ? '' : value, labelOf(row, idFields)];
+    return (names?.columns.includes(name) === true ? names.of.get(held) : undefined) || held;
+  };
+  const opener = (row: Row, at: number, name: string): ReactNode => {
+    const value = valueOf(row, name);
+    if (onOpen === undefined) return <Cell name={name} value={value} />;
+    const label = labelOf(row, idFields);
+    const named = [t('actions.details'), name === idFields[0] ? '' : value, label];
     return (
       <button
         type="button"
@@ -497,10 +526,30 @@ function RowsTable({
         aria-label={named.filter((part) => part !== '').join(' ')}
         onClick={(event) => onOpen(row, at, event.currentTarget)}
       >
-        {value === '' ? t('actions.details') : <Cell name={name} value={value} />}
+        {value === '' ? label || t('actions.details') : <Cell name={name} value={value} />}
       </button>
     );
   };
+  const cell = (row: Row, at: number, name: string): ReactNode => {
+    if (name !== columns[0]) return <Cell name={name} value={valueOf(row, name)} />;
+    const more = below.filter((other) => valueOf(row, other) !== '');
+    return (
+      <>
+        {opener(row, at, name)}
+        {more.length === 0 ? null : (
+          <p>
+            {more.map((other, nth) => (
+              <Fragment key={other}>
+                {nth === 0 ? null : ', '}
+                <Cell name={other} value={valueOf(row, other)} />
+              </Fragment>
+            ))}
+          </p>
+        )}
+      </>
+    );
+  };
+  const kindOf = (name: string) => (AMOUNTS.has(name) ? 'amount' : undefined);
   return (
     <TableScroll label={caption}>
       <table>
@@ -508,7 +557,7 @@ function RowsTable({
         <thead>
           <tr>
             {columns.map((name) => (
-              <th key={name} scope="col">
+              <th key={name} scope="col" className={kindOf(name)}>
                 <Text>{headingOf(name, columns)}</Text>
               </th>
             ))}
@@ -530,7 +579,9 @@ function RowsTable({
             rows.map((row, at) => (
               <tr key={labelOf(row, idFields) || String(at)} data-open={open === idOf(row, idFields) ? 'true' : undefined}>
                 {columns.map((name) => (
-                  <td key={name}>{cell(row, at, name)}</td>
+                  <td key={name} className={kindOf(name)}>
+                    {cell(row, at, name)}
+                  </td>
                 ))}
                 {menuOf === undefined ? null : (
                   <td className="row-actions">
@@ -1004,6 +1055,16 @@ function nextCursor(data: unknown): string | undefined {
   return typeof held === 'string' && held !== '' ? held : undefined;
 }
 
+/** A page after the first: the read it goes on from, the cursor it starts at, and its first row. */
+interface Turn {
+  path: string;
+  cursor: string;
+  from: number;
+}
+
+/** A list with this many columns lets the reader choose which of them it shows. */
+const CHOOSE_FROM = 5;
+
 /** What stands beside a list: the form of a new entry or another of its forms, or one row. */
 type Beside =
   | { kind: 'form'; form: Omit<FormPanel, 'kind'>; opener: HTMLElement }
@@ -1037,16 +1098,30 @@ function ListData({
   const base = fillPath(panel.path, context);
   const [chosen, choose] = useListState(panel, addressed);
   const { filters: applied, window: span, open } = chosen;
+  const [size, setSize] = useState<PageSize>(PAGE_SIZES[0]);
+  const limit: Values = size === PAGE_SIZES[0] ? {} : { limit: String(size) };
+  const query = withQuery(base, { ...span, ...applied, ...limit });
+  // The pages that were turned to after the first one, each by the cursor the one before it ended with.
+  // They are of one query: another one starts at its first page, and so does this one when it is asked again.
+  const [turned, setTurned] = useState<{ query: string; pages: readonly Turn[] }>({ query, pages: [] });
+  if (turned.query !== query) setTurned({ query, pages: [] });
+  const pages = turned.query === query ? turned.pages : [];
+  const cursor = pages.at(-1)?.cursor ?? '';
   // What was read stays with the filters it was read with: they say which organization a row is of. A
-  // time range is of the moment it is read, so that reading it again finds what came since.
+  // time range is of the moment its first page is read, so that reading it again finds what came since.
   const { state, reload, rereading } = useLoad(
     async (signal) => {
-      const path = withQuery(base, { ...windowNow(panel.window, span), ...applied });
-      return { path, reply: (await request<unknown>('GET', path, { signal })).data, filters: applied };
+      const path = pages.at(-1)?.path ?? withQuery(base, { ...windowNow(panel.window, span), ...applied, ...limit });
+      const { data: reply } = await request<unknown>('GET', withQuery(path, { cursor }), { signal });
+      return { query, path, pages, reply, filters: applied };
     },
-    withQuery(base, { ...span, ...applied }),
+    withQuery(query, { cursor }),
     panel.poll === undefined ? undefined : panel.poll * 1000,
   );
+  const [read, setRead] = useState(state.status === 'ready' ? state.data : undefined);
+  if (state.status === 'ready' && state.data !== read) setRead(state.data);
+  // While the reader turns to another page, the one before it stays.
+  const turning = state.status === 'loading' && read?.query === query;
   const [shown, setShown] = useState<Beside | undefined>(undefined);
   // What is shown by the time a write is answered.
   const latest = useRef(shown);
@@ -1060,17 +1135,17 @@ function ListData({
   const [formHolds, setFormHolds] = useState(false);
   const [asking, setAsking] = useState<{ action: RowAction; row: Row; filters: Values } | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
-  // The pages after the first, read by following the cursor; a fresh read drops them.
-  const [extra, setExtra] = useState<{ rows: Row[]; next: string | undefined } | undefined>(undefined);
-  const [moreFailure, setMoreFailure] = useState<unknown>(undefined);
-  const titles = useNames(panel.names);
+  const titles = useObjectNames([...new Set(panel.names?.map(({ kind }) => kind))]);
   const idField = panel.idField ?? 'id';
   const { scopeField } = panel;
   const idFields = useMemo(() => (scopeField === undefined ? [idField] : [idField, scopeField]), [idField, scopeField]);
   useEffect(() => {
-    setExtra(undefined);
-    setMoreFailure(undefined);
-  }, [state]);
+    // A later page that has lost its last row is not left empty: the one before it is the last now.
+    if (state.status !== 'ready' || state.data.pages.length === 0) return;
+    if (rowsOf(state.data.reply, panel.items)?.length === 0) {
+      setTurned({ query: state.data.query, pages: state.data.pages.slice(0, -1) });
+    }
+  }, [state, panel.items]);
 
   const single = panel.detail !== undefined;
   /** The row whose details are open is told by the address where a row can be read by its id. */
@@ -1086,7 +1161,7 @@ function ListData({
       return;
     }
     if (state.status !== 'ready') return;
-    const { reply, filters } = state.data;
+    const { reply, filters, pages: before } = state.data;
     const rows = rowsOf(reply, panel.items) ?? [];
     const same = held?.id === wanted ? held : undefined;
     const is = (row: Row | undefined) => row !== undefined && idOf(row, idFields) === wanted;
@@ -1096,21 +1171,11 @@ function ListData({
       setShown({ kind: 'row', id: wanted, at, row, read: true, filters, opener: same?.opener ?? null });
     } else if (same === undefined) {
       setShown({ kind: 'row', id: wanted, at: undefined, row: { [idField]: wanted }, read: false, filters, opener: null });
-    } else if (same.at !== undefined && nextCursor(reply) === undefined) {
-      // The panel follows its row; once the list is there without it, the row is gone.
+    } else if (same.at !== undefined && nextCursor(reply) === undefined && before.length === 0) {
+      // The panel follows its row; once the whole list is there without it, the row is gone.
       close();
     }
   }, [state, open, panel.items, idFields]);
-
-  async function loadMore(path: string, cursor: string) {
-    setMoreFailure(undefined);
-    try {
-      const reply = (await request<unknown>('GET', withQuery(path, { cursor }))).data;
-      setExtra({ rows: [...(extra?.rows ?? []), ...(rowsOf(reply, panel.items) ?? [])], next: nextCursor(reply) });
-    } catch (error) {
-      setMoreFailure(error);
-    }
-  }
 
   async function run(action: RowAction, row: Row, filters: Values) {
     setAsking(undefined);
@@ -1168,19 +1233,31 @@ function ListData({
     empty = t('kit.emptyCreate', { action: t(`actions.${createAs}`) });
   }
 
+  const narrow = useNarrow();
+  const [hidden, setHidden] = useHiddenColumns(panel.path);
+  const all = columnsOf((read === undefined ? undefined : rowsOf(read.reply, panel.items)) ?? [], panel.columns);
+  // The first column opens the row: it always stays.
+  const optional = narrow || all.length < CHOOSE_FROM ? [] : all.slice(1);
+  const columns =
+    narrow && all.length > 2
+      ? all.filter((name, at) => at === 0 || isState(name))
+      : all.filter((name) => !optional.includes(name) || !hidden.includes(name));
+
   let body: ReactNode;
-  if (state.status === 'loading') {
-    body = <p role="status">{t('shell.loading')}</p>;
-  } else if (state.status === 'error') {
+  if (state.status === 'error') {
     body = <Failure error={state.error} onRetry={reload} />;
+  } else if (read === undefined || (state.status === 'loading' && !turning)) {
+    body = <p role="status">{t('shell.loading')}</p>;
   } else {
-    const { path, reply, filters } = state.data;
-    const first = rowsOf(reply, panel.items);
-    if (first === undefined) {
+    const { path, reply, filters, pages: before } = read;
+    const rows = rowsOf(reply, panel.items);
+    if (rows === undefined) {
       body = <ReplyDocument data={reply} />;
     } else {
-      const rows = [...first, ...(extra?.rows ?? [])];
-      const next = extra === undefined ? nextCursor(reply) : extra.next;
+      const next = nextCursor(reply);
+      const from = before.at(-1)?.from ?? 1;
+      // A list without pages has none to be longer, nor has one that says itself how long they are.
+      const sized = isRow(reply) && 'next_cursor' in reply && !new URLSearchParams(base.split('?')[1]).has('limit');
       const flagged = panel.flag !== undefined && rows.some((row) => Boolean(row[panel.flag?.field ?? '']));
       body = (
         <>
@@ -1192,7 +1269,7 @@ function ListData({
           <RowsTable
             caption={path}
             rows={rows}
-            columns={columnsOf(rows, panel.columns)}
+            columns={columns}
             idFields={idFields}
             empty={empty}
             open={shown?.kind === 'row' ? shown.id : undefined}
@@ -1204,20 +1281,22 @@ function ListData({
               })
             }
             menuOf={actions.length === 0 ? undefined : (row) => itemsOf(row, filters)}
-            names={{ column: panel.names?.column, of: titles }}
+            names={{ columns: (panel.names ?? []).map(({ column }) => column), of: titles }}
+            below={narrow ? panel.secondary : undefined}
           />
           {rows.length === 0 ? null : (
-            <div className="table-foot">
-              <p>{t(next === undefined ? 'kit.loaded' : 'kit.loadedMore', { n: rows.length })}</p>
-              {next === undefined ? null : (
-                <button type="button" onClick={() => void loadMore(path, next)}>
-                  {t('actions.load_more')}
-                </button>
-              )}
-            </div>
-          )}
-          {moreFailure === undefined || next === undefined ? null : (
-            <Failure error={moreFailure} onRetry={() => void loadMore(path, next)} />
+            <PageBar
+              from={from}
+              to={from + rows.length - 1}
+              size={size}
+              onSize={sized ? setSize : undefined}
+              onPrevious={before.length === 0 ? undefined : () => setTurned({ query, pages: before.slice(0, -1) })}
+              onNext={
+                next === undefined
+                  ? undefined
+                  : () => setTurned({ query, pages: [...before, { path, cursor: next, from: from + rows.length }] })
+              }
+            />
           )}
         </>
       );
@@ -1288,8 +1367,14 @@ function ListData({
     <>
       {lead ? <TitleActions>{offers}</TitleActions> : <div className="toolbar">{offers}</div>}
       {shown?.kind === 'row' ? null : outcome}
-      <div className="list">
-        <ListBar panel={panel} state={chosen} onChange={choose} />
+      <div className="list" aria-busy={turning}>
+        <ListBar
+          panel={panel}
+          state={chosen}
+          onChange={choose}
+          columns={optional.map((name) => ({ name, label: headingOf(name, all), shown: !hidden.includes(name) }))}
+          onToggle={(name) => setHidden(hidden.includes(name) ? hidden.filter((other) => other !== name) : [...hidden, name])}
+        />
         {body}
       </div>
       {shown?.kind === 'form' ? (

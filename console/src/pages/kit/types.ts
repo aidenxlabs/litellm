@@ -2,6 +2,8 @@
  * file says, for each key, which management routes the function calls and which controls it
  * shows. Nothing here names data: rows, columns' values and replies come from the gateway. */
 
+import type { ObjectKind } from './ObjectPicker';
+
 /** `secret_json` is a JSON document typed into a masked input and sent once: a credential payload. */
 export type FieldType = 'text' | 'number' | 'bool' | 'json' | 'list' | 'password' | 'secret_json';
 
@@ -95,6 +97,7 @@ export interface ListPanel {
   idField?: string;
   /** The row field that tells two rows of one name apart: the organization a setting is of. */
   scopeField?: string;
+  /** The first one opens the row. */
   columns?: readonly string[];
   /** What the reader may narrow the list by: sent only when set. */
   filters?: readonly Filter[];
@@ -111,9 +114,10 @@ export interface ListPanel {
   rowForms?: readonly RowForm[];
   /** The details of a row in tabs, instead of one below the other. */
   tabs?: readonly RowTab[];
-  /** The rows of another list whose names `column` shows for their ids: its first page is read, for a
-   * caller who holds `needs`. An id that is not there is shown as it is. */
-  names?: { column: string; from: string; needs: string };
+  /** The columns that hold ids and show the names of what they stand for. */
+  names?: readonly { column: string; kind: ObjectKind }[];
+  /** The columns that stand below the name where the window is too narrow for them. */
+  secondary?: readonly string[];
 }
 
 /** One tab of a row's details: the row itself with its forms, or panels about it. */

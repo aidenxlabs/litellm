@@ -40,7 +40,8 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
     agent_keys: [
       list('/admin/v1/keys?agent_id={id}', {
         detail: { path: '/admin/v1/keys/{id}' },
-        columns: ['id', 'name', 'state', 'team_id', 'prefix', 'agent_id', 'expires_at', 'version'],
+        columns: ['name', 'state', 'team_id', 'prefix', 'agent_id', 'expires_at', 'id', 'version'],
+        secondary: ['prefix'],
       }),
       form('create_agent_key', {
         method: 'POST',
@@ -56,7 +57,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
     list_edit_delete_by_user_and_team: [
       list(MEMORIES, {
         detail: { path: `${MEMORIES}/{id}` },
-        columns: ['id', 'org_id', 'key', 'user_id', 'team_id', 'version'],
+        columns: ['key', 'org_id', 'user_id', 'team_id', 'id', 'version'],
         filters: ['org_id', 'user_id', 'team_id'],
         rowActions: [remove(`${MEMORIES}/{id}`, 'memories:write')],
         rowForms: [
@@ -72,7 +73,8 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
   skills: {
     plugin_marketplace_register_toggle_delete: list(PLUGINS, {
       detail: { path: `${PLUGINS}/{id}` },
-      columns: ['id', 'owner_org_id', 'name', 'plugin_version', 'enabled', 'version'],
+      columns: ['name', 'owner_org_id', 'plugin_version', 'enabled', 'id', 'version'],
+      secondary: ['plugin_version'],
       create: { method: 'POST', path: PLUGINS, needs: 'claude_code_plugins:write', fields: [body] },
       rowActions: [
         row('enable', 'POST', `${PLUGINS}/{id}/enable`, { ifMatchFrom: 'version', needs: 'claude_code_plugins:write' }),
@@ -83,7 +85,8 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
     hosted_skills: [
       list(SKILLS, {
         detail: { path: `${SKILLS}/{id}` },
-        columns: ['id', 'owner_org_id', 'name', 'visibility', 'version'],
+        columns: ['name', 'owner_org_id', 'visibility', 'id', 'version'],
+        secondary: ['visibility'],
         rowActions: [remove(`${SKILLS}/{id}`, 'skills:write')],
         rowForms: [
           {
@@ -105,6 +108,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
         idField: 'run_id',
         filters: ['workflow_type', 'status'],
         columns: ['run_id', 'workflow_type', 'status', 'created_by', 'team_id', 'created_at', 'updated_at'],
+        secondary: ['workflow_type', 'created_at'],
         detail: { path: `${RUNS}/{run_id}` },
       }),
       list(`${RUNS}/{id}/events`, {
@@ -140,7 +144,8 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
       }),
       list('/admin/v1/model-groups', {
         detail: { path: '/admin/v1/model-groups/{id}' },
-        columns: ['id', 'name', 'kind', 'visibility', 'owner_org_id', 'version'],
+        columns: ['name', 'kind', 'visibility', 'owner_org_id', 'id', 'version'],
+        secondary: ['kind', 'visibility'],
         rowForms: [
           {
             action: 'set_visibility',
@@ -162,7 +167,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
     }),
     claude_code_plugin_toggle: list(PLUGINS, {
       detail: { path: `${PLUGINS}/{id}` },
-      columns: ['id', 'name', 'enabled', 'version'],
+      columns: ['name', 'enabled', 'id', 'version'],
       rowActions: [
         row('enable', 'POST', `${PLUGINS}/{id}/enable`, { ifMatchFrom: 'version', needs: 'claude_code_plugins:write' }),
         row('disable', 'POST', `${PLUGINS}/{id}/disable`, { ifMatchFrom: 'version', needs: 'claude_code_plugins:write' }),

@@ -223,13 +223,15 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       items: 'sources',
       idField: 'prompt_id',
       columns: ['name', 'source_kind', 'outcome', 'last_run_at', 'refs', 'failed_refs', 'error_summary', 'last_success_at'],
+      secondary: ['outcome', 'last_run_at'],
     }),
   },
   'mcp-servers': {
     server_crud_import_discover_openapi: [
       list(MCP, {
         detail: { path: `${MCP}/{id}` },
-        columns: ['id', 'name', 'transport', 'url', 'visibility', 'network_exposure', 'approval_status', 'default_cost_per_query', 'price_unstated', 'owner_org', 'version'],
+        columns: ['name', 'transport', 'url', 'visibility', 'network_exposure', 'approval_status', 'default_cost_per_query', 'price_unstated', 'owner_org', 'id', 'version'],
+        secondary: ['transport', 'approval_status'],
         filters: ['org_id'],
         create: { method: 'POST', path: MCP, needs: 'mcp_servers:write', fields: SERVER_FIELDS },
         rowActions: [remove(`${MCP}/{id}`, 'mcp_servers:write')],
@@ -252,7 +254,8 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       form('import', { method: 'POST', path: `${MCP}:import`, needs: 'mcp_servers:write', fields: [secretJson('servers', true)] }),
       list(OPENAPI_SPECS, {
         detail: { path: `${OPENAPI_SPECS}/{id}` },
-        columns: ['id', 'name', 'owner_org', 'source_url', 'content_sha256', 'fetched_at', 'version'],
+        columns: ['name', 'owner_org', 'source_url', 'content_sha256', 'fetched_at', 'id', 'version'],
+        secondary: ['fetched_at'],
         filters: ['org_id'],
         create: {
           method: 'POST',
@@ -277,7 +280,8 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       form('submit', { method: 'POST', path: '/admin/v1/mcp-server-submissions', needs: 'mcp:submit', fields: SERVER_FIELDS }),
       list(MCP, {
         detail: { path: `${MCP}/{id}` },
-        columns: ['id', 'name', 'owner_org', 'approval_status', 'version'],
+        columns: ['name', 'owner_org', 'approval_status', 'id', 'version'],
+        secondary: ['approval_status'],
         rowActions: [
           row('approve', 'POST', '/admin/v1/mcp-server-submissions/{id}/approve', { needs: 'mcp:review_submission' }),
           row('reject', 'POST', '/admin/v1/mcp-server-submissions/{id}/reject', {
@@ -313,6 +317,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
     sessions_list_terminate: list('/admin/v1/mcp-sessions?org_id={org_id}', {
       idField: 'session_id_prefix',
       columns: ['session_id_prefix', 'client_name', 'client_version', 'user_id', 'team_id', 'client_ip', 'idle_seconds', 'in_flight'],
+      secondary: ['client_name'],
       rowActions: [
         row('terminate', 'DELETE', '/admin/v1/mcp-sessions?org_id={org_id}&session_id_prefix={session_id_prefix}', {
           confirm: true,
@@ -323,6 +328,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
     user_credentials_and_variables: list(`${MCP}/{server_id}/user-credentials`, {
       idField: 'user_id',
       columns: ['user_id', 'org_id', 'kind', 'expires_at', 'scopes', 'updated_at'],
+      secondary: ['kind', 'expires_at'],
       rowActions: [
         row('revoke', 'DELETE', `${MCP}/{server_id}/user-credentials/{user_id}`, {
           confirm: true,
@@ -355,7 +361,8 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
     // Managed stores only: registering an external index and editing a store have no route (design 8.11.7).
     register_create_edit_delete: list('/admin/v1/vector-stores', {
       detail: { path: '/admin/v1/vector-stores/{id}' },
-      columns: ['id', 'name', 'state', 'org_id', 'team_id', 'owner_user_id', 'owner_service_account_id', 'bytes', 'created_at', 'expires_at'],
+      columns: ['name', 'state', 'org_id', 'team_id', 'owner_user_id', 'owner_service_account_id', 'bytes', 'created_at', 'expires_at', 'id'],
+      secondary: ['created_at'],
       rowActions: [remove('/admin/v1/vector-stores/{id}', 'vector_stores:write')],
     }),
     rag_ingest: form('ingest', {
@@ -372,7 +379,8 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
     }),
     credentials_selector: list('/admin/v1/credentials', {
       detail: { path: '/admin/v1/credentials/{id}' },
-      columns: ['id', 'name', 'kind', 'owner_org_id', 'allowed_provider'],
+      columns: ['name', 'kind', 'owner_org_id', 'allowed_provider', 'id'],
+      secondary: ['kind'],
     }),
   },
 };

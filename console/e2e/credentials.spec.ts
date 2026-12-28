@@ -19,13 +19,13 @@ test('credential_create_shows_no_secret_afterwards', async ({ page }) => {
   await expect(payload).toHaveAttribute('type', 'password');
   await payload.fill(JSON.stringify({ api_key: CANARY }));
   await panel.getByRole('button', { name: 'Create' }).click();
-  await expect(section.getByRole('cell', { name: 'e2e-credential', exact: true })).toBeVisible();
+  await expect(section.getByRole('cell').getByText('e2e-credential', { exact: true })).toBeVisible();
   // Nothing on the page holds the secret: not the form, not the list, not the reply shown.
   await expect(payload).toHaveValue('');
   expect(await page.content()).not.toContain(CANARY);
   await page.reload();
   const reloaded = await openSection(page, 'models-and-endpoints', SECTION);
-  await expect(reloaded.getByRole('cell', { name: 'e2e-credential', exact: true })).toBeVisible();
+  await expect(reloaded.getByRole('cell').getByText('e2e-credential', { exact: true })).toBeVisible();
   expect(await page.content()).not.toContain(CANARY);
   // The gateway does not return it either.
   const listed = await page.request.get(`${seed().base_url}/admin/v1/credentials`);

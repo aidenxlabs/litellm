@@ -178,7 +178,7 @@ export function SpecPage({
       {list !== undefined ? (
         <SidePanelScope>
           <section aria-labelledby={`${entry.id}-title`}>
-            <PanelView panel={list} lead addressed />
+            <PanelView key={entry.id} panel={list} lead addressed />
           </section>
         </SidePanelScope>
       ) : items.length > 1 && !publicPageIds.has(entry.id) ? (

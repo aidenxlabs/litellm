@@ -15,12 +15,12 @@ const PUBLIC_HUB = '/public/model_hub';
  * agents, MCP servers and skills, each hub behind its own switch. */
 const modelHub: PageSpec = {
   public_catalog_cards: [
-    list(PUBLIC_HUB, { items: 'items', idField: 'model_group', columns: ['model_group', 'providers', 'health'] }),
-    list('/public/agent_hub', { items: 'items', idField: 'name', columns: ['name', 'description', 'url', 'version'] }),
-    list('/public/mcp_hub', { items: 'items', idField: 'name', columns: ['name', 'description', 'url'] }),
-    list('/public/skill_hub', { items: 'plugins', idField: 'name', columns: ['name', 'version', 'description'] }),
+    list(PUBLIC_HUB, { items: 'items', idField: 'model_group', columns: ['model_group', 'providers', 'health'], secondary: ['health'] }),
+    list('/public/agent_hub', { items: 'items', idField: 'name', columns: ['name', 'description', 'url', 'version'], secondary: ['description'] }),
+    list('/public/mcp_hub', { items: 'items', idField: 'name', columns: ['name', 'description', 'url'], secondary: ['description'] }),
+    list('/public/skill_hub', { items: 'plugins', idField: 'name', columns: ['name', 'version', 'description'], secondary: ['description'] }),
   ],
-  table_view: list(PUBLIC_HUB, { items: 'items', idField: 'model_group', columns: ['model_group', 'providers', 'health'] }),
+  table_view: list(PUBLIC_HUB, { items: 'items', idField: 'model_group', columns: ['model_group', 'providers', 'health'], secondary: ['health'] }),
   works_without_login_when_enabled: report(`${PUBLIC_HUB}/info`),
 };
 
@@ -29,7 +29,7 @@ const modelHub: PageSpec = {
  * components, see `registry`. */
 export const topSpecs: Readonly<Record<string, PageSpec>> = {
   'chat-api-keys': {
-    list: list(`${KEYS}?owner=me`, { detail: { path: `${KEYS}/{id}` }, columns: ['id', 'name', 'state', 'prefix', 'expires_at'] }),
+    list: list(`${KEYS}?owner=me`, { detail: { path: `${KEYS}/{id}` }, columns: ['name', 'state', 'prefix', 'expires_at', 'id'], secondary: ['prefix', 'expires_at'] }),
     create: form('create', {
       method: 'POST',
       path: KEYS,
@@ -43,7 +43,7 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
     }),
     revoke: list(`${KEYS}?owner=me`, {
       detail: { path: `${KEYS}/{id}` },
-      columns: ['id', 'name', 'state'],
+      columns: ['name', 'state', 'id'],
       rowActions: [revokeKey],
     }),
   },
@@ -52,6 +52,7 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
     // An account has no name of its own: what it is of comes first, then what is used of it.
     budget_remaining: list('/admin/v1/budget-balances?scope=me', {
       columns: ['scope_type', 'scope_id', 'resource_id', 'period', 'hard_limit', 'soft_limit', 'settled', 'reserved'],
+      secondary: ['period', 'settled'],
     }),
   },
   'chat-integrations': {
@@ -79,12 +80,14 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
   connect: {
     pick_server: list(ME_SERVERS, {
       idField: 'server_id',
-      columns: ['server_id', 'name', 'transport', 'credential', 'missing_variables'],
+      columns: ['name', 'transport', 'credential', 'missing_variables', 'server_id'],
+      secondary: ['transport', 'credential'],
     }),
     per_server_oauth_or_byok: [
       list(ME_SERVERS, {
         idField: 'server_id',
-        columns: ['server_id', 'name', 'credential'],
+        columns: ['name', 'credential', 'server_id'],
+        secondary: ['credential'],
         rowActions: [
           row('remove_key', 'DELETE', `${ME_SERVERS}/{server_id}/credential`, {
             confirm: true,

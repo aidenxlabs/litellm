@@ -81,17 +81,21 @@ async function readObjects(kind: ObjectKind, search: string, signal: AbortSignal
   return { items: data.items.map(named), more: typeof data.next_cursor === 'string' };
 }
 
-/** The names of `ids`, as far as the first page of their list has them. Nothing is read for no ids, nor
- * for a caller who may not read the list. */
-export function useObjectNames(kind: ObjectKind, ids: readonly string[]): ReadonlyMap<string, string> {
+/** The names of the objects of `kinds` by their ids, which no two objects share, as far as the first page
+ * of each list has them. A list the caller may not read is not asked for, and one that cannot be read
+ * names nothing: an id without a name is shown as it is. */
+export function useObjectNames(kinds: readonly ObjectKind[]): ReadonlyMap<string, string> {
   const { can } = useMe();
-  const wanted = ids.length > 0 && can(SOURCES[kind].needs);
+  const wanted = kinds.filter((kind) => can(SOURCES[kind].needs));
   const { state } = useLoad(
-    async (signal) => (wanted ? readObjects(kind, '', signal) : NOTHING),
-    wanted ? kind : '',
+    async (signal) => {
+      const lists = await Promise.all(wanted.map((kind) => readObjects(kind, '', signal).catch(() => NOTHING)));
+      return lists.flatMap(({ items }) => items);
+    },
+    wanted.join(' '),
   );
   return useMemo(
-    () => new Map(state.status === 'ready' ? state.data.items.map(({ id, name }) => [id, name]) : []),
+    () => new Map(state.status === 'ready' ? state.data.map(({ id, name }) => [id, name]) : []),
     [state],
   );
 }
@@ -139,7 +143,7 @@ export function ObjectPicker({
   const list = useRef<HTMLUListElement>(null);
 
   const whole = WHOLE_ID.test(value);
-  const names = useObjectNames(kind, whole && chosen?.id !== value ? [value] : []);
+  const names = useObjectNames(whole && chosen?.id !== value ? [kind] : []);
   const name = chosen?.id === value ? chosen.name : names.get(value);
   const typed = whole ? '' : value.trim();
   const search = usePaused(searched ? typed : '', open);

@@ -28,6 +28,7 @@ const catalogList = (switching: boolean): Panel =>
     detail: { path: `${CATALOG}/{id}` },
     filters: ['doc_kind'],
     columns: ['id', 'doc_kind', 'is_active', 'source', 'source_url', 'entry_count', 'created_at', 'activated_at'],
+    secondary: ['doc_kind', 'created_at'],
     ...(switching
       ? {
           rowActions: [
@@ -49,7 +50,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     group_and_deployment_crud_enable_disable: [
       list(GROUPS, {
         detail: { path: `${GROUPS}/{id}` },
-        columns: ['id', 'name', 'kind', 'visibility', 'owner_org_id', 'aliases', 'version'],
+        columns: ['name', 'kind', 'visibility', 'owner_org_id', 'aliases', 'id', 'version'],
+        secondary: ['kind', 'visibility'],
         create: {
           method: 'POST',
           path: GROUPS,
@@ -74,6 +76,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${DEPLOYMENTS}/{id}` },
         filters: ['group_id'],
         columns: ['id', 'model_group_id', 'provider', 'upstream_model', 'state', 'weight', 'region', 'credential_id', 'version'],
+        secondary: ['provider', 'upstream_model'],
         create: {
           method: 'POST',
           path: DEPLOYMENTS,
@@ -122,7 +125,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     credentials_without_payload_readback: [
       list(CREDENTIALS, {
         detail: { path: `${CREDENTIALS}/{id}` },
-        columns: ['id', 'name', 'kind', 'owner_org_id', 'allowed_provider', 'allowed_origins', 'version'],
+        columns: ['name', 'kind', 'owner_org_id', 'allowed_provider', 'allowed_origins', 'id', 'version'],
+        secondary: ['kind'],
         create: {
           method: 'POST',
           path: CREDENTIALS,
@@ -166,12 +170,14 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
       list('/admin/v1/health/latest', {
         idField: 'deployment_id',
         columns: ['deployment_id', 'model_group_id', 'status', 'latency_ms', 'breaker', 'source', 'checked_at', 'error_class'],
+        secondary: ['checked_at'],
         rowActions: [row('check', 'POST', '/admin/v1/deployments/{deployment_id}/health-checks', { needs: 'health:run' })],
       }),
       list(`${DEPLOYMENTS}/{id}/health-checks`, {
         idField: 'check_id',
         filters: ['source'],
         columns: ['check_id', 'checked_at', 'source', 'status', 'latency_ms', 'error_class', 'error_message'],
+        secondary: ['checked_at'],
       }),
     ],
     test_connection: [
@@ -206,7 +212,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     smart_router_config_test_validate: [
       list(ROUTER_PROFILES, {
         detail: { path: `${ROUTER_PROFILES}/{id}` },
-        columns: ['id', 'name', 'kind', 'default_target', 'tags', 'org_id', 'version'],
+        columns: ['name', 'kind', 'default_target', 'tags', 'org_id', 'id', 'version'],
+        secondary: ['kind', 'default_target'],
         create: {
           method: 'POST',
           path: ROUTER_PROFILES,
@@ -256,7 +263,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     passthrough_endpoints: [
       list(PASSTHROUGH, {
         detail: { path: `${PASSTHROUGH}/{id}` },
-        columns: ['id', 'path', 'target', 'auth', 'cost_per_request', 'max_cost_per_request', 'methods', 'org_id', 'version'],
+        columns: ['path', 'target', 'auth', 'cost_per_request', 'max_cost_per_request', 'methods', 'org_id', 'id', 'version'],
+        secondary: ['target'],
         create: {
           method: 'POST',
           path: PASSTHROUGH,
@@ -326,7 +334,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     access_group_assignment: [
       list('/admin/v1/access-groups', {
         detail: { path: '/admin/v1/access-groups/{id}' },
-        columns: ['id', 'name', 'description', 'owner_org_id', 'version'],
+        columns: ['name', 'description', 'owner_org_id', 'id', 'version'],
         rowForms: [
           {
             action: 'set_members',
@@ -362,6 +370,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
       list(ADJUSTMENTS, {
         detail: { path: `${ADJUSTMENTS}/{id}` },
         columns: ['id', 'provider', 'model_group_id', 'margin', 'discount', 'effective_from', 'effective_to', 'version'],
+        secondary: ['provider'],
         create: {
           method: 'POST',
           path: ADJUSTMENTS,

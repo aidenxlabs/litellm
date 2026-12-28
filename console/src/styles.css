@@ -732,29 +732,28 @@ textarea.document {
   background: var(--ok-surface);
 }
 
+/* A state: the sign has the color, the words are read like any others. */
 .status {
-  display: inline-block;
-  padding: 0.0625rem 0.5rem;
-  border-radius: 1rem;
-  background: var(--hover);
-  color: var(--text);
-  font-size: 0.75rem;
-  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
   white-space: nowrap;
 }
 
-.status[data-tone='ok'] {
-  background: var(--ok-surface);
+.status > .icon {
+  flex: none;
+  color: var(--icon);
+}
+
+.status[data-tone='ok'] > .icon {
   color: var(--ok);
 }
 
-.status[data-tone='warning'] {
-  background: var(--warning-surface);
+.status[data-tone='warning'] > .icon {
   color: var(--warning);
 }
 
-.status[data-tone='danger'] {
-  background: var(--danger-surface);
+.status[data-tone='danger'] > .icon {
   color: var(--danger);
 }
 
@@ -803,6 +802,23 @@ td {
   text-align: left;
   vertical-align: top;
   overflow-wrap: break-word;
+}
+
+.amount {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* What stands beside the name in a wide window. */
+td > p {
+  margin-top: 0.125rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+td > p .status {
+  gap: 0.25rem;
+  vertical-align: bottom;
 }
 
 thead th {
@@ -1651,13 +1667,25 @@ main.auth {
   border-top: 1px solid var(--line);
 }
 
-.list-bar > .icon {
+.list-name {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 500;
+}
+
+.list-name > .icon {
   color: var(--icon);
 }
 
 .list-search {
   flex: 1 1 14rem;
+}
+
+.list-search > input,
+.list-range > select {
+  margin-top: 0;
 }
 
 /* The row is the field: it has a border of its own only while it has the focus. */
@@ -1672,6 +1700,56 @@ main.auth {
 
 .list-range > select {
   width: auto;
+}
+
+/* The columns to choose from hang below their button, at the end of the row. */
+.list-columns {
+  position: relative;
+  margin-left: auto;
+}
+
+.list-range ~ .list-columns {
+  margin-left: 0;
+}
+
+.list-columns > fieldset {
+  position: absolute;
+  z-index: 3;
+  top: 100%;
+  right: 0;
+  display: grid;
+  width: max-content;
+  max-width: 18rem;
+  max-height: 20rem;
+  margin: 0;
+  padding: 0.5rem 0;
+  overflow-y: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+.list-columns legend {
+  float: left;
+  padding: 0.25rem 1rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.list-columns label {
+  display: flex;
+  clear: left;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.25rem;
+  margin: 0;
+  padding: 0 1rem;
+  font-weight: 400;
+}
+
+.list-columns label:hover {
+  background: var(--hover);
 }
 
 /* What is being added stands below, in the full width. */
@@ -1736,9 +1814,50 @@ tr[data-open='true'] > td {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem 1rem;
+  justify-content: flex-end;
+  gap: 0 0.5rem;
+  padding: 0.25rem 1rem;
+  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 0.8125rem;
+}
+
+.table-foot > div {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-right: 1rem;
+}
+
+.table-foot label {
+  margin: 0;
+  font-weight: 400;
+}
+
+.table-foot > .icon-button:disabled {
+  background: none;
+}
+
+.table-foot select {
+  width: auto;
+  margin-top: 0;
+  font-size: inherit;
+}
+
+.table-foot > .back > .icon {
+  transform: rotate(180deg);
+}
+
+.table-foot > p {
+  margin-right: 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A narrow window has room for the rows that are shown, not for how many there may be. */
+@media (max-width: 60rem) {
+  .table-foot > div {
+    display: none;
+  }
 }
 
 .panel-actions {

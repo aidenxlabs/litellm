@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 
 import { Text } from './Text';
@@ -14,6 +15,20 @@ interface DataTableProps<Row> {
   rows: readonly Row[];
   rowKey: (row: Row) => string;
   empty: string;
+}
+
+const NARROW = '(max-width: 60rem)';
+
+/** Whether the window has no room for more than a name, a state and the actions of a row side by side. */
+export function useNarrow(): boolean {
+  return useSyncExternalStore(
+    (changed) => {
+      const query = window.matchMedia(NARROW);
+      query.addEventListener('change', changed);
+      return () => query.removeEventListener('change', changed);
+    },
+    () => window.matchMedia(NARROW).matches,
+  );
 }
 
 /** The box a table scrolls in: a long or wide one moves under a header row that stays in view and
