@@ -13,9 +13,10 @@ export interface MenuItem {
   onSelect: () => void;
 }
 
-/** The actions of one row behind a “…” button. Arrow keys, Home and End move in the menu; Escape, a
- * click elsewhere and scrolling close it. Without items there is no button. */
-export function RowMenu({ label, items }: { label: string; items: readonly MenuItem[] }) {
+/** The actions of one row behind a “…” button, or what else can be chosen behind one that says `text`.
+ * Arrow keys, Home and End move in the menu; Escape, a click elsewhere and scrolling close it. Without
+ * items there is no button. */
+export function RowMenu({ label, text, items }: { label: string; text?: string; items: readonly MenuItem[] }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -28,7 +29,9 @@ export function RowMenu({ label, items }: { label: string; items: readonly MenuI
     const own = menu.current.getBoundingClientRect();
     const top = at.bottom + own.height > window.innerHeight ? at.top - own.height : at.bottom;
     menu.current.style.top = `${String(Math.max(0, top))}px`;
-    menu.current.style.left = `${String(Math.max(0, at.right - own.width))}px`;
+    // It ends where a “…” does, which stands at the end of its row, and starts where a text does.
+    const left = text === undefined ? at.right - own.width : Math.min(at.left, window.innerWidth - own.width);
+    menu.current.style.left = `${String(Math.max(0, left))}px`;
     focusItem(0);
   }, [open]);
 
@@ -38,7 +41,10 @@ export function RowMenu({ label, items }: { label: string; items: readonly MenuI
       if (event.target instanceof Node && menu.current?.parentElement?.contains(event.target) === true) return;
       setOpen(false);
     };
-    const moved = () => setOpen(false);
+    const moved = (event: Event) => {
+      // A long menu scrolls itself.
+      if (event.target !== menu.current) setOpen(false);
+    };
     document.addEventListener('pointerdown', outside);
     window.addEventListener('scroll', moved, true);
     window.addEventListener('resize', moved);
@@ -78,13 +84,14 @@ export function RowMenu({ label, items }: { label: string; items: readonly MenuI
       <button
         ref={button}
         type="button"
-        className="icon-button"
-        aria-label={label}
+        className={text === undefined ? 'icon-button' : 'text'}
+        aria-label={text === undefined ? label : undefined}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        <Icon name="more" />
+        <Icon name={text === undefined ? 'more' : 'plus'} />
+        {text}
       </button>
       {open ? (
         <div ref={menu} role="menu" aria-label={label} onKeyDown={onKeyDown}>

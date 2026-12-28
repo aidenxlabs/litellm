@@ -10,7 +10,8 @@ import { PageTitle, TitleSlot } from '../../shell/Layout';
 import { RequirePermission } from '../../shell/RequirePermission';
 import { publicPageIds } from '../../routes';
 import type { PageEntry } from '../../routes';
-import { PanelView } from './Panels';
+import { sectionAddress } from './listAddress';
+import { PanelView, SectionShown } from './Panels';
 import { SectionScope, SettingsPage } from './SettingForm';
 import { leadPanel, panelsOf, widenedBy } from './types';
 import type { ListPanel, PageSpec, SectionGroup } from './types';
@@ -24,7 +25,8 @@ export interface SectionItem {
 }
 
 /** The sections of a page, one at a time, with a directory of them. The address names the one shown
- * (`?section=`); without one, or with one the page does not have, it is the first. A section is
+ * (`?section=`); without one, or with one the page does not have, it is the first. What else the address
+ * says is of that section, and does not go along to another. A section is
  * rendered when it is first opened and only hidden after that: it keeps what was typed and reads
  * its data once. Its title is not repeated below the tab that says it. */
 export function Sections({
@@ -58,12 +60,6 @@ export function Sections({
     heading.current?.focus();
   }, [shown]);
 
-  function searchFor(key: string): string {
-    const next = new URLSearchParams(params);
-    next.set('section', key);
-    return `?${next.toString()}`;
-  }
-
   const listed = (groups ?? [{ title: undefined, keys: items.map((item) => item.key) }]).map((group) => ({
     title: group.title,
     items: group.keys.flatMap((key) => items.filter((item) => item.key === key)),
@@ -79,7 +75,7 @@ export function Sections({
         <select
           aria-label={t('kit.sections')}
           value={shown}
-          onChange={(event) => void navigate({ search: searchFor(event.target.value) })}
+          onChange={(event) => void navigate({ search: sectionAddress(event.target.value) })}
         >
           {listed.map((group) =>
             group.title === undefined ? (
@@ -97,7 +93,7 @@ export function Sections({
             <ul>
               {group.items.map((item) => (
                 <li key={item.key}>
-                  <Link to={{ search: searchFor(item.key) }} aria-current={item.key === shown ? 'true' : undefined}>
+                  <Link to={{ search: sectionAddress(item.key) }} aria-current={item.key === shown ? 'true' : undefined}>
                     {item.title}
                   </Link>
                   {unsaved.has(item.key) ? <span className="unsaved">{t('kit.unsaved')}</span> : null}
@@ -128,7 +124,9 @@ export function Sections({
                 </h2>
                 <SectionScope onUnsaved={(on) => mark(item.key, on)}>
                   <TitleSlot value={item.key === shown ? slot : null}>
-                    <SidePanelScope>{item.body}</SidePanelScope>
+                    <SectionShown value={item.key === shown}>
+                      <SidePanelScope>{item.body}</SidePanelScope>
+                    </SectionShown>
                   </TitleSlot>
                 </SectionScope>
               </section>
@@ -159,12 +157,18 @@ export function SpecPage({
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const items = entry.functions.map((name): SectionItem => {
     const panels = panelsOf(spec[name]);
+    const firstList = panels.findIndex((panel) => panel.kind === 'list');
     return {
       key: name,
       title: t(`pages.${entry.id}.${name}`),
       locked: panels.map(widenedBy).find((feature) => feature !== undefined && !licensed(feature)),
       body: panels.map((panel, at) => (
-        <PanelView key={`${name}-${at}`} panel={panel} lead={at === leadPanel(panels)} />
+        <PanelView
+          key={`${name}-${at}`}
+          panel={panel}
+          lead={at === leadPanel(panels)}
+          addressed={at === firstList && !publicPageIds.has(entry.id)}
+        />
       )),
     };
   });
@@ -174,7 +178,7 @@ export function SpecPage({
       {list !== undefined ? (
         <SidePanelScope>
           <section aria-labelledby={`${entry.id}-title`}>
-            <PanelView panel={list} lead />
+            <PanelView panel={list} lead addressed />
           </section>
         </SidePanelScope>
       ) : items.length > 1 && !publicPageIds.has(entry.id) ? (

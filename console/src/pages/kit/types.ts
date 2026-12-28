@@ -70,6 +70,10 @@ export interface WindowSpec {
   fixed?: boolean;
 }
 
+/** A query parameter the reader may set: any text, or one of `options` (their texts are
+ * `options.<name>.<value>`). `q` is the text field of the list. */
+export type Filter = string | { name: string; options: readonly string[] };
+
 /** A row's own read: its document, and the body of a request log under its own permission. */
 export interface RowDetail {
   path: string;
@@ -92,8 +96,10 @@ export interface ListPanel {
   /** The row field that tells two rows of one name apart: the organization a setting is of. */
   scopeField?: string;
   columns?: readonly string[];
-  /** Query parameters the reader may set (`q`, `state`): sent only when filled in. */
-  filters?: readonly string[];
+  /** What the reader may narrow the list by: sent only when set. */
+  filters?: readonly Filter[];
+  /** What the text of `q` is looked for in (`search.*`). Of a key only its start is sent. */
+  search?: 'key' | 'team' | 'user';
   /** `{name}` segments of `path` are asked for before the list is read; row actions and the
    * create form see them too. */
   rowActions?: readonly RowAction[];
@@ -244,8 +250,8 @@ export interface ReportPanel {
   kind: 'report';
   path: string;
   window?: WindowSpec;
-  /** Query parameters the reader may set (`group_by`, `granularity`), sent only when filled in. */
-  filters?: readonly string[];
+  /** What the reader may narrow or group the report by: sent only when set. */
+  filters?: readonly Filter[];
 }
 
 export type WidgetName =

@@ -1,12 +1,14 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { ApiError } from '../api/errors';
 import { request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
-import { strictI18n } from '../test/harness';
+import { renderApp, signIn, strictI18n } from '../test/harness';
 import {
+  addFilter,
   closePanel,
   createKey,
   definePageCases,
@@ -18,10 +20,12 @@ import {
   openTab,
   rowAction,
   say,
+  searchList,
   sectionOf,
   settled,
   stubRows,
   watchWrites,
+  wire,
 } from '../test/pages';
 import { specs } from './registry';
 import { panelsOf } from './kit/types';
@@ -404,6 +408,144 @@ describe('tenancy', () => {
     // It is the same field: the focus and what was typed are still there.
     await userEvent.keyboard('on');
     expect(within(form).getByRole('textbox', { name: say('fields.team_id') })).toHaveValue('typed-on');
+  });
+
+  /** What the address says after the path. */
+  const address = () => Object.fromEntries(new URLSearchParams(screen.getByTestId('location').textContent?.split('?')[1]));
+
+  /** The Back button of the browser. */
+  function Back() {
+    const navigate = useNavigate();
+    return (
+      <button type="button" onClick={() => void navigate(-1)}>
+        back
+      </button>
+    );
+  }
+  const goBack = () => userEvent.click(screen.getByRole('button', { name: 'back' }));
+
+  /** Shows the administrator what is at `path`, and a new key of the member's team there is. */
+  async function showWithKey(path: (key: { id: string; name: string; team: string }) => string) {
+    const gateway = wire();
+    await signIn(gateway.admin);
+    const { team_id: team, user_id: owner } = gateway.member;
+    const name = `listed-${crypto.randomUUID()}`;
+    const id = await createKey(team, name, owner);
+    renderApp(path({ id, name, team }), <Back />);
+    return { id, name, team };
+  }
+  const keyList = () => sectionOf('api-keys', 'list_filter_search');
+  const details = (name: string) => ({ name: say('kit.detailOf').replace('{{name}}', name) });
+
+  it('pages_tenancy::filters_live_in_the_address', async () => {
+    const { id, name, team } = await showWithKey((key) => `/api-keys?q=${key.name}&bogus=1`);
+    const section = await keyList();
+    await within(section).findByText(name);
+    expect(within(section).getByLabelText(say('fields.q'))).toHaveValue(name);
+
+    // A filter that is typed is not one that is set. Setting it is no step to go back from.
+    const { apply } = await addFilter(section, 'team_id', team);
+    expect(address()).toEqual({ q: name, bogus: '1' });
+    await apply();
+    await waitFor(() => expect(address()).toEqual({ q: name, bogus: '1', team_id: team }));
+    const { data } = await request<{ name: string }>('GET', `/admin/v1/teams/${team}`);
+    await within(section).findByText(`${say('fields.team_id')}: ${data.name}`);
+
+    // An opened row is one: Back closes it and leaves the filters.
+    const panel = await openRow(section, id);
+    await waitFor(() => expect(address()['open']).toBe(id));
+    await goBack();
+    await waitFor(() => expect(panel).not.toBeInTheDocument());
+    expect(address()).toEqual({ q: name, bogus: '1', team_id: team });
+    await goBack();
+    expect(address()).toEqual({ q: name, bogus: '1', team_id: team });
+
+    // Closing it says so in the address, and so does the button of a filter.
+    await closePanel(await openRow(section, id));
+    expect(address()['open']).toBeUndefined();
+    const off = say('kit.removeFilter').replace('{{name}}', say('fields.team_id'));
+    await userEvent.click(within(section).getByRole('button', { name: off }));
+    await waitFor(() => expect(address()).toEqual({ q: name, bogus: '1' }));
+  });
+
+  it('pages_tenancy::a_pasted_key_is_never_sent_whole', async () => {
+    await openAs('admin', 'api-keys');
+    const section = await keyList();
+    await settled(section);
+    const rest = 'x'.repeat(32);
+    const sent: string[] = [];
+    const live = runtime.fetch;
+    runtime.fetch = (input, init) => {
+      sent.push(String(input));
+      return live(input, init);
+    };
+    const field = within(section).getByLabelText(say('fields.q'));
+    await userEvent.click(field);
+    await userEvent.paste(`sk-1a2b3c4d-${rest}`);
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(sent.map((url) => new URL(url).searchParams.get('q'))).toEqual(['1a2b3c4d']));
+    expect(field).toHaveValue('1a2b3c4d');
+    expect(address()).toEqual({ q: '1a2b3c4d' });
+    // Pasted over its own start, it is cut again.
+    await userEvent.clear(field);
+    await userEvent.paste(`sk-1a2b3c4d-${rest}`);
+    await userEvent.keyboard('{Enter}');
+    expect(field).toHaveValue('1a2b3c4d');
+    expect(sent.join()).not.toContain(rest);
+  });
+
+  it('pages_tenancy::a_filter_on_a_deleted_team_shows_its_id', async () => {
+    const gone = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+    const { name } = await showWithKey(() => `/api-keys?team_id=${gone}`);
+    const section = await keyList();
+    await within(section).findByText(`${say('fields.team_id')}: ${gone}`);
+    await settled(section);
+    expect(within(section).queryByText(name)).toBeNull();
+    const off = say('kit.removeFilter').replace('{{name}}', say('fields.team_id'));
+    await userEvent.click(within(section).getByRole('button', { name: off }));
+    await searchList(section, name);
+    await within(section).findByText(name);
+    expect(address()).toEqual({ q: name });
+  });
+
+  it('pages_tenancy::a_row_from_the_address_is_read_by_its_id', async () => {
+    // The list does not have the key: nothing in it has this name.
+    const { id, name } = await showWithKey((key) => `/api-keys?q=no-such-key&open=${key.id}`);
+    const section = await keyList();
+    const panel = await within(section).findByRole('group', details(name));
+    await within(section).findByText(say('kit.emptyFiltered'));
+    // It is a row like any other: what can be done with it, and what that made of it.
+    await userEvent.click(within(panel).getByRole('button', { name: `${say('actions.block')} ${id}` }));
+    await within(panel).findByRole('button', { name: `${say('actions.unblock')} ${id}` });
+    await closePanel(panel);
+    expect(address()).toEqual({ q: 'no-such-key' });
+    cleanup();
+
+    // One that is not there is said in the panel, and the list is as it is.
+    const gone = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+    renderApp(`/api-keys?q=${name}&open=${gone}`);
+    const again = await keyList();
+    const empty = await within(again).findByRole('group', details(gone));
+    await within(empty).findByRole('alert');
+    expect(within(empty).queryByRole('button', { name: `${say('actions.block')} ${gone}` })).toBeNull();
+    await within(again).findByText(name);
+  });
+
+  it('pages_tenancy::another_section_starts_without_filters', async () => {
+    const gateway = wire();
+    await signIn(gateway.admin);
+    renderApp('/teams?section=crud&q=console&open=01ARZ3NDEKTSV4RRFFQ69G5FAV', <Back />);
+    const section = await screen.findByRole('region', { name: say('pages.teams.crud') });
+    await waitFor(() => expect(within(section).getByLabelText(say('fields.q'))).toHaveValue('console'));
+    await sectionOf('teams', 'deleted_teams_view');
+    expect(address()).toEqual({ section: 'deleted_teams_view' });
+    await sectionOf('teams', 'crud');
+    expect(address()).toEqual({ section: 'crud' });
+    expect(within(section).getByLabelText(say('fields.q'))).toHaveValue('');
+    // Back is back to what was there.
+    await goBack();
+    await goBack();
+    await waitFor(() => expect(within(section).getByLabelText(say('fields.q'))).toHaveValue('console'));
   });
 
   it('pages_tenancy::group_budget_is_a_read_only_report_of_the_scopes_access_group_balances', async () => {

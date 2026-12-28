@@ -110,8 +110,8 @@ describe('admin-panel', () => {
 
     const mapping = await sectionOf('admin-panel', 'group_to_role_mapping');
     expect(await heading('group_to_role_mapping')).toHaveFocus();
-    expect(screen.getByTestId('location')).toHaveTextContent('kept=1');
-    expect(screen.getByTestId('location')).toHaveTextContent('section=group_to_role_mapping');
+    // What else the address said was of the section that was left.
+    expect(screen.getByTestId('location')).toHaveTextContent(/\?section=group_to_role_mapping$/);
     const user = userEvent.setup();
     await user.type(within(mapping).getByLabelText(say('fields.idp_id')), 'half-typed');
     await settled(await sectionOf('admin-panel', 'user_banner'));

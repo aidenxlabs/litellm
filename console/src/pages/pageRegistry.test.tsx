@@ -4,8 +4,10 @@ import { describe, expect, it } from 'vitest';
 
 import en from '../i18n/locales/en.json';
 import { builtPageIds, specs } from './registry';
+import { filterName } from './kit/listAddress';
 import { flatten } from './kit/settingDraft';
 import { panelsOf } from './kit/types';
+import type { Filter } from './kit/types';
 import { pathParams } from './kit/write';
 import { adminPanelGroups } from './specs/adminPanel';
 import { pages, publicPageIds } from '../routes';
@@ -79,15 +81,23 @@ describe('page registry', () => {
     const missing = new Set<string>();
     const walk = (value: unknown, at: string): void => {
       if (typeof value !== 'object' || value === null) return;
-      const held = value as { kind?: unknown; path?: unknown; filters?: unknown; fields?: unknown };
+      const held = value as { kind?: unknown; path?: unknown; filters?: unknown; search?: unknown; fields?: unknown };
       // The fields of a setting are named by their place in its document: the next case has them.
       if (held.kind === 'setting') return;
+      const filters = Array.isArray(held.filters) ? (held.filters as Filter[]) : [];
       const names = [
         ...(typeof held.path === 'string' ? pathParams(held.path) : []),
-        ...(Array.isArray(held.filters) ? (held.filters as string[]) : []),
+        ...filters.map(filterName),
         ...(Array.isArray(held.fields) ? (held.fields as { name: string; label?: string }[]).map((field) => field.label ?? field.name) : []),
       ];
       for (const name of names) if (messages[`fields.${name}`] === undefined) missing.add(`${at}: ${name}`);
+      const texts = [
+        ...filters.flatMap((filter) =>
+          typeof filter === 'string' ? [] : filter.options.map((option) => `options.${filter.name}.${option}`),
+        ),
+        ...(typeof held.search === 'string' ? [`search.${held.search}`] : []),
+      ];
+      for (const text of texts) if (messages[text] === undefined) missing.add(`${at}: ${text}`);
       for (const one of Object.values(value)) walk(one, at);
     };
     for (const [id, spec] of Object.entries(specs)) {

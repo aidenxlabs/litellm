@@ -6,9 +6,23 @@ import { ApiError } from '../api/errors';
 import { dataPlaneRequest, request, runtime } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { renderApp, signIn, strictI18n } from '../test/harness';
-import { definePageCases, entryOf, offeredIn, openAs, openCreate, openRow, plantSecrets, rowAction, say, sectionOf, settled, wire } from '../test/pages';
+import {
+  definePageCases,
+  entryOf,
+  offeredIn,
+  openAs,
+  openCreate,
+  openRow,
+  plantSecrets,
+  rowAction,
+  say,
+  searchList,
+  sectionOf,
+  settled,
+  wire,
+} from '../test/pages';
 import { panelsOf } from './kit/types';
-import { defaultWindow, windowFault } from './kit/window';
+import { defaultWindow, presetsOf, windowFault, windowOf } from './kit/window';
 import { specs } from './registry';
 import {
   DEFAULT_PROMPT,
@@ -247,6 +261,7 @@ describe('usage', () => {
       await user.type(input, value);
     };
     const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    await user.selectOptions(within(section).getByLabelText(say('kit.window')), 'dates');
     await set('from', ago(40));
     await set('to', new Date().toISOString());
     await user.click(within(section).getByRole('button', { name: say('actions.apply_window') }));
@@ -279,7 +294,61 @@ describe('usage', () => {
     const fresh = defaultWindow(logs, new Date('2026-06-15T12:00:00Z'));
     expect(fresh).toEqual({ from: '2026-06-14T12:00:00.000Z', to: '2026-06-15T12:00:00.000Z' });
     expect(windowFault(logs, fresh)).toBeUndefined();
-    expect(defaultWindow(spend, new Date('2026-06-15T12:00:00Z'))).toEqual({ from: '2026-05-17', to: '2026-06-16' });
+    const now = new Date('2026-06-15T12:00:00Z');
+    expect(defaultWindow(spend, now)).toEqual({ from: '2026-05-17', to: '2026-06-16' });
+    // Seven days are seven, today among them, whether the end is counted or not.
+    expect(defaultWindow(days, now)).toEqual({ from: '2026-06-09', to: '2026-06-15' });
+    expect(windowOf('week', spend, now)).toEqual({ from: '2026-06-09', to: '2026-06-16' });
+    expect(windowOf('hour', logs, now)).toEqual({ from: '2026-06-15T11:00:00.000Z', to: '2026-06-15T12:00:00.000Z' });
+    // Only what the route takes is offered, and nothing shorter than a day of a read by days.
+    expect(presetsOf(logs)).toEqual(['hour', 'day', 'week', 'month', 'dates']);
+    expect(presetsOf(spend)).toEqual(['week', 'month', 'dates']);
+    expect(presetsOf({ days: 7, maxDays: 14 })).toEqual(['week', 'dates']);
+  });
+
+  it('pages_usage::a_time_range_is_chosen_from_a_list', async () => {
+    const named = (presets: string[]) => presets.map((preset) => say(`window.${preset}`));
+    const offered = (section: HTMLElement) =>
+      within(within(section).getByLabelText(say('kit.window'))).getAllByRole('option').map((option) => option.textContent);
+    const span = (url: string | undefined) => {
+      const { searchParams } = new URL(url ?? '');
+      return (Date.parse(searchParams.get('to') ?? '') - Date.parse(searchParams.get('from') ?? '')) / 3_600_000;
+    };
+    await openAs('admin', 'logs');
+    const section = await sectionOf('logs', LOGS);
+    await settled(section);
+    expect(offered(section)).toEqual(named(['hour', 'day', 'week', 'month', 'dates']));
+    const range = within(section).getByLabelText(say('kit.window'));
+    expect(range).toHaveValue('day');
+    const urls = spy();
+    await userEvent.selectOptions(range, 'hour');
+    await waitFor(() => expect(urls).toHaveLength(1));
+    expect(span(urls[0])).toBe(1);
+    expect(screen.getByTestId('location')).toHaveTextContent(/range=hour$/);
+    // Read again, it is the last hour by then.
+    await settled(section);
+    await userEvent.click(within(document.body).getByRole('button', { name: say('actions.reload') }));
+    await waitFor(() => expect(urls).toHaveLength(2));
+    expect(span(urls[1])).toBe(1);
+    const end = (url: string | undefined) => Date.parse(new URL(url ?? '').searchParams.get('to') ?? '');
+    expect(end(urls[1])).toBeGreaterThan(end(urls[0]));
+
+    // The dates are only there for who wants to type them, and start with what was shown.
+    expect(within(section).queryByLabelText(say('fields.from'))).toBeNull();
+    await userEvent.selectOptions(range, 'dates');
+    expect(urls).toHaveLength(2);
+    const typed = (name: string) => (within(section).getByLabelText(say(`fields.${name}`)) as HTMLInputElement).value;
+    expect(Date.parse(typed('to')) - Date.parse(typed('from'))).toBe(3_600_000);
+    await userEvent.selectOptions(range, 'week');
+    expect(within(section).queryByLabelText(say('fields.from'))).toBeNull();
+    await waitFor(() => expect(span(urls[2])).toBe(7 * 24));
+
+    // A report by days has no hours.
+    cleanup();
+    await openAs('admin', 'usage');
+    const report = await sectionOf('usage', 'user_agent_analytics');
+    await settled(report);
+    expect(offered(report)).toEqual(named(['week', 'month', 'dates']));
   });
 
   it('pages_usage::sampled_rows_show_the_sampled_data_notice', async () => {
@@ -393,8 +462,7 @@ describe('usage', () => {
     await openAs('admin', 'teams');
     const section = await sectionOf('teams', 'crud');
     const user = userEvent.setup();
-    await user.type(within(section).getByLabelText(say('fields.q')), 'console');
-    await user.click(within(section).getByRole('button', { name: say('actions.filter') }));
+    await searchList(section, 'console');
     await settled(section);
     // What the leading list of a section offers stands beside the title of the page.
     const bar = screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement;
@@ -489,8 +557,7 @@ describe('usage', () => {
     await within(section).findAllByText('planted-secret');
     const user = userEvent.setup();
     const filter = () => within(section).getByLabelText(say('fields.q'));
-    await user.type(filter(), 'no-key-has-this-name');
-    await user.click(within(section).getByRole('button', { name: say('actions.filter') }));
+    await searchList(section, 'no-key-has-this-name');
     await within(section).findByText(say('kit.emptyFiltered'));
     const nothingYet = (action: string) => say('kit.emptyCreate').replace('{{action}}', say(`actions.${action}`));
     expect(within(section).queryByText(nothingYet('create_key'))).toBeNull();

@@ -239,6 +239,7 @@ test('controls_have_the_sizes_of_the_design', async ({ page }) => {
     await page.emulateMedia({ colorScheme });
     await page.goto(consoleUrl('/usage'));
     const main = page.getByRole('main');
+    await main.getByLabel('Time range').first().selectOption('dates');
     const field = main.getByLabel('From').first();
     await expect(field).toBeVisible();
     const button = main.getByRole('button', { name: 'Load' }).first();
@@ -298,7 +299,8 @@ test('controls_tabs_and_cards_have_the_form_of_the_design', async ({ page }) => 
     await page.goto(consoleUrl('/teams'));
     const table = page.getByRole('main').getByRole('table').first();
     await expect(table).toBeVisible();
-    const box = page.locator('.table-scroll').first();
+    // The list has the frame: the table is inside it with what it is narrowed by.
+    const box = page.locator('.list').first();
     await expect(box).toHaveCSS('border-top-left-radius', '12px');
     await expect(box).toHaveCSS('border-top-width', '1px');
     await expect(box).toHaveCSS('box-shadow', 'none');

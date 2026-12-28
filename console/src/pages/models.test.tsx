@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { request } from '../api/request';
 import { clearBrowserCookies } from '../test/gateway';
 import { signIn, strictI18n } from '../test/harness';
-import { definePageCases, offeredIn, openAs, openCreate, openRow, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
+import { addFilter, definePageCases, offeredIn, openAs, openCreate, openRow, say, sectionOf, settled, watchReplies, wire } from '../test/pages';
 import { panelsOf } from './kit/types';
 import { specs } from './registry';
 
@@ -154,7 +154,6 @@ describe('models', () => {
       )?.price;
     const user = userEvent.setup();
     const section = await sectionOf('cost-tracking', 'price_overrides');
-    const search = await within(section).findByRole('search');
     const offered = (panel: HTMLElement) =>
       ['edit', 'edit_org'].filter((name) => within(panel).queryByRole('form', { name: say(`actions.${name}`) }) !== null);
     const actionsOf = (panel: HTMLElement) =>
@@ -164,7 +163,7 @@ describe('models', () => {
     const priceIn = (form: HTMLElement) => within(form).getByLabelText(say('fields.price'));
 
     // An organization that is typed but not applied does not change what the rows are.
-    await user.type(within(search).getByLabelText(say('fields.org_id')), org);
+    const { apply } = await addFilter(section, 'org_id', org);
     const panel = await openRow(section, key);
     expect(offered(panel)).toEqual(['edit']);
     expect(actionsOf(panel)).toEqual(['remove']);
@@ -172,7 +171,7 @@ describe('models', () => {
     fireEvent.change(priceIn(own), { target: { value: '{"output_cost_per_token": 0.5}' } });
 
     // Applied, the open row is the organization's: its price, and nothing of what was typed before.
-    await user.click(within(search).getByRole('button', { name: say('actions.filter') }));
+    await apply();
     const form = await within(section).findByRole('form', { name: say('actions.edit_org') });
     const beside = form.closest<HTMLElement>('[role="group"]') ?? form;
     expect(offered(beside)).toEqual(['edit_org']);

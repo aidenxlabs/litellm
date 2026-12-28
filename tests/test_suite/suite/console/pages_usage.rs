@@ -24,6 +24,7 @@ async fn usage_pages_vitest_suite_passes_against_a_real_gateway() {
             "pages_usage::money_comes_only_from_spend_endpoints",
             "pages_usage::windows_longer_than_the_api_cap_are_blocked_in_the_form",
             "pages_usage::window_rules_match_the_gateway_caps",
+            "pages_usage::a_time_range_is_chosen_from_a_list",
             "pages_usage::sampled_rows_show_the_sampled_data_notice",
             "pages_usage::state_columns_colour_the_values_they_know",
             "pages_usage::request_logs_follow_the_cursor",

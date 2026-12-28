@@ -190,6 +190,25 @@ export async function openCreate(scope: HTMLElement, action = 'create'): Promise
   return within(scope).findByRole('group', { name });
 }
 
+/** Searches the list in `scope` for `text`; nothing is no search. */
+export async function searchList(scope: HTMLElement, text: string): Promise<void> {
+  const field = await within(scope).findByLabelText(say('fields.q'));
+  await userEvent.clear(field);
+  await userEvent.type(field, `${text}{Enter}`);
+}
+
+/** Adds the filter `name` to what the list in `scope` is narrowed by; `apply` sends it. */
+export async function addFilter(scope: HTMLElement, name: string, value: string): Promise<{ apply: () => Promise<void> }> {
+  const bar = await within(scope).findByRole('search');
+  await userEvent.click(within(bar).getByRole('button', { name: say('kit.addFilter') }));
+  await userEvent.click(within(bar).getByRole('menuitem', { name: say(`fields.${name}`) }));
+  const field = within(bar).getByLabelText(say(`fields.${name}`));
+  expect(field).toHaveFocus();
+  if (field instanceof HTMLSelectElement) await userEvent.selectOptions(field, value);
+  else await userEvent.type(field, value);
+  return { apply: () => userEvent.click(within(bar).getByRole('button', { name: say('actions.filter') })) };
+}
+
 /** Opens the details of row `id` of the list in `scope`, or of its first row; their panel. */
 export async function openRow(scope: HTMLElement, id?: string): Promise<HTMLElement> {
   const named = (name: string) => name.startsWith(`${say('actions.details')} `) && (id === undefined || name.endsWith(` ${id}`));

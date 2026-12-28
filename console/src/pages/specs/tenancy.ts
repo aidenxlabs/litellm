@@ -59,7 +59,8 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
     list_filter_search: list(KEYS, {
       detail: { path: `${KEYS}/{id}` },
       columns: ['id', 'name', 'state', 'team_id', 'prefix', 'expires_at', 'version'],
-      filters: ['q', 'state', 'project_id'],
+      filters: ['q', { name: 'state', options: ['active', 'expired', 'rotating', 'blocked', 'revoked'] }, 'team_id', 'project_id'],
+      search: 'key',
     }),
     create_incl_service_account_and_agent_key: form('create', {
       method: 'POST',
@@ -372,6 +373,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${TEAMS}/{id}` },
         columns: ['id', 'name', 'org_id', 'blocked', 'version'],
         filters: ['q'],
+        search: 'team',
         create: {
           method: 'POST',
           path: TEAMS,
@@ -510,6 +512,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${USERS}/{id}` },
         columns: ['id', 'email', 'status', 'platform_role', 'display_name', 'version'],
         filters: ['q', 'role', 'org_id'],
+        search: 'user',
         create: { method: 'POST', path: USERS, needs: 'users:write', fields: [text('email', true), text('platform_role')] },
         rowActions: [
           row('block', 'POST', `${USERS}/{id}/block`, { confirm: true, needs: 'users:write' }),

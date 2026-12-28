@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 
 import { request, runtime } from '../../api/request';
 import { readCsrfToken } from '../../auth/csrf';
@@ -16,6 +17,9 @@ import { ApiError, toApiError } from '../../api/errors';
 import { TitleActions, TitleSlot } from '../../shell/Layout';
 import { Failure, Notice } from './Failure';
 import { IntegrationForm } from './IntegrationForm';
+import { ListBar } from './ListBar';
+import { readAddress, writeAddress } from './listAddress';
+import type { Addressed, ListState } from './listAddress';
 import { ObjectPicker, objectKindOf } from './ObjectPicker';
 import { SecretOnce } from './SecretOnce';
 import { SettingForm, isConflict } from './SettingForm';
@@ -35,9 +39,8 @@ import type {
   SettingPanel,
   Submit,
   UploadPanel,
-  WindowSpec,
 } from './types';
-import { defaultWindow, windowFault } from './window';
+import { windowNow } from './window';
 import { FieldError, applies, fillPath, isSecret, pathParams, perform, prefill, rowBody, versionOf } from './write';
 import type { Read, Values } from './write';
 import { WidgetView } from '../widgets/WidgetView';
@@ -348,83 +351,6 @@ function ParamGate({
   );
 }
 
-/** The `from` and `to` of a window, prefilled; a window the gateway would refuse is refused here,
- * and nothing is sent. */
-function WindowBar({
-  spec,
-  applied,
-  onApply,
-}: {
-  spec: WindowSpec;
-  applied: Values;
-  onApply: (values: Values) => void;
-}) {
-  const { t } = useTranslation();
-  const [draft, setDraft] = useState<Values>(applied);
-  const [fault, setFault] = useState<ReturnType<typeof windowFault>>(undefined);
-  return (
-    <form
-      aria-label={t('kit.window')}
-      onSubmit={(event) => {
-        event.preventDefault();
-        const found = windowFault(spec, draft);
-        setFault(found);
-        if (found === undefined) {
-          onApply({ from: (draft['from'] ?? '').trim(), to: (draft['to'] ?? '').trim() });
-        }
-      }}
-    >
-      {(['from', 'to'] as const).map((name) => (
-        <FieldInput
-          key={name}
-          field={{ name }}
-          value={draft[name] ?? ''}
-          onChange={(value) => setDraft((held) => ({ ...held, [name]: value }))}
-          invalid={fault !== undefined}
-        />
-      ))}
-      <button type="submit">{t('actions.apply_window')}</button>
-      {fault === undefined ? null : (
-        <p role="alert">
-          {fault === 'long'
-            ? t('kit.windowTooLong', { days: spec.maxDays })
-            : fault === 'order'
-              ? t('kit.windowOrder')
-              : t('kit.windowInvalid')}
-        </p>
-      )}
-    </form>
-  );
-}
-
-/** The query parameters a reader may set, sent only when filled in. */
-function FilterBar({ names, onApply }: { names: readonly string[]; onApply: (values: Values) => void }) {
-  const { t } = useTranslation();
-  const [draft, setDraft] = useState<Values>({});
-  if (names.length === 0) return null;
-  return (
-    <form
-      role="search"
-      aria-label={t('kit.filter')}
-      onSubmit={(event) => {
-        event.preventDefault();
-        onApply(draft);
-      }}
-    >
-      {names.map((name) => (
-        <FieldInput
-          key={name}
-          field={{ name }}
-          value={draft[name] ?? ''}
-          onChange={(value) => setDraft((held) => ({ ...held, [name]: value }))}
-          invalid={false}
-        />
-      ))}
-      <button type="submit">{t('actions.filter')}</button>
-    </form>
-  );
-}
-
 /** The states the gateway names whose meaning the console colours, by tone. */
 const TONES = {
   ok: ['active', 'approved', 'verified', 'succeeded', 'completed', 'ready', 'healthy', 'connected'],
@@ -458,6 +384,44 @@ const labelOf = (row: Row, idFields: readonly string[]): string =>
 
 /** What tells a row from the others; a row without a name is told by all it holds. */
 const idOf = (row: Row, idFields: readonly string[]): string => labelOf(row, idFields) || JSON.stringify(row);
+
+/** Whether the section a panel is in is the one that is shown: the address speaks of no other. */
+export const SectionShown = createContext(true);
+
+/** What the reader chose of a list or a report, and how to change it. The one that is `addressed` keeps it
+ * in the address while its section is shown: another filter takes the place of the last one there, and an
+ * opened row is a step the reader can go back from. */
+function useListState(
+  panel: Addressed,
+  addressed: boolean,
+): [ListState, (next: Partial<ListState>, step?: 'push' | 'replace') => void] {
+  const [params, setParams] = useSearchParams();
+  const shown = useContext(SectionShown);
+  const [held, setHeld] = useState('');
+  const written = (state: ListState) => writeAddress(new URLSearchParams(), panel, state).toString();
+  const now = addressed && shown ? written(readAddress(params, panel)) : held;
+  if (now !== held) setHeld(now);
+  const state = useMemo(() => readAddress(new URLSearchParams(now), panel), [now, panel]);
+  // A change can come late, from a reply to what was sent: it is made to what is chosen by then, and not
+  // at all once the reader has left the page.
+  const latest = useRef<{ state: ListState; inAddress: boolean; setParams: typeof setParams } | undefined>(undefined);
+  useEffect(() => {
+    latest.current = { state, inAddress: addressed && shown, setParams };
+    return () => {
+      latest.current = undefined;
+    };
+  });
+  return [
+    state,
+    (next, step = 'replace') => {
+      const at = latest.current;
+      if (at === undefined) return;
+      const whole = { ...at.state, ...next };
+      if (at.inAddress) at.setParams((before) => writeAddress(before, panel, whole), { replace: step === 'replace' });
+      else setHeld(written(whole));
+    },
+  ];
+}
 
 /** The names a column shows for ids, by id. */
 function useNames(names: ListPanel['names']): ReadonlyMap<string, string> {
@@ -837,6 +801,7 @@ function RowDetailView({
   round,
   rereading,
   onReread,
+  onRead,
 }: {
   detail: RowDetail | undefined;
   row: Row;
@@ -852,6 +817,8 @@ function RowDetailView({
   rereading: boolean;
   /** Reads the row and its list again. */
   onReread: () => void;
+  /** Told what the row's own read says. */
+  onRead: (doc: unknown) => void;
 }) {
   const { t } = useTranslation();
   const { can } = useMe();
@@ -869,6 +836,9 @@ function RowDetailView({
     reload();
   }, [round, reload]);
   const single = state.status === 'ready' ? state.data : undefined;
+  useEffect(() => {
+    if (single !== undefined) onRead(single.doc);
+  }, [single]);
   const read = useMemo(() => single ?? { doc: row, etag: undefined }, [single, row]);
   const [shown, setShown] = useState<string | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
@@ -1007,11 +977,23 @@ function RowTabs({
   );
 }
 
-function ListView({ panel, lead, given }: { panel: ListPanel; lead: boolean; given: Values | undefined }) {
+function ListView({
+  panel,
+  lead,
+  addressed,
+  given,
+}: {
+  panel: ListPanel;
+  lead: boolean;
+  addressed: boolean;
+  given: Values | undefined;
+}) {
   return (
     <>
       <LicenseNotice feature={panel.create?.widens} />
-      <ParamGate path={panel.path} given={given}>{(context) => <ListData panel={panel} lead={lead} context={context} />}</ParamGate>
+      <ParamGate path={panel.path} given={given}>
+        {(context) => <ListData panel={panel} lead={lead} addressed={addressed} context={context} />}
+      </ParamGate>
     </>
   );
 }
@@ -1023,38 +1005,54 @@ function nextCursor(data: unknown): string | undefined {
 }
 
 /** What stands beside a list: the form of a new entry or another of its forms, or one row. */
-type Beside = { opener: HTMLElement } & (
-  | { kind: 'form'; form: Omit<FormPanel, 'kind'> }
-  | { kind: 'row'; id: string; at: number; row: Row; filters: Values }
-);
+type Beside =
+  | { kind: 'form'; form: Omit<FormPanel, 'kind'>; opener: HTMLElement }
+  | {
+      kind: 'row';
+      id: string;
+      /** Its place in the list; none when the list that was read does not have it and it was asked for by
+       * its id. */
+      at: number | undefined;
+      /** What is known of it: of one asked for by its id no more than that until it is read. */
+      row: Row;
+      read: boolean;
+      filters: Values;
+      opener: HTMLElement | null;
+    };
 
 function ListData({
   panel,
   lead,
+  addressed,
   context,
 }: {
   panel: ListPanel;
   lead: boolean;
+  addressed: boolean;
   context: Readonly<Record<string, string>>;
 }) {
   const { t } = useTranslation();
   const offered = useOffered();
   const beside = useSidePanel();
   const base = fillPath(panel.path, context);
-  const [applied, setApplied] = useState<Values>({});
-  // How often the filters were cleared: their fields start over.
-  const [cleared, setCleared] = useState(0);
-  const [span, setSpan] = useState<Values>(() =>
-    panel.window === undefined ? {} : defaultWindow(panel.window),
-  );
-  const path = withQuery(base, { ...span, ...applied });
-  // What was read stays with the filters it was read with: they say which organization a row is of.
+  const [chosen, choose] = useListState(panel, addressed);
+  const { filters: applied, window: span, open } = chosen;
+  // What was read stays with the filters it was read with: they say which organization a row is of. A
+  // time range is of the moment it is read, so that reading it again finds what came since.
   const { state, reload, rereading } = useLoad(
-    async (signal) => ({ reply: (await request<unknown>('GET', path, { signal })).data, filters: applied }),
-    path,
+    async (signal) => {
+      const path = withQuery(base, { ...windowNow(panel.window, span), ...applied });
+      return { path, reply: (await request<unknown>('GET', path, { signal })).data, filters: applied };
+    },
+    withQuery(base, { ...span, ...applied }),
     panel.poll === undefined ? undefined : panel.poll * 1000,
   );
   const [shown, setShown] = useState<Beside | undefined>(undefined);
+  // What is shown by the time a write is answered.
+  const latest = useRef(shown);
+  useEffect(() => {
+    latest.current = shown;
+  });
   // How often the row that is shown was written or found out of date: its details are read again.
   const [written, setWritten] = useState(0);
   // The secrets row actions returned, and whether the form beside the list shows one.
@@ -1072,21 +1070,39 @@ function ListData({
   useEffect(() => {
     setExtra(undefined);
     setMoreFailure(undefined);
+  }, [state]);
+
+  const single = panel.detail !== undefined;
+  /** The row whose details are open is told by the address where a row can be read by its id. */
+  const close = () => {
+    if (single) choose({ open: undefined });
+    else setShown(undefined);
+  };
+  useEffect(() => {
+    const held = shown?.kind === 'row' ? shown : undefined;
+    const wanted = single ? open : held?.id;
+    if (wanted === undefined) {
+      if (held !== undefined) setShown(undefined);
+      return;
+    }
     if (state.status !== 'ready') return;
     const { reply, filters } = state.data;
     const rows = rowsOf(reply, panel.items) ?? [];
-    const whole = nextCursor(reply) === undefined;
-    // The panel follows its row; once the list is there without it, the row is gone.
-    setShown((held) => {
-      if (held?.kind !== 'row') return held;
-      const is = (row: Row | undefined) => row !== undefined && idOf(row, idFields) === held.id;
-      const row = is(rows[held.at]) ? rows[held.at] : rows.find(is);
-      if (row !== undefined) return { ...held, row, filters };
-      return whole ? undefined : held;
-    });
-  }, [state, panel.items, idFields]);
+    const same = held?.id === wanted ? held : undefined;
+    const is = (row: Row | undefined) => row !== undefined && idOf(row, idFields) === wanted;
+    const at = same?.at !== undefined && is(rows[same.at]) ? same.at : rows.findIndex(is);
+    const row = rows[at];
+    if (row !== undefined) {
+      setShown({ kind: 'row', id: wanted, at, row, read: true, filters, opener: same?.opener ?? null });
+    } else if (same === undefined) {
+      setShown({ kind: 'row', id: wanted, at: undefined, row: { [idField]: wanted }, read: false, filters, opener: null });
+    } else if (same.at !== undefined && nextCursor(reply) === undefined) {
+      // The panel follows its row; once the list is there without it, the row is gone.
+      close();
+    }
+  }, [state, open, panel.items, idFields]);
 
-  async function loadMore(cursor: string) {
+  async function loadMore(path: string, cursor: string) {
     setMoreFailure(undefined);
     try {
       const reply = (await request<unknown>('GET', withQuery(path, { cursor }))).data;
@@ -1103,8 +1119,10 @@ function ListData({
       const { secret } = await perform(action, {}, { ...filters, ...context, ...row });
       if (secret !== undefined) setSecrets((held) => [...held, secret]);
       const its = (held: Beside | undefined) => held?.kind === 'row' && held.id === idOf(row, idFields);
-      if (action.method === 'DELETE') setShown((held) => (its(held) ? undefined : held));
-      else if (its(shown)) setWritten((n) => n + 1);
+      if (its(latest.current)) {
+        if (action.method === 'DELETE') close();
+        else setWritten((n) => n + 1);
+      }
       reload();
     } catch (error) {
       setFailure(error);
@@ -1140,13 +1158,7 @@ function ListData({
     empty = (
       <>
         <p>{t('kit.emptyFiltered')}</p>
-        <button
-          type="button"
-          onClick={() => {
-            setApplied({});
-            setCleared((n) => n + 1);
-          }}
-        >
+        <button type="button" onClick={() => choose({ filters: {} })}>
           {t('actions.clear_filter')}
         </button>
       </>
@@ -1162,7 +1174,7 @@ function ListData({
   } else if (state.status === 'error') {
     body = <Failure error={state.error} onRetry={reload} />;
   } else {
-    const { reply, filters } = state.data;
+    const { path, reply, filters } = state.data;
     const first = rowsOf(reply, panel.items);
     if (first === undefined) {
       body = <ReplyDocument data={reply} />;
@@ -1185,7 +1197,11 @@ function ListData({
             empty={empty}
             open={shown?.kind === 'row' ? shown.id : undefined}
             onOpen={(row, at, opener) =>
-              beside(() => setShown({ kind: 'row', id: idOf(row, idFields), at, row, filters, opener }))
+              beside(() => {
+                const id = idOf(row, idFields);
+                setShown({ kind: 'row', id, at, row, read: true, filters, opener });
+                if (single) choose({ open: id }, 'push');
+              })
             }
             menuOf={actions.length === 0 ? undefined : (row) => itemsOf(row, filters)}
             names={{ column: panel.names?.column, of: titles }}
@@ -1194,14 +1210,14 @@ function ListData({
             <div className="table-foot">
               <p>{t(next === undefined ? 'kit.loaded' : 'kit.loadedMore', { n: rows.length })}</p>
               {next === undefined ? null : (
-                <button type="button" onClick={() => void loadMore(next)}>
+                <button type="button" onClick={() => void loadMore(path, next)}>
                   {t('actions.load_more')}
                 </button>
               )}
             </div>
           )}
           {moreFailure === undefined || next === undefined ? null : (
-            <Failure error={moreFailure} onRetry={() => void loadMore(next)} />
+            <Failure error={moreFailure} onRetry={() => void loadMore(path, next)} />
           )}
         </>
       );
@@ -1221,7 +1237,6 @@ function ListData({
       {failure === undefined ? null : <Failure error={failure} />}
     </>
   );
-  const close = () => setShown(undefined);
   const detailsOf = (of: Beside & { kind: 'row' }) => (rowForms: readonly RowForm[]) => (
     <RowDetailView
       key={scopeOf(of.filters)}
@@ -1236,6 +1251,12 @@ function ListData({
       onReread={() => {
         setWritten((n) => n + 1);
         reload();
+      }}
+      onRead={(doc) => {
+        // The list does not hold this row: what it is, is what its own read says.
+        setShown((held) =>
+          held?.kind === 'row' && held.at === undefined && isRow(doc) ? { ...held, row: doc, read: true } : held,
+        );
       }}
     />
   );
@@ -1261,19 +1282,16 @@ function ListData({
       </button>
     </>
   );
-  const items = shown?.kind === 'row' ? itemsOf(shown.row, shown.filters) : [];
+  const items = shown?.kind === 'row' && shown.read ? itemsOf(shown.row, shown.filters) : [];
   const stateField = shown?.kind === 'row' ? ['state', 'status'].find((name) => scalar(shown.row[name]) !== '') : undefined;
   return (
     <>
-      <div className="toolbar">
-        {panel.window === undefined || panel.window.fixed === true ? null : (
-          <WindowBar spec={panel.window} applied={span} onApply={setSpan} />
-        )}
-        <FilterBar key={cleared} names={panel.filters ?? []} onApply={setApplied} />
-        {lead ? <TitleActions>{offers}</TitleActions> : offers}
-      </div>
+      {lead ? <TitleActions>{offers}</TitleActions> : <div className="toolbar">{offers}</div>}
       {shown?.kind === 'row' ? null : outcome}
-      {body}
+      <div className="list">
+        <ListBar panel={panel} state={chosen} onChange={choose} />
+        {body}
+      </div>
       {shown?.kind === 'form' ? (
         <SidePanel
           key={shown.form.action}
@@ -1347,24 +1365,22 @@ function ReportView({ panel, given }: { panel: ReportPanel; given: Values | unde
 function ReportData({ panel, context }: { panel: ReportPanel; context: Readonly<Record<string, string>> }) {
   const { t } = useTranslation();
   const base = fillPath(panel.path, context);
-  const [applied, setApplied] = useState<Values>({});
-  const [span, setSpan] = useState<Values>(() =>
-    panel.window === undefined ? {} : defaultWindow(panel.window),
+  const [chosen, choose] = useListState(panel, false);
+  const { filters, window: span } = chosen;
+  const { state, reload } = useLoad(
+    async (signal) => {
+      const path = withQuery(base, { ...windowNow(panel.window, span), ...filters });
+      return { path, reply: (await request<unknown>('GET', path, { signal })).data };
+    },
+    withQuery(base, { ...span, ...filters }),
   );
-  const path = withQuery(base, { ...span, ...applied });
-  const { state, reload } = useLoad(async (signal) => (await request<unknown>('GET', path, { signal })).data, path);
   let body: ReactNode;
   if (state.status === 'loading') body = <p role="status">{t('shell.loading')}</p>;
   else if (state.status === 'error') body = <Failure error={state.error} onRetry={reload} />;
-  else body = <ReplyTables data={state.data} caption={path} />;
+  else body = <ReplyTables data={state.data.reply} caption={state.data.path} />;
   return (
     <>
-      <div className="toolbar">
-        {panel.window === undefined || panel.window.fixed === true ? null : (
-          <WindowBar spec={panel.window} applied={span} onApply={setSpan} />
-        )}
-        <FilterBar names={panel.filters ?? []} onApply={setApplied} />
-      </div>
+      <ListBar panel={panel} state={chosen} onChange={choose} />
       {body}
     </>
   );
@@ -1436,16 +1452,19 @@ function UploadView({ panel }: { panel: UploadPanel }) {
   );
 }
 
-/** One panel of a section. `lead` gives its button the solid look; a page has one at most. The path
- * values in `given` are not asked for, and a form starts with them. */
+/** One panel of a section. `lead` gives its button the solid look; a page has one at most. A list that is
+ * `addressed` keeps in the address what was chosen of it. The path values in `given` are not asked for,
+ * and a form starts with them. */
 export function PanelView({
   panel,
   lead,
+  addressed = false,
   given,
   onDone = () => undefined,
 }: {
   panel: Panel;
   lead: boolean;
+  addressed?: boolean;
   given?: Values;
   /** Told that the form was sent. */
   onDone?: () => void;
@@ -1454,7 +1473,7 @@ export function PanelView({
   const offered = useOffered();
   switch (panel.kind) {
     case 'list':
-      return <ListView panel={panel} lead={lead} given={given} />;
+      return <ListView panel={panel} lead={lead} addressed={addressed} given={given} />;
     case 'setting':
       return <SettingView panel={panel} lead={lead} />;
     case 'form':
