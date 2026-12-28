@@ -316,6 +316,12 @@ test('controls_have_the_sizes_of_the_design', async ({ page }) => {
   await expect(wrong).toHaveCSS('border-top-color', await colorOf('--danger'));
 
   await page.goto(consoleUrl('/teams'));
+  // In a line of controls the label stands before its own, at the same height.
+  const middle = (at: { y: number; height: number } | null) => (at?.y ?? 0) + (at?.height ?? 0) / 2;
+  const size = page.getByLabel('Rows per page');
+  await expect(size).toBeVisible();
+  const sizeLabel = page.locator('label', { hasText: 'Rows per page' }).filter({ visible: true });
+  expect(Math.abs(middle(await sizeLabel.boundingBox()) - middle(await size.boundingBox()))).toBeLessThanOrEqual(1);
   await page.getByRole('button', { name: /^Details / }).first().click();
   const close = await page.locator('.side-panel-head > .icon-button').boundingBox();
   expect([close?.width, close?.height]).toEqual([40, 40]);
@@ -433,6 +439,15 @@ test('the_column_of_a_group_stands_beside_the_page', async ({ page }) => {
   const sections = page.getByRole('navigation', { name: 'Sections' });
   await expect(sections.getByRole('link')).toHaveCount(16);
   expect((await sections.boundingBox())?.width).toBeLessThan(256);
+  // The one that is shown is marked over its whole row, a sign beside its name included.
+  const shown = sections.getByRole('listitem').filter({ has: page.locator('[aria-current]') });
+  const marked = await shown.evaluate((item) => getComputedStyle(item).backgroundColor);
+  expect(marked).not.toBe('rgba(0, 0, 0, 0)');
+  const wide = (await shown.boundingBox())?.width;
+  await sections.getByRole('link', { name: 'Identity providers' }).click();
+  await expect(shown.getByRole('img')).toBeVisible();
+  await expect(shown).toHaveCSS('background-color', marked);
+  expect((await shown.boundingBox())?.width).toBe(wide);
 
   // A window with no room for the column has the name above the title, and one control for the settings.
   await page.setViewportSize({ width: 600, height: 800 });

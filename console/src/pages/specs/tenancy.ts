@@ -115,7 +115,6 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
     edit_models_tags_limits_object_permissions: list(KEYS, {
       detail: { path: `${KEYS}/{id}` },
       columns: ['name', 'state', 'team_id', 'prefix', 'expires_at', 'id', 'version'],
-      secondary: ['team_id', 'expires_at'],
       rowForms: [
         {
           action: 'save',
@@ -279,6 +278,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       list(`${ORGS}/{org_id}/members`, {
         columns: ['id', 'user_id', 'org_id', 'role', 'version'],
         secondary: ['user_id', 'role'],
+        names: [{ column: 'user_id', kind: 'user' }],
         create: {
           method: 'POST',
           path: `${ORGS}/{org_id}/members`,
@@ -320,6 +320,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       detail: { path: `${TEAMS}/{id}` },
       columns: ['name', 'org_id', 'blocked', 'id', 'version'],
       secondary: ['org_id'],
+      names: [{ column: 'org_id', kind: 'org' }],
     }),
   },
   projects: {
@@ -328,6 +329,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${PROJECTS}/{id}` },
         columns: ['name', 'org_id', 'team_id', 'allowed_models', 'priority_class', 'id', 'version'],
         secondary: ['org_id'],
+        names: [{ column: 'org_id', kind: 'org' }],
         create: {
           method: 'POST',
           path: PROJECTS,
@@ -382,6 +384,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${TAGS}/{id}` },
         columns: ['name', 'org_id', 'id', 'version'],
         secondary: ['org_id'],
+        names: [{ column: 'org_id', kind: 'org' }],
         filters: ['org_id'],
         create: {
           method: 'POST',
@@ -413,6 +416,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         detail: { path: `${TEAMS}/{id}` },
         columns: ['name', 'org_id', 'blocked', 'id', 'version'],
         secondary: ['org_id'],
+        names: [{ column: 'org_id', kind: 'org' }],
         filters: ['q'],
         search: 'team',
         create: {
@@ -465,6 +469,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       list(`${TEAMS}/{team_id}/members`, {
         columns: ['id', 'user_id', 'org_id', 'team_id', 'role', 'version'],
         secondary: ['user_id', 'role'],
+        names: [{ column: 'user_id', kind: 'user' }],
         create: {
           method: 'POST',
           path: `${TEAMS}/{team_id}/members`,

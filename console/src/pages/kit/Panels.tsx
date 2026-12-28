@@ -628,38 +628,40 @@ function RowsTable({
     <TableScroll label={caption}>
       <table>
         <TableCaption>{caption}</TableCaption>
-        <thead>
-          <tr>
-            {pick === undefined ? null : (
-              <th scope="col" className="row-pick">
-                <input
-                  type="checkbox"
-                  aria-label={t('kit.selectAll')}
-                  disabled={rows.length === 0}
-                  checked={picked > 0 && picked === rows.length}
-                  ref={(box) => {
-                    if (box !== null) box.indeterminate = picked > 0 && picked < rows.length;
-                  }}
-                  onChange={({ target }) =>
-                    pick.onPick(new Set(target.checked ? rows.map((row) => idOf(row, idFields)) : []))
-                  }
-                />
-              </th>
-            )}
-            {columns.map((name) => (
-              <th key={name} scope="col" className={kindOf(name)}>
-                <span className={name === 'result' ? 'visually-hidden' : undefined}>
-                  <Text>{headingOf(name, columns)}</Text>
-                </span>
-              </th>
-            ))}
-            {menuOf === undefined ? null : (
-              <th scope="col" className="row-actions">
-                <span className="visually-hidden">{t('kit.actions')}</span>
-              </th>
-            )}
-          </tr>
-        </thead>
+        {columns.length === 0 ? null : (
+          <thead>
+            <tr>
+              {pick === undefined ? null : (
+                <th scope="col" className="row-pick">
+                  <input
+                    type="checkbox"
+                    aria-label={t('kit.selectAll')}
+                    disabled={rows.length === 0}
+                    checked={picked > 0 && picked === rows.length}
+                    ref={(box) => {
+                      if (box !== null) box.indeterminate = picked > 0 && picked < rows.length;
+                    }}
+                    onChange={({ target }) =>
+                      pick.onPick(new Set(target.checked ? rows.map((row) => idOf(row, idFields)) : []))
+                    }
+                  />
+                </th>
+              )}
+              {columns.map((name) => (
+                <th key={name} scope="col" className={kindOf(name)}>
+                  <span className={name === 'result' ? 'visually-hidden' : undefined}>
+                    <Text>{headingOf(name, columns)}</Text>
+                  </span>
+                </th>
+              ))}
+              {menuOf === undefined ? null : (
+                <th scope="col" className="row-actions">
+                  <span className="visually-hidden">{t('kit.actions')}</span>
+                </th>
+              )}
+            </tr>
+          </thead>
+        )}
         <tbody>
           {rows.length === 0 ? (
             <tr>

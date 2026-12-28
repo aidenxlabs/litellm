@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import en from '../i18n/locales/en.json';
 import { builtPageIds, specs } from './registry';
 import { filterName } from './kit/listAddress';
+import { objectKindOf } from './kit/ObjectPicker';
 import { flatten } from './kit/settingDraft';
 import { panelsOf } from './kit/types';
 import type { Field, Filter } from './kit/types';
@@ -262,6 +263,25 @@ describe('page registry', () => {
     );
     expect(offered.length).toBeGreaterThan(0);
     expect(offered.filter(({ month, narrowed }) => month !== narrowed)).toEqual([]);
+  });
+
+  it('no list shows an id below a name when it can show what the id is of', () => {
+    const shown = Object.entries(specs).flatMap(([id, spec]) =>
+      Object.entries(spec).flatMap(([fn, entry]) =>
+        panelsOf(entry).flatMap((panel) =>
+          panel.kind !== 'list'
+            ? []
+            : (panel.secondary ?? []).flatMap((column) => {
+                const kind = objectKindOf(column);
+                return kind === undefined
+                  ? []
+                  : [{ at: `${id}.${fn}.${column}`, named: panel.names?.some((one) => one.column === column && one.kind === kind) === true }];
+              }),
+        ),
+      ),
+    );
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.filter(({ named }) => !named)).toEqual([]);
   });
 
   it('a page that opens without a session requires no permission and names no license feature', () => {

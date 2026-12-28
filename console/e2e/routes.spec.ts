@@ -144,6 +144,21 @@ function misfits(page: Page, phone: boolean): Promise<string[]> {
     // Only a solid button has white words in the light look: beside an open panel, the page's own is plain.
     const solid = all('.primary').filter((element) => getComputedStyle(element).color === 'rgb(255, 255, 255)');
     if (solid.length > 1) found.push(`${solid.length} solid buttons: ${solid.map(nameOf).join(', ')}`);
+    // What stands in a row of filters is inside of it and beside each other, not on top of each other.
+    for (const bar of all('.list-bar')) {
+      const box = bar.getBoundingClientRect();
+      const controls = [...bar.querySelectorAll<HTMLElement>('button, input, select')]
+        .filter((element) => element.checkVisibility() && element.closest("[role='menu'], .picker, fieldset") === null)
+        .map((element) => ({ name: nameOf(element), at: element.getBoundingClientRect() }));
+      for (const [index, { name, at }] of controls.entries()) {
+        if (at.top < box.top - 0.5 || at.bottom > box.bottom + 0.5) found.push(`${name} stands out of its row`);
+        for (const other of controls.slice(index + 1)) {
+          const wide = Math.min(at.right, other.at.right) - Math.max(at.left, other.at.left);
+          const high = Math.min(at.bottom, other.at.bottom) - Math.max(at.top, other.at.top);
+          if (wide > 0.5 && high > 0.5) found.push(`${name} stands on ${other.name}`);
+        }
+      }
+    }
     if (!narrow) return found;
     for (const element of all("button, .button, nav a, input:not([type='checkbox'], [type='radio']), select, textarea")) {
       const height = Math.round(element.getBoundingClientRect().height * 10) / 10;
@@ -191,6 +206,28 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
     await open(entry.path);
     await everySection(page, (section) => look(`${entry.path} ${section}`));
   }
+  // What only opens when it is asked for: a filter with the objects to choose from, two dates, and the bar
+  // of a setting that was changed.
+  await open('/logs');
+  const requests = page.getByRole('region', { name: text('pages.logs.request_logs_filter_detail_session_body_permission'), exact: true });
+  await requests.getByRole('button', { name: text('kit.addFilter'), exact: true }).click();
+  await page.getByRole('menuitem', { name: text('fields.team_id'), exact: true }).click();
+  const wanted = requests.getByLabel(text('fields.team_id'), { exact: true });
+  await wanted.click();
+  await expect(page.getByRole('listbox', { name: text('pickers.team') }).getByRole('option').first()).toBeVisible();
+  await look('a filter with its choices');
+  await wanted.fill(seed().org_admin.team_id);
+  await requests.getByRole('button', { name: text('actions.filter'), exact: true }).click();
+  await expect(page).toHaveURL(/team_id=/);
+  await requests.getByLabel(text('kit.window'), { exact: true }).selectOption('dates');
+  await expect(requests.getByLabel(text('fields.from'), { exact: true })).toBeVisible();
+  await look('two dates');
+  await open('/admin-panel?section=session_limits');
+  const limits = page.getByRole('form', { name: text('actions.save'), exact: true }).filter({ visible: true });
+  await limits.getByLabel(text('settings.auth.session.idle_s'), { exact: true }).fill('1234');
+  await expect(limits.getByText(text('kit.oneUnsavedChange'), { exact: true })).toBeVisible();
+  await look('a changed setting');
+
   await page.setViewportSize({ width: 390, height: 844 });
   const menu = await openMenu(page);
   await menu.getByRole('button', { name: text('shell.navGroup.access'), exact: true }).click();

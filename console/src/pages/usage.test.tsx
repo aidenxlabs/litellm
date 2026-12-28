@@ -642,6 +642,10 @@ describe('usage', () => {
     renderApp(`/logs?team_id=${team}`);
     const section = await logsAsOpened();
     await loggedRow(section, 'req_one');
+    // Nothing is made here: what the title of the page offers is to read the list again.
+    const title = screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement;
+    expect(within(title).getByRole('button', { name: say('actions.reload') })).toBeVisible();
+    expect(within(section).queryByRole('button', { name: say('actions.reload') })).toBeNull();
     const quick = within(section).getByRole('group', { name: 'Show' });
     const button = (name: string) => within(quick).getByRole('button', { name });
     const names = ['All', 'Key refused', 'Too many requests', 'Provider error', 'Blocked by a guardrail', 'Slow'];
@@ -1130,8 +1134,10 @@ describe('usage', () => {
       stub('/admin/v1/prompts', () => ({ items: [], next_cursor: null }));
       renderApp(entryOf('prompts').path);
       const prompts = await sectionOf('prompts', 'crud_versions_environments');
-      await within(prompts).findByText(text);
+      const said = await within(prompts).findByText(text);
       expect(within(prompts).queryByRole('button', { name: say('actions.clear_filter') })).toBeNull();
+      // Its columns are those of its rows: without any there is no head to show, not an empty one.
+      expect(within(said.closest('table') as HTMLElement).queryAllByRole('columnheader')).toEqual([]);
     }
   });
 

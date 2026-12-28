@@ -262,21 +262,28 @@ describe('tenancy', () => {
     expect(name).toHaveValue('typed-and-not-saved');
   });
 
+  /** The name of the organization `id`, as the caller who is signed in reads it. */
+  const organizationName = async (id: string) =>
+    (await request<{ name: string }>('GET', `/admin/v1/organizations/${id}`)).data.name;
+
   it('pages_tenancy::org_admin_does_not_see_other_orgs_in_any_selector', async () => {
     const { gateway } = await openAs('org_admin', 'teams');
+    const own = await organizationName(gateway.org_admin.org_id);
     const section = await sectionOf('teams', 'crud');
     await waitFor(() => expect(within(section).queryAllByRole('table').length).toBeGreaterThan(0));
     const table = within(section).getByRole('table');
     const columns = within(table).getAllByRole('columnheader').map((header) => header.textContent);
     const at = columns.indexOf('Organization');
     expect(at).toBeGreaterThanOrEqual(0);
-    const cells = within(table)
-      .getAllByRole('row')
-      .slice(1)
-      .map((row) => within(row).getAllByRole('cell')[at]?.textContent);
-    for (const cell of cells) {
-      if (cell !== say('table.empty')) expect(cell).toBe(gateway.org_admin.org_id);
-    }
+    // An organization the caller may not read has no name here: it would stand there by its id.
+    await waitFor(() => {
+      const cells = within(table)
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => within(row).getAllByRole('cell')[at]?.textContent);
+      expect(cells.length).toBeGreaterThan(0);
+      expect(cells.filter((cell) => cell !== own)).toEqual([]);
+    });
   });
 
   /** An organization with one team, made by the platform administrator; returns both ids. */
@@ -304,7 +311,8 @@ describe('tenancy', () => {
     const section = await sectionOf('organizations', 'teams_under_org');
     await loadFor(section, 'org_id', gateway.org_admin.org_id);
     const table = await within(section).findByRole('table');
-    expect(within(table).getAllByText(gateway.org_admin.org_id).length).toBeGreaterThan(0);
+    const own = await organizationName(gateway.org_admin.org_id);
+    expect((await within(table).findAllByText(own)).length).toBeGreaterThan(0);
     expect(within(table).queryByText(foreign.org)).toBeNull();
     cleanup();
     await openAs('org_admin', 'organizations');

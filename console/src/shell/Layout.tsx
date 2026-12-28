@@ -87,7 +87,7 @@ export const TitleSlot = createContext<HTMLElement | null>(null);
  * is no such place. */
 export function TitleActions({ children }: { children: ReactNode }) {
   const slot = useContext(TitleSlot);
-  return slot === null ? children : createPortal(children, slot);
+  return slot === null ? <div className="toolbar">{children}</div> : createPortal(children, slot);
 }
 
 /** The title of page `id`, below the name of its group: where the column beside the page says that name,

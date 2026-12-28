@@ -334,16 +334,20 @@ export interface SectionGroup {
   keys: readonly string[];
 }
 
-/** Which panel holds the one solid button of a section: the first with something to submit; -1 when
- * none has. */
+/** Which panel leads a section, with its one solid button or with what stands beside the title of the page:
+ * the first with something to submit or, when nothing is made there, the list it starts with; -1 when it
+ * starts with neither. */
 export function leadPanel(panels: readonly Panel[]): number {
-  return panels.findIndex(
+  const makes = panels.findIndex(
     (panel) =>
       panel.kind === 'form' ||
       panel.kind === 'setting' ||
       panel.kind === 'integration_form' ||
       (panel.kind === 'list' && (panel.create !== undefined || panel.listForms !== undefined)),
   );
+  if (makes !== -1) return makes;
+  const start = panels.findIndex((panel) => panel.kind !== 'note');
+  return panels[start]?.kind === 'list' ? start : -1;
 }
 
 export function panelsOf(entry: Panel | readonly Panel[] | undefined): readonly Panel[] {
