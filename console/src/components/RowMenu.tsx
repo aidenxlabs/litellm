@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
 import { Icon } from './Icon';
+import type { IconName } from './Icon';
 import { Text } from './Text';
 
 export interface MenuItem {
@@ -18,7 +19,17 @@ export interface MenuItem {
 /** The actions of one row behind a “…” button, or what else can be chosen behind one that says `text`.
  * Arrow keys, Home and End move in the menu; Escape, a click elsewhere and scrolling its button away close
  * it. Without items there is no button. */
-export function RowMenu({ label, text, items }: { label: string; text?: string; items: readonly MenuItem[] }) {
+export function RowMenu({
+  label,
+  text,
+  icon,
+  items,
+}: {
+  label: string;
+  text?: string;
+  icon?: IconName;
+  items: readonly MenuItem[];
+}) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -104,7 +115,7 @@ export function RowMenu({ label, text, items }: { label: string; text?: string; 
             <Text>{text}</Text>
           </span>
         )}
-        <Icon name={text === undefined ? 'more' : 'chevron'} />
+        <Icon name={icon ?? (text === undefined ? 'more' : 'chevron')} />
       </button>
       {open ? (
         <div ref={menu} role="menu" aria-label={label} onKeyDown={onKeyDown}>

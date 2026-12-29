@@ -214,7 +214,7 @@ export async function expectOutcome(page: Page, entry: PageEntry, caller: Caller
   }
   if (entry.group === 'dashboard') {
     const menu = await openMenu(page);
-    await menu.getByRole('button', { name: text('shell.allPages') }).click();
+    await expect(menu.getByRole('button', { name: text('shell.allPages') })).toHaveAttribute('aria-expanded', 'true');
     await expect(menu.getByRole('link').first()).toBeVisible();
     await expect(menu.getByRole('link', { name: label, exact: true })).toHaveCount(permitted ? 1 : 0);
     await menu.getByRole('button', { name: text('shell.closeMenu') }).click();

@@ -1,9 +1,11 @@
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 
 import { useAuth, useMe } from './auth/AuthProvider';
 import { loginPath } from './auth/session';
 import { Notice } from './pages/kit/Failure';
+import { LanguageSwitch } from './shell/LanguageSwitch';
 import { Layout, PageGate } from './shell/Layout';
 import { Login } from './shell/Login';
 import { offeredSections, pageElement } from './pages/registry';
@@ -34,11 +36,29 @@ function Protected() {
   return <Layout sectionsFor={offeredSections} />;
 }
 
+function PublicFrame({ children }: { children: ReactNode }) {
+  return (
+    <>
+      <div className="public-bar">
+        <LanguageSwitch />
+      </div>
+      {children}
+    </>
+  );
+}
+
 export function App() {
   const { t } = useTranslation();
   return (
     <Routes>
-      <Route path="/login" element={<Login />} />
+      <Route
+        path="/login"
+        element={
+          <PublicFrame>
+            <Login />
+          </PublicFrame>
+        }
+      />
       {pages
         .filter((page) => publicPageIds.has(page.id))
         .map((page) => (
@@ -46,9 +66,11 @@ export function App() {
             key={page.id}
             path={page.path}
             element={
-              <main id="main" className="public" tabIndex={-1}>
-                {pageElement(page)}
-              </main>
+              <PublicFrame>
+                <main id="main" className="public" tabIndex={-1}>
+                  {pageElement(page)}
+                </main>
+              </PublicFrame>
             }
           />
         ))}

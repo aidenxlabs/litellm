@@ -74,7 +74,7 @@ impl ObservabilitySettings {
 
 const MAX_BANNER: usize = 500;
 const MAX_LIST: usize = 100;
-const LANGUAGES: [&str; 1] = ["en"];
+const LANGUAGES: [&str; 3] = ["auto", "en", "zh-CN"];
 /// The console themes: an allowlist; any other value is refused, never mapped to a default.
 const THEMES: [&str; 2] = ["light", "dark"];
 
@@ -511,5 +511,26 @@ impl ClaudeCodeMarketplaceSettings {
     /// Whether an override of `self` loosens the platform value `above`.
     pub fn loosens(&self, above: &ClaudeCodeMarketplaceSettings) -> bool {
         above.auth_required && !self.auth_required
+    }
+}
+
+#[cfg(test)]
+mod ui_language_tests {
+    use super::*;
+
+    #[test]
+    fn ui_settings_accepts_auto_en_and_zh_cn_only() {
+        let make = |lang: &str| UiSettings {
+            theme: None,
+            nav_visibility: Vec::new(),
+            page_access: Vec::new(),
+            banner: None,
+            default_language: lang.to_owned(),
+        };
+        assert!(make("auto").validate().is_ok());
+        assert!(make("en").validate().is_ok());
+        assert!(make("zh-CN").validate().is_ok());
+        assert!(make("zh").validate().is_err());
+        assert!(make("fr").validate().is_err());
     }
 }

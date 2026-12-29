@@ -4,7 +4,13 @@ import { RouterProvider, createBrowserRouter } from 'react-router-dom';
 
 import { App } from './App';
 import { AuthProvider } from './auth/AuthProvider';
-import { initI18n } from './i18n';
+import {
+  bindLanguageStorageSync,
+  browserLanguages,
+  initI18n,
+  readStoredLanguage,
+  resolveLanguage,
+} from './i18n';
 import { applyBrand, getFullUiConfig } from './pages/custom/uiConfig';
 import './styles.css';
 
@@ -13,7 +19,13 @@ async function start() {
     .then((reply) => reply.data)
     .catch(() => undefined);
   if (config !== undefined) applyBrand(config.brand);
-  await initI18n(config?.default_language ?? 'en');
+  const initialLanguage = resolveLanguage({
+    stored: readStoredLanguage(),
+    siteDefault: config?.default_language,
+    browserLanguages: browserLanguages(),
+  });
+  await initI18n(initialLanguage);
+  bindLanguageStorageSync();
   const root = document.getElementById('root');
   if (root === null) throw new Error('index.html has no #root');
   // One route: `App` has the pages. A router of this kind can hold up a step back (`useBlocker`).

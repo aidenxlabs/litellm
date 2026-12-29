@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { Me } from '../api/client';
 import { request } from '../api/request';
 import { callerOf } from '../auth/AuthProvider';
+import { LOCALES } from '../i18n';
 import en from '../i18n/locales/en.json';
 import { builtPageIds, offeredSections, specs } from './registry';
 import { filterName } from './kit/listAddress';
@@ -18,7 +19,7 @@ import { pathParams } from './kit/write';
 import { adminPanelGroups } from './specs/adminPanel';
 import { navGroups, pages, publicPageIds, sectionsOf } from '../routes';
 import { connectGateway } from '../test/gateway';
-import { signIn } from '../test/harness';
+import { signIn, strictI18n, strictI18nFor } from '../test/harness';
 import { settingPanels } from '../test/pages';
 import { placeOf } from '../test/places';
 
@@ -523,5 +524,130 @@ describe('page registry', () => {
       }
     }
     expect(missing).toEqual([]);
+  });
+
+  it('every write to an admin route with a required If-Match header declares a version source', () => {
+    interface ApiParam {
+      name: string;
+      in: string;
+      required?: boolean;
+    }
+    interface ApiDoc {
+      paths: Record<string, Record<string, { parameters?: ApiParam[] }>>;
+    }
+    const api = JSON.parse(readFileSync('openapi/admin.json', 'utf8')) as ApiDoc;
+    const unnamed = (path: string) => path.replace(/\{\w+\}/g, '{}');
+    const byShape = new Map(Object.entries(api.paths).map(([path, ops]) => [unnamed(path), ops]));
+    const missing: string[] = [];
+
+    const checkWrite = (at: string, method: string, fullPath: string, hasVersion: boolean) => {
+      const route = fullPath.split('?')[0] ?? '';
+      const op = byShape.get(unnamed(route))?.[method.toLowerCase()];
+      const requiresIfMatch = op?.parameters?.some(
+        (param) => param.in === 'header' && param.name.toLowerCase() === 'if-match' && param.required === true,
+      );
+      if (requiresIfMatch === true && !hasVersion) {
+        missing.push(`${at} (${method} ${route})`);
+      }
+    };
+
+    const walkPanel = (at: string, panel: ReturnType<typeof panelsOf>[number]) => {
+      if (panel.kind === 'form') {
+        checkWrite(at, panel.submit.method, panel.submit.path, panel.submit.etagFrom !== undefined || panel.submit.ifMatchFrom !== undefined);
+      } else if (panel.kind === 'list') {
+        if (panel.create !== undefined) {
+          checkWrite(`${at}.create`, panel.create.method, panel.create.path, panel.create.etagFrom !== undefined || panel.create.ifMatchFrom !== undefined);
+        }
+        for (const lf of panel.listForms ?? []) {
+          checkWrite(`${at}.${lf.action}`, lf.submit.method, lf.submit.path, lf.submit.etagFrom !== undefined || lf.submit.ifMatchFrom !== undefined);
+        }
+        for (const ra of panel.rowActions ?? []) {
+          checkWrite(`${at}.${ra.key}`, ra.method, ra.path, ra.etagFrom !== undefined || ra.ifMatchFrom !== undefined);
+        }
+        for (const rf of panel.rowForms ?? []) {
+          checkWrite(`${at}.${rf.action}`, rf.submit.method, rf.submit.path, rf.version !== undefined);
+        }
+        for (const tab of panel.tabs ?? []) {
+          for (const rf of tab.forms ?? []) {
+            checkWrite(`${at}.${tab.key}.${rf.action}`, rf.submit.method, rf.submit.path, rf.version !== undefined);
+          }
+          for (const child of tab.panels ?? []) walkPanel(`${at}.${tab.key}`, child);
+        }
+      }
+    };
+
+    for (const [id, spec] of Object.entries(specs)) {
+      for (const [fn, entry] of Object.entries(spec)) {
+        for (const panel of panelsOf(entry)) walkPanel(`${id}.${fn}`, panel);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('every locale bundle matches en.json keys, placeholders, and strict i18n lookup without external URLs', async () => {
+    const placeholdersOf = (text: string): string[] =>
+      [...new Set([...text.matchAll(/\{\{\s*([^}\s]+)\s*\}\}/g)].map((m) => m[1] ?? ''))].sort();
+    const enKeys = Object.keys(messages).sort();
+    const requiredDynamicKeys = [
+      'states.active',
+      'states.disabled',
+      'states.expired',
+      'states.expires_soon',
+      'states.revoked',
+      'columns.id',
+      'columns.name',
+      'columns.state',
+      'columns.status',
+      'columns.team',
+      'columns.team_id',
+      'resources.teams',
+      'resources.api_keys',
+      'permission_actions.read',
+      'permission_actions.write',
+    ];
+    for (const key of requiredDynamicKeys) {
+      expect(messages[key], `en.json missing ${key}`).toBeDefined();
+    }
+
+    for (const { code } of LOCALES) {
+      if (code === 'en') continue;
+      const raw = readFileSync(`src/i18n/locales/${code}.json`, 'utf8');
+      const bundle = JSON.parse(raw) as Record<string, unknown>;
+      const bundleKeys = Object.keys(bundle).sort();
+      const missingKeys = enKeys.filter((k) => !(k in bundle));
+      const extraKeys = bundleKeys.filter((k) => !(k in messages));
+      expect(missingKeys, `${code}.json missing keys`).toEqual([]);
+      expect(extraKeys, `${code}.json extra keys`).toEqual([]);
+
+      const placeholderMismatches: string[] = [];
+      const emptyValues: string[] = [];
+      const urlViolations: string[] = [];
+      for (const key of enKeys) {
+        const val = bundle[key];
+        if (typeof val !== 'string' || val.trim() === '') {
+          emptyValues.push(key);
+          continue;
+        }
+        const expectedVars = placeholdersOf(messages[key] ?? '');
+        const actualVars = placeholdersOf(val);
+        if (expectedVars.join(',') !== actualVars.join(',')) {
+          placeholderMismatches.push(`${key}: expected [${expectedVars.join(',')}], got [${actualVars.join(',')}]`);
+        }
+        for (const match of val.matchAll(/https?:\/\/[^\s"')]+/g)) {
+          if (!(messages[key] ?? '').includes(match[0])) {
+            urlViolations.push(`${key}: ${match[0]}`);
+          }
+        }
+      }
+      expect(emptyValues, `${code}.json empty values`).toEqual([]);
+      expect(placeholderMismatches, `${code}.json placeholder mismatches`).toEqual([]);
+      expect(urlViolations, `${code}.json unexpected external URLs`).toEqual([]);
+
+      await strictI18nFor(code);
+      const i18next = (await import('i18next')).default;
+      expect(i18next.language).toBe(code);
+      expect(i18next.t('happened.key_other')).toBe(bundle['happened.key_other']);
+    }
+    await strictI18n();
   });
 });

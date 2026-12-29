@@ -123,11 +123,15 @@ function columnsOf(rows: readonly Row[], wanted: readonly string[] | undefined):
 
 /** What someone may do, by what they may do it to: `names` are permissions, each a resource and an action. */
 function PermissionTable({ label, names }: { label: string; names: readonly string[] }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith('zh');
+  const separator = zh ? '、' : ', ';
   const allowed = new Map<string, string[]>();
   for (const name of names) {
     const [resource = '', action = ''] = name.split(':');
-    allowed.set(resource, [...(allowed.get(resource) ?? []), action.replaceAll('_', ' ')]);
+    const actionKey = `permission_actions.${action}`;
+    const actionLabel = i18n.exists(actionKey) ? t(actionKey) : action.replaceAll('_', ' ');
+    allowed.set(resource, [...(allowed.get(resource) ?? []), actionLabel]);
   }
   return (
     <TableScroll label={label}>
@@ -139,16 +143,21 @@ function PermissionTable({ label, names }: { label: string; names: readonly stri
           </tr>
         </thead>
         <tbody>
-          {[...allowed].map(([resource, actions]) => (
-            <tr key={resource}>
-              <td>
-                <Text>{inWords(resource)}</Text>
-              </td>
-              <td>
-                <Text>{capital(actions.join(', '))}</Text>
-              </td>
-            </tr>
-          ))}
+          {[...allowed].map(([resource, actions]) => {
+            const resourceKey = `resources.${resource}`;
+            const resourceLabel = i18n.exists(resourceKey) ? t(resourceKey) : inWords(resource);
+            const joined = actions.join(separator);
+            return (
+              <tr key={resource}>
+                <td>
+                  <Text>{resourceLabel}</Text>
+                </td>
+                <td>
+                  <Text>{zh ? joined : capital(joined)}</Text>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </TableScroll>
@@ -159,12 +168,29 @@ function PermissionTable({ label, names }: { label: string; names: readonly stri
 const arePermissions = (list: readonly unknown[]): boolean =>
   list.every((one) => typeof one === 'string' && /^[a-z_]+:[a-z_]+$/.test(one));
 
+function useDocHeading() {
+  const { t, i18n } = useTranslation();
+  return (name: string): string => {
+    const columnKey = `columns.${name}`;
+    if (i18n.exists(columnKey)) return t(columnKey);
+    if (!i18n.language.startsWith('en')) {
+      const fieldKey = `fields.${name}`;
+      if (i18n.exists(fieldKey)) return t(fieldKey);
+      const base = name.replace(/_(id|at)$/, '');
+      const objectKey = `objects.${base}`;
+      if (i18n.exists(objectKey)) return t(objectKey);
+    }
+    return inWords(name);
+  };
+}
+
 /** One value of a document. */
 function DocumentValue({ name, value }: { name: string; value: unknown }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const plain = usePlain();
+  const docHeading = useDocHeading();
   if (Array.isArray(value) && value.length > 0 && value.every(isPlain)) {
-    if (arePermissions(value)) return <PermissionTable label={inWords(name)} names={value.map(String)} />;
+    if (arePermissions(value)) return <PermissionTable label={docHeading(name)} names={value.map(String)} />;
     return (
       <ul>
         {value.map((one, at) => (
@@ -175,12 +201,19 @@ function DocumentValue({ name, value }: { name: string; value: unknown }) {
       </ul>
     );
   }
-  if (isPlain(value) || Object.keys(value as object).length === 0) return <Text>{plain(name, value) || t('kit.none')}</Text>;
+  if (isPlain(value) || Object.keys(value as object).length === 0) {
+    if (!i18n.language.startsWith('en') && isState(name) && typeof value === 'string' && value !== '') {
+      const stateKey = `states.${value}`;
+      if (i18n.exists(stateKey)) return <Text>{t(stateKey)}</Text>;
+    }
+    return <Text>{plain(name, value) || t('kit.none')}</Text>;
+  }
   return <JsonValue value={value} />;
 }
 
 /** A reply that is one document, not a list: each field and its value. */
 function ReplyDocument({ data }: { data: unknown }) {
+  const docHeading = useDocHeading();
   if (!isRow(data)) {
     return (
       <p>
@@ -193,7 +226,7 @@ function ReplyDocument({ data }: { data: unknown }) {
       {Object.entries(data).map(([name, value]) => (
         <div key={name}>
           <dt>
-            <Text>{inWords(name)}</Text>
+            <Text>{docHeading(name)}</Text>
           </dt>
           <dd>
             <DocumentValue name={name} value={value} />
@@ -631,10 +664,11 @@ function Cell({ name, value }: { name: string; value: string }) {
   if (name === 'took' && /^\d+$/.test(value)) return <Text>{spanOf(Number(value), i18n.language)}</Text>;
   if (isState(name) && !/^\d*$/.test(value)) {
     const tone = statusTone(value);
+    const stateKey = `states.${value}`;
     return (
       <span className="status" data-tone={tone}>
         <Icon name={SIGNS[tone]} />
-        <Text>{capital(value.replaceAll('_', ' '))}</Text>
+        <Text>{i18n.exists(stateKey) ? t(stateKey) : capital(value.replaceAll('_', ' '))}</Text>
       </span>
     );
   }
@@ -723,16 +757,30 @@ function usePlain() {
     if (text === '' || isState(name)) return text;
     const known = `options.${name}.${text}`;
     if (i18n.exists(known)) return t(known);
+    if (!i18n.language.startsWith('en') && /(^|_)role$/.test(name) && i18n.exists(`roles.${text}`)) {
+      return t(`roles.${text}`);
+    }
     return CODED.test(name) && /^[a-z]+(_[a-z]+)*$/.test(text) ? inWords(text) : text;
   };
 }
 
 /** The heading of the column or series `name`: its words. That it holds an id or a time is left out,
  * unless another one of `all` would read the same. */
-function headingOf(name: string, all: readonly string[] = []): string {
-  const short = (of: string) => of.replace(/_(id|at)$/, '');
-  const alike = all.some((other) => other !== name && short(other) === short(name));
-  return inWords(alike ? name : short(name));
+function useHeading() {
+  const { t, i18n } = useTranslation();
+  return (name: string, all: readonly string[] = []): string => {
+    const short = (of: string) => of.replace(/_(id|at)$/, '');
+    const alike = all.some((other) => other !== name && short(other) === short(name));
+    const target = alike ? name : short(name);
+    const columnKey = `columns.${target}`;
+    if (i18n.exists(columnKey)) return t(columnKey);
+    if (!i18n.language.startsWith('en')) {
+      for (const candidate of [`fields.${target}`, `objects.${target}`, `fields.${name}`]) {
+        if (i18n.exists(candidate)) return t(candidate);
+      }
+    }
+    return inWords(target);
+  };
 }
 
 function RowsTable({
@@ -775,7 +823,8 @@ function RowsTable({
   /** The rows that are selected, and what to do when that changes: a box before each row. */
   pick?: { ids: ReadonlySet<string>; onPick: (ids: ReadonlySet<string>) => void; nameOf: (row: Row) => string } | undefined;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const heading = useHeading();
   const picked = rows.filter((row) => pick?.ids.has(idOf(row, idFields)) === true).length;
   const plain = usePlain();
   const valueOf = (row: Row, name: string): string => {
@@ -783,9 +832,21 @@ function RowsTable({
     if (Array.isArray(held) && held.length > 0) {
       // Of permissions a row tells what they are for.
       const allowed = arePermissions(held);
-      const texts = allowed ? [...new Set(held.map((one) => wordsOf(String(one).replace(/:.*/, ''))))] : held.map(scalar);
-      const start = texts.slice(0, NAMED).join(', ');
-      const names = allowed ? capital(start) : start;
+      const zh = i18n.language.startsWith('zh');
+      const separator = zh ? '、' : ', ';
+      const texts = allowed
+        ? [
+            ...new Set(
+              held.map((one) => {
+                const resource = String(one).replace(/:.*/, '');
+                const resourceKey = `resources.${resource}`;
+                return ! i18n.language.startsWith('en') && i18n.exists(resourceKey) ? t(resourceKey) : wordsOf(resource);
+              }),
+            ),
+          ]
+        : held.map(scalar);
+      const start = texts.slice(0, NAMED).join(separator);
+      const names = allowed && !zh ? capital(start) : start;
       return texts.length > NAMED ? t('kit.andMore', { names, n: texts.length - NAMED }) : names;
     }
     const known = names?.columns.includes(name) === true ? names.of.get(scalar(held)) : undefined;
@@ -865,7 +926,7 @@ function RowsTable({
               {columns.map((name) => (
                 <th key={name} scope="col" className={kindOf(name)}>
                   <span className={name === 'result' ? 'visually-hidden' : undefined}>
-                    <Text>{headingOf(name, columns)}</Text>
+                    <Text>{heading(name, columns)}</Text>
                   </span>
                 </th>
               ))}
@@ -940,6 +1001,7 @@ function seriesOf(value: unknown): Row[] | undefined {
 
 /** A report reply: every series as a table of its own, every other field as text. */
 function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
+  const heading = useHeading();
   const whole = seriesOf(data);
   const fields = whole === undefined && isRow(data) ? Object.entries(data) : [];
   const series =
@@ -947,7 +1009,7 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
       ? [[caption, whole] as const]
       : fields.flatMap(([name, value]) => {
           const rows = seriesOf(value);
-          return rows === undefined ? [] : [[headingOf(name), rows] as const];
+          return rows === undefined ? [] : [[heading(name), rows] as const];
         });
   const all = series.flatMap(([, rows]) => rows);
   const titled = [...new Set(all.flatMap(Object.keys))].filter((name) => kindsIn(all, name).length > 0);
@@ -1487,6 +1549,7 @@ type Beside =
 /** How many requests the key `id` answered this day (UTC): said once it is known, to who may know it. */
 function AnsweredToday({ id }: { id: string }) {
   const { t, i18n } = useTranslation();
+  const heading = useHeading();
   const { can } = useMe();
   const may = can('spend:read');
   const { state } = useLoad(
@@ -1569,6 +1632,7 @@ function ListData({
   context: Readonly<Record<string, string>>;
 }) {
   const { t, i18n } = useTranslation();
+  const heading = useHeading();
   const { can } = useMe();
   const offered = useOffered();
   const beside = useSidePanel();
@@ -1800,7 +1864,20 @@ function ListData({
     if (joined === undefined || !entries.has(id) || entries.get(id) !== undefined) return told;
     return { ...told, ...Object.fromEntries(joined.columns.map((name) => [name, '—'])) };
   };
-  const nameOf = (row: Row): string => scalar(shownAs(row)['name']) || labelOf(row, idFields);
+  const plain = usePlain();
+  const all = columnsOf(rows ?? [], panel.columns).filter(
+    (name) => joined !== undefined || panel.joined?.columns.includes(name) !== true,
+  );
+  // The column that opens the row always stays, in a narrow window with those before it.
+  const opens = panel.opens ?? all[0];
+  const nameOf = (row: Row): string => {
+    const shown = shownAs(row);
+    return (
+      scalar(shown['name']) ||
+      labelOf(row, idFields) ||
+      (opens === undefined ? '' : plain(panel.words?.[opens] ?? opens, shown[opens]))
+    );
+  };
   const namesOf = (of: readonly Row[]): string => {
     const names = of.slice(0, NAMED).map(nameOf).join(', ');
     return of.length > NAMED ? t('kit.andMore', { names, n: of.length - NAMED }) : names;
@@ -1814,11 +1891,6 @@ function ListData({
         const unfit = picked.filter((row) => !applies(action.when, row, read?.filters ?? {}));
         return [{ action, unfit, label: t(`actions.${key}`), hint: `${hints}-${key}` }];
       });
-  const all = columnsOf(rows ?? [], panel.columns).filter(
-    (name) => joined !== undefined || panel.joined?.columns.includes(name) !== true,
-  );
-  // The column that opens the row always stays, in a narrow window with those before it.
-  const opens = panel.opens ?? all[0];
   const optional = narrow || all.length < CHOOSE_FROM ? [] : all.filter((name) => name !== opens);
   const columns =
     narrow && (all.length > 2 || panel.secondary !== undefined)
@@ -1857,7 +1929,7 @@ function ListData({
           ) : null}
           {joined !== undefined && unjoined ? (
             <Notice level="warning" role="status">
-              {t('kit.columnsFailed', { columns: joined.columns.map((name) => headingOf(name)).join(', ') })}
+              {t('kit.columnsFailed', { columns: joined.columns.map((name) => heading(name)).join(i18n.language.startsWith('zh') ? '、' : ', ') })}
               <button type="button" className="link-button" onClick={retry}>
                 {t('actions.retry')}
               </button>
@@ -1946,7 +2018,7 @@ function ListData({
     />
   );
   const choices = {
-    columns: optional.map((name) => ({ name, label: headingOf(name, all), shown: !hidden.includes(name) })),
+    columns: optional.map((name) => ({ name, label: heading(name, all), shown: !hidden.includes(name) })),
     onToggle: (name: string) => setHidden(hidden.includes(name) ? hidden.filter((other) => other !== name) : [...hidden, name]),
   };
   const offers = (

@@ -201,4 +201,44 @@ describe('playground and model selection state', () => {
     expect(status).toBeInTheDocument();
     expect(block.textContent).not.toContain('\ufffd');
   });
+
+  it('handles 403 NO_SERVERS in AgentBuilder without an error alert and trims whitespace agent names', async () => {
+    const prev = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const url = new URL(String(input), 'http://gateway.test');
+      if (url.pathname === '/admin/v1/me/mcp-servers') {
+        return json({ error: { code: 'forbidden', message: 'not in an organization' } }, 403);
+      }
+      return prev(input, init);
+    };
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <AgentBuilder pg={makePlayground(['alpha-model'])} />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/account is in no organization/i)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    const nameInput = screen.getByLabelText('Name');
+    const saveButton = screen.getByRole('button', { name: 'Save changes' });
+    await user.type(nameInput, '   ');
+    expect(saveButton).toBeDisabled();
+
+    await user.clear(nameInput);
+    await user.type(nameInput, '  trimmed-agent  ');
+    await user.click(saveButton);
+
+    await waitFor(() => expect(savedBodies.some((entry) => entry.path === '/admin/v1/agents')).toBe(true));
+    const created = savedBodies.find((entry) => entry.path === '/admin/v1/agents')?.body as {
+      name?: string;
+      card?: { name?: string; description?: string };
+    };
+    expect(created.name).toBe('trimmed-agent');
+    expect(created.card).toEqual({ name: 'trimmed-agent', description: 'trimmed-agent' });
+  });
 });

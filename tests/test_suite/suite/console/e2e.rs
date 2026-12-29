@@ -375,3 +375,17 @@ async fn phone_layout() {
     )
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i18n() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    run_batch(
+        &litellm_test_suite::test_id!(),
+        "i18n.spec.ts",
+        &[
+            "switches_language_live_across_login_topbar_and_reload",
+            "follows_zh_cn_browser_locale_when_site_default_is_auto_and_fits_mobile",
+        ],
+    )
+    .await;
+}

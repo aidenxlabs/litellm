@@ -161,7 +161,8 @@ describe('shell', () => {
     const gateway = connectGateway();
     await signIn(gateway.member);
     renderApp('/chat/usage');
-    const nav = await openAllPages();
+    const nav = await openMenu();
+    expect(within(nav).getByRole('button', { name: 'View all pages' })).toHaveAttribute('aria-expanded', 'true');
     const linksOf = (name: string) =>
       within(within(nav).getByRole('list', { name }))
         .getAllByRole('link')
@@ -240,10 +241,13 @@ describe('shell', () => {
     try {
       renderApp('/admin-panel');
       const nav = await openMenu();
+      const list = nav.querySelector('.menu-rows') as HTMLElement;
+      await waitFor(() => expect(list.scrollTop).toBeGreaterThanOrEqual(700 + 34 - 400));
+      expect(list.scrollTop).toBeLessThanOrEqual(600);
+      await userEvent.click(within(nav).getByRole('button', { name: 'View all pages' }));
       const titles = ['My workspace', 'Overview', 'Monitoring', 'Models', 'Access', 'Protection', 'Agents and tools', 'Settings'];
       for (const name of titles) expect(within(nav).getByRole('button', { name })).toBeVisible();
       expect([...nav.querySelectorAll('[data-current]')].map((row) => row.textContent)).toEqual(['Settings']);
-      const list = nav.querySelector('.menu-rows') as HTMLElement;
       await waitFor(() => expect(list.scrollTop).toBeGreaterThanOrEqual(700 + 34 - 400));
       expect(list.scrollTop).toBeLessThanOrEqual(600);
       // What the reader scrolled to stays, whatever they look at.
@@ -586,6 +590,7 @@ describe('shell', () => {
     await user.tab();
     expect(close).toHaveFocus();
     // Escape closes the pages of a group, then the menu.
+    await user.click(within(menu).getByRole('button', { name: 'View all pages' }));
     const access = within(menu).getByRole('button', { name: 'Access' });
     const pagesOf = () => within(menu).queryByRole('list', { name: 'Access' });
     expect(access).toHaveAttribute('aria-expanded', 'false');
@@ -615,6 +620,8 @@ describe('shell', () => {
     renderApp('/teams');
     const nav = await openMenu();
     const user = userEvent.setup();
+    await user.click(within(nav).getByRole('button', { name: 'View all pages' }));
+    within(nav).getByRole('button', { name: 'Close the menu' }).focus();
     const at = () => document.activeElement?.textContent;
     const press = async (keys: string) => {
       await user.keyboard(keys);
@@ -651,6 +658,7 @@ describe('shell', () => {
     const user = userEvent.setup();
     const listOf = (name: string) => rowsOf(screen.getByRole('list', { name }));
     await openMenu();
+    await user.click(screen.getByRole('button', { name: 'View all pages' }));
     expect(listOf('Favourites')).toEqual(['API keys', 'Usage', 'Models', 'Monitoring']);
     expect(listOf('All groups')).toEqual(['Overview', 'Access', 'Protection', 'Agents and tools', 'Settings']);
     const star = (name: string) => screen.getByRole('button', { name: `Favourite: ${name}` });
@@ -671,6 +679,7 @@ describe('shell', () => {
 
     renderApp('/teams');
     await openMenu();
+    await user.click(screen.getByRole('button', { name: 'View all pages' }));
     expect(listOf('Favourites')).toEqual(['API keys', 'Usage', 'Monitoring', 'Access', 'Budgets']);
     // The pencil offers to order them and to take them away.
     expect(screen.queryByRole('button', { name: 'Remove Usage' })).toBeNull();
@@ -693,6 +702,7 @@ describe('shell', () => {
     await signIn(gateway.org_admin);
     renderApp('/teams');
     await openMenu();
+    await user.click(screen.getByRole('button', { name: 'View all pages' }));
     expect(listOf('Favourites')).toEqual(['API keys', 'Usage', 'Models', 'Monitoring']);
   });
 
@@ -713,6 +723,7 @@ describe('shell', () => {
     }
     renderApp('/budgets');
     const nav = await openMenu();
+    await userEvent.click(within(nav).getByRole('button', { name: 'View all pages' }));
     await userEvent.hover(within(nav).getByRole('button', { name: 'Recently visited' }));
     const links = within(within(nav).getByRole('list', { name: 'Recently visited' })).getAllByRole('link');
     expect(links.map((link) => [...link.children].map((part) => part.textContent))).toEqual([

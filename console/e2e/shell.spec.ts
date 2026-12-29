@@ -270,6 +270,17 @@ test('navigation_sets_the_pages_apart_from_their_groups', async ({ page }) => {
   const menu = nav.getByRole('dialog');
   const drawer = await menu.boundingBox();
   expect([drawer?.x, drawer?.y, drawer?.width, drawer?.height]).toEqual([0, 0, 286, 900]);
+  await expect(nav.getByRole('button', { name: 'View all pages' })).toHaveAttribute('aria-expanded', 'true');
+  const groupTitle = nav.locator('.menu-title').first();
+  const pageLink = nav.locator('.menu-rows > div > ul a[data-row]').first();
+  const [titleFont, pageFont] = await Promise.all([
+    groupTitle.evaluate((el) => ({ size: parseFloat(getComputedStyle(el).fontSize), weight: Number(getComputedStyle(el).fontWeight) })),
+    pageLink.evaluate((el) => ({ size: parseFloat(getComputedStyle(el).fontSize), weight: Number(getComputedStyle(el).fontWeight) })),
+  ]);
+  expect(titleFont.size).toBeGreaterThan(pageFont.size);
+  expect(titleFont.weight).toBeGreaterThan(pageFont.weight);
+
+  await nav.getByRole('button', { name: 'View all pages' }).click();
   const access = nav.getByRole('button', { name: 'Access', exact: true });
   const settings = nav.getByRole('button', { name: 'Settings', exact: true });
   for (const row of [access, settings]) expect((await row.boundingBox())?.height).toBe(44);
@@ -291,9 +302,12 @@ test('navigation_sets_the_pages_apart_from_their_groups', async ({ page }) => {
   await nav.getByRole('link', { name: 'Usage', exact: true }).hover();
   await expect(pages).toHaveCount(0);
 
-  // A group far down the list is in view when one of its pages is open.
+  // A page or group far down the list is in view when it is open.
   await page.goto(consoleUrl('/admin-panel'));
-  await expect((await openMenu(page)).getByRole('button', { name: 'Settings', exact: true })).toBeInViewport({ ratio: 1 });
+  const reopened = await openMenu(page);
+  await expect(reopened.getByRole('link', { name: 'Admin panel', exact: true })).toBeInViewport({ ratio: 1 });
+  await reopened.getByRole('button', { name: 'View all pages' }).click();
+  await expect(reopened.getByRole('button', { name: 'Settings', exact: true })).toBeInViewport({ ratio: 1 });
 });
 
 test('the_search_fills_the_bar_on_a_phone', async ({ page }) => {
@@ -665,6 +679,7 @@ test('narrow_navigation_opens_closes_and_returns_focus', async ({ page }) => {
   const menu = nav.getByRole('dialog');
   const box = await menu.boundingBox();
   expect([box?.x, box?.y, box?.width, box?.height]).toEqual([0, 0, 320, 844]);
+  await nav.getByRole('button', { name: 'View all pages' }).click();
   // The pages of a group open below its row, once it is pressed: they push the next one down.
   const access = nav.getByRole('button', { name: 'Access', exact: true });
   const next = nav.getByRole('button', { name: 'Protection', exact: true });
@@ -686,7 +701,6 @@ test('narrow_navigation_opens_closes_and_returns_focus', async ({ page }) => {
   await expect(opener).toBeFocused();
 
   await opener.click();
-  await access.click();
   await nav.getByRole('link', { name: 'Budgets', exact: true }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Budgets' })).toBeVisible();
   await expect(menu).toHaveCount(0);
