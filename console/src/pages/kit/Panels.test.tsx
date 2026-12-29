@@ -410,4 +410,128 @@ describe('kit forms, gates and spend filters', () => {
     expect(within(createForm).getByRole('alert')).toHaveTextContent('Team is not valid.');
     expect(asked.some((call) => call.path === '/admin/v1/integrations' && call.method === 'POST')).toBe(false);
   });
+
+  it('offers the gateway providers as a combobox on deployment create, edit and draft connection test', async () => {
+    const GROUP = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
+    const DEPLOYMENT = '01ARZ3NDEKTSV4RRFFQ69G5FB3';
+    caller.permissions = [...(caller.permissions ?? []), 'models:write'];
+    const baseFetch = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const reply = await baseFetch(input, init);
+      const last = asked.at(-1);
+      if (last?.path === '/admin/v1/meta/providers') {
+        return json({
+          providers: [
+            { id: 'openai', aliases: [] },
+            { id: 'azure_openai', aliases: ['azure'] },
+          ],
+        });
+      }
+      if (last?.path === '/admin/v1/model-groups' && last.method === 'GET') {
+        return json({ items: [{ id: GROUP, name: 'gpt-4o', kind: 'exact', visibility: 'public', aliases: [], version: 1 }], next_cursor: null });
+      }
+      if (last?.path === '/admin/v1/deployments' && last.method === 'GET') {
+        return json({
+          items: [{ id: DEPLOYMENT, model_group_id: GROUP, provider: 'openai', upstream_model: 'gpt-4o', state: 'enabled', weight: 1, version: 1 }],
+          next_cursor: null,
+        });
+      }
+      if (last?.path === `/admin/v1/deployments/${DEPLOYMENT}` && last.method === 'GET') {
+        return new Response(
+          JSON.stringify({ id: DEPLOYMENT, model_group_id: GROUP, provider: 'openai', upstream_model: 'gpt-4o', state: 'enabled', weight: 1, version: 1 }),
+          { status: 200, headers: { 'content-type': 'application/json', etag: '"1"' } },
+        );
+      }
+      if (last?.path === '/admin/v1/deployments' && last.method === 'POST') {
+        return json({ id: DEPLOYMENT }, 201);
+      }
+      return reply;
+    };
+
+    const user = userEvent.setup();
+    renderApp('/models-and-endpoints?section=group_and_deployment_crud_enable_disable');
+    const creates = await screen.findAllByRole('button', { name: 'Create' });
+    await user.click(creates[1] as HTMLElement);
+
+    const drawer = screen.getByRole('group', { name: 'Create' });
+    const form = within(drawer).getByRole('form', { name: 'Create' });
+    const providerField = within(form).getByLabelText('Provider');
+    expect(providerField).toHaveAttribute('role', 'combobox');
+    expect(providerField).toHaveAttribute('placeholder', 'Choose one');
+
+    await user.click(providerField);
+    expect(await screen.findByRole('option', { name: /azure_openai/ })).toHaveTextContent('azure_openai azure');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.getByRole('group', { name: 'Create' })).toBeInTheDocument();
+
+    await user.click(within(form).getByLabelText('Model group'));
+    await user.click(await screen.findByRole('option', { name: /gpt-4o/ }));
+    await user.click(providerField);
+    await user.click(await screen.findByRole('option', { name: /azure_openai/ }));
+    const endpointField = within(form).getByLabelText('Endpoint');
+    await user.clear(endpointField);
+    await user.paste('{"kind":"url","base_url":"https://api.example.com"}');
+    await user.type(within(form).getByLabelText('Upstream model'), 'gpt-4o');
+    await user.click(within(form).getByRole('button', { name: 'Create' }));
+
+    await waitFor(() =>
+      expect(asked.find((call) => call.method === 'POST' && call.path === '/admin/v1/deployments')?.body).toMatchObject({
+        group_id: GROUP,
+        provider: 'azure_openai',
+        upstream_model: 'gpt-4o',
+      }),
+    );
+
+    await user.click(await screen.findByRole('button', { name: new RegExp(`Details.*${DEPLOYMENT}`) }));
+    const saveForm = await screen.findByRole('form', { name: 'Save changes' });
+    const editProvider = within(saveForm).getByLabelText('Provider');
+    expect(editProvider).toHaveAttribute('role', 'combobox');
+    expect(editProvider).toHaveValue('openai');
+    await user.click(editProvider);
+    await waitFor(() =>
+      expect(within(saveForm).getAllByRole('option').map((el) => el.firstChild?.textContent)).toEqual(['azure_openai', 'openai']),
+    );
+    cleanup();
+
+    renderApp('/models-and-endpoints?section=test_connection');
+    const providerInputs = await screen.findAllByLabelText('Provider');
+    expect(providerInputs[0]).toHaveAttribute('role', 'combobox');
+  });
+
+  it('offers the provider combobox on credential allowed_provider and cost-tracking forms, while keeping subscription_accounts provider as plain text', async () => {
+    caller.permissions = [
+      ...(caller.permissions ?? []),
+      'credentials:write',
+      'pricing:read',
+      'pricing:write',
+      'subscription_accounts:read',
+      'subscription_accounts:write',
+    ];
+    const user = userEvent.setup();
+
+    renderApp('/models-and-endpoints?section=credentials_without_payload_readback');
+    await user.click(await screen.findByRole('button', { name: 'Create' }));
+    const allowedProvider = within(screen.getByRole('form', { name: 'Create' })).getByLabelText('Allowed provider');
+    expect(allowedProvider).toHaveAttribute('role', 'combobox');
+    expect(allowedProvider).toHaveAttribute('placeholder', 'Not set');
+    cleanup();
+
+    renderApp('/cost-tracking?section=margin_and_discount');
+    await user.click(await screen.findByRole('button', { name: 'Create' }));
+    expect(within(screen.getByRole('form', { name: 'Create' })).getByLabelText('Provider')).toHaveAttribute('role', 'combobox');
+    cleanup();
+
+    renderApp('/cost-tracking?section=cost_estimator');
+    expect(await screen.findByLabelText('Provider')).toHaveAttribute('role', 'combobox');
+    cleanup();
+
+    asked = [];
+    renderApp('/usage?section=subscription_accounts');
+    await user.click(await screen.findByRole('button', { name: 'Create' }));
+    const subProvider = within(screen.getByRole('form', { name: 'Create' })).getByLabelText('Provider');
+    expect(subProvider).not.toHaveAttribute('role', 'combobox');
+    await user.click(subProvider);
+    expect(asked.some((call) => call.path === '/admin/v1/meta/providers')).toBe(false);
+  });
 });

@@ -30,6 +30,7 @@ import { openAddress, readAddress, writeAddress } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
 import { ObjectPicker, WHOLE_ID, addsMember, fieldText, listNeeds, objectKindOf, useObjectNames, withValue } from './ObjectPicker';
 import type { ObjectKind } from './ObjectPicker';
+import { ProviderPicker } from './ProviderPicker';
 import { SecretOnce } from './SecretOnce';
 import { SectionScope, SettingForm, isConflict, useUnsaved } from './SettingForm';
 import { readAt } from './settingDraft';
@@ -287,6 +288,19 @@ function FieldInput({
     case 'number':
       input = (
         <input id={id} type="number" value={value} onChange={(event) => onChange(event.target.value)} {...common} />
+      );
+      break;
+    case 'provider':
+      input = (
+        <ProviderPicker
+          id={id}
+          value={value}
+          onChange={onChange}
+          required={common.required}
+          invalid={invalid}
+          describedBy={common['aria-describedby']}
+          placeholder={t(field.required === true ? 'kit.chooseOne' : 'kit.notSet')}
+        />
       );
       break;
     case 'choice': {

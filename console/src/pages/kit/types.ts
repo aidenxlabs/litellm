@@ -7,7 +7,7 @@ import type { Values } from './write';
 
 /** `secret_json` is a JSON document typed into a masked input and sent once: a credential payload.
  * `choice` is one of the field's `options`. */
-export type FieldType = 'text' | 'choice' | 'number' | 'bool' | 'json' | 'list' | 'password' | 'secret_json';
+export type FieldType = 'text' | 'choice' | 'number' | 'bool' | 'json' | 'list' | 'password' | 'secret_json' | 'provider';
 
 /** The values the gateway accepts for the `{name}` segments of a path that take only some, by name. */
 export type PathOptions = Readonly<Record<string, readonly string[]>>;
