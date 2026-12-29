@@ -1430,6 +1430,8 @@
   "pickers.vector_store": "Vector stores",
   "pickers.agent": "Agents",
   "pickers.workflow_run": "Workflow runs",
+  "pickers.provider": "Providers",
+  "pickers.noProvider": "Nothing matches.",
   "objects.team": "Team",
   "objects.user": "User",
   "objects.org": "Organization",
