@@ -477,6 +477,48 @@ describe('tenancy', () => {
     expect(sent[0]?.body).toEqual({ email: 'new@example.com', role: 'member', org_id: gateway.org_admin.org_id });
   });
 
+  it('pages_tenancy::who_is_added_as_a_member_can_be_no_user_yet', async () => {
+    const email = `joins-${crypto.randomUUID()}@example.test`;
+    const usersNow = async () =>
+      (await request<{ items: { id: string; email: string }[] }>('GET', `/admin/v1/users?q=${email}`)).data.items;
+    const add = async (who: 'admin' | 'org_admin', page: string, fn: string, of: Record<string, string>) => {
+      await openAs(who, page);
+      const members = await sectionOf(page, fn);
+      await chooseFor(members, of);
+      return within(await openCreate(members));
+    };
+    const join = async (form: Awaited<ReturnType<typeof add>>, role: string, path: string) => {
+      await userEvent.type(form.getByLabelText(say('fields.user_id')), email);
+      await userEvent.selectOptions(form.getByLabelText(say('fields.role')), role);
+      await userEvent.click(form.getByRole('button', { name: say('actions.create') }));
+      await waitFor(() => expect(form.getByLabelText(say('fields.user_id'))).toHaveValue(''));
+      // The list has them by their email, although nobody had it when the page was opened.
+      expect(await screen.findByRole('cell', { name: email })).toBeInTheDocument();
+      const [user, ...others] = await usersNow();
+      expect(others).toEqual([]);
+      expect(user?.email).toBe(email);
+      const { data } = await request<{ items: { user_id: string; role: string }[] }>('GET', `${path}/members?limit=200`);
+      expect(data.items).toContainEqual(expect.objectContaining({ user_id: user?.id, role }));
+      cleanup();
+    };
+    const { team_id, org_id } = connectGateway().org_admin;
+    // To the team they come as a new user, to the organization as the user they are by then.
+    const team = await add('admin', 'teams', 'members_incl_bulk', { 'fields.team_id': team_id });
+    expect(await usersNow()).toEqual([]);
+    await join(team, 'member', `/admin/v1/teams/${team_id}`);
+    const org = await add('admin', 'organizations', 'members_add_remove_role', { 'fields.org_id': org_id });
+    await join(org, 'org_admin', `/admin/v1/organizations/${org_id}`);
+    // The administrator of an organization makes no users.
+    const own = await add('org_admin', 'teams', 'members_incl_bulk', { 'fields.team_id': team_id });
+    expect(own.queryByText(say('kit.byEmail'))).toBeNull();
+    await userEvent.type(own.getByLabelText(say('fields.user_id')), `other-${email}`);
+    await userEvent.selectOptions(own.getByLabelText(say('fields.role')), 'member');
+    const sent = watchWrites();
+    await userEvent.click(own.getByRole('button', { name: say('actions.create') }));
+    expect(own.getByRole('alert')).toHaveTextContent(say('kit.wholeId'));
+    expect(sent).toEqual([]);
+  });
+
   it('pages_tenancy::a_role_is_chosen_not_typed', async () => {
     const { gateway } = await openAs('admin', 'teams');
     const live = runtime.fetch;

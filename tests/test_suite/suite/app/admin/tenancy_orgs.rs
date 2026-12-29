@@ -578,7 +578,12 @@ async fn list_is_keyset_ordered_and_filtered_in_sql() {
             "only the caller's organization"
         );
         after = page.last().map(|row| (row.name.clone(), row.id));
-        seen.extend(page.into_iter().map(|row| row.name));
+        for row in page {
+            let detail = rig.admin.get_team(&boss, row.id).await.unwrap();
+            assert_eq!(detail.row, row, "a team is read as it is listed");
+            assert_eq!(row.system, row.name == "org-system", "{}", row.name);
+            seen.push(row.name);
+        }
     }
     let mut sorted = seen.clone();
     sorted.sort();

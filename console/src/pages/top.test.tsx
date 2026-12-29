@@ -126,6 +126,15 @@ async function takeOut(gateway: Seed, team: string, user: string | null) {
 const whoAmI = async () => (await request<Me>('GET', '/admin/v1/me')).data;
 const nameOfTeam = async (id: string) => (await request<{ name: string }>('GET', `/admin/v1/teams/${id}`)).data.name;
 
+/** Chooses a team of the gateway itself, which refuses everybody: it is not listed, but its id can be pasted. */
+async function pasteSystemTeam(user: ReturnType<typeof userEvent.setup>) {
+  const { data } = await request<{ items: { id: string; is_system: boolean }[] }>('GET', '/admin/v1/teams?q=platform-system');
+  const [team] = data.items;
+  expect(team?.is_system).toBe(true);
+  await user.click(teamField());
+  await user.paste(team?.id ?? '');
+}
+
 /** Holds the calls to what starts with `path` back until they are let go, or answers them itself. */
 function holdBack(method: string, path: string, answer?: () => Response) {
   const live = runtime.fetch;
@@ -202,7 +211,9 @@ describe('top', () => {
     for (const id of ['chat', 'chat-models', 'playground']) {
       renderApp(entryOf(id).path);
       expect(await screen.findByRole('heading', { level: 2, name: say('team.choose') })).toBeInTheDocument();
-      await waitFor(() => expect(teamsListed()).toContain('platform-system'));
+      await waitFor(() => expect(teamsListed()).toContain('console-team'));
+      // The gateway's own teams take no members.
+      expect(teamsListed().filter((name) => name?.endsWith('-system'))).toEqual([]);
       expect(screen.queryByRole('alert')).toBeNull();
       cleanup();
     }
@@ -932,7 +943,7 @@ describe('top', () => {
       await teamListed(name);
       const writes = watchWrites();
       const held = holdBack('POST', '/admin/v1/teams/');
-      await user.click(await teamListed('platform-system'));
+      await pasteSystemTeam(user);
       expect(await screen.findByText(say('shell.loading'))).toBeInTheDocument();
       // One at a time: what is chosen meanwhile is not another team to be put into.
       await user.click(teamField());
@@ -1138,7 +1149,7 @@ describe('top', () => {
       // A team that refuses the caller says why, although they turned away meanwhile.
       const refused = holdBack('POST', '/admin/v1/teams/');
       await user.click(await teamButton(base.name));
-      await user.click(await teamListed('platform-system'));
+      await pasteSystemTeam(user);
       await screen.findByText(say('shell.loading'));
       await user.keyboard('{Escape}');
       await user.click(screen.getByLabelText(say('fields.message')));

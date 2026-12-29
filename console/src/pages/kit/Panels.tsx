@@ -28,7 +28,7 @@ import { ColumnPicker, ListBar, PAGE_SIZES, PageBar, Shortcuts, isNarrowed, useH
 import type { PageSize } from './ListBar';
 import { openAddress, readAddress, writeAddress } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
-import { ObjectPicker, WHOLE_ID, fieldText, listNeeds, objectKindOf, useObjectNames, withValue } from './ObjectPicker';
+import { ObjectPicker, WHOLE_ID, addsMember, fieldText, listNeeds, objectKindOf, useObjectNames, withValue } from './ObjectPicker';
 import type { ObjectKind } from './ObjectPicker';
 import { SecretOnce } from './SecretOnce';
 import { SectionScope, SettingForm, isConflict, useUnsaved } from './SettingForm';
@@ -53,7 +53,7 @@ import type {
   UploadPanel,
 } from './types';
 import { windowQuery } from './window';
-import { FieldError, applies, fillPath, isSecret, pathParams, perform, prefill, rowBody, versionOf } from './write';
+import { FieldError, applies, fillPath, isEmail, isSecret, pathParams, perform, prefill, rowBody, versionOf, withUsers } from './write';
 import type { Read, Values } from './write';
 import { WidgetView } from '../widgets/WidgetView';
 
@@ -211,6 +211,8 @@ function FieldInput({
   perLine = false,
   note,
   kind = objectKindOf(field.name),
+  members = false,
+  byEmail = false,
 }: {
   field: Field;
   value: string;
@@ -222,12 +224,17 @@ function FieldInput({
   note?: string | undefined;
   /** What it holds the id of, where more than its name says so. */
   kind?: ObjectKind | undefined;
+  /** Whether it is a team that somebody is to be added to. */
+  members?: boolean;
+  /** Whether the email of a user is taken too. */
+  byEmail?: boolean;
 }) {
   const { t } = useTranslation();
   const id = useId();
   const chosen = (field.type ?? 'text') === 'text' ? kind : undefined;
   const label = t(fieldText(field.label ?? field.name, chosen));
-  const hint = field.type === 'list' ? t(perLine ? 'kit.onePerLine' : 'kit.commaSeparated') : note;
+  const said = byEmail ? t('kit.byEmail') : note;
+  const hint = field.type === 'list' ? t(perLine ? 'kit.onePerLine' : 'kit.commaSeparated') : said;
   const common = {
     'aria-invalid': invalid,
     'aria-describedby': hint === undefined ? undefined : `${id}-hint`,
@@ -310,6 +317,8 @@ function FieldInput({
             id={id}
             value={value}
             onChange={onChange}
+            members={members}
+            byEmail={byEmail}
             required={common.required}
             invalid={invalid}
             describedBy={common['aria-describedby']}
@@ -368,7 +377,10 @@ export function WriteForm({
   given?: Values;
 }) {
   const { t } = useTranslation();
-  const { organization } = useMe();
+  const { organization, reads } = useMe();
+  const fields = (submit.fields ?? []).filter((field) => !(field.name in context));
+  /** Only a role of the whole gateway makes users. */
+  const byEmail = (field: Field) => field.byEmail === true && reads(['platform', 'users:write']);
   const given =
     organization === undefined
       ? chosen
@@ -392,8 +404,11 @@ export function WriteForm({
     setInvalid(undefined);
     setBusy(true);
     try {
-      requireWholeIds((submit.fields ?? []).filter((field) => !(field.name in context)), values, submit.path);
-      const outcome = await perform(submit, values, context);
+      requireWholeIds(fields.filter((field) => !(byEmail(field) && isEmail(values[field.name] ?? ''))), values, submit.path);
+      const sent = await withUsers(fields.filter(byEmail), values);
+      // Whoever was made a user stays one, and is the one who is chosen, when the write itself is refused.
+      setValues(sent);
+      const outcome = await perform(submit, sent, context);
       setSecret(outcome.secret);
       setDone(outcome.secret === undefined ? outcome.data : undefined);
       setValues(given);
@@ -408,7 +423,7 @@ export function WriteForm({
 
   return (
     <form onSubmit={(event) => void run(event)} aria-label={t(`actions.${actionKey}`)}>
-      {(submit.fields ?? []).filter((field) => !(field.name in context)).map((field) => (
+      {fields.map((field) => (
         <FieldInput
           key={field.name}
           field={field}
@@ -419,6 +434,8 @@ export function WriteForm({
           }}
           invalid={invalid === field.name}
           kind={objectKindOf(field.name, submit.path, values)}
+          members={addsMember(submit.path)}
+          byEmail={byEmail(field)}
         />
       ))}
       <footer className="form-foot">
@@ -527,6 +544,7 @@ function ParamGate({
               onChange={(value) => change(name, value)}
               invalid={wrong === name}
               kind={kindOf(name, typed)}
+              members={addsMember(path)}
             />
           ))}
           {isTyped(typed) ? <button type="submit">{t('actions.load')}</button> : null}
@@ -1577,6 +1595,8 @@ function ListData({
   });
   // How often the row that is shown was written or found out of date: its details are read again.
   const [written, setWritten] = useState(0);
+  // How often a form beside the list was sent: what it made can be something the list has to name.
+  const [sent, setSent] = useState(0);
   // The secrets row actions returned, and whether the form beside the list shows one.
   const [secrets, setSecrets] = useState<readonly string[]>([]);
   const [formHolds, setFormHolds] = useState(false);
@@ -1795,7 +1815,7 @@ function ListData({
     kindsIn(rows ?? [], (panel.shows === undefined ? undefined : MADE_OF[panel.shows][name]) ?? name, panel.path);
   const below = narrow ? panel.secondary : undefined;
   const titled = [...new Set([...columns, ...(below ?? [])])].filter((name) => kindsOf(name).length > 0);
-  const titles = useObjectNames([...new Set(titled.flatMap(kindsOf))].sort());
+  const titles = useObjectNames([...new Set(titled.flatMap(kindsOf))].sort(), sent);
 
   const absent = state.status === 'error' ? absentText(state.error, panel.absent) : undefined;
   if (absent !== undefined) return <p>{t(absent)}</p>;
@@ -2024,7 +2044,10 @@ function ListData({
           <WriteForm
             actionKey={shown.form.action}
             submit={shown.form.submit}
-            onDone={reload}
+            onDone={() => {
+              setSent((n) => n + 1);
+              reload();
+            }}
             onSecret={setFormHolds}
             lead
             context={context}

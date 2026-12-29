@@ -73,6 +73,7 @@ fn team_view(row: &TeamRow) -> TeamView {
         version: row.version,
         blocked: row.blocked,
         deleted: row.deleted,
+        is_system: row.system,
     }
 }
 
@@ -159,6 +160,7 @@ fn detail_json(detail: &TeamDetail) -> Value {
         version: row.version,
         blocked: row.blocked,
         deleted: row.deleted,
+        is_system: row.system,
         allowed_models: detail.allowed_models.clone(),
         model_aliases: detail.model_aliases.clone(),
         allowed_tags: detail.allowed_tags.clone(),
@@ -482,6 +484,8 @@ pub struct TeamDetailView {
     pub version: u64,
     pub blocked: bool,
     pub deleted: bool,
+    /// One of the gateway's own teams (`platform-system`, `org-system`): it takes no members.
+    pub is_system: bool,
     pub allowed_models: Vec<String>,
     #[schema(value_type = Object)]
     pub model_aliases: Value,

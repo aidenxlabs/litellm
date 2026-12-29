@@ -323,6 +323,7 @@ function TeamField({ team, onDone }: { team: Team; onDone?: () => void }) {
         }}
         onChoose={(next) => void choose(next)}
         known={{ items: team.known.status === 'ready' ? team.known.data : [], only: !team.adds }}
+        members
         required={false}
         invalid={wrong}
         describedBy={said === '' ? undefined : said}

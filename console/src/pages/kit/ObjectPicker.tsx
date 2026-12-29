@@ -7,6 +7,7 @@ import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
 import { keySearch, keyStart, withoutKeys } from './cells';
 import { useLoad } from './useLoad';
+import { isEmail } from './write';
 
 interface Source {
   path: string;
@@ -131,6 +132,9 @@ export function objectKindOf(
 export const fieldText = (name: string, kind: ObjectKind | undefined): string =>
   kind !== undefined && ['id', 'scope_id', 'grantee_id'].includes(name) ? `objects.${kind}` : `fields.${name}`;
 
+/** Whether what is asked for in `path` is a team that somebody is to be added to. */
+export const addsMember = (path: string): boolean => /^\/admin\/v1\/(teams\/\{\w+\}\/members|invitations)\b/.test(path);
+
 /** Where the gateway lists the objects of `kind`. */
 export const listPathOf = (kind: ObjectKind): string => sourceOf(kind).path;
 
@@ -155,6 +159,8 @@ interface Named extends KnownObject {
   detail: string;
   /** How the secret of a key starts, by which it is found too. */
   start: string;
+  /** A team the gateway keeps for itself, which takes no members. */
+  system: boolean;
 }
 
 interface Found {
@@ -175,7 +181,7 @@ function named(kind: ObjectKind, row: Readonly<Record<string, unknown>>): Named 
   // What has no name of its own is known by what it is: a deployment by its model, a channel by its kind.
   const said = text('upstream_model') || text('workflow_type') || (kind === 'alert_channel' ? text('kind') : '');
   const name = text('display_name') || text('name') || email || start || said || id;
-  return { id, name, detail: email === '' || email === name ? id : email, start };
+  return { id, name, detail: email === '' || email === name ? id : email, start, system: row['is_system'] === true };
 }
 
 async function readObjects(kind: ObjectKind, search: string, signal: AbortSignal): Promise<Found> {
@@ -193,17 +199,24 @@ async function readObjects(kind: ObjectKind, search: string, signal: AbortSignal
 
 /** The names of the objects of `kinds` by their ids, which no two objects share, as far as the first page
  * of each list has them. A list the caller may not read is not asked for, and one that cannot be read
- * names nothing: an id without a name is shown as it is. */
-export function useObjectNames(kinds: readonly ObjectKind[]): ReadonlyMap<string, string> {
+ * names nothing: an id without a name is shown as it is. Another `round` reads them
+ * again: what was written since can have made new objects. */
+export function useObjectNames(kinds: readonly ObjectKind[], round = 0): ReadonlyMap<string, string> {
   const { can } = useMe();
   const wanted = kinds.filter((kind) => can(listNeeds(kind)));
-  const { state } = useLoad(
+  const { state, reload } = useLoad(
     async (signal) => {
       const lists = await Promise.all(wanted.map((kind) => readObjects(kind, '', signal).catch(() => NOTHING)));
       return lists.flatMap(({ items }) => items);
     },
     wanted.join(' '),
   );
+  const read = useRef(round);
+  useEffect(() => {
+    if (read.current === round) return;
+    read.current = round;
+    reload();
+  }, [round, reload]);
   return useMemo(
     () => new Map(state.status === 'ready' ? state.data.map(({ id, name }) => [id, name]) : []),
     [state],
@@ -243,7 +256,10 @@ export function keepInView(box: HTMLElement, entry: HTMLElement): void {
  * told of the entry or the whole id that was chosen, but not of a name the reader leaves behind.
  *
  * `known` are objects the page knows of by itself, which the gateway may not list to the caller: they stand
- * before those it lists or, with `only`, are all there is, and the gateway is not asked. */
+ * before those it lists or, with `only`, are all there is, and the gateway is not asked.
+ *
+ * With `members` the team is for somebody to be added to, and those that take nobody are not listed. With
+ * `byEmail` the email of who is no user yet is as good as an entry. */
 export function ObjectPicker({
   kind,
   id,
@@ -251,6 +267,8 @@ export function ObjectPicker({
   onChange,
   onChoose,
   known,
+  members = false,
+  byEmail = false,
   required,
   invalid,
   describedBy,
@@ -262,6 +280,8 @@ export function ObjectPicker({
   onChange: (value: string) => void;
   onChoose?: ((id: string) => void) | undefined;
   known?: { items: readonly KnownObject[]; only: boolean } | undefined;
+  members?: boolean;
+  byEmail?: boolean;
   required: boolean;
   invalid: boolean;
   describedBy?: string | undefined;
@@ -308,7 +328,10 @@ export function ObjectPicker({
   if (state.status === 'ready' && state.data !== found) setFound(state.data);
   const wanted = typed.toLowerCase();
   const unlisted = (known?.items ?? []).filter(({ id: own }) => !found.items.some((item) => item.id === own));
-  const all = [...unlisted.map((item) => ({ ...item, detail: item.name === item.id ? '' : item.id, start: '' })), ...found.items];
+  const all = [
+    ...unlisted.map((item) => ({ ...item, detail: item.name === item.id ? '' : item.id, start: '', system: false })),
+    ...found.items.filter((item) => !(members && item.system)),
+  ];
   const items = all.filter((item) =>
     `${item.name}\n${item.detail}\n${item.id}\n${item.start}`.toLowerCase().includes(wanted),
   );
@@ -444,9 +467,11 @@ export function ObjectPicker({
               ? t('shell.loading')
               : found.more
                 ? t('pickers.first', { n: LISTED })
-                : items.length === 0
-                  ? t(all.length === 0 && typed === '' ? 'pickers.empty' : 'pickers.none')
-                  : null}
+                : items.length > 0
+                  ? null
+                  : byEmail && settled && isEmail(typed)
+                    ? t('pickers.newUser')
+                    : t(all.length === 0 && typed === '' ? 'pickers.empty' : 'pickers.none')}
           </p>
         </div>
       ) : null}

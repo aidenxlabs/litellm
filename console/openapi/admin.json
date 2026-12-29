@@ -43789,6 +43789,7 @@
           "version",
           "blocked",
           "deleted",
+          "is_system",
           "allowed_models",
           "model_aliases",
           "allowed_tags",
@@ -43900,6 +43901,10 @@
           },
           "id": {
             "type": "string"
+          },
+          "is_system": {
+            "type": "boolean",
+            "description": "One of the gateway's own teams (`platform-system`, `org-system`): it takes no members."
           },
           "joinable": {
             "type": "boolean"
@@ -44202,7 +44207,8 @@
           "name",
           "version",
           "blocked",
-          "deleted"
+          "deleted",
+          "is_system"
         ],
         "properties": {
           "blocked": {
@@ -44213,6 +44219,10 @@
           },
           "id": {
             "type": "string"
+          },
+          "is_system": {
+            "type": "boolean",
+            "description": "One of the gateway's own teams (`platform-system`, `org-system`): it takes no members."
           },
           "name": {
             "type": "string"

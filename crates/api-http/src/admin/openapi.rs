@@ -207,6 +207,8 @@ pub struct TeamView {
     pub version: u64,
     pub blocked: bool,
     pub deleted: bool,
+    /// One of the gateway's own teams (`platform-system`, `org-system`): it takes no members.
+    pub is_system: bool,
 }
 
 #[derive(Serialize, ToSchema)]

@@ -112,31 +112,150 @@ describe('kit forms, gates and spend filters', () => {
     expect(screen.queryByRole('group', { name: 'Create' })).toBeNull();
   });
 
-  it('sends no name where a form asks for the id of an object, and says what to do', async () => {
-    const USER = '01ARZ3NDEKTSV4RRFFQ69G5FA7';
-    caller.permissions = [...(caller.permissions ?? []), 'memberships:read', 'memberships:write'];
-    const user = userEvent.setup();
+  /** The form of a new member of the team `support`. */
+  async function openMemberForm(user: ReturnType<typeof userEvent.setup>) {
     renderApp('/teams?section=members_incl_bulk');
     await user.click(within(await screen.findByRole('form', { name: 'Choose what to show' })).getByRole('combobox'));
     await user.click(await screen.findByRole('option', { name: /support/ }));
     await user.click(await screen.findByRole('button', { name: 'Create' }));
+    const form = within(screen.getByRole('form', { name: 'Create' }));
+    return { form, member: form.getByLabelText('User'), role: form.getByLabelText('Role'), send: form.getByRole('button', { name: 'Create' }) };
+  }
+  const added = () =>
+    asked.filter((call) => call.method === 'POST' && call.path === `/admin/v1/teams/${TEAM}/members`).map((call) => call.body);
+  const made = () => asked.filter((call) => call.method === 'POST' && call.path === '/admin/v1/users').map((call) => call.body);
+  const NEW_USER = '01ARZ3NDEKTSV4RRFFQ69G5FB1';
 
-    const form = screen.getByRole('form', { name: 'Create' });
-    const member = within(form).getByLabelText('User');
-    await user.type(member, 'team');
-    await user.selectOptions(within(form).getByLabelText('Role'), 'team_admin');
-    await user.click(within(form).getByRole('button', { name: 'Create' }));
-    const added = () => asked.filter((call) => call.method === 'POST' && call.path === `/admin/v1/teams/${TEAM}/members`);
-    expect(member).toHaveAttribute('aria-invalid', 'true');
-    expect(within(form).getByRole('alert')).toHaveTextContent(
-      'User is not valid. Choose one from the list, or paste a whole ID.',
-    );
-    expect(added()).toEqual([]);
+  /** Keeps `users` as the gateway does: they are found by a part of their email or name, and a new one is \`NEW_USER\`.
+   * The first \`refusals\` times somebody is added to a team it is refused. */
+  function keepUsers(users: { id: string; email: string; display_name?: string }[], refusals = 0) {
+    caller.permissions = [...(caller.permissions ?? []), 'users:write', 'memberships:read', 'memberships:write'];
+    const prev = runtime.fetch;
+    let left = refusals;
+    runtime.fetch = async (input, init) => {
+      const reply = await prev(input, init);
+      const { method, path, search, body } = asked.at(-1) ?? { method: '', path: '', search: new URLSearchParams(), body: undefined };
+      if (method === 'POST' && path.endsWith('/members') && left > 0) {
+        left -= 1;
+        return json({ error: { code: 'invalid_request', message: 'not now', details: null } }, 400);
+      }
+      if (path !== '/admin/v1/users') return reply;
+      if (method === 'POST') {
+        users.push({ id: NEW_USER, email: (body as { email: string }).email });
+        return json({ id: NEW_USER }, 201);
+      }
+      const q = (search.get('q') ?? '').toLowerCase();
+      const items = users.filter(({ email, display_name = '' }) => `${email}\n${display_name}`.toLowerCase().includes(q));
+      return json({ items, next_cursor: null });
+    };
+  }
+
+  it('sends no name where a form asks for the id of an object, and says what to do', async () => {
+    const USER = '01ARZ3NDEKTSV4RRFFQ69G5FA7';
+    caller.permissions = [...(caller.permissions ?? []), 'memberships:read', 'memberships:write'];
+    const user = userEvent.setup();
+    const { form, member, role, send } = await openMemberForm(user);
+    await user.selectOptions(role, 'team_admin');
+    // An email is no id either for who may not make users.
+    for (const typed of ['team', 'new@example.test']) {
+      await user.clear(member);
+      await user.type(member, typed);
+      await user.click(send);
+      expect(member).toHaveAttribute('aria-invalid', 'true');
+      expect(form.getByRole('alert')).toHaveTextContent('User is not valid. Choose one from the list, or paste a whole ID.');
+    }
+    expect(form.queryByText(/enter an email/)).toBeNull();
+    expect([...added(), ...made()]).toEqual([]);
 
     await user.clear(member);
     await user.type(member, USER);
-    await user.click(within(form).getByRole('button', { name: 'Create' }));
-    await waitFor(() => expect(added().map((call) => call.body)).toEqual([{ user_id: USER, role: 'team_admin' }]));
+    await user.click(send);
+    await waitFor(() => expect(added()).toEqual([{ user_id: USER, role: 'team_admin' }]));
+  });
+
+  it('adds who is no user yet by their email', async () => {
+    keepUsers([]);
+    const user = userEvent.setup();
+    const { form, member, role, send } = await openMemberForm(user);
+    expect(member).toHaveAccessibleDescription(
+      'Choose a user, or enter an email. If nobody has it yet, a new user is created first.',
+    );
+    await user.selectOptions(role, 'member');
+    await user.type(member, 'new');
+    expect(await form.findByText('Nothing matches. An ID can be pasted here.')).toBeInTheDocument();
+    await user.type(member, '@example.test');
+    expect(await form.findByText('No user has this email yet. A new user will be created.')).toBeInTheDocument();
+    expect(made()).toEqual([]);
+    await user.click(send);
+    await waitFor(() => expect(added()).toEqual([{ user_id: NEW_USER, role: 'member' }]));
+    expect(made()).toEqual([{ email: 'new@example.test' }]);
+    await waitFor(() => expect(member).toHaveValue(''));
+  });
+
+  it('adds the user who has the email already, whatever they are called', async () => {
+    const ANN = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
+    keepUsers([
+      { id: '01ARZ3NDEKTSV4RRFFQ69G5FB3', email: 'joann@example.test' },
+      { id: ANN, email: 'ann@example.test', display_name: 'Ann Lee' },
+    ]);
+    const user = userEvent.setup();
+    const { member, role, send } = await openMemberForm(user);
+    await user.selectOptions(role, 'member');
+    await user.type(member, 'Ann@Example.test');
+    await user.click(send);
+    await waitFor(() => expect(added()).toEqual([{ user_id: ANN, role: 'member' }]));
+    expect(made()).toEqual([]);
+  });
+
+  it('makes one user when the team takes them only at the second try', async () => {
+    keepUsers([], 1);
+    const user = userEvent.setup();
+    const { form, member, role, send } = await openMemberForm(user);
+    await user.selectOptions(role, 'member');
+    await user.type(member, 'new@example.test');
+    await user.click(send);
+    expect(await form.findByRole('alert')).toHaveTextContent('not now');
+    // They are a user by now, and the one who is chosen.
+    await waitFor(() => expect(member).toHaveValue('new@example.test'));
+    await user.click(send);
+    await waitFor(() => expect(added()).toHaveLength(2));
+    expect(added()[1]).toEqual({ user_id: NEW_USER, role: 'member' });
+    expect(made()).toHaveLength(1);
+  });
+
+  it('offers no team of the gateway itself where somebody is to be added to one', async () => {
+    const prev = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const reply = await prev(input, init);
+      if (new URL(String(input), 'http://gateway.test').pathname !== '/admin/v1/teams') return reply;
+      const team = { org_id: ORG, blocked: false, deleted: false, version: 1 };
+      return json({
+        items: [
+          { ...team, id: TEAM, name: 'support', is_system: false },
+          { ...team, id: '01ARZ3NDEKTSV4RRFFQ69G5FB4', name: 'platform-system', is_system: true },
+        ],
+        next_cursor: null,
+      });
+    };
+    caller.permissions = [...(caller.permissions ?? []), 'memberships:read', 'invitations:read', 'invitations:write'];
+    const user = userEvent.setup();
+    const listed = async () => (await screen.findAllByRole('option', { name: /^(support|platform-system) / })).map((option) => option.firstChild?.textContent);
+    const choose = async (address: string) => {
+      renderApp(address);
+      await user.click(within(await screen.findByRole('form', { name: 'Choose what to show' })).getByRole('combobox'));
+    };
+    await choose('/teams?section=members_incl_bulk');
+    expect(await listed()).toEqual(['support']);
+    cleanup();
+    await choose('/users?section=invite_and_resend');
+    await user.click(await screen.findByRole('option', { name: /acme/ }));
+    await user.click(await screen.findByRole('button', { name: 'Create' }));
+    await user.click(screen.getByRole('combobox', { name: /^Team/ }));
+    expect(await listed()).toEqual(['support']);
+    cleanup();
+    // What is only read of a team is there for each of them.
+    await choose('/teams?section=member_permissions_read_only');
+    expect(await listed()).toEqual(['support', 'platform-system']);
   });
 
   it('saves no name where the edit of a row asks for the id of an object', async () => {

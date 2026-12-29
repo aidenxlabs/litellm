@@ -11375,6 +11375,8 @@ export interface components {
             /** @description Body parameters every inference request must carry (ruling 152). */
             enforced_params: string[];
             id: string;
+            /** @description One of the gateway's own teams (`platform-system`, `org-system`): it takes no members. */
+            is_system: boolean;
             joinable: boolean;
             /**
              * Format: int64
@@ -11444,6 +11446,8 @@ export interface components {
             blocked: boolean;
             deleted: boolean;
             id: string;
+            /** @description One of the gateway's own teams (`platform-system`, `org-system`): it takes no members. */
+            is_system: boolean;
             name: string;
             org_id: string;
             /** Format: int64 */

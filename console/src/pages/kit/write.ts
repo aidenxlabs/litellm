@@ -89,6 +89,32 @@ export function bodyOf(submit: Submit, values: Values): Record<string, unknown> 
   return Object.keys(body).length === 0 && submit.method !== 'POST' ? undefined : body;
 }
 
+/** Whether `value` is an email, as far as that can be told by its look. */
+export const isEmail = (value: string): boolean => /^[^\s@]+@[^\s@]+$/.test(value.trim());
+
+/** The id of the user who has `email`: a new one when nobody has it. */
+async function userOf(email: string): Promise<string> {
+  const query = new URLSearchParams({ q: email, limit: '200' });
+  const { data } = await request<{ items: { id: string; email: string }[] }>('GET', `/admin/v1/users?${query.toString()}`);
+  const held = data.items.find((user) => user.email.toLowerCase() === email.toLowerCase());
+  if (held !== undefined) return held.id;
+  const made = await request<{ id: string }>('POST', '/admin/v1/users', {
+    body: { email },
+    idempotencyKey: crypto.randomUUID(),
+  });
+  return made.data.id;
+}
+
+/** `values` with the id of the user where one of `fields` holds an email. */
+export async function withUsers(fields: readonly Field[], values: Values): Promise<Values> {
+  const ids: Record<string, string> = {};
+  for (const { name } of fields) {
+    const value = (values[name] ?? '').trim();
+    if (isEmail(value)) ids[name] = await userOf(value);
+  }
+  return { ...values, ...ids };
+}
+
 /** What was read of a row: its document and the version it was read at. */
 export interface Read {
   doc: unknown;

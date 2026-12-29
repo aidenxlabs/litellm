@@ -1,5 +1,5 @@
 import { panelsOf } from '../kit/types';
-import type { LinkPanel, ListPanel, PageSpec } from '../kit/types';
+import type { Field, LinkPanel, ListPanel, PageSpec } from '../kit/types';
 import { body, choice, form, id, json, list, names, note, num, remove, report, row, setting, text } from './helpers';
 import { DAYS, spend } from './usage';
 import { settingFields } from './settingFields';
@@ -43,6 +43,8 @@ const PERIODS = ['day', 'week', 'month', 'total'];
 
 const ORG_ROLES = ['org_admin'];
 const TEAM_ROLES = ['team_admin', 'member', 'viewer'];
+/** Who is added as a member. */
+const MEMBER: Field = { ...text('user_id', true), byEmail: true };
 /** The roles someone can be invited to: of an organization, or of a team when one is named. */
 const INVITED_ROLES = [...ORG_ROLES, ...TEAM_ROLES];
 const PLATFORM_ROLES = ['platform_admin', 'platform_viewer', 'billing_admin'];
@@ -278,7 +280,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: `${ORGS}/{org_id}/members`,
           needs: 'memberships:write',
-          fields: [text('user_id', true), choice('role', ORG_ROLES, true)],
+          fields: [MEMBER, choice('role', ORG_ROLES, true)],
         },
         rowActions: [remove(`${ORGS}/{org_id}/members/{id}`, 'memberships:write')],
         rowForms: [
@@ -464,7 +466,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: `${TEAMS}/{team_id}/members`,
           needs: 'memberships:write',
-          fields: [text('user_id', true), choice('role', TEAM_ROLES, true)],
+          fields: [MEMBER, choice('role', TEAM_ROLES, true)],
         },
         listForms: [
           form('bulk_add', {

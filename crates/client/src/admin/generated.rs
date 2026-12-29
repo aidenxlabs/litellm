@@ -5840,6 +5840,8 @@ pub struct TeamDetailView {
     #[doc = "Body parameters every inference request must carry (ruling 152)."]
     pub enforced_params: ::std::vec::Vec<::std::string::String>,
     pub id: ::std::string::String,
+    #[doc = "One of the gateway's own teams (`platform-system`, `org-system`): it takes no members."]
+    pub is_system: bool,
     pub joinable: bool,
     #[doc = "The longest lifetime a member's key of the team may have, in seconds; null is no team cap\n(ruling 262)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -5934,6 +5936,8 @@ pub struct TeamView {
     pub blocked: bool,
     pub deleted: bool,
     pub id: ::std::string::String,
+    #[doc = "One of the gateway's own teams (`platform-system`, `org-system`): it takes no members."]
+    pub is_system: bool,
     pub name: ::std::string::String,
     pub org_id: ::std::string::String,
     pub version: i64,

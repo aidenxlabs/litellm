@@ -489,7 +489,8 @@ impl TenancyAdminRepo for PgTenancyAdminRepo {
             None => (None, None),
         };
         let rows = sqlx::query!(
-            r#"SELECT id, org_id, name, version, blocked, deleted_at IS NOT NULL AS "deleted!"
+            r#"SELECT id, org_id, name, version, blocked, deleted_at IS NOT NULL AS "deleted!",
+                      is_system
                  FROM teams
                 WHERE ($1 OR org_id = ANY($2) OR id = ANY($3))
                   AND (deleted_at IS NOT NULL) = $4
@@ -520,6 +521,7 @@ impl TenancyAdminRepo for PgTenancyAdminRepo {
                     version: version_of(r.version)?,
                     blocked: r.blocked,
                     deleted: r.deleted,
+                    system: r.is_system,
                 })
             })
             .collect()
@@ -596,7 +598,7 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
     async fn get_team(&self, id: TeamId) -> Result<TeamDetail, TenancyError> {
         let r = sqlx::query!(
             r#"SELECT org_id, name, version, blocked, deleted_at IS NOT NULL AS "deleted!",
-                      allowed_models, model_aliases, allowed_tags, default_tags, end_user_sources,
+                      is_system, allowed_models, model_aliases, allowed_tags, default_tags, end_user_sources,
                       end_user_required, enforced_params,
                       priority_class, ptu_share::text AS ptu_share, store_policy, joinable,
                       policies, allowed_prompts, allowed_plugins, allowed_search_tools,
@@ -618,6 +620,7 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
                 version: nonneg(r.version)?,
                 blocked: r.blocked,
                 deleted: r.deleted,
+                system: r.is_system,
             },
             allowed_models: r.allowed_models,
             model_aliases: r.model_aliases,
@@ -855,6 +858,7 @@ impl TeamJoinRepo for PgTenancyAdminRepo {
                     version: nonneg(r.version)?,
                     blocked: r.blocked,
                     deleted: false,
+                    system: false,
                 })
             })
             .collect()

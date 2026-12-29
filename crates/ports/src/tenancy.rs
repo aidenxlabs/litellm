@@ -682,6 +682,8 @@ pub struct TeamRow {
     pub version: u64,
     pub blocked: bool,
     pub deleted: bool,
+    /// A team the gateway keeps for itself (`platform-system`, `org-system`): it takes no members.
+    pub system: bool,
 }
 
 /// An organization as the API reads it.

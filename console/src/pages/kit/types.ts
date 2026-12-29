@@ -20,6 +20,8 @@ export interface Field {
   /** What a `choice` offers; their texts are `options.<name>.<option>`. */
   options?: readonly string[];
   required?: boolean;
+  /** Of a user: whoever may make users can give an email instead, which makes one if nobody has it yet. */
+  byEmail?: true;
 }
 
 export type Method = 'POST' | 'PUT' | 'PATCH' | 'DELETE';

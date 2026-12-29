@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT org_id, name, version, blocked, deleted_at IS NOT NULL AS \"deleted!\",\n                      allowed_models, model_aliases, allowed_tags, default_tags, end_user_sources,\n                      end_user_required, enforced_params,\n                      priority_class, ptu_share::text AS ptu_share, store_policy, joinable,\n                      policies, allowed_prompts, allowed_plugins, allowed_search_tools,\n                      allowed_harnesses, allow_request_modification, disable_global_guardrails,\n                      opted_out_global_guardrails, allowed_agents, allowed_vector_stores,\n                      member_key_max_duration\n                 FROM teams WHERE id = $1",
+  "query": "SELECT org_id, name, version, blocked, deleted_at IS NOT NULL AS \"deleted!\",\n                      is_system, allowed_models, model_aliases, allowed_tags, default_tags, end_user_sources,\n                      end_user_required, enforced_params,\n                      priority_class, ptu_share::text AS ptu_share, store_policy, joinable,\n                      policies, allowed_prompts, allowed_plugins, allowed_search_tools,\n                      allowed_harnesses, allow_request_modification, disable_global_guardrails,\n                      opted_out_global_guardrails, allowed_agents, allowed_vector_stores,\n                      member_key_max_duration\n                 FROM teams WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -55,6 +55,17 @@
       },
       {
         "ordinal": 5,
+        "name": "is_system",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "teams",
+            "name": "is_system"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "allowed_models",
         "type_info": "TextArray",
         "origin": {
@@ -65,7 +76,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "model_aliases",
         "type_info": "Jsonb",
         "origin": {
@@ -76,7 +87,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "allowed_tags",
         "type_info": "TextArray",
         "origin": {
@@ -87,7 +98,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "default_tags",
         "type_info": "TextArray",
         "origin": {
@@ -98,7 +109,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "end_user_sources",
         "type_info": "TextArray",
         "origin": {
@@ -109,7 +120,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "end_user_required",
         "type_info": "Bool",
         "origin": {
@@ -120,7 +131,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "enforced_params",
         "type_info": "TextArray",
         "origin": {
@@ -131,7 +142,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "priority_class",
         "type_info": "Text",
         "origin": {
@@ -142,13 +153,13 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "ptu_share",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "store_policy",
         "type_info": "Jsonb",
         "origin": {
@@ -159,7 +170,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "joinable",
         "type_info": "Bool",
         "origin": {
@@ -170,7 +181,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "policies",
         "type_info": "TextArray",
         "origin": {
@@ -181,7 +192,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "allowed_prompts",
         "type_info": "TextArray",
         "origin": {
@@ -192,7 +203,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "allowed_plugins",
         "type_info": "TextArray",
         "origin": {
@@ -203,7 +214,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "allowed_search_tools",
         "type_info": "TextArray",
         "origin": {
@@ -214,7 +225,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "allowed_harnesses",
         "type_info": "TextArray",
         "origin": {
@@ -225,7 +236,7 @@
         }
       },
       {
-        "ordinal": 21,
+        "ordinal": 22,
         "name": "allow_request_modification",
         "type_info": "Bool",
         "origin": {
@@ -236,7 +247,7 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 23,
         "name": "disable_global_guardrails",
         "type_info": "Bool",
         "origin": {
@@ -247,7 +258,7 @@
         }
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "opted_out_global_guardrails",
         "type_info": "UuidArray",
         "origin": {
@@ -258,7 +269,7 @@
         }
       },
       {
-        "ordinal": 24,
+        "ordinal": 25,
         "name": "allowed_agents",
         "type_info": "UuidArray",
         "origin": {
@@ -269,7 +280,7 @@
         }
       },
       {
-        "ordinal": 25,
+        "ordinal": 26,
         "name": "allowed_vector_stores",
         "type_info": "TextArray",
         "origin": {
@@ -280,7 +291,7 @@
         }
       },
       {
-        "ordinal": 26,
+        "ordinal": 27,
         "name": "member_key_max_duration",
         "type_info": "Int8",
         "origin": {
@@ -309,6 +320,7 @@
       false,
       false,
       false,
+      false,
       true,
       null,
       true,
@@ -326,5 +338,5 @@
       true
     ]
   },
-  "hash": "1831a1813536b7b1ce96dd1ae93f224fdf9212fba41bcfccbb2f24498fb5f186"
+  "hash": "9f660c87c851f4dd5d80721db9537b06dae4792857d759323f52af03c4d956cb"
 }
