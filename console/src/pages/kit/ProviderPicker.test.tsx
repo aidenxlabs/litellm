@@ -182,6 +182,23 @@ describe('ProviderPicker', () => {
     expect(chosen).toHaveBeenCalledExactlyOnceWith('azure_openai');
   });
 
+  it('does not auto-select a sole provider on empty Enter, and trims unlisted text in standalone mode', async () => {
+    served = [{ id: 'openai', aliases: [] }];
+    const user = userEvent.setup();
+    const chosen = vi.fn();
+    render(<Harness onChoose={chosen} />);
+
+    await waitFor(() => expect(optionIds()).toEqual(['openai']));
+    const emptyEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    field().dispatchEvent(emptyEnter);
+    expect(emptyEnter.defaultPrevented).toBe(false);
+    expect(chosen).not.toHaveBeenCalled();
+
+    await user.type(field(), '  legacy_provider  ');
+    await user.keyboard('{Enter}');
+    expect(chosen).toHaveBeenCalledExactlyOnceWith('legacy_provider');
+  });
+
   it('falls back to a plain text input when the provider list request fails', async () => {
     status = 500;
     const user = userEvent.setup();

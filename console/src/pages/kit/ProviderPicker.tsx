@@ -115,9 +115,9 @@ export function ProviderPicker({
   useEffect(() => {
     if (!entered || state.status === 'loading') return;
     setEntered(false);
-    const item = listed ? (meant() ?? (items.length === 1 ? items[0] : undefined)) : undefined;
+    const item = listed ? (meant() ?? (wanted !== '' && items.length === 1 ? items[0] : undefined)) : undefined;
     if (item !== undefined) choose(item);
-    onChoose?.(item?.id ?? value);
+    onChoose?.(item?.id ?? value.trim());
   });
 
   function onKeyDown(event: KeyboardEvent) {
@@ -135,10 +135,10 @@ export function ProviderPicker({
         setEntered(true);
         return;
       }
-      const item = items[at] ?? meant() ?? (alone && items.length === 1 ? items[0] : undefined);
+      const item = items[at] ?? meant() ?? (alone && wanted !== '' && items.length === 1 ? items[0] : undefined);
       if (item !== undefined || (alone && wanted !== '')) event.preventDefault();
       if (item === undefined) {
-        if (alone && wanted !== '') onChoose?.(value);
+        if (alone && wanted !== '') onChoose?.(value.trim());
         return;
       }
       choose(item);
