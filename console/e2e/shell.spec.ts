@@ -346,6 +346,11 @@ test('controls_have_the_sizes_of_the_design', async ({ page }) => {
       probe.remove();
       return color;
     }, token);
+  // A control and its label are measured at once: what loads above them moves both.
+  const withLabel = (control: Locator) =>
+    control.evaluate((one: HTMLInputElement | HTMLSelectElement) =>
+      [one, one.labels?.[0]].map((part) => part?.getBoundingClientRect().toJSON() as DOMRect | undefined),
+    );
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
     await page.goto(consoleUrl('/usage'));
@@ -360,11 +365,10 @@ test('controls_have_the_sizes_of_the_design', async ({ page }) => {
     await expect(button).toHaveCSS('color', await colorOf('--link'));
 
     // The label stands in the upper border of its field, never inside it: it is no placeholder.
-    const box = await field.boundingBox();
+    const [box, label] = await withLabel(field);
     expect(box?.height).toBe(44);
     await expect(field).toHaveCSS('border-top-left-radius', '8px');
     await expect(field).toHaveCSS('border-top-color', await colorOf('--field'));
-    const label = await main.locator('label', { hasText: 'From' }).first().boundingBox();
     expect(label?.y ?? Infinity).toBeLessThan(box?.y ?? 0);
     expect((label?.y ?? 0) + (label?.height ?? 0)).toBeGreaterThan(box?.y ?? Infinity);
     expect((label?.y ?? 0) + (label?.height ?? 0)).toBeLessThan((box?.y ?? 0) + 14);
@@ -394,11 +398,11 @@ test('controls_have_the_sizes_of_the_design', async ({ page }) => {
 
   await page.goto(consoleUrl('/teams'));
   // In a line of controls the label stands before its own, at the same height.
-  const middle = (at: { y: number; height: number } | null) => (at?.y ?? 0) + (at?.height ?? 0) / 2;
+  const middle = (at: DOMRect | undefined) => (at?.y ?? NaN) + (at?.height ?? NaN) / 2;
   const size = page.getByLabel('Rows per page');
   await expect(size).toBeVisible();
-  const sizeLabel = page.locator('label', { hasText: 'Rows per page' }).filter({ visible: true });
-  expect(Math.abs(middle(await sizeLabel.boundingBox()) - middle(await size.boundingBox()))).toBeLessThanOrEqual(1);
+  const [sizeBox, sizeLabel] = await withLabel(size);
+  expect(Math.abs(middle(sizeLabel) - middle(sizeBox))).toBeLessThanOrEqual(1);
   await page.getByRole('button', { name: /^Details / }).first().click();
   const close = await page.locator('.side-panel-head > .icon-button').boundingBox();
   expect([close?.width, close?.height]).toEqual([40, 40]);
