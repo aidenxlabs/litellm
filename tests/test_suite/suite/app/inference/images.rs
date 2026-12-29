@@ -128,6 +128,8 @@ pub(crate) struct Seen {
 /// A typed stub of the media provider ports: it answers a scripted stream per streaming call and
 /// a one-body answer otherwise, records what it was asked and what the cost bound saw.
 pub(crate) struct StubMedia {
+    /// The provider the stub registers as: [`STUB_MEDIA`] unless a test needs another.
+    pub(crate) id: &'static str,
     pub(crate) calls: AtomicUsize,
     pub(crate) seen: Mutex<Seen>,
     pub(crate) bounds: Mutex<Vec<FrozenRequest>>,
@@ -136,6 +138,8 @@ pub(crate) struct StubMedia {
     pub(crate) rerank_response: Mutex<Option<Value>>,
     /// The failure the reranks answer with after they were sent, when set.
     pub(crate) rerank_failure: Mutex<Option<litellm_ports::provider::UpstreamError>>,
+    /// The failure speech and transcriptions answer with after they were sent, when set.
+    pub(crate) audio_failure: Mutex<Option<litellm_ports::provider::UpstreamError>>,
     pub(crate) ocr_response: Mutex<Option<Value>>,
     pub(crate) extraction_response: Mutex<Option<Value>>,
     pub(crate) decisions_caps: Mutex<DecisionsCaps>,
@@ -147,6 +151,7 @@ pub(crate) struct StubMedia {
 impl Default for StubMedia {
     fn default() -> StubMedia {
         StubMedia {
+            id: STUB_MEDIA,
             calls: AtomicUsize::new(0),
             seen: Mutex::new(Seen::default()),
             bounds: Mutex::new(Vec::new()),
@@ -154,6 +159,7 @@ impl Default for StubMedia {
             bound_units: Mutex::new(BTreeMap::new()),
             rerank_response: Mutex::new(None),
             rerank_failure: Mutex::new(None),
+            audio_failure: Mutex::new(None),
             ocr_response: Mutex::new(None),
             extraction_response: Mutex::new(None),
             decisions_caps: Mutex::new(DecisionsCaps {
@@ -287,7 +293,7 @@ pub(crate) fn completed(prefix: &str) -> ImageStreamEvent {
 
 impl Provider for StubMedia {
     fn id(&self) -> ProviderId {
-        ProviderId(STUB_MEDIA.to_owned())
+        ProviderId(self.id.to_owned())
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {
@@ -385,6 +391,9 @@ impl AudioProvider for StubMedia {
         Box::pin(async move {
             let files = drained(files).await;
             locked(&self.seen).transcriptions.push((fields, files));
+            if let Some(failure) = locked(&self.audio_failure).clone() {
+                return Err(failure);
+            }
             if !stream {
                 let response =
                     serde_json::from_value(json!({ "text": "hello" })).expect("a transcript");
@@ -416,6 +425,9 @@ impl AudioProvider for StubMedia {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let stream = call.request.stream_format.as_deref() == Some("sse");
         locked(&self.seen).speech.push(call.request);
+        if let Some(failure) = locked(&self.audio_failure).clone() {
+            return Box::pin(std::future::ready(Err(failure)));
+        }
         if !stream {
             return Box::pin(std::future::ready(Ok(Outcome::Complete(
                 Bytes::from_static(b"AUDIO"),

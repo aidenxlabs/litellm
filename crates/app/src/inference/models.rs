@@ -414,7 +414,8 @@ fn unpriced() -> XLitellm {
     }
 }
 
-fn catalog_entry<'a>(
+/// What the price catalog says of the model of `deployment`; `None` when it does not have it.
+pub(crate) fn catalog_entry<'a>(
     snapshot: &'a Snapshot,
     deployment: &DeploymentRow,
     captured: Option<&str>,

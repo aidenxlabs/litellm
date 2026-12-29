@@ -14,18 +14,25 @@ use litellm_app::auth::{Credentials, Principal, RequestContext};
 use litellm_app::error::AppError;
 use litellm_app::identity::api_auth::ApiAuthentication;
 use litellm_app::inference::CredentialResolver;
+use litellm_app::inference::audio::container_duration;
 use litellm_app::inference::models::Models;
+use litellm_app::inference::ocr::billed_pages;
 use litellm_app::jobs::{
     ActiveProbe, DISCOVERY_PERIOD, Job, MAX_MODEL_ID_BYTES, MAX_MODELS_PER_DEPLOYMENT,
     ModelDiscovery, PROBE_TICK, ProbeServices, Schedule, sanitize_listed,
 };
 use litellm_app::{SystemClock, UlidGen};
 use litellm_domain::admission::models::{Discover, ModelGroupKind, WildcardPolicy};
+use litellm_domain::cost::bound::{Unboundable, UpperBound};
+use litellm_domain::cost::version::PriceVersion;
 use litellm_domain::ids::{CredentialId, DeploymentId, InstanceId, ModelGroupId, OrgId, TeamId};
+use litellm_domain::money::Money;
+use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::affinity::AffinityKey;
 use litellm_domain::router::cooldown::{FailureClass, MinuteStats};
 use litellm_domain::router::health::HealthState;
 use litellm_domain::router::policy::{CooldownPolicy, RoutingPolicy};
+use litellm_domain::usage::Usage;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::models::PgDiscoveryRepo;
 use litellm_infra_redis::{KeySpace, RedisHealthStore};
@@ -39,8 +46,12 @@ use litellm_ports::health_log::ManualCheckError;
 use litellm_ports::jobs::{JobError, JobName, LeaderEpoch, LeaderLease};
 use litellm_ports::models::DiscoveryRepo;
 use litellm_ports::provider::{
-    EmbeddingsProvider, ListedModel, ProviderPorts, ProviderRegistry, ResolvedCredentials,
+    Call, CallResult, Capabilities, ChatProvider, CompletionProvider, CostBoundProvider,
+    DeploymentView, EmbeddingsProvider, FamilyPorts, FrozenRequest, ListedModel, Outcome,
+    ParamMatrix, Protocol, Provider, ProviderId, ProviderPorts, ProviderRegistry,
+    ResolvedCredentials, ResponsesProvider, UpstreamError,
 };
+use litellm_protocol::{chat, completions, embeddings, responses};
 use litellm_test_suite::fake_ollama::{Behavior, FakeOllama};
 use litellm_test_suite::tenant::GroupPolicy;
 use litellm_util::secret::SecretValue;
@@ -49,8 +60,9 @@ use ulid::Ulid;
 use url::Url;
 
 use crate::app::admission::e2e::{FaultyLedger, Setup};
+use crate::app::inference::images::{Seen, StubMedia, locked};
 use crate::app::inference::rig::{
-    Rig, closed_port, offset_from_now, ollama_adapter, price_content,
+    GATEWAY, Rig, StubResp, closed_port, offset_from_now, ollama_adapter, price_content,
 };
 use crate::infra_redis::limiter::connect;
 use crate::support::bounded;
@@ -1438,6 +1450,433 @@ async fn manual_check_creates_an_operation_billed_to_the_system_team() {
             HealthState::Healthy,
             "a manual check takes no probe right and reports nothing to the breaker"
         );
+        world.rig.close().await;
+    })
+    .await;
+}
+
+/// The deployments of `models` at `provider`, added to `world`.
+async fn checked_deployments(
+    world: &mut ProbeWorld,
+    provider: &str,
+    models: &[&str],
+) -> Vec<DeploymentId> {
+    let group = world
+        .rig
+        .group("checked", ModelGroupKind::Exact, probing(None))
+        .await;
+    let mut deployments = Vec::new();
+    for model in models {
+        let at = base(&world.upstream);
+        deployments.push(world.rig.deployment(group, provider, at, model).await);
+    }
+    world.rig.publish().await;
+    deployments
+}
+
+fn registry_of(ports: ProviderPorts) -> Arc<ProviderRegistry> {
+    Arc::new(ProviderRegistry::new([ports]).unwrap())
+}
+
+/// The media calls `seen` holds, by endpoint.
+fn media_calls(seen: &Seen) -> [(&'static str, usize); 6] {
+    [
+        ("moderation", seen.moderations.len()),
+        ("image_generation", seen.images.len()),
+        ("audio_speech", seen.speech.len()),
+        ("audio_transcription", seen.transcriptions.len()),
+        ("rerank", seen.reranks.len()),
+        ("ocr", seen.ocrs.len()),
+    ]
+}
+
+/// The one request a check of a `kind` model sent is the smallest its endpoint takes.
+fn assert_smallest(kind: &str, seen: &Seen) {
+    match kind {
+        "moderation" => {
+            let request = serde_json::to_value(&seen.moderations[0]).unwrap();
+            assert_eq!(request["input"], json!("ping"));
+        }
+        "image_generation" => {
+            let request = serde_json::to_value(&seen.images[0]).unwrap();
+            assert!(request["prompt"].as_str().is_some_and(|p| !p.is_empty()));
+            assert_eq!(request["n"], json!(1));
+            assert_eq!(request.get("size"), None, "the size is the model's default");
+            assert_eq!(request.get("quality"), None);
+        }
+        "audio_speech" => {
+            assert_eq!(seen.speech[0].input, "ping");
+            assert_eq!(seen.speech[0].voice, json!("alloy"));
+        }
+        "audio_transcription" => {
+            let (_, files) = &seen.transcriptions[0];
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].0, "file");
+            assert_eq!(
+                container_duration("wav", &files[0].1),
+                Some(rust_decimal::Decimal::ONE),
+                "one second of sound"
+            );
+        }
+        "rerank" => {
+            assert_eq!(seen.reranks[0].query, "ping");
+            assert_eq!(seen.reranks[0].documents.len(), 1);
+        }
+        "ocr" => assert_eq!(billed_pages(&seen.ocrs[0]), Some(1)),
+        other => panic!("no expectation for a {other} model"),
+    }
+}
+
+#[tokio::test]
+async fn a_model_is_checked_through_the_endpoint_of_its_type() {
+    bounded(async {
+        let mut world = probe_world("jobs_p3_check_types", None, answer(None)).await;
+        let (_, platform_team) = insert_system_team(&world.rig).await;
+        let kinds = [
+            ("moderation", "omni-moderation-latest"),
+            ("image_generation", "gpt-image-1.5"),
+            ("audio_speech", "tts-1"),
+            ("audio_transcription", "whisper-1"),
+            ("rerank", "rerank-v3.5"),
+            ("ocr", "mistral/mistral-ocr-latest"),
+        ];
+        let deployments = checked_deployments(&mut world, GATEWAY, &kinds.map(|(_, m)| m)).await;
+        for ((kind, model), deployment) in kinds.into_iter().zip(deployments) {
+            world.deployment = deployment;
+            let media = Arc::new(StubMedia {
+                id: GATEWAY,
+                ..StubMedia::default()
+            });
+            let entry = world
+                .job_with(world.rig.stack.repo.clone(), registry_of(media.ports()))
+                .check_now(deployment, manual_audit(deployment))
+                .await
+                .unwrap_or_else(|error| panic!("{model}: {error}"));
+            assert_eq!(entry.status, "healthy", "{model}: {entry:?}");
+            {
+                let seen = locked(&media.seen);
+                for (endpoint, calls) in media_calls(&seen) {
+                    assert_eq!(calls, usize::from(endpoint == kind), "{model}: {endpoint}");
+                }
+                assert_smallest(kind, &seen);
+            }
+            let events = world.events().await;
+            assert_eq!(
+                events.len(),
+                1,
+                "{model}: the check is one billed operation"
+            );
+            assert_eq!(events[0].origin, "system", "{model}");
+            assert_eq!(events[0].team_id, to_uuid(platform_team.ulid()), "{model}");
+        }
+        assert_eq!(world.tenant_events().await, 0, "no tenant pays");
+        world.rig.close().await;
+    })
+    .await;
+}
+
+/// A provider of every text endpoint injected through the ports (same D2 exception as the rig's
+/// stubs): it keeps which endpoint was asked and with what.
+#[derive(Default)]
+struct StubText {
+    asked: Mutex<Vec<(&'static str, Value)>>,
+}
+
+impl StubText {
+    /// Its ports; `own` says whether it serves responses and completions besides chat.
+    fn ports(self: &Arc<StubText>, own: bool) -> ProviderPorts {
+        ProviderPorts {
+            chat: Some(Arc::clone(self) as Arc<dyn ChatProvider>),
+            messages: None,
+            responses: own.then(|| Arc::clone(self) as Arc<dyn ResponsesProvider>),
+            completions: own.then(|| Arc::clone(self) as Arc<dyn CompletionProvider>),
+            embeddings: Some(Arc::clone(self) as Arc<dyn EmbeddingsProvider>),
+            count_tokens: None,
+            models: None,
+            families: FamilyPorts::default(),
+            bound: Arc::clone(self) as Arc<dyn CostBoundProvider>,
+        }
+    }
+
+    fn keep<R: serde::Serialize>(&self, endpoint: &'static str, request: &R) {
+        locked(&self.asked).push((endpoint, serde_json::to_value(request).unwrap()));
+    }
+
+    /// The endpoints asked, in order.
+    fn endpoints(&self) -> Vec<&'static str> {
+        locked(&self.asked).iter().map(|(e, _)| *e).collect()
+    }
+}
+
+fn one_token_in() -> Usage {
+    Usage {
+        input_uncached: 1,
+        ..Usage::default()
+    }
+}
+
+fn completed<'a, R, C>(body: Value) -> CallResult<'a, R, C>
+where
+    R: serde::de::DeserializeOwned + Send + 'a,
+    C: Send + 'a,
+{
+    let response = serde_json::from_value(body).unwrap();
+    Box::pin(std::future::ready(Ok(Outcome::Complete(
+        response,
+        one_token_in(),
+    ))))
+}
+
+impl Provider for StubText {
+    fn id(&self) -> ProviderId {
+        ProviderId(GATEWAY.to_owned())
+    }
+
+    fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {
+        Capabilities {
+            native: [
+                Protocol::Chat,
+                Protocol::Responses,
+                Protocol::TextCompletion,
+                Protocol::Embeddings,
+            ]
+            .into_iter()
+            .collect(),
+            params: ParamMatrix::default(),
+            usage_source: std::collections::BTreeMap::new(),
+            max_batch: None,
+            tokenizer: None,
+            count_tokens_native: false,
+            assistant_prefill: false,
+        }
+    }
+}
+
+impl CostBoundProvider for StubText {
+    fn bound(
+        &self,
+        _: &DeploymentView<'_>,
+        _: &FrozenRequest,
+        price: &PriceVersion,
+    ) -> Result<UpperBound, Unboundable> {
+        Ok(UpperBound {
+            amount: Money::new(rust_decimal::Decimal::new(1, 2)),
+            units: std::collections::BTreeMap::new(),
+            price_version: *price,
+        })
+    }
+}
+
+impl ChatProvider for StubText {
+    fn chat<'a>(
+        &'a self,
+        call: Call<'a, chat::Request>,
+    ) -> CallResult<'a, chat::Response, chat::Chunk> {
+        self.keep("chat", &call.request);
+        completed(json!({
+            "id": "c-1", "object": "chat.completion", "created": 1, "model": "m",
+            "choices": [{ "index": 0, "finish_reason": "stop",
+                          "message": { "role": "assistant", "content": "pong" } }],
+        }))
+    }
+}
+
+impl ResponsesProvider for StubText {
+    fn responses<'a>(
+        &'a self,
+        call: Call<'a, responses::Request>,
+    ) -> CallResult<'a, responses::Response, responses::StreamEvent> {
+        self.keep("responses", &call.request);
+        completed(StubResp::answer("pong"))
+    }
+}
+
+impl CompletionProvider for StubText {
+    fn complete<'a>(
+        &'a self,
+        call: Call<'a, completions::Request>,
+    ) -> CallResult<'a, completions::Response, completions::Chunk> {
+        self.keep("completion", &call.request);
+        completed(json!({
+            "id": "c-1", "object": "text_completion", "created": 1, "model": "m",
+            "choices": [{ "index": 0, "text": "pong", "logprobs": null, "finish_reason": "stop" }],
+        }))
+    }
+}
+
+impl EmbeddingsProvider for StubText {
+    fn embed<'a>(
+        &'a self,
+        call: Call<'a, embeddings::Request>,
+    ) -> BoxFuture<'a, Result<(embeddings::Response, Usage), UpstreamError>> {
+        self.keep("embedding", &call.request);
+        let response = serde_json::from_value(json!({
+            "object": "list", "model": "m",
+            "data": [{ "object": "embedding", "index": 0, "embedding": [0.5] }],
+            "usage": { "prompt_tokens": 1, "total_tokens": 1 },
+        }))
+        .unwrap();
+        Box::pin(std::future::ready(Ok((response, one_token_in()))))
+    }
+}
+
+/// What a manual check of the world's deployment asked of a [`StubText`].
+async fn asked_by_a_check(world: &ProbeWorld, own: bool) -> Arc<StubText> {
+    let text = Arc::new(StubText::default());
+    let entry = world
+        .job_with(world.rig.stack.repo.clone(), registry_of(text.ports(own)))
+        .check_now(world.deployment, manual_audit(world.deployment))
+        .await
+        .unwrap();
+    assert_eq!(entry.status, "healthy", "{entry:?}");
+    text
+}
+
+#[tokio::test]
+async fn an_embedding_model_of_a_provider_with_chat_gets_an_embedding() {
+    bounded(async {
+        let mut world = probe_world("jobs_p3_check_embed", None, answer(None)).await;
+        insert_system_team(&world.rig).await;
+        world.deployment =
+            checked_deployments(&mut world, GATEWAY, &["text-embedding-3-small"]).await[0];
+        let text = asked_by_a_check(&world, true).await;
+        assert_eq!(text.endpoints(), ["embedding"]);
+        assert_eq!(locked(&text.asked)[0].1["input"], json!("ping"));
+        world.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_text_model_is_checked_through_its_own_endpoint_and_through_chat_where_there_is_none() {
+    bounded(async {
+        let mut world = probe_world("jobs_p3_check_text", None, answer(None)).await;
+        insert_system_team(&world.rig).await;
+        let kinds = [("responses", "gpt-5-codex"), ("completion", "davinci-002")];
+        let deployments = checked_deployments(&mut world, GATEWAY, &kinds.map(|(_, m)| m)).await;
+        for ((kind, model), deployment) in kinds.into_iter().zip(deployments) {
+            world.deployment = deployment;
+            assert_eq!(
+                asked_by_a_check(&world, true).await.endpoints(),
+                [kind],
+                "{model}"
+            );
+            assert_eq!(
+                asked_by_a_check(&world, false).await.endpoints(),
+                ["chat"],
+                "{model}: the gateway serves such a model through chat too"
+            );
+        }
+        world.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_check_that_fails_settles_in_the_units_of_its_endpoint() {
+    bounded(async {
+        let mut world = probe_world("jobs_p3_check_failed", None, answer(None)).await;
+        insert_system_team(&world.rig).await;
+        // Four characters of `tts-1`, one second of `whisper-1`.
+        let costs = [("tts-1", "0.00006"), ("whisper-1", "0.0001")];
+        let deployments = checked_deployments(&mut world, GATEWAY, &costs.map(|(m, _)| m)).await;
+        for ((model, cost), deployment) in costs.into_iter().zip(deployments) {
+            world.deployment = deployment;
+            let media = Arc::new(StubMedia {
+                id: GATEWAY,
+                ..StubMedia::default()
+            });
+            *locked(&media.audio_failure) = Some(UpstreamError {
+                class: UpstreamErrorClass::Server,
+                status: Some(500),
+                provider_code: None,
+                retry_after: None,
+                sent: true,
+            });
+            let entry = world
+                .job_with(world.rig.stack.repo.clone(), registry_of(media.ports()))
+                .check_now(deployment, manual_audit(deployment))
+                .await
+                .unwrap_or_else(|error| panic!("{model}: {error}"));
+            assert_eq!(entry.status, "unhealthy", "{model}");
+            let events = world.events().await;
+            assert_eq!(events.len(), 1, "{model}");
+            assert_eq!(
+                events[0].settlement_basis.as_deref(),
+                Some("partial_evidence"),
+                "{model}"
+            );
+            assert_eq!(events[0].cost, cost.parse().unwrap(), "{model}");
+        }
+        let settled = sqlx::query!(
+            r#"SELECT event_id, cost, price_missing, cost_breakdown, detail, overrides_revision
+                 FROM spend_events WHERE kind = 'usage' ORDER BY event_id"#
+        )
+        .fetch_all(&world.rig.stack.fx.h.pool)
+        .await
+        .unwrap();
+        assert!(
+            settled.iter().all(|event| !event.price_missing),
+            "neither model has a price for text tokens, and none is needed"
+        );
+        world.rig.close().await;
+    })
+    .await;
+}
+
+/// The reason a manual check of the world's deployment is refused for; nothing was sent, billed or
+/// recorded.
+async fn refused_check(world: &ProbeWorld, provider: &'static str) -> String {
+    let media = Arc::new(StubMedia {
+        id: provider,
+        ..StubMedia::default()
+    });
+    let log = Arc::new(RecordingLog::default());
+    let answered = world
+        .job_with(world.rig.stack.repo.clone(), registry_of(media.ports()))
+        .with_health_log(Arc::clone(&log) as Arc<_>)
+        .check_now(world.deployment, manual_audit(world.deployment))
+        .await;
+    assert_eq!(media.calls(), 0, "nothing was sent");
+    assert!(world.events().await.is_empty(), "nothing was billed");
+    assert!(world.operation_states().await.is_empty());
+    assert!(log.rows().is_empty(), "nothing was recorded as unhealthy");
+    match answered {
+        Err(ManualCheckError::Unprepared(reason)) => reason,
+        other => panic!("the check was not refused: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_type_that_one_request_cannot_check_is_refused_before_anything_is_sent() {
+    bounded(async {
+        let mut world = probe_world("jobs_p3_check_refused", None, answer(None)).await;
+        insert_system_team(&world.rig).await;
+        let kinds = [
+            ("video_generation", "dashscope/wan3.0-video"),
+            ("image_edit", "stability/inpaint"),
+        ];
+        let deployments = checked_deployments(&mut world, GATEWAY, &kinds.map(|(_, m)| m)).await;
+        for ((kind, model), deployment) in kinds.into_iter().zip(deployments) {
+            world.deployment = deployment;
+            let reason = refused_check(&world, GATEWAY).await;
+            assert!(reason.contains(kind), "{model}: {reason}");
+        }
+        world.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_speech_provider_with_its_own_voice_names_is_refused() {
+    bounded(async {
+        let mut world = probe_world("jobs_p3_check_voices", None, answer(None)).await;
+        insert_system_team(&world.rig).await;
+        world.deployment =
+            checked_deployments(&mut world, "mistral", &["mistral/voxtral-mini-tts-latest"]).await
+                [0];
+        let reason = refused_check(&world, "mistral").await;
+        assert!(reason.contains("voice"), "{reason}");
         world.rig.close().await;
     })
     .await;
