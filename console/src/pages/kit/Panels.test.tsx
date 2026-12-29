@@ -95,6 +95,73 @@ describe('kit forms, gates and spend filters', () => {
     expect(built).toEqual({ model_group_ids: [], mcp_server_ids: [] });
   });
 
+  it('closes a form that was opened above a list whose rows have details', async () => {
+    caller.permissions = [...(caller.permissions ?? []), 'teams:write'];
+    const user = userEvent.setup();
+    renderApp('/teams');
+    const create = await screen.findByRole('button', { name: 'Create' });
+
+    await user.click(create);
+    await user.click(within(screen.getByRole('group', { name: 'Create' })).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('group', { name: 'Create' })).toBeNull();
+    expect(create).toHaveFocus();
+
+    await user.click(create);
+    expect(screen.getByRole('group', { name: 'Create' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: 'Create' })).toBeNull();
+  });
+
+  it('sends no name where a form asks for the id of an object, and says what to do', async () => {
+    const USER = '01ARZ3NDEKTSV4RRFFQ69G5FA7';
+    caller.permissions = [...(caller.permissions ?? []), 'memberships:read', 'memberships:write'];
+    const user = userEvent.setup();
+    renderApp('/teams?section=members_incl_bulk');
+    await user.click(within(await screen.findByRole('form', { name: 'Choose what to show' })).getByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: /support/ }));
+    await user.click(await screen.findByRole('button', { name: 'Create' }));
+
+    const form = screen.getByRole('form', { name: 'Create' });
+    const member = within(form).getByLabelText('User');
+    await user.type(member, 'team');
+    await user.selectOptions(within(form).getByLabelText('Role'), 'team_admin');
+    await user.click(within(form).getByRole('button', { name: 'Create' }));
+    const added = () => asked.filter((call) => call.method === 'POST' && call.path === `/admin/v1/teams/${TEAM}/members`);
+    expect(member).toHaveAttribute('aria-invalid', 'true');
+    expect(within(form).getByRole('alert')).toHaveTextContent(
+      'User is not valid. Choose one from the list, or paste a whole ID.',
+    );
+    expect(added()).toEqual([]);
+
+    await user.clear(member);
+    await user.type(member, USER);
+    await user.click(within(form).getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(added().map((call) => call.body)).toEqual([{ user_id: USER, role: 'team_admin' }]));
+  });
+
+  it('saves no name where the edit of a row asks for the id of an object', async () => {
+    const DEPLOYMENT = '01ARZ3NDEKTSV4RRFFQ69G5FA8';
+    const held = { id: DEPLOYMENT, provider: 'openai', upstream_model: 'gpt-5', credential_id: null, version: 3 };
+    caller.permissions = [...(caller.permissions ?? []), 'models:write'];
+    const prev = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const url = new URL(String(input), 'http://gateway.test');
+      const reply = await prev(input, init);
+      if (url.pathname === '/admin/v1/deployments') return json({ items: [held], next_cursor: null });
+      return url.pathname === `/admin/v1/deployments/${DEPLOYMENT}` ? json(held) : reply;
+    };
+    const user = userEvent.setup();
+    renderApp('/models-and-endpoints?section=group_and_deployment_crud_enable_disable');
+    await user.click(await screen.findByRole('button', { name: `Details ${DEPLOYMENT}` }));
+
+    const form = await screen.findByRole('form', { name: 'Save changes' });
+    const credential = within(form).getByLabelText('Credential (optional)');
+    await user.type(credential, 'my key');
+    await user.click(within(form).getByRole('button', { name: 'Save changes' }));
+    expect(credential).toHaveAttribute('aria-invalid', 'true');
+    expect(asked.filter((call) => call.method === 'PATCH')).toEqual([]);
+  });
+
   it('offers only spend group_by dimensions supported by the chosen scope and drops stale ones from the address', async () => {
     const user = userEvent.setup();
     renderApp('/usage?section=entity_views_team_org_tag_customer_agent&group_by=user');

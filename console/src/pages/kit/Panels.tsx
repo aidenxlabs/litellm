@@ -326,9 +326,23 @@ function FieldInput({
           {hint}
         </p>
       )}
-      {invalid && field.type !== 'json' ? <p role="alert">{t('kit.invalidField', { field: label })}</p> : null}
+      {invalid && field.type !== 'json' ? (
+        <p role="alert">
+          {t('kit.invalidField', { field: label })}
+          {chosen === undefined ? null : ` ${t('kit.wholeId')}`}
+        </p>
+      ) : null}
     </div>
   );
+}
+
+/** Refuses a name that is still being typed where one of `fields` asks for the id of an object. */
+function requireWholeIds(fields: readonly Field[], values: Values, path = ''): void {
+  for (const field of fields) {
+    const value = values[field.name] ?? '';
+    if ((field.type ?? 'text') !== 'text' || value.trim() === '' || WHOLE_ID.test(value)) continue;
+    if (objectKindOf(field.name, path, values) !== undefined) throw new FieldError(field.name);
+  }
 }
 
 /** A write form: its fields, one button, the failure in words, a returned secret shown once. */
@@ -378,6 +392,7 @@ export function WriteForm({
     setInvalid(undefined);
     setBusy(true);
     try {
+      requireWholeIds((submit.fields ?? []).filter((field) => !(field.name in context)), values, submit.path);
       const outcome = await perform(submit, values, context);
       setSecret(outcome.secret);
       setDone(outcome.secret === undefined ? outcome.data : undefined);
@@ -1011,6 +1026,7 @@ function RowFormView({
     setSaid(undefined);
     setBusy(true);
     try {
+      requireWholeIds(fields.filter(({ name }) => edit.values[name] !== edit.before[name]), edit.values);
       const { body, kept: left } = rowBody(form, edit.before, edit.values, replaced);
       if (clears !== undefined && losing !== '' && !confirmed && (edit.values[clears.field] ?? '').trim() === '') {
         setAsking(true);
@@ -1594,9 +1610,9 @@ function ListData({
   }, [state, panel.items]);
 
   const single = panel.detail !== undefined;
-  /** The row whose details are open is told by the address where a row can be read by its id. */
+  /** The row whose details are open is told by the address where a row can be read by its id; a form never is. */
   const close = () => {
-    if (single) choose({ open: undefined });
+    if (single && shown?.kind !== 'form') choose({ open: undefined });
     else setShown(undefined);
   };
   useEffect(() => {
