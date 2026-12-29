@@ -29,13 +29,14 @@ use serde_json::{Value, json};
 
 use super::agents_list_routes::ViaServices;
 use super::inference::{Site, request};
+use super::request_log_mw::{Recorder, caller_recorded, platform};
 use super::send;
 use crate::app::admission::e2e::Setup;
 use crate::support::bounded;
 
 const CANARY: &str = "canary-memory-http-9b40";
 
-fn app(site: &Site) -> Router {
+pub(super) fn app(site: &Site) -> Router {
     let mut material = [0u8; 32];
     OsRng.fill_bytes(&mut material);
     let ring = KeyRing::from_material(
@@ -348,6 +349,21 @@ async fn a_write_that_meets_a_key_rotation_is_503_kek_rotating() {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(refused["error"]["code"], "kek_rotating");
         assert!(!refused.to_string().contains(CANARY));
+        site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_memory_request_is_recorded_with_its_caller() {
+    bounded(async {
+        let site = Site::open("http_memory_log", Setup::default(), 100).await;
+        let sink = Arc::new(Recorder::default());
+        let app = platform(app(&site), &sink);
+        let list = request("GET", "/v1/memory", Some(site.key()), Body::empty());
+        let (status, headers, _) = send(&app, list).await;
+        assert_eq!(status, StatusCode::OK);
+        caller_recorded(&sink, &headers).await;
         site.close().await;
     })
     .await;

@@ -18,6 +18,7 @@ use litellm_infra_http::{HttpClients, HttpConfig, HttpDocumentFetcher, UrlPolicy
 use serde_json::{Value, json};
 
 use super::inference::{Site, json_of, request, with_headers};
+use super::request_log_mw::{Bodies, hook_with_policy};
 use super::send;
 use crate::app::admission::e2e::Setup;
 use crate::app::inference::images::{
@@ -31,6 +32,12 @@ async fn media_site(case: &str, groups: &[(&str, &str)]) -> (Site, axum::Router)
     for (group, model) in groups {
         media_group(&mut site.rig, group, model, 1).await;
     }
+    let app = media_app(site.app.clone());
+    (site, app)
+}
+
+/// `router` with the uploads and documents the media routes need.
+fn media_app(router: axum::Router) -> axum::Router {
     let uploads = Arc::new(MediaUploads::new(
         Arc::new(MultipartUploadParser),
         BodyLimits::default(),
@@ -40,8 +47,7 @@ async fn media_site(case: &str, groups: &[(&str, &str)]) -> (Site, axum::Router)
         clients,
         UrlPolicy::public_only(),
     ))));
-    let app = attach(site.app.clone(), uploads, documents);
-    (site, app)
+    attach(router, uploads, documents)
 }
 
 fn json_post(path: &str, key: Option<&str>, body: &Value) -> axum::http::Request<Body> {
@@ -363,6 +369,55 @@ async fn deployment_image_edit_and_variation_routes_take_the_model_from_the_path
         )
         .await;
         assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_transcription_is_recorded_with_its_caller_model_and_cost() {
+    use litellm_domain::request_log::RetentionPolicy;
+    use litellm_domain::request_log::retention::BodyMode;
+    bounded(async {
+        let (site, _) = media_site("media_http_log", &[("tr", WHISPER)]).await;
+        let sink = Arc::new(Bodies::default());
+        let keep_all = RetentionPolicy {
+            body_mode: BodyMode::All,
+            ..RetentionPolicy::default()
+        };
+        let app = media_app(site.app_with_request_log(hook_with_policy(sink.clone(), keep_all)));
+        let body = multipart(
+            "B",
+            &[("model", "tr")],
+            &[("file", "a.wav", "audio/wav", &wav())],
+        );
+        let (status, headers, bytes) = send(
+            &app,
+            upload_post("/v1/audio/transcriptions", Some(site.key()), body),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let (record, stored) = sink.next().await;
+        assert_eq!(
+            headers["x-request-id"].to_str().unwrap(),
+            record.request_id.to_string()
+        );
+        assert!(
+            record.key_id.is_some() && record.team_id.is_some(),
+            "the record names the caller: {record:?}"
+        );
+        assert_eq!(record.requested_model.as_deref(), Some("tr"));
+        assert!(record.served_group_id.is_some() && record.deployment_id.is_some());
+        assert!(record.cost_display.is_some(), "the settled cost is shown");
+        assert!(
+            stored.is_none_or(|body| !body.request.windows(4).any(|part| part == b"RIFF")),
+            "the sound itself is never kept"
+        );
         site.close().await;
     })
     .await;

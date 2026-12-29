@@ -26,6 +26,7 @@ use litellm_api_http::inbound::{self, Plane};
 use litellm_api_http::inference::{self as inference_http, AuthHeaderNames, Edge};
 use litellm_api_http::metrics as metrics_http;
 use litellm_api_http::ops::{self, DrainState};
+use litellm_api_http::request_log_mw::log_platform_routes;
 use litellm_api_http::skills_local;
 use litellm_app::admin::billing_import::{BillingImport, ImportItemStatus, ImportedOperation};
 use litellm_app::admin::exports::{SpendExportCleanup, SpendExportJob};
@@ -1410,7 +1411,7 @@ async fn start(
             limiter: plane_limiter,
             skills_per_minute: cfg.passthrough.anonymous_per_minute(),
         });
-        let routes = p9_wiring::search_routes(
+        let logged = p9_wiring::search_routes(
             &pools,
             &inference.services,
             &inference.edge,
@@ -1418,7 +1419,6 @@ async fn start(
             cfg.search.retry(),
             cfg.search.max_fallbacks(),
         )
-        .merge(plane.routes)
         .merge(p9_wiring::trace_routes(
             &pools,
             &inference.services,
@@ -1437,7 +1437,14 @@ async fn start(
         .merge(p9_wiring::compliance_routes(
             &inference.services,
             &inference.edge,
-        ))
+        ));
+        // The platform plane logs its own routes; the telemetry of a client serves no request.
+        let routes = log_platform_routes(
+            logged,
+            inference.edge.request_log.clone(),
+            inference.edge.trusted_proxies.clone(),
+        )
+        .merge(plane.routes)
         .merge(p9_wiring::telemetry_routes(
             &inference.services,
             &inference.edge,
@@ -3702,6 +3709,11 @@ async fn http_listen(
             ..
         }) => {
             inbound_config.body_limit_exemption = surface.exemption();
+            let apply = log_platform_routes(
+                apply,
+                edge.request_log.clone(),
+                edge.trusted_proxies.clone(),
+            );
             let inference = inference_http::router(services, edge);
             let inference = match a2a {
                 Some(a2a) => a2a.merge(inference),

@@ -4,9 +4,15 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::StatusCode;
+use axum::extract::Request;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::get;
+use litellm_api_http::client_ip::TrustedProxies;
+use litellm_api_http::request_log_mw::log_platform_routes;
 use litellm_app::request_log::{PolicyCache, RequestLogHook, RequestLogQueue};
+use litellm_domain::ids::RequestId;
 use litellm_domain::request_log::{
     AuthFailureDetailLimiter, Outcome, RequestLogRecord, RollupAccumulator,
 };
@@ -18,6 +24,7 @@ use serde_json::json;
 use tower::ServiceExt;
 
 use super::inference::{Site, post_json, request, with_headers};
+use super::send;
 use crate::app::admission::e2e::Setup;
 use crate::app::inference::rig::chat;
 use crate::support::bounded;
@@ -68,6 +75,32 @@ pub(super) async fn records(sink: &Recorder, n: usize) -> Vec<RequestLogRecord> 
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("fewer than {n} records arrived");
+}
+
+/// `router` behind the log layer the server puts around the routes of the platform.
+pub(super) fn platform(router: Router, sink: &Arc<Recorder>) -> Router {
+    let sink = Arc::clone(sink) as Arc<dyn RequestLogSink>;
+    let proxies = TrustedProxies {
+        cidrs: Vec::new(),
+        xff_hops: 1,
+    };
+    log_platform_routes(router, Some(hook(sink, 20)), proxies)
+}
+
+/// The only record in `sink`: it names the caller and has the id the answer carries.
+pub(super) async fn caller_recorded(sink: &Recorder, answer: &HeaderMap) -> RequestLogRecord {
+    let mut seen = records(sink, 1).await;
+    assert_eq!(seen.len(), 1, "one record for one request");
+    let record = seen.remove(0);
+    assert!(
+        record.key_id.is_some() && record.org_id.is_some() && record.team_id.is_some(),
+        "the record names the caller: {record:?}"
+    );
+    assert_eq!(
+        answer["x-request-id"].to_str().unwrap(),
+        record.request_id.to_string()
+    );
+    record
 }
 
 const CHAT: &str = "/v1/chat/completions";
@@ -307,7 +340,7 @@ async fn a_stream_the_client_cuts_is_recorded_as_cancelled_after_it_settled() {
 }
 
 #[derive(Default)]
-struct Bodies(
+pub(super) struct Bodies(
     Mutex<Vec<(RequestLogRecord, Option<BodyPayload>)>>,
     std::sync::atomic::AtomicU64,
 );
@@ -322,7 +355,20 @@ impl RequestLogSink for Bodies {
     }
 }
 
-fn hook_with_policy(
+impl Bodies {
+    /// The next record with its body, once it is made.
+    pub(super) async fn next(&self) -> (RequestLogRecord, Option<BodyPayload>) {
+        for _ in 0..100 {
+            if let Some(found) = self.0.lock().unwrap().pop() {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no record arrived");
+    }
+}
+
+pub(super) fn hook_with_policy(
     sink: Arc<dyn RequestLogSink>,
     policy: litellm_domain::request_log::RetentionPolicy,
 ) -> Arc<RequestLogHook> {
@@ -355,13 +401,7 @@ async fn one_call_with(
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    for _ in 0..100 {
-        if let Some(found) = sink.0.lock().unwrap().pop() {
-            return found;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("no record arrived");
+    sink.next().await
 }
 
 #[tokio::test]
@@ -857,6 +897,38 @@ async fn a_stream_response_body_is_kept_whole_within_the_bound_and_never_when_ov
     .await;
 }
 
+#[tokio::test]
+async fn a_client_that_leaves_before_the_answer_begins_leaves_a_record_with_the_cost_of_its_call() {
+    use crate::app::inference::attached::events;
+    bounded(async {
+        let mut site = Site::open("rl_mw_left", Setup::default(), 100).await;
+        site.stub_group("alpha").await;
+        let sink = Arc::new(Recorder::default());
+        let app = site.app_with_request_log(hook(sink.clone(), 20));
+        site.rig.pause_next_call();
+        let request = post_json(CHAT, Some(site.key()), &chat("alpha"));
+        let call = tokio::spawn(app.oneshot(request));
+        site.rig.call_entered().await;
+        call.abort();
+        assert!(call.await.unwrap_err().is_cancelled());
+        site.rig.release_call();
+        let record = records(&sink, 1).await.remove(0);
+        assert_eq!(
+            (record.outcome, record.http_status),
+            (Outcome::ClientCancelled, 499)
+        );
+        assert!(record.key_id.is_some());
+        let billed = events(&site.rig, record.request_id).await;
+        assert_eq!(billed.len(), 1, "the ledger has the call under the same id");
+        assert_eq!(
+            record.cost_display.map(|cost| cost.amount()),
+            Some(billed[0].6)
+        );
+        site.close().await;
+    })
+    .await;
+}
+
 async fn wait_one(sink: &Bodies) -> (RequestLogRecord, Option<BodyPayload>) {
     for _ in 0..200 {
         if let Some(found) = sink.0.lock().unwrap().pop() {
@@ -988,6 +1060,48 @@ async fn a_malformed_body_a_rate_limited_call_and_a_stream_that_fails_midway_eac
         let record = &seen[0];
         assert_eq!(record.outcome, Outcome::UpstreamError);
         assert!(record.stream && record.error_code.is_some());
+        site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_id_a_platform_answer_carries_is_the_one_its_handler_saw() {
+    async fn seen(req: Request) -> String {
+        req.extensions()
+            .get::<RequestId>()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+    let sink = Arc::new(Recorder::default());
+    let app = platform(Router::new().route("/seen", get(seen)), &sink);
+    let (status, headers, body) = send(&app, request("GET", "/seen", None, Body::empty())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-request-id"].as_bytes(), &body[..]);
+    let record = records(&sink, 1).await.remove(0);
+    assert_eq!(record.request_id.to_string().as_bytes(), &body[..]);
+}
+
+#[tokio::test]
+async fn a_refused_key_is_recorded_by_its_prefix_only() {
+    bounded(async {
+        let site = Site::open("rl_mw_refused_key", Setup::default(), 100).await;
+        let sink = Arc::new(Recorder::default());
+        let app = platform(super::memory_routes::app(&site), &sink);
+        let key = "sk-badbadbadbad-and-the-rest";
+        let (status, _, _) =
+            send(&app, request("GET", "/v1/memory", Some(key), Body::empty())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let record = records(&sink, 1).await.remove(0);
+        assert_eq!(record.key_prefix.as_deref(), Some("badbadba"));
+        assert!(
+            record.key_id.is_none() && record.org_id.is_none() && record.team_id.is_none(),
+            "a refused key names nobody: {record:?}"
+        );
+        assert!(
+            !format!("{record:?}").contains("and-the-rest"),
+            "the key itself is not kept"
+        );
         site.close().await;
     })
     .await;

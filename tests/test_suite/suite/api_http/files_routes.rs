@@ -31,6 +31,7 @@ use litellm_test_suite::stubs::StubBound;
 use ulid::Ulid;
 
 use super::inference::{Site, json_of, request};
+use super::request_log_mw::{Recorder, caller_recorded, hook};
 use super::send;
 use crate::app::admission::e2e::Setup;
 use crate::app::inference::rig::STUB;
@@ -155,6 +156,11 @@ struct Files {
 }
 
 async fn open(case: &str) -> Files {
+    open_over(case, |site| site.app.clone()).await
+}
+
+/// The files routes over the router `router` makes of the site.
+async fn open_over(case: &str, router: impl FnOnce(&Site) -> Router) -> Files {
     let mut site = Site::open(case, Setup::default(), 100).await;
     site.stub_group("files-model").await;
     let memory = Arc::new(Memory {
@@ -190,7 +196,7 @@ async fn open(case: &str) -> Files {
         Arc::clone(&services.clock),
         FilesConfig::default(),
     ));
-    let app = attach(site.app.clone(), service);
+    let app = attach(router(&site), service);
     Files { site, app, memory }
 }
 
@@ -477,6 +483,21 @@ async fn upload_refusals_have_their_protocol_status() {
             assert!(json_of(&body).get("error").is_some(), "{name}");
         }
         assert!(locked(&f.memory.held).is_empty());
+        f.site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_file_request_is_recorded_with_its_caller() {
+    bounded(async {
+        let sink = Arc::new(Recorder::default());
+        let log = hook(sink.clone(), 20);
+        let f = open_over("http_files_log", |site| site.app_with_request_log(log)).await;
+        let list = request("GET", "/v1/files", Some(f.site.key()), Body::empty());
+        let (status, headers, _) = send(&f.app, list).await;
+        assert_eq!(status, StatusCode::OK);
+        caller_recorded(&sink, &headers).await;
         f.site.close().await;
     })
     .await;

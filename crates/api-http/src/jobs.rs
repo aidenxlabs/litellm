@@ -181,7 +181,7 @@ async fn handle<A: ApiAuthentication + 'static>(
     named: Named,
 ) -> Response {
     let (parts, body) = req.into_parts();
-    traced(&http, &parts.headers, route, |_| async {
+    traced(&http, &parts.headers, route, |entry| async {
         let Some(in_flight) = http.edge.drain.enter() else {
             return fail(&AppError::ShuttingDown, ErrorProtocol::OpenAi);
         };
@@ -189,7 +189,6 @@ async fn handle<A: ApiAuthentication + 'static>(
             Ok(principal) => principal,
             Err(error) => return fail(&error, ErrorProtocol::OpenAi),
         };
-        let request_id = RequestId::from_ulid(http.svc.ids.ulid());
         let raw = match op {
             Op::Create => match read_managed_body(&http, &parts.headers, body).await {
                 Ok(bytes) => Some(bytes),
@@ -200,6 +199,7 @@ async fn handle<A: ApiAuthentication + 'static>(
         let query = parts.uri.query().map(str::to_owned);
         let drain = Arc::clone(&http.edge.drain);
         let finished = detached(&http.svc.tasks, async move {
+            let request_id = entry.request_id();
             let result = run(op, &service, &principal, request_id, raw, named, query).await;
             drain.tally(result.as_ref().err());
             let _in_flight = in_flight;
@@ -313,7 +313,7 @@ async fn serve<A: ApiAuthentication + 'static>(
     work: Work,
 ) -> Response {
     let (parts, body) = req.into_parts();
-    traced(&http, &parts.headers, route, |_| async {
+    traced(&http, &parts.headers, route, |entry| async {
         let Some(in_flight) = http.edge.drain.enter() else {
             return fail(&AppError::ShuttingDown, ErrorProtocol::OpenAi);
         };
@@ -321,7 +321,6 @@ async fn serve<A: ApiAuthentication + 'static>(
             Ok(principal) => principal,
             Err(error) => return fail(&error, ErrorProtocol::OpenAi),
         };
-        let request_id = RequestId::from_ulid(http.svc.ids.ulid());
         let input = match want {
             Want::Nothing => Input::Empty,
             Want::Json => match read_managed_body(&http, &parts.headers, body).await {
@@ -340,7 +339,7 @@ async fn serve<A: ApiAuthentication + 'static>(
         };
         let drain = Arc::clone(&http.edge.drain);
         let finished = detached(&http.svc.tasks, async move {
-            let result = work(principal, request_id, input).await;
+            let result = work(principal, entry.request_id(), input).await;
             drain.tally(result.as_ref().err());
             let _in_flight = in_flight;
             result

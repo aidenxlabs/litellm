@@ -50,6 +50,7 @@ struct Stub {
     next: Mutex<Next>,
     cards: Mutex<Vec<(String, String)>>,
     calls: Mutex<Vec<(String, String, Vec<u8>)>>,
+    ids: Mutex<Vec<litellm_domain::ids::RequestId>>,
     chats: Mutex<Vec<String>>,
 }
 
@@ -131,6 +132,10 @@ impl AgentCalls for Stub {
                 request.gateway_url.clone(),
                 request.body.to_vec(),
             ));
+        self.ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(request.request_id);
         let next = self
             .next
             .lock()
@@ -155,6 +160,7 @@ fn stub(next: Next) -> Arc<Stub> {
         next: Mutex::new(next),
         cards: Mutex::new(Vec::new()),
         calls: Mutex::new(Vec::new()),
+        ids: Mutex::new(Vec::new()),
         chats: Mutex::new(Vec::new()),
     })
 }
@@ -634,6 +640,29 @@ async fn the_agent_a_call_and_an_agent_chat_resolved_to_is_recorded() {
         assert_eq!(status, StatusCode::OK);
         let seen = records(&sink, 1).await;
         assert_eq!(seen[0].agent_id, Some(service.agent));
+        site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_agent_call_is_made_under_the_id_the_answer_carries() {
+    bounded(async {
+        let site = Site::open("http_a2a_id", Setup::default(), 100).await;
+        let service = stub(Next::Json(
+            200,
+            json!({"jsonrpc": "2.0", "id": 1, "result": {}}),
+        ));
+        let app = app(&site, &service, None, 1024);
+        let call = request("POST", "/a2a/planner", Some(site.key()), Body::from(RPC));
+        let (status, headers, _) = send(&app, call).await;
+        assert_eq!(status, StatusCode::OK);
+        let ids = service.ids.lock().unwrap().clone();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(
+            headers["x-request-id"].to_str().unwrap(),
+            ids[0].to_string()
+        );
         site.close().await;
     })
     .await;

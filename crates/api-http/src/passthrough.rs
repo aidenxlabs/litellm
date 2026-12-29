@@ -24,7 +24,6 @@ use litellm_app::passthrough::{
     PassthroughService, PassthroughSockets, PassthroughTarget, SocketCaller, SocketClient,
     SocketEnd, SocketMessage, SocketSummary, SocketUpgrade,
 };
-use litellm_domain::ids::RequestId;
 use litellm_domain::passthrough::route::HttpMethod;
 use litellm_domain::passthrough::usage::Handler;
 use tokio::sync::mpsc;
@@ -36,7 +35,7 @@ use crate::error::{ErrorProtocol, ratelimit_headers};
 use crate::inference::{Http, detached, fail, read_limited_body, traced};
 use crate::realtime::{ReadEnd, header_bytes, is_capacity};
 use crate::request_log_mw::{SocketClosing, claim, context_of, note_socket_close};
-use litellm_app::request_log::{EndHold, RequestLogContext};
+use litellm_app::request_log::{CarriedLog, EndHold, RequestLogContext};
 use litellm_domain::request_log::Surface;
 
 const ROUTE_LABEL: &str = "passthrough";
@@ -208,25 +207,23 @@ pub(crate) async fn intercept<A: ApiAuthentication + 'static>(
         (Served::Provider(_), _) => "passthrough_provider",
     };
     claim(log.as_ref(), Surface::Passthrough, family);
-    if let (Some(log), Some(principal)) = (&log, &principal) {
-        log.set_principal(principal);
-    }
     if upgrade {
         let (Some(sockets), Served::Endpoint(target)) = (sockets, served) else {
             return fail(&AppError::NotFound, ErrorProtocol::OpenAi);
         };
         return socket_upgrade(http, sockets, principal, target, parts).await;
     }
-    traced(&http, &parts.headers, ROUTE_LABEL, |_| async {
+    let (http, parts) = (&http, &parts);
+    traced(http, &parts.headers, ROUTE_LABEL, |entry| async move {
         let Some(in_flight) = http.edge.drain.enter() else {
             return fail(&AppError::ShuttingDown, ErrorProtocol::OpenAi);
         };
-        let context = match http.context(&parts, ROUTE_LABEL) {
+        let context = match http.context(parts, ROUTE_LABEL) {
             Ok(context) => context,
             Err(error) => return fail(&error, ErrorProtocol::OpenAi),
         };
-        crate::inbound::lift_size_limit(&parts);
-        let raw = match read_limited_body(&http, &parts.headers, body, body_limit).await {
+        crate::inbound::lift_size_limit(parts);
+        let raw = match read_limited_body(http, &parts.headers, body, body_limit).await {
             Ok(raw) => raw,
             Err(error) => return fail(&error, ErrorProtocol::OpenAi),
         };
@@ -236,9 +233,9 @@ pub(crate) async fn intercept<A: ApiAuthentication + 'static>(
             method,
             path: parts.uri.path().to_owned(),
             query: parts.uri.query().map(str::to_owned),
-            headers: headers_of(&parts),
+            headers: headers_of(parts),
             body: raw,
-            request_id: RequestId::from_ulid(http.svc.ids.ulid()),
+            request_id: entry.request_id(),
             cancel,
         };
         let drain = Arc::clone(&http.edge.drain);
@@ -324,6 +321,7 @@ async fn socket_upgrade<A: ApiAuthentication + 'static>(
         http.edge.drain.tally(None);
         let limit = sockets.max_message_bytes();
         let tasks = http.svc.tasks.clone();
+        let log = CarriedLog::current();
         upgrade
             .protocols(offered_subprotocols(&parts.headers))
             .max_message_size(limit)
@@ -331,11 +329,11 @@ async fn socket_upgrade<A: ApiAuthentication + 'static>(
             .on_upgrade(move |socket| async move {
                 let (to_session, incoming) = mpsc::channel(CHANNEL_FRAMES);
                 let (outgoing, from_session) = mpsc::channel(CHANNEL_FRAMES);
-                let session = tasks.spawn(async move {
+                let session = tasks.spawn(log.run(async move {
                     let summary = open.run(SocketClient { incoming, outgoing }).await;
                     drop(in_flight);
                     summary
-                });
+                }));
                 bridge(socket, session, to_session, from_session, limit, hold).await;
             })
     })

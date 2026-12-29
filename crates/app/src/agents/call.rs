@@ -80,6 +80,7 @@ use crate::config::SnapshotHandle;
 use crate::error::AppError;
 use crate::inference::{CallAdmission, Inbound, settle_with_retries};
 use crate::platform::error::PlatformError;
+use crate::request_log::CarriedLog;
 
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(60);
 const TRACE_HEADER: &str = "x-litellm-trace-id";
@@ -1933,6 +1934,8 @@ struct Relay {
     settling: Option<JoinHandle<()>>,
     tasks: TaskTracker,
     answered: bool,
+    /// The log of the request, for the settlement.
+    log: CarriedLog,
     /// Ends the relay when the gateway shuts down, and keeps the drain waiting for it until then.
     shutdown: Option<(Pin<Box<WaitForCancellationFutureOwned>>, TaskTrackerToken)>,
 }
@@ -1961,6 +1964,7 @@ impl Relay {
             settling: None,
             tasks,
             answered: false,
+            log: CarriedLog::current(),
             shutdown: None,
         }
     }
@@ -2018,9 +2022,10 @@ impl Relay {
 
     fn finish(&mut self, end: End) {
         self.upstream = None;
+        let log = std::mem::take(&mut self.log);
         if let Some(ledger) = self.ledger.take() {
             let tally = self.tally;
-            self.settling = Some(self.tasks.spawn(ledger.settle(end, tally)));
+            self.settling = Some(self.tasks.spawn(log.run(ledger.settle(end, tally))));
         } else if let Some(permit) = self.permit.take() {
             self.settling = Some(self.tasks.spawn(permit.release()));
         }
@@ -2086,8 +2091,9 @@ impl Drop for Relay {
         }
         if let Some(ledger) = self.ledger.take() {
             let tally = self.tally;
+            let log = std::mem::take(&mut self.log);
             self.tasks
-                .spawn(ledger.settle(End::Cut(PartialReason::ClientCancelled), tally));
+                .spawn(log.run(ledger.settle(End::Cut(PartialReason::ClientCancelled), tally)));
         } else if let Some(permit) = self.permit.take() {
             self.tasks.spawn(permit.release());
         }

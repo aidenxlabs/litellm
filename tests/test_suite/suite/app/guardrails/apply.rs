@@ -29,7 +29,7 @@ use litellm_domain::guardrails::verdict::{
     BlockPresentation, BlockStatus, Blocked, Detection, DetectionLabel, GuardrailEdits, TextEdit,
     Verdict,
 };
-use litellm_domain::ids::GuardrailId;
+use litellm_domain::ids::{GuardrailId, RequestId};
 use litellm_domain::usage::GuardrailUnitName;
 use litellm_infra_guardrails_core::StaticGuardrailRegistry;
 use litellm_infra_postgres::ids::to_uuid;
@@ -42,6 +42,7 @@ use litellm_ports::integration::ConfigError;
 use litellm_ports::telemetry::NoopServiceMetrics;
 use litellm_test_suite::fake_guardrail_vendor::LoopbackEgressProvider;
 use litellm_test_suite::tenant::{GuardrailFixture, InstanceSpec};
+use ulid::Ulid;
 
 use super::binder::publish_all;
 use crate::app::admission::e2e::{Setup, policy, rates};
@@ -285,8 +286,12 @@ fn request(texts: &[&str], input_type: InputType) -> ApplyRequest {
     }
 }
 
+fn request_id() -> RequestId {
+    RequestId::from_ulid(Ulid::new())
+}
+
 async fn apply(f: &Fixture, req: ApplyRequest) -> Result<ApplyOutcome, AppError> {
-    f.applier.apply(&f.principal, NAME, req).await
+    f.applier.apply(&f.principal, NAME, req, request_id()).await
 }
 
 #[tokio::test]
@@ -314,6 +319,31 @@ async fn allow_modify_flag_block_envelopes() {
             matches!(blocked, Err(AppError::GuardrailBlocked(_))),
             "{blocked:?}"
         );
+        f.rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_text_a_guardrail_blocks_is_recorded_as_blocked_by_it() {
+    use crate::app::request_log::hook::{Recorder, begin, end, hook, id};
+    use litellm_domain::request_log::Outcome;
+    bounded(async {
+        let f = fixture("apply_log_block", setup(None), &["pre_call"], false).await;
+        let cases = [
+            ("block it", 400, Outcome::BlockedByGuardrail),
+            ("hello", 200, Outcome::Success),
+        ];
+        for (text, status, outcome) in cases {
+            let sink = Arc::new(Recorder::default());
+            let log = begin(&hook(Arc::clone(&sink), 20));
+            let applied = log
+                .scope(apply(&f, request(&[text], InputType::Request)))
+                .await;
+            assert_eq!(applied.is_ok(), status == 200, "{applied:?}");
+            log.finish(end(status, Some(id()), false));
+            assert_eq!(sink.first().await.outcome, outcome, "{text}");
+        }
         f.rig.close().await;
     })
     .await;
@@ -348,7 +378,12 @@ async fn scope_and_visibility_are_enforced() {
         };
         let denied = f
             .applier
-            .apply(&unscoped, NAME, request(&["hi"], InputType::Request))
+            .apply(
+                &unscoped,
+                NAME,
+                request(&["hi"], InputType::Request),
+                request_id(),
+            )
             .await;
         assert!(
             matches!(denied, Err(AppError::Auth(AuthError::Forbidden))),
@@ -360,6 +395,7 @@ async fn scope_and_visibility_are_enforced() {
                 &f.principal,
                 "nothing_here",
                 request(&["hi"], InputType::Request),
+                request_id(),
             )
             .await;
         let unconsented = f
@@ -368,6 +404,7 @@ async fn scope_and_visibility_are_enforced() {
                 &f.principal,
                 "global_probe",
                 request(&["hi"], InputType::Request),
+                request_id(),
             )
             .await;
         assert!(matches!(missing, Err(AppError::NotFound)), "{missing:?}");

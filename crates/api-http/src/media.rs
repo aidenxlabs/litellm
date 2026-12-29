@@ -36,6 +36,7 @@ use crate::inference::{
     traced,
 };
 use crate::ops::InFlightGuard;
+use crate::request_log_mw::recorded_caller;
 
 const PROTOCOL: ErrorProtocol = ErrorProtocol::OpenAi;
 const OCR_PATH: &str = "/v1/ocr";
@@ -186,11 +187,8 @@ pub(crate) async fn admit_as<A: ApiAuthentication + 'static>(
     let in_flight = http.edge.drain.enter().ok_or(AppError::ShuttingDown)?;
     let creds = credentials(&parts.headers)?.ok_or(AppError::Auth(AuthError::Unauthenticated))?;
     let ctx = http.context(parts, pattern)?;
-    let principal = http
-        .svc
-        .auth
-        .authenticate_inference(Some(&creds), &ctx)
-        .await?;
+    let verify = http.svc.auth.authenticate_inference(Some(&creds), &ctx);
+    let principal = recorded_caller(parts, Some(&creds), verify).await?;
     let cancel = http.edge.shutdown.child_token();
     let client_gone = cancel.clone().drop_guard();
     let scope = FetchScope::Org(principal.org);

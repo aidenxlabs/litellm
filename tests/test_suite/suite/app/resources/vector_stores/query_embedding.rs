@@ -361,3 +361,33 @@ async fn a_failed_query_embedding_leaves_the_store_unasked_and_the_search_not_in
     })
     .await;
 }
+
+#[tokio::test]
+async fn the_embedding_of_a_search_is_not_the_model_of_the_request() {
+    use crate::app::request_log::hook::{Recorder, begin, end, hook, id};
+    bounded(async {
+        let s = seam_world("vs_seam_log", Some(EMBEDDER)).await;
+        let sink = Arc::new(Recorder::default());
+        let log = begin(&hook(Arc::clone(&sink), 20));
+        log.set_principal(&s.owner);
+        let search = s
+            .resources
+            .search(&s.owner, &s.store.id, search_req(json!("7")));
+        log.scope(search).await.unwrap();
+        log.end_response(end(200, Some(id()), false));
+        let record = sink.first().await;
+        assert_eq!(
+            (record.requested_model, record.served_group_id),
+            (None, None),
+            "the caller asked for a search, not for the model that embeds its query"
+        );
+        let ops = team_ops(&s.v, s.owner.team).await;
+        assert_eq!(
+            record.cost_display.map(|cost| cost.amount()),
+            ops[0].settled,
+            "the cost is that of the search"
+        );
+        s.v.close().await;
+    })
+    .await;
+}

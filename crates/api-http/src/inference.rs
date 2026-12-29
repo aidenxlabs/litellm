@@ -64,6 +64,7 @@ use crate::client_ip::{TrustedProxies, request_context};
 use crate::error::{ErrorProtocol, ratelimit_headers, render};
 use crate::ops::{DrainState, InFlightGuard, inference_health, json_response};
 use crate::realtime::{Realtime, RealtimeEdge};
+use crate::request_log_mw::recorded_caller;
 
 /// The body `event_logging` accepts, 1 MiB (design §8.23.13).
 pub const EVENT_LOGGING_MAX_BYTES: usize = 1_048_576;
@@ -264,11 +265,8 @@ impl<A: ApiAuthentication + 'static> Http<A> {
             credentials(&parts.headers)?
         };
         let ctx = self.context(parts, route)?;
-        Ok(self
-            .svc
-            .auth
-            .authenticate_inference(creds.as_ref(), &ctx)
-            .await?)
+        let verify = self.svc.auth.authenticate_inference(creds.as_ref(), &ctx);
+        Ok(recorded_caller(parts, creds.as_ref(), verify).await?)
     }
 
     pub(crate) fn context(
@@ -612,8 +610,12 @@ impl Entry {
     }
 
     fn begin<A: ApiAuthentication>(http: &Http<A>, headers: &HeaderMap) -> Entry {
+        let request_id = RequestId::from_ulid(http.svc.ids.ulid());
+        litellm_app::request_log::RequestLogContext::with_current(|log| {
+            log.set_request_id(request_id);
+        });
         Entry {
-            request_id: RequestId::from_ulid(http.svc.ids.ulid()),
+            request_id,
             ids: ClientIds::of(headers),
         }
     }
@@ -895,21 +897,9 @@ async fn arrive<A: ApiAuthentication + 'static>(
 ) -> Result<Arrival, AppError> {
     let in_flight = http.edge.drain.enter().ok_or(AppError::ShuttingDown)?;
     let creds = credentials(&parts.headers)?.ok_or(AppError::Auth(AuthError::Unauthenticated))?;
-    let log = parts
-        .extensions
-        .get::<Arc<litellm_app::request_log::RequestLogContext>>();
-    if let Some(log) = log {
-        log.set_presented_key(creds.token().expose());
-    }
     let ctx = http.context(parts, route.pattern)?;
-    let principal = http
-        .svc
-        .auth
-        .authenticate_inference(Some(&creds), &ctx)
-        .await?;
-    if let Some(log) = log {
-        log.set_principal(&principal);
-    }
+    let verify = http.svc.auth.authenticate_inference(Some(&creds), &ctx);
+    let principal = recorded_caller(parts, Some(&creds), verify).await?;
     let limit = http.edge.max_body_bytes;
     let raw = read_body(
         body,
@@ -950,13 +940,14 @@ async fn arrive<A: ApiAuthentication + 'static>(
 
 /// Runs `work` on the service's task tracker, apart from the request: a client that leaves
 /// drops the handler's future and cancels the call through its token, but the call itself still
-/// settles, and shutdown waits for it.
+/// settles, and shutdown waits for it. What it settles goes into the log of the request.
 pub(crate) async fn detached<T: Send + 'static>(
     tasks: &TaskTracker,
     work: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, AppError> {
+    let log = litellm_app::request_log::CarriedLog::current();
     tasks
-        .spawn(work.instrument(tracing::Span::current()))
+        .spawn(log.run(work).instrument(tracing::Span::current()))
         .await
         .map_err(|e| AppError::from_fault("the call task failed", &e))
 }
@@ -1121,10 +1112,6 @@ async fn call<E: CallEndpoint, A: ApiAuthentication + 'static>(
         };
     }
     let drain = Arc::clone(&http.edge.drain);
-    let log = parts
-        .extensions
-        .get::<Arc<litellm_app::request_log::RequestLogContext>>()
-        .cloned();
     let looped = tool_wire::<E>(route.pattern, bound).and_then(|wire| {
         http.edge
             .tool_loop
@@ -1139,11 +1126,7 @@ async fn call<E: CallEndpoint, A: ApiAuthentication + 'static>(
     }
     if let Some((tool_loop, wire)) = looped {
         let finished = detached(&http.svc.tasks, async move {
-            let run = tool_loop.serve(wire, principal, inbound);
-            let result = match &log {
-                Some(log) => log.scope(run).await,
-                None => run.await,
-            };
+            let result = tool_loop.serve(wire, principal, inbound).await;
             drain.tally(result.as_ref().err());
             (result, in_flight)
         })
@@ -1156,11 +1139,7 @@ async fn call<E: CallEndpoint, A: ApiAuthentication + 'static>(
     }
     let pipeline = CallPipeline::<E, A>::new(Arc::clone(&http.svc));
     let finished = detached(&http.svc.tasks, async move {
-        let run = pipeline.run(inbound);
-        let result = match &log {
-            Some(log) => log.scope(run).await,
-            None => run.await,
-        };
+        let result = pipeline.run(inbound).await;
         drain.tally(result.as_ref().err());
         (result, in_flight)
     })

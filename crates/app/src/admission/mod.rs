@@ -87,6 +87,7 @@ use crate::billing::{
 use crate::config::{Snapshot, SnapshotHandle};
 use crate::end_users::{EndUserCache, EndUserResolution, effective_policy, effective_sources};
 use crate::inference::SettlementSubmitter;
+use crate::request_log::RequestLogContext;
 use backlog::{BacklogBlocked, BacklogGuard};
 use degrade::{AlertPacer, LocalLimiter};
 use gate::CompensationAlarm;
@@ -1806,6 +1807,7 @@ where
             .map(|item| prev.fail_closed(item))
             .collect();
         let release = prev.unsettled_reserved(&items);
+        let settled = items.clone();
         let settlement = SettlementBatch {
             lease: prev.lease,
             items,
@@ -1818,6 +1820,7 @@ where
             .await
         {
             Ok(armed) => {
+                RequestLogContext::with_current(|log| log.note_settlement(&settled));
                 self.finish_settled(prev, actual_tokens).await;
                 Ok(self.armed_ticket(pending, armed.admitted, armed.dispatched))
             }

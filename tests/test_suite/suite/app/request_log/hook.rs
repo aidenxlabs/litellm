@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
 use litellm_app::request_log::PolicyCache;
-use litellm_app::request_log::{RequestLogHook, ResponseEnd};
+use litellm_app::request_log::{CarriedLog, RequestLogContext, RequestLogHook, ResponseEnd};
 use litellm_domain::request_log::{
     AuthFailureDetailLimiter, Outcome, RequestLogRecord, RouteFamily, Surface,
 };
@@ -13,7 +13,20 @@ use litellm_util::redaction::SecretRedactor;
 use ulid::Ulid;
 
 #[derive(Default)]
-struct Recorder(Mutex<Vec<(RequestLogRecord, Option<BodyPayload>)>>);
+pub(in crate::app) struct Recorder(Mutex<Vec<(RequestLogRecord, Option<BodyPayload>)>>);
+
+impl Recorder {
+    /// The first record, once it is made.
+    pub(in crate::app) async fn first(&self) -> RequestLogRecord {
+        for _ in 0..500 {
+            if let Some((record, _)) = self.0.lock().expect("records").first() {
+                return record.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("no record arrived");
+    }
+}
 
 impl RequestLogSink for Recorder {
     fn try_record(&self, record: RequestLogRecord, body: Option<BodyPayload>) {
@@ -35,7 +48,7 @@ impl RandomDraw for Fixed {
     }
 }
 
-fn hook(sink: Arc<Recorder>, per_ip_per_min: u32) -> Arc<RequestLogHook> {
+pub(in crate::app) fn hook(sink: Arc<Recorder>, per_ip_per_min: u32) -> Arc<RequestLogHook> {
     RequestLogHook::new(
         sink,
         Arc::new(PolicyCache::new()),
@@ -47,7 +60,11 @@ fn hook(sink: Arc<Recorder>, per_ip_per_min: u32) -> Arc<RequestLogHook> {
     )
 }
 
-fn end(status: u16, id: Option<litellm_domain::ids::RequestId>, cancelled: bool) -> ResponseEnd {
+pub(in crate::app) fn end(
+    status: u16,
+    id: Option<litellm_domain::ids::RequestId>,
+    cancelled: bool,
+) -> ResponseEnd {
     ResponseEnd {
         request_id: id,
         http_status: status,
@@ -57,7 +74,9 @@ fn end(status: u16, id: Option<litellm_domain::ids::RequestId>, cancelled: bool)
     }
 }
 
-fn begin(hook: &Arc<RequestLogHook>) -> Arc<litellm_app::request_log::RequestLogContext> {
+pub(in crate::app) fn begin(
+    hook: &Arc<RequestLogHook>,
+) -> Arc<litellm_app::request_log::RequestLogContext> {
     hook.begin(
         IpAddr::from([10, 1, 1, 1]),
         Some("curl/8.0"),
@@ -66,7 +85,7 @@ fn begin(hook: &Arc<RequestLogHook>) -> Arc<litellm_app::request_log::RequestLog
     )
 }
 
-fn id() -> litellm_domain::ids::RequestId {
+pub(in crate::app) fn id() -> litellm_domain::ids::RequestId {
     litellm_domain::ids::RequestId::from_ulid(Ulid::new())
 }
 
@@ -281,6 +300,74 @@ async fn facts_set_on_a_task_that_carries_the_context_land_in_a_record_held_open
     );
 }
 
+#[tokio::test]
+async fn a_carried_log_keeps_the_record_open_until_the_work_has_ended() {
+    let sink = Arc::new(Recorder::default());
+    let ctx = begin(&hook(sink.clone(), 20));
+    let carried = ctx.scope(async { CarriedLog::current() }).await;
+    ctx.end_response(end(200, Some(id()), true));
+    assert!(
+        sink.0.lock().expect("records").is_empty(),
+        "the client has left and the work has not ended"
+    );
+    tokio::spawn(carried.run(async {
+        RequestLogContext::with_current(|log| log.note_settlement(&[priced_item("3")]));
+    }))
+    .await
+    .expect("work");
+    let records = sink.0.lock().expect("records");
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].0.cost_display,
+        Some(litellm_domain::money::Money::new(
+            "3".parse().expect("decimal")
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_client_that_leaves_closes_the_record_once_the_work_has_ended() {
+    let sink = Arc::new(Recorder::default());
+    let ctx = begin(&hook(sink.clone(), 20));
+    let request = id();
+    ctx.set_principal(&principal());
+    ctx.set_request_id(request);
+    let carried = ctx.scope(async { CarriedLog::current() }).await;
+    ctx.client_left(499);
+    assert!(
+        sink.0.lock().expect("records").is_empty(),
+        "the call goes on without its client"
+    );
+    carried
+        .run(async {
+            RequestLogContext::with_current(|log| log.note_settlement(&[priced_item("3")]));
+        })
+        .await;
+    let records = sink.0.lock().expect("records");
+    assert_eq!(records.len(), 1);
+    let record = &records[0].0;
+    assert_eq!(record.request_id, request);
+    assert_eq!(
+        (record.outcome, record.http_status),
+        (Outcome::ClientCancelled, 499)
+    );
+    assert_eq!(
+        record.cost_display,
+        Some(litellm_domain::money::Money::new(
+            "3".parse().expect("decimal")
+        ))
+    );
+}
+
+#[test]
+fn a_client_that_leaves_before_it_is_known_leaves_no_record() {
+    let sink = Arc::new(Recorder::default());
+    let ctx = begin(&hook(sink.clone(), 20));
+    ctx.set_request_id(id());
+    ctx.client_left(499);
+    assert!(sink.0.lock().expect("records").is_empty());
+}
+
 #[test]
 fn guardrail_runs_accumulate_and_a_block_keeps_every_body_out() {
     let sink = Arc::new(Recorder::default());
@@ -368,7 +455,21 @@ fn a_response_cost_never_overrides_the_settlements_and_fills_in_only_when_nothin
     });
     unsettled.finish(end(200, Some(id()), false));
 
+    let answered_first = begin(&hook);
+    answered_first.note_response(ResponseFacts {
+        deployment: None,
+        fallback: false,
+        cost: Some(money("7")),
+    });
+    answered_first.note_settlement(&[priced_item("3")]);
+    answered_first.finish(end(200, Some(id()), false));
+
     let records = sink.0.lock().expect("records");
+    assert_eq!(
+        records[2].0.cost_display,
+        Some(money("3")),
+        "in either order"
+    );
     assert_eq!(
         records[0].0.cost_display,
         Some(money("3")),
@@ -378,6 +479,22 @@ fn a_response_cost_never_overrides_the_settlements_and_fills_in_only_when_nothin
         records[1].0.cost_display,
         Some(money("7")),
         "without a settlement the response's figure shows"
+    );
+}
+
+#[test]
+fn the_settlements_of_one_request_add_up() {
+    let sink = Arc::new(Recorder::default());
+    let ctx = begin(&hook(sink.clone(), 20));
+    ctx.note_settlement(&[priced_item("3")]);
+    ctx.note_settlement(&[]);
+    ctx.note_settlement(&[priced_item("4")]);
+    ctx.finish(end(200, Some(id()), false));
+    assert_eq!(
+        sink.0.lock().expect("records")[0].0.cost_display,
+        Some(litellm_domain::money::Money::new(
+            "7".parse().expect("decimal")
+        ))
     );
 }
 

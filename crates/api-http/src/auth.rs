@@ -209,8 +209,8 @@ impl<A: litellm_app::identity::api_auth::ApiAuthentication> InferenceAuth<'_, A>
             self.identity_header_names,
             self.webhook_header_names,
         );
-        self.auth
-            .authenticate_inference(creds.as_ref(), &ctx)
+        let verify = self.auth.authenticate_inference(creds.as_ref(), &ctx);
+        crate::request_log_mw::recorded_caller(parts, creds.as_ref(), verify)
             .await
             .map_err(|error| refused(error.into()))
     }
