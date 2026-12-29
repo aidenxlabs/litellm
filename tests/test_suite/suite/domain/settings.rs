@@ -56,7 +56,10 @@ fn each_namespace_rejects_unknown_fields_and_validates_bounds() {
         banner,
         default_language: lang.to_owned(),
     };
+    assert!(ui("auto", None).validate().is_ok());
     assert!(ui("en", None).validate().is_ok());
+    assert!(ui("zh-CN", None).validate().is_ok());
+    assert!(ui("zh", None).validate().is_err());
     assert!(ui("xx", None).validate().is_err());
     assert!(ui("en", Some("b".repeat(501))).validate().is_err());
     for (theme, allowed) in [

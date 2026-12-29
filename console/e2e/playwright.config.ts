@@ -15,6 +15,7 @@ export default defineConfig({
   reporter: [['json']],
   use: {
     ...devices['Desktop Chrome'],
+    locale: 'en-US',
     headless: true,
     trace: 'off',
   },

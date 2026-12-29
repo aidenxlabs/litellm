@@ -42,6 +42,16 @@ export interface AgentConfig {
 
 const MAX_ROUNDS = 6;
 
+const BASE_ARIA_SYSTEM_PROMPT =
+  'You are the administration assistant of an LLM gateway console. Answer from the tools; never invent figures.';
+
+export function buildAriaSystemPrompt(language: string): string {
+  if (language.toLowerCase().startsWith('zh')) {
+    return `${BASE_ARIA_SYSTEM_PROMPT} Reply in Simplified Chinese unless the user asks in another language.`;
+  }
+  return BASE_ARIA_SYSTEM_PROMPT;
+}
+
 interface Completion {
   choices: { message: { content?: string | null; tool_calls?: ToolCall[] } }[];
 }
@@ -55,6 +65,12 @@ export class AgentSession {
 
   constructor(private readonly config: AgentConfig) {
     this.messages = [{ role: 'system', content: config.systemPrompt }];
+  }
+
+  setSystemPrompt(prompt: string): void {
+    if (this.messages[0]?.role === 'system') {
+      this.messages[0] = { role: 'system', content: prompt };
+    }
   }
 
   async send(text: string, signal?: AbortSignal): Promise<Step> {

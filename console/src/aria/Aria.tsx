@@ -8,15 +8,13 @@ import { JsonText } from '../components/Json';
 import { Text } from '../components/Text';
 import { useMe } from '../auth/AuthProvider';
 import { Notice } from '../pages/kit/Failure';
-import { AgentSession } from './agent';
+import { AgentSession, buildAriaSystemPrompt } from './agent';
 import type { PendingChange } from './agent';
 import { offersChanges } from './operations';
 import { resultText } from './toolResults';
 import { useDisableAria } from './useDisableAria';
 
 const RENEW_BEFORE_MS = 60_000;
-const SYSTEM_PROMPT =
-  'You are the administration assistant of an LLM gateway console. Answer from the tools; never invent figures.';
 
 interface Line {
   id: number;
@@ -91,7 +89,7 @@ export function useAssistant(): Assistant {
 }
 
 export function Aria({ assistant }: { assistant: Assistant }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { me, can } = useMe();
   const { open, setOpen, disabled, setDisabled } = assistant;
   const [models, setModels] = useState<string[]>([]);
@@ -136,6 +134,10 @@ export function Aria({ assistant }: { assistant: Assistant }) {
     session.current = undefined;
   }, [model, can]);
 
+  useEffect(() => {
+    session.current?.setSystemPrompt(buildAriaSystemPrompt(i18n.language));
+  }, [i18n.language]);
+
   async function handle(step: Promise<Awaited<ReturnType<AgentSession['send']>>>) {
     setBusy(true);
     try {
@@ -163,7 +165,7 @@ export function Aria({ assistant }: { assistant: Assistant }) {
       withKey: (send) => keys.call(send),
       model,
       can,
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt: buildAriaSystemPrompt(i18n.language),
       onOutcome: (outcome) =>
         note('note', outcome.ok ? t('aria.done') : t('aria.failed', { message: outcome.message })),
     });

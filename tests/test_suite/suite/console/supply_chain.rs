@@ -222,6 +222,14 @@ fn sources_have_no_inline_style_or_dangerous_html_and_no_hardcoded_visible_text(
         sample("export const A = () => <button aria-label=\"Open menu\" />;"),
         BTreeSet::from([Rule::HardcodedVisibleText])
     );
+    assert_eq!(
+        sample("export const A = () => <p>确认提交</p>;"),
+        BTreeSet::from([Rule::HardcodedVisibleText])
+    );
+    assert_eq!(
+        sample("export const A = () => <input placeholder=\"请输入名称\" />;"),
+        BTreeSet::from([Rule::HardcodedVisibleText])
+    );
     assert!(sample("export const A = () => <p>{t('a.b')}</p>;").is_empty());
 }
 

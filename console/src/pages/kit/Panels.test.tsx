@@ -410,4 +410,81 @@ describe('kit forms, gates and spend filters', () => {
     expect(within(createForm).getByRole('alert')).toHaveTextContent('Team is not valid.');
     expect(asked.some((call) => call.path === '/admin/v1/integrations' && call.method === 'POST')).toBe(false);
   });
+
+  it('localizes dynamic table headers, status badges, detail keys, permissions, and setting select options in zh-CN', async () => {
+    const { resetLocaleLoaders, switchLanguage } = await import('../../i18n');
+    resetLocaleLoaders();
+    window.localStorage.clear();
+    await switchLanguage('zh-CN');
+
+    const KEY = '01ARZ3NDEKTSV4RRFFQ69G5FC9';
+    let siteDefault = 'en';
+    caller.permissions = [...(caller.permissions ?? []), 'identity_providers:read', 'ui_settings:read', 'ui_settings:write'];
+    const prev = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const url = new URL(String(input), 'http://gateway.test');
+      const reply = await prev(input, init);
+      if (url.pathname === '/ui/v1/config' && reply.ok) {
+        const cfg = (await reply.json()) as Record<string, unknown>;
+        return json({ ...cfg, default_language: siteDefault });
+      }
+      if (url.pathname === '/admin/v1/keys') {
+        return json({
+          items: [{ id: KEY, name: 'prod-key', prefix: 'abcd1234', state: 'active', team_id: TEAM, expires_at: null, version: 1 }],
+          next_cursor: null,
+        });
+      }
+      if (url.pathname === `/admin/v1/keys/${KEY}`) {
+        return json({
+          id: KEY,
+          name: 'prod-key',
+          state: 'active',
+          team_id: TEAM,
+          permissions: ['teams:read', 'teams:write'],
+          version: 1,
+        });
+      }
+      if (url.pathname === '/admin/v1/ui-settings') {
+        if ((init?.method ?? 'GET') === 'PUT') {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as { default_language?: string };
+          siteDefault = parsed.default_language ?? siteDefault;
+        }
+        return json({
+          value: { theme: 'dark', nav_visibility: [], page_access: [], banner: null, default_language: siteDefault },
+          version: 1,
+        });
+      }
+      return reply;
+    };
+
+    const user = userEvent.setup();
+    renderApp('/api-keys');
+    const table = await screen.findByRole('table');
+    const headers = within(table).getAllByRole('columnheader').map((th) => th.textContent);
+    expect(headers).toContain('名称');
+    expect(headers).toContain('团队');
+    expect(within(table).getByText('正常')).toBeVisible();
+
+    await user.click(within(table).getByRole('button', { name: /prod-key/ }));
+    const drawer = await screen.findByRole('group', { name: /prod-key/ });
+    expect(within(drawer).getByText('所属团队')).toBeVisible();
+    expect(within(drawer).getByText('读取、写入')).toBeVisible();
+    cleanup();
+
+    renderApp('/ui-theme');
+    const themeSelect = await screen.findByLabelText('配色方案');
+    expect(within(themeSelect).getByRole('option', { name: '深色' })).toHaveValue('dark');
+    cleanup();
+
+    window.localStorage.clear();
+    siteDefault = 'zh-CN';
+    await switchLanguage('zh-CN', { persist: false });
+    renderApp('/admin-panel?section=default_language');
+    const langSelect = await screen.findByRole('combobox', { name: '默认语言' });
+    const optionLabels = within(langSelect).getAllByRole('option').map((opt) => opt.textContent);
+    expect(optionLabels).toEqual(['跟随浏览器', 'English', '简体中文']);
+    await user.selectOptions(langSelect, 'en');
+    await user.click(screen.getByRole('button', { name: '保存更改' }));
+    await waitFor(() => expect(document.documentElement.lang).toBe('en'));
+  });
 });

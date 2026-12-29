@@ -116,7 +116,7 @@ const documents: Readonly<Record<DocumentName, Declared>> = {
         { path: 'banner', type: 'textarea', maxLength: 500, optional: true },
       ]),
       'admin-panel.default_language': named('settings.ui', [
-        { path: 'default_language', type: 'select', options: ['en'] },
+        { path: 'default_language', type: 'select', options: ['auto', 'en', 'zh-CN'] },
       ]),
       'ui-theme.theme_color_logo_favicon': named('settings.ui', [
         { path: 'theme', type: 'select', options: ['light', 'dark'], optional: true },
