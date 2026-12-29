@@ -199,6 +199,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
               needs: 'policies:write',
               fields: [body],
             },
+            version: 'version',
           },
         ],
       }),
@@ -298,7 +299,12 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
           }),
         ],
       }),
-      list(`${OPENAPI_SPECS}/{spec_id}/tools`),
+      list(`${OPENAPI_SPECS}/{spec_id}/tools`, {
+        items: 'tools',
+        idField: 'name',
+        columns: ['name', 'description', 'input_schema'],
+        secondary: ['description'],
+      }),
       list('/admin/v1/mcp-catalog/discover', {
         columns: ['title', 'description', 'category', 'transport', 'auth', 'homepage', 'id'],
         filters: ['query', 'category'],
@@ -378,7 +384,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
     // The tools a saved server lists, and the test of a server before it is saved. Calling a
     // tool is a data plane request with a key (`/mcp-rest/tools/call`), not a management route.
     tool_test_list_call: [
-      list(`${MCP}/{server_id}/tools`),
+      report(`${MCP}/{server_id}/tools`),
       form('test_list_tools', { method: 'POST', path: `${MCP}:test-list-tools`, needs: 'mcp_servers:write', fields: [text('server_id', true)] }),
     ],
     gateway_egress_ip: report('/admin/v1/system/egress-ips'),

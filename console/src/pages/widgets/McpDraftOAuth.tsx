@@ -24,9 +24,12 @@ export function McpDraftOAuth() {
   const [scopes, setScopes] = useState('');
   const [failure, setFailure] = useState<unknown>(undefined);
   const [refused, setRefused] = useState<'unusable_url' | 'storage' | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
 
   async function start(event: FormEvent) {
     event.preventDefault();
+    const id = draft.trim();
+    if (id === '' || busy) return;
     setFailure(undefined);
     setRefused(undefined);
     const body = {
@@ -37,10 +40,11 @@ export function McpDraftOAuth() {
         .filter((scope) => scope !== ''),
       ...(client.trim() === '' ? {} : { client_id: client.trim() }),
     };
+    setBusy(true);
     try {
       const reply = await request<{ authorization_url: string }>(
         'POST',
-        `/admin/v1/mcp-server-drafts/${encodeURIComponent(draft.trim())}/oauth/authorize`,
+        `/admin/v1/mcp-server-drafts/${encodeURIComponent(id)}/oauth/authorize`,
         { body },
       );
       const url = reply.data.authorization_url;
@@ -56,6 +60,8 @@ export function McpDraftOAuth() {
       browser.go(url);
     } catch (error) {
       setFailure(error);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -67,7 +73,9 @@ export function McpDraftOAuth() {
       <input id={clientId} type="text" value={client} onChange={(event) => setClient(event.target.value)} />
       <label htmlFor={scopesId}>{t('fields.scopes')}</label>
       <input id={scopesId} type="text" value={scopes} onChange={(event) => setScopes(event.target.value)} />
-      <button type="submit">{t('actions.authorize')}</button>
+      <button type="submit" disabled={busy}>
+        {t('actions.authorize')}
+      </button>
       {refused === undefined ? null : (
         <Notice level="error" role="alert">
           {t(`widgets.mcp_draft_oauth_${refused}`)}

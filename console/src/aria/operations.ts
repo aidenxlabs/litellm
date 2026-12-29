@@ -1,9 +1,10 @@
 import { request } from '../api/request';
+import { defaultWindow } from '../pages/kit/window';
 
 /** What the assistant may do on the management API. The catalog is an allowlist: a call the
  * model names outside it, or with an argument the entry does not declare, is refused before any
  * request is made. A `write` entry runs only after the user confirms it on a card. */
-export type ArgKind = 'string' | 'number' | 'boolean';
+export type ArgKind = 'string' | 'number' | 'boolean' | 'string[]';
 
 export interface ArgSpec {
   kind: ArgKind;
@@ -21,6 +22,8 @@ export interface Operation {
   path: string;
   description: string;
   args: Record<string, ArgSpec>;
+  /** Fills gateway defaults or cross-field rules once individual arguments pass type checking. */
+  finalize?: (query: URLSearchParams, body: Record<string, unknown>) => void;
   /** Writes that create or act must carry an idempotency key. */
   idempotent: boolean;
   /** The permission a change needs. A read has none: the server answers with what the caller may see. */
@@ -39,6 +42,17 @@ const num = (description: string, where: ArgSpec['in'], required = false): ArgSp
   in: where,
   description,
 });
+const strList = (description: string, where: ArgSpec['in'], required = false): ArgSpec => ({
+  kind: 'string[]',
+  required,
+  in: where,
+  description,
+});
+
+function fillWindow(query: URLSearchParams, span: Readonly<Record<string, string>>): void {
+  if (!query.has('from') && span['from'] !== undefined) query.set('from', span['from']);
+  if (!query.has('to') && span['to'] !== undefined) query.set('to', span['to']);
+}
 
 export const OPERATIONS: readonly Operation[] = [
   {
@@ -46,12 +60,34 @@ export const OPERATIONS: readonly Operation[] = [
     kind: 'read',
     method: 'GET',
     path: '/admin/v1/spend',
-    description: 'Spend for a period, optionally grouped.',
+    description: 'Spend for a scope and UTC day range, optionally grouped.',
     args: {
-      from: str('Start of the period, RFC 3339.', 'query'),
-      to: str('End of the period, RFC 3339.', 'query'),
-      group_by: str('Dimension to group by.', 'query'),
+      scope_type: str(
+        'Scope kind: user, team, org, key, project, end_user, agent, tag or membership (defaults to user).',
+        'query',
+      ),
+      scope_id: str('Id of that scope, or "me" for user (defaults to "me").', 'query'),
+      from: str('Start UTC day, YYYY-MM-DD (inclusive).', 'query'),
+      to: str('End UTC day, YYYY-MM-DD (exclusive).', 'query'),
+      group_by: str('Dimension to group by: resource, provider, user or tag.', 'query'),
+      granularity: str('Rollup granularity: day or month.', 'query'),
       limit: num('Rows to return.', 'query'),
+    },
+    finalize: (query) => {
+      const scopeType = query.get('scope_type');
+      const scopeId = query.get('scope_id');
+      if (scopeType === null && scopeId === null) {
+        query.set('scope_type', 'user');
+        query.set('scope_id', 'me');
+      } else if (scopeType === null) {
+        if (scopeId === 'me') query.set('scope_type', 'user');
+        else throw new OperationError('missing argument: scope_type');
+      } else if (scopeId === null) {
+        if (scopeType === 'user') query.set('scope_id', 'me');
+        else throw new OperationError('missing argument: scope_id');
+      }
+      fillWindow(query, defaultWindow({ days: 30, maxDays: 366 }));
+      if (query.get('group_by') === 'model') query.set('group_by', 'resource');
     },
     idempotent: false,
   },
@@ -60,11 +96,17 @@ export const OPERATIONS: readonly Operation[] = [
     kind: 'read',
     method: 'GET',
     path: '/admin/v1/analytics/{report}',
-    description: 'One analytics report by name.',
+    description:
+      'One analytics report by name (overview, requests, errors, cache, model-insights, tags, user-agents, tools, guardrails, prompt-caching, keys, users, requesters or deployments).',
     args: {
       report: str('Report name.', 'path', true),
-      from: str('Start of the period, RFC 3339.', 'query'),
-      to: str('End of the period, RFC 3339.', 'query'),
+      from: str('Start UTC day, YYYY-MM-DD (inclusive).', 'query'),
+      to: str('End UTC day, YYYY-MM-DD (inclusive).', 'query'),
+      group_by: str('Grouping for requests report: route_family or status.', 'query'),
+      granularity: str('Granularity for model-insights report: day or week.', 'query'),
+    },
+    finalize: (query) => {
+      fillWindow(query, defaultWindow({ days: 7, maxDays: 366, inclusive: true }));
     },
     idempotent: false,
   },
@@ -75,9 +117,21 @@ export const OPERATIONS: readonly Operation[] = [
     path: '/admin/v1/request-logs',
     description: 'Recent request log rows the caller may see.',
     args: {
+      from: str('Start instant, RFC 3339.', 'query'),
+      to: str('End instant, RFC 3339.', 'query'),
       limit: num('Rows to return.', 'query'),
       cursor: str('Page cursor.', 'query'),
-      model: str('Model name filter.', 'query'),
+      outcome: str('Outcome filter (e.g. success, error, rate_limited, guardrail_blocked).', 'query'),
+      provider: str('Upstream provider filter.', 'query'),
+      route_family: str('Route family filter.', 'query'),
+      model_group_id: str('Model group id filter.', 'query'),
+      team_id: str('Team id filter.', 'query'),
+      key_id: str('API key id filter.', 'query'),
+      user_id: str('User id filter, or "me".', 'query'),
+      http_status: num('HTTP status code filter.', 'query'),
+    },
+    finalize: (query) => {
+      fillWindow(query, defaultWindow({ days: 1, maxDays: 31, timestamps: true }));
     },
     idempotent: false,
   },
@@ -117,6 +171,10 @@ export const OPERATIONS: readonly Operation[] = [
     args: {
       team_id: str('Team id.', 'body', true),
       name: str('Key name.', 'body', true),
+      scopes: strList('Key scopes, e.g. ["inference", "mcp"]. Defaults to ["inference"].', 'body'),
+    },
+    finalize: (_query, body) => {
+      body['scopes'] ??= ['inference'];
     },
     idempotent: true,
     needs: 'keys:write',
@@ -138,9 +196,10 @@ export const OPERATIONS: readonly Operation[] = [
     path: '/admin/v1/budget-adjustments',
     description: 'Credit a budget account.',
     args: {
-      scope_type: str('team, project, key or user.', 'body', true),
+      scope_type: str('org, team, project, key, user, end_user or membership.', 'body', true),
       scope_id: str('Id of that scope.', 'body', true),
-      amount: num('Amount, greater than zero.', 'body', true),
+      period: str('day, week, month or total.', 'body', true),
+      amount: str('Decimal amount string greater than zero, e.g. "25.00".', 'body', true),
       reason: str('Why, 1 to 1000 characters.', 'body', true),
     },
     idempotent: true,
@@ -174,6 +233,12 @@ export function operationNamed(name: string): Operation {
 }
 
 function checkKind(name: string, spec: ArgSpec, value: unknown): void {
+  if (spec.kind === 'string[]') {
+    if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+      throw new OperationError(`argument ${name} must be string[]`);
+    }
+    return;
+  }
   if (typeof value !== spec.kind) throw new OperationError(`argument ${name} must be ${spec.kind}`);
 }
 
@@ -216,6 +281,7 @@ export function prepare(name: string, args: unknown): Prepared {
       body[key] = value;
     }
   }
+  operation.finalize?.(query, body);
   const search = query.toString();
   return {
     operation,
@@ -257,7 +323,9 @@ export function toolsFor(can: (permission: string) => boolean) {
           properties: Object.fromEntries(
             Object.entries(operation.args).map(([key, spec]) => [
               key,
-              { type: spec.kind, description: spec.description },
+              spec.kind === 'string[]'
+                ? { type: 'array', items: { type: 'string' }, description: spec.description }
+                : { type: spec.kind, description: spec.description },
             ]),
           ),
           required: Object.entries(operation.args)

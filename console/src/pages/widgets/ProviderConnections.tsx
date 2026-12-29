@@ -216,7 +216,7 @@ export function ProviderConnections() {
       {failure === undefined ? null : <Failure error={failure} />}
       {flow === undefined ? null : (
         <DeviceFlow
-          key={flow.name}
+          key={flow.challenge.flow_handle}
           name={flow.name}
           challenge={flow.challenge}
           onEnd={(connected) => {

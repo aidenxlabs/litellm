@@ -2263,7 +2263,8 @@ main.auth {
   margin-bottom: 0.25rem;
   padding-left: 0.8125rem;
   font-size: 1rem;
-  font-weight: 500;
+  font-weight: 700;
+  letter-spacing: -0.01em;
 }
 
 .group-nav .icon {
@@ -2483,12 +2484,27 @@ main.auth {
 }
 
 /* With all pages listed no row has an arrow. */
+.menu-rows > div:not(.menu-foot) {
+  padding-block: 0.25rem 0.5rem;
+}
+
+.menu-rows > div + div {
+  border-top: 1px solid var(--line);
+}
+
 .menu-rows > div > ul > li > .star {
   right: 1.5rem;
 }
 
-.menu-rows > div > ul > li > [data-row] {
+.menu .menu-rows > div > ul > li > [data-row]:not(.menu-foot > *) {
+  gap: 0.75rem;
   padding-right: 4rem;
+  padding-left: 1.5rem;
+  font-weight: 400;
+}
+
+.menu .menu-rows > div > ul > li > [data-row][aria-current='page']:not(.menu-foot > *) {
+  font-weight: 600;
 }
 
 .star[aria-pressed='true'] {
@@ -2499,8 +2515,21 @@ main.auth {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 2.75rem;
-  padding: 0 2.125rem 0 0.875rem;
+  min-height: 2.5rem;
+  padding: 0.5rem 2.125rem 0.25rem 0.875rem;
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.5rem;
+  letter-spacing: -0.01em;
+}
+
+.menu-title:has(> .icon-button) {
+  padding-block: 0.125rem;
+}
+
+.menu li > button[data-row^='group-']:not(.menu-foot > *) {
+  font-size: 1rem;
   font-weight: 600;
 }
 
@@ -2585,6 +2614,10 @@ main.auth {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
+}
+
+.menu-foot > button[aria-expanded='true'] {
+  background: var(--selected);
 }
 
 /* ---- A page of several sections, one shown at a time --------------------------------------- */

@@ -1786,7 +1786,20 @@ function ListData({
     if (joined === undefined || !entries.has(id) || entries.get(id) !== undefined) return told;
     return { ...told, ...Object.fromEntries(joined.columns.map((name) => [name, '—'])) };
   };
-  const nameOf = (row: Row): string => scalar(shownAs(row)['name']) || labelOf(row, idFields);
+  const plain = usePlain();
+  const all = columnsOf(rows ?? [], panel.columns).filter(
+    (name) => joined !== undefined || panel.joined?.columns.includes(name) !== true,
+  );
+  // The column that opens the row always stays, in a narrow window with those before it.
+  const opens = panel.opens ?? all[0];
+  const nameOf = (row: Row): string => {
+    const shown = shownAs(row);
+    return (
+      scalar(shown['name']) ||
+      labelOf(row, idFields) ||
+      (opens === undefined ? '' : plain(panel.words?.[opens] ?? opens, shown[opens]))
+    );
+  };
   const namesOf = (of: readonly Row[]): string => {
     const names = of.slice(0, NAMED).map(nameOf).join(', ');
     return of.length > NAMED ? t('kit.andMore', { names, n: of.length - NAMED }) : names;
@@ -1800,11 +1813,6 @@ function ListData({
         const unfit = picked.filter((row) => !applies(action.when, row, read?.filters ?? {}));
         return [{ action, unfit, label: t(`actions.${key}`), hint: `${hints}-${key}` }];
       });
-  const all = columnsOf(rows ?? [], panel.columns).filter(
-    (name) => joined !== undefined || panel.joined?.columns.includes(name) !== true,
-  );
-  // The column that opens the row always stays, in a narrow window with those before it.
-  const opens = panel.opens ?? all[0];
   const optional = narrow || all.length < CHOOSE_FROM ? [] : all.filter((name) => name !== opens);
   const columns =
     narrow && (all.length > 2 || panel.secondary !== undefined)

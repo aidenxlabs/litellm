@@ -5,8 +5,9 @@ import { useTranslation } from 'react-i18next';
 import { request } from '../../api/request';
 import { useMe } from '../../auth/AuthProvider';
 import { Text } from '../../components/Text';
-import { Failure, Notice } from '../kit/Failure';
+import { Failure, Notice, absentText } from '../kit/Failure';
 import { useLoad } from '../kit/useLoad';
+import { NO_SERVERS } from '../specs/top';
 import { ModelField } from './playgroundState';
 import type { Playground as Session } from './playgroundState';
 
@@ -70,14 +71,16 @@ export function AgentBuilder({ pg }: { pg: Session }) {
 
   async function save(event: FormEvent) {
     event.preventDefault();
+    const trimmed = name.trim();
+    if (trimmed === '' || group === '') return;
     setFailure(undefined);
     setSaved(undefined);
     setReply(undefined);
     try {
       const stored = await request<StoredAgent>('POST', '/admin/v1/agents', {
         body: {
-          name,
-          card: { name, description: name },
+          name: trimmed,
+          card: { name: trimmed, description: trimmed },
           backend_kind: 'model_group',
           definition: {
             model_group: group,
@@ -87,6 +90,7 @@ export function AgentBuilder({ pg }: { pg: Session }) {
             owner_user_id: me?.user_id ?? undefined,
           },
         },
+        idempotencyKey: crypto.randomUUID(),
       });
       setSaved(stored.data);
     } catch (error) {
@@ -96,7 +100,7 @@ export function AgentBuilder({ pg }: { pg: Session }) {
 
   async function chat(event: FormEvent) {
     event.preventDefault();
-    if (saved === undefined) return;
+    if (saved === undefined || message.trim() === '') return;
     setFailure(undefined);
     setReply(undefined);
     try {
@@ -113,6 +117,7 @@ export function AgentBuilder({ pg }: { pg: Session }) {
 
   const toggle = (id: string, on: boolean) =>
     setChosen((held) => (on ? [...held, id] : held.filter((existing) => existing !== id)));
+  const absentServers = servers.status === 'error' ? absentText(servers.error, NO_SERVERS) : undefined;
 
   return (
     <div role="group" aria-label={t('pages.playground.agent_builder')}>
@@ -123,7 +128,13 @@ export function AgentBuilder({ pg }: { pg: Session }) {
         <label htmlFor={promptId}>{t('fields.system_prompt')}</label>
         <textarea id={promptId} value={prompt} onChange={(event) => setPrompt(event.target.value)} />
         {servers.status === 'loading' ? <p role="status">{t('shell.loading')}</p> : null}
-        {servers.status === 'error' ? <Failure error={servers.error} onRetry={reload} /> : null}
+        {servers.status === 'error' ? (
+          absentServers === undefined ? (
+            <Failure error={servers.error} onRetry={reload} />
+          ) : (
+            <p>{t(absentServers)}</p>
+          )
+        ) : null}
         {servers.status === 'ready' && servers.data.length > 0 ? (
           <fieldset aria-labelledby={serversId}>
             <legend id={serversId}>{t('pages.chat.mcp_servers')}</legend>
@@ -139,7 +150,7 @@ export function AgentBuilder({ pg }: { pg: Session }) {
             ))}
           </fieldset>
         ) : null}
-        <button type="submit" disabled={name === '' || group === ''}>
+        <button type="submit" disabled={name.trim() === '' || group === ''}>
           {t('actions.save')}
         </button>
       </form>
@@ -150,7 +161,7 @@ export function AgentBuilder({ pg }: { pg: Session }) {
           </Notice>
           <label htmlFor={messageId}>{t('fields.message')}</label>
           <input id={messageId} value={message} onChange={(event) => setMessage(event.target.value)} />
-          <button type="submit" disabled={message === ''}>
+          <button type="submit" disabled={message.trim() === ''}>
             {t('actions.send')}
           </button>
         </form>

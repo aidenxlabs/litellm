@@ -524,4 +524,62 @@ describe('page registry', () => {
     }
     expect(missing).toEqual([]);
   });
+
+  it('every write to an admin route with a required If-Match header declares a version source', () => {
+    interface ApiParam {
+      name: string;
+      in: string;
+      required?: boolean;
+    }
+    interface ApiDoc {
+      paths: Record<string, Record<string, { parameters?: ApiParam[] }>>;
+    }
+    const api = JSON.parse(readFileSync('openapi/admin.json', 'utf8')) as ApiDoc;
+    const unnamed = (path: string) => path.replace(/\{\w+\}/g, '{}');
+    const byShape = new Map(Object.entries(api.paths).map(([path, ops]) => [unnamed(path), ops]));
+    const missing: string[] = [];
+
+    const checkWrite = (at: string, method: string, fullPath: string, hasVersion: boolean) => {
+      const route = fullPath.split('?')[0] ?? '';
+      const op = byShape.get(unnamed(route))?.[method.toLowerCase()];
+      const requiresIfMatch = op?.parameters?.some(
+        (param) => param.in === 'header' && param.name.toLowerCase() === 'if-match' && param.required === true,
+      );
+      if (requiresIfMatch === true && !hasVersion) {
+        missing.push(`${at} (${method} ${route})`);
+      }
+    };
+
+    const walkPanel = (at: string, panel: ReturnType<typeof panelsOf>[number]) => {
+      if (panel.kind === 'form') {
+        checkWrite(at, panel.submit.method, panel.submit.path, panel.submit.etagFrom !== undefined || panel.submit.ifMatchFrom !== undefined);
+      } else if (panel.kind === 'list') {
+        if (panel.create !== undefined) {
+          checkWrite(`${at}.create`, panel.create.method, panel.create.path, panel.create.etagFrom !== undefined || panel.create.ifMatchFrom !== undefined);
+        }
+        for (const lf of panel.listForms ?? []) {
+          checkWrite(`${at}.${lf.action}`, lf.submit.method, lf.submit.path, lf.submit.etagFrom !== undefined || lf.submit.ifMatchFrom !== undefined);
+        }
+        for (const ra of panel.rowActions ?? []) {
+          checkWrite(`${at}.${ra.key}`, ra.method, ra.path, ra.etagFrom !== undefined || ra.ifMatchFrom !== undefined);
+        }
+        for (const rf of panel.rowForms ?? []) {
+          checkWrite(`${at}.${rf.action}`, rf.submit.method, rf.submit.path, rf.version !== undefined);
+        }
+        for (const tab of panel.tabs ?? []) {
+          for (const rf of tab.forms ?? []) {
+            checkWrite(`${at}.${tab.key}.${rf.action}`, rf.submit.method, rf.submit.path, rf.version !== undefined);
+          }
+          for (const child of tab.panels ?? []) walkPanel(`${at}.${tab.key}`, child);
+        }
+      }
+    };
+
+    for (const [id, spec] of Object.entries(specs)) {
+      for (const [fn, entry] of Object.entries(spec)) {
+        for (const panel of panelsOf(entry)) walkPanel(`${id}.${fn}`, panel);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
 });

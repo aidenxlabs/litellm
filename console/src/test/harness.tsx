@@ -26,7 +26,10 @@ export async function openMenu(): Promise<HTMLElement> {
 /** The menu with the pages of every group in it. */
 export async function openAllPages(): Promise<HTMLElement> {
   const menu = await openMenu();
-  await userEvent.click(within(menu).getByRole('button', { name: 'View all pages' }));
+  const toggle = within(menu).queryByRole('button', { name: 'View all pages' });
+  if (toggle?.getAttribute('aria-expanded') === 'false') {
+    await userEvent.click(toggle);
+  }
   return menu;
 }
 

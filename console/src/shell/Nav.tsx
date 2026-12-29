@@ -100,7 +100,7 @@ function Menu({ user, listed, onClose }: { user: string; listed: Listed; onClose
   const close = useRef<HTMLButtonElement>(null);
   const pencil = useRef<HTMLButtonElement>(null);
   const starred = useRef<string>(undefined);
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useState(true);
   const [editing, setEditing] = useState(false);
   const [shown, setShown] = useState<string>();
   const [favourites, setFavourites] = useState(() => readFavourites(user));
