@@ -1,10 +1,11 @@
 import type { PageSpec } from '../kit/types';
 import type { Field } from '../kit/types';
-import { body, choice, form, id, integrationForm, json, list, names, num, remove, report, row, secretJson, setting, text, widget } from './helpers';
+import { body, choice, form, id, integrationForm, json, list, names, note, num, remove, report, row, secretJson, setting, text, widget } from './helpers';
 import { settingFields } from './settingFields';
 
 const INTEGRATIONS = '/admin/v1/integrations';
 const GUARDRAILS = '/admin/v1/guardrails';
+const CONSENTS = '/admin/v1/plugin-consents';
 const POLICIES = '/admin/v1/policies';
 const MCP = '/admin/v1/mcp-servers';
 const OPENAPI_SPECS = '/admin/v1/mcp-openapi-specs';
@@ -144,14 +145,35 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
     }),
   },
   guardrails: {
-    instance_crud: list(GUARDRAILS, {
-      detail: { path: `${GUARDRAILS}/{id}` },
-      create: { method: 'POST', path: GUARDRAILS, needs: 'guardrails:write', fields: [body] },
-      rowActions: [remove(`${GUARDRAILS}/{id}`, 'guardrails:write')],
-    }),
+    instance_crud: [
+      list(GUARDRAILS, {
+        detail: { path: `${GUARDRAILS}/{id}` },
+        create: { method: 'POST', path: GUARDRAILS, needs: 'guardrails:write', fields: [body] },
+        rowActions: [remove(`${GUARDRAILS}/{id}`, 'guardrails:write')],
+      }),
+      note('guardrails.consent_note'),
+      list(CONSENTS, {
+        readers: 'integrations:read',
+        idField: 'target_id',
+        scopeField: 'org_id',
+        columns: ['org_id', 'target_kind', 'target_id', 'data_categories', 'consented_at', 'consented_by'],
+        create: {
+          method: 'PUT',
+          path: CONSENTS,
+          needs: 'integrations:write',
+          fields: [
+            text('org_id', true),
+            choice('target_kind', ['guardrail', 'integration'], true),
+            text('target_id', true),
+            names('data_categories', true),
+          ],
+        },
+        rowActions: [remove(`${CONSENTS}/{org_id}/{target_kind}/{target_id}`, 'integrations:write')],
+      }),
+    ],
     provider_param_schema: list('/admin/v1/guardrail-drivers', {
       idField: 'name',
-      columns: ['name', 'registered', 'default_api_base'],
+      columns: ['name', 'registered', 'default_api_base', 'data_categories'],
     }),
     test_apply: form('test', { method: 'POST', path: `${GUARDRAILS}/test`, needs: 'guardrails:write', fields: [body] }),
     cel_rule_test: form('test', {
