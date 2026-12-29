@@ -12,6 +12,7 @@ import type { UiConfigState } from '../pages/custom/uiConfig';
 import { accountPages } from '../routes';
 import { GlobalSearch } from './GlobalSearch';
 import type { SectionsFor } from './GlobalSearch';
+import { LanguageSwitch } from './LanguageSwitch';
 import { useListed } from './Nav';
 
 /** Every role, the widest first: a caller with several is named by all of them in this order. */
@@ -77,6 +78,7 @@ export function TopBar({ config, onMenu, assistant, sectionsFor }: TopBarProps) 
               <Icon name="code" />
             </Link>
           ))}
+      <LanguageSwitch />
       <Account config={config} />
     </header>
   );
@@ -85,7 +87,7 @@ export function TopBar({ config, onMenu, assistant, sectionsFor }: TopBarProps) 
 /** Who is signed in, behind a button with the initial of their role: the role, the user id, which the
  * master key has not, their pages and the way out. */
 function Account({ config }: { config: UiConfigState }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { signOut } = useAuth();
   const { me } = useMe();
   const listed = useListed(config);
@@ -93,7 +95,12 @@ function Account({ config }: { config: UiConfigState }) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const held = ROLES.filter((role) => me?.grants.some((grant) => grant.role === role));
-  const role = held.length === 0 ? t('roles.none') : held.map((name) => t(`roles.${name}`)).join(', ');
+  const role =
+    held.length === 0
+      ? t('roles.none')
+      : new Intl.ListFormat(i18n.language, { type: 'unit', style: 'short' }).format(
+          held.map((name) => t(`roles.${name}`)),
+        );
 
   useEffect(() => {
     if (!open) return undefined;
@@ -125,7 +132,7 @@ function Account({ config }: { config: UiConfigState }) {
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        <span className="avatar">{role.slice(0, 1)}</span>
+        <span className="avatar">{Array.from(role)[0] ?? ''}</span>
       </button>
       {open ? (
         <div role="group" aria-label={t('shell.account')}>

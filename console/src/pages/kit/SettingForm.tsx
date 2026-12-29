@@ -7,6 +7,7 @@ import { ApiError, request } from '../../api/request';
 import type { Refusal } from '../../api/errors';
 import { JsonEditor } from '../../components/Json';
 import { Text } from '../../components/Text';
+import { LOCALES, isLocaleCode, syncFromSiteDefault } from '../../i18n';
 import { Failure, Notice } from './Failure';
 import {
   changedFields,
@@ -414,6 +415,10 @@ function Editor({
       ]);
       setTried(false);
       setSaved(true);
+      if (path === '/admin/v1/ui-settings') {
+        const nextLang = readAt(sent, 'default_language');
+        if (typeof nextLang === 'string') void syncFromSiteDefault(nextLang);
+      }
     } catch (error) {
       const warned = lockoutOf(error);
       if (panel.confirmLockout === true && warned !== undefined) setLockout({ sent, ...warned });
@@ -687,8 +692,24 @@ function boundsOf({ unit, min, max }: SettingField, t: TFunction): string | unde
   return said.length === 0 ? undefined : said.join(', ');
 }
 
+function optionLabel(field: SettingField, option: string, t: TFunction, exists: (key: string) => boolean): string {
+  if (field.path === 'default_language' && isLocaleCode(option)) {
+    return LOCALES.find((entry) => entry.code === option)?.label ?? option;
+  }
+  if (field.optionText !== undefined && exists(`${field.optionText}.${option}`)) {
+    return t(`${field.optionText}.${option}`);
+  }
+  if (exists(`${field.text}.${option}`)) {
+    return t(`${field.text}.${option}`);
+  }
+  if (exists(`options.${field.path}.${option}`)) {
+    return t(`options.${field.path}.${option}`);
+  }
+  return option;
+}
+
 function Control({ field, path, host }: { field: SettingField; path: string; host: Host }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const id = `${host.id}-${path}`;
   const value = readAt(host.edit.draft, path);
   const shown = host.edit.raw[path] ?? textOf(field, value);
@@ -778,7 +799,7 @@ function Control({ field, path, host }: { field: SettingField; path: string; hos
           {field.optional === true || shown === '' ? <option value="">{t('kit.notSet')}</option> : null}
           {options.map((option) => (
             <option key={option} value={option}>
-              {option}
+              {optionLabel(field, option, t, (key) => i18n.exists(key))}
             </option>
           ))}
         </select>

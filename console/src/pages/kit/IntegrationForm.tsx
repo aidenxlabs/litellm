@@ -92,8 +92,11 @@ function SchemaField({
   wrong: string | undefined;
   onChange: (value: string) => void;
 }) {
+  const { t, i18n } = useTranslation();
   const id = useId();
   const common = { id, 'aria-invalid': invalid, required };
+  const labelKey = `fields.${name}`;
+  const labelText = !i18n.language.startsWith('en') && i18n.exists(labelKey) ? t(labelKey) : name;
   let input;
   if (property.enum !== undefined) {
     input = (
@@ -130,7 +133,7 @@ function SchemaField({
   return (
     <div>
       <label htmlFor={id}>
-        <Text>{name}</Text>
+        <Text>{labelText}</Text>
       </label>
       {input}
     </div>

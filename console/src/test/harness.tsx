@@ -13,6 +13,10 @@ export async function strictI18n(): Promise<void> {
   await initI18n('en', true);
 }
 
+export async function strictI18nFor(language: string): Promise<void> {
+  await initI18n(language, true);
+}
+
 export async function signIn(who: Credentials): Promise<void> {
   await login(who.email, who.password);
 }
