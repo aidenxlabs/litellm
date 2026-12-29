@@ -215,6 +215,11 @@ impl GuardrailWorld {
             bump(&mut tx, &scope).await.unwrap();
         }
         tx.commit().await.unwrap();
+        self.reload().await;
+    }
+
+    /// Loads the scopes whose revision moved since the last load, as a running gateway does.
+    pub(crate) async fn reload(&mut self) {
         self.reloader.periodic_check().await.unwrap();
     }
 

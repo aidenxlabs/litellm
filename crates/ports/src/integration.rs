@@ -683,12 +683,15 @@ pub trait IntegrationAdminRepo: Send + Sync {
         id: ulid::Ulid,
     ) -> BoxFuture<'_, Result<Option<ConsentTargetFacts>, RepoError>>;
 
+    /// Advances the revision of the organization, so the gateway reads the consent at once.
     fn put_consent_audited<'a>(
         &'a self,
         audit: &'a AuditEntry,
         consent: &'a Consent,
     ) -> BoxFuture<'a, Result<(), RepoError>>;
 
+    /// Advances the revision of the organization; a consent that is not there is `NotFound` and
+    /// changes nothing.
     fn delete_consent_audited<'a>(
         &'a self,
         audit: &'a AuditEntry,
