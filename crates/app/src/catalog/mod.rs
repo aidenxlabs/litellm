@@ -2,12 +2,13 @@
 
 mod refresh;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use litellm_domain::catalog::beta_headers::{self, Placed, Placement};
-use litellm_domain::cost::catalog::{CatalogDocument, CatalogEntry};
+use litellm_domain::cost::catalog::{Capabilities, CatalogDocument, CatalogEntry};
 use litellm_domain::cost::version::PriceVersion;
+use litellm_ports::admin::CatalogModels;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{BetaPlacements, PriceLookup, ProviderId, upstream_model_of};
 
@@ -31,6 +32,38 @@ pub fn lookup<'a>(
         .entry(&format!("{provider}/{model}"))
         .filter(own)
         .or_else(|| catalog.entry(model).filter(own))
+}
+
+/// The models of `catalog` that can be offered for `provider`, each by the name a deployment of it
+/// gives as its upstream model, so that [`lookup`] finds its price; without a provider every model,
+/// by the name the catalog has it under. A row that names no provider is a price override, not a
+/// model of the catalog. Sorted, each once.
+pub fn model_names(catalog: &CatalogDocument, provider: Option<&str>) -> Vec<String> {
+    let names: BTreeSet<&str> = catalog
+        .models()
+        .filter_map(|name| {
+            let row = &catalog.entry(name)?.capabilities;
+            match provider {
+                Some(provider) => name_for(row, name, provider),
+                None => row.provider.is_some().then_some(name),
+            }
+        })
+        .collect();
+    names.into_iter().map(str::to_owned).collect()
+}
+
+/// What `provider` calls the model whose catalog row `row` is under `name`: the name without the
+/// prefix of the provider. `None` for a model that is not offered for it, and for a name under the
+/// prefix of the other provider the row names (`azure/gpt-4o` for `azure_ai`).
+fn name_for<'a>(row: &Capabilities, name: &'a str, provider: &str) -> Option<&'a str> {
+    let under = |prefix: &str| name.strip_prefix(prefix)?.strip_prefix('/');
+    if !row.offered_by(provider) {
+        return None;
+    }
+    under(provider).or_else(|| {
+        let foreign = row.provider.as_deref().and_then(under).is_some();
+        (!foreign).then_some(name)
+    })
 }
 
 /// `document` with every row naming its provider by the id deployments carry: a row of an alias
@@ -116,6 +149,16 @@ impl PriceLookup for SnapshotPrices {
         snapshot
             .entry_for(row.owner_org, provider.0.as_str(), model, markup)
             .map(Arc::new)
+    }
+}
+
+impl CatalogModels for SnapshotPrices {
+    fn names(&self, provider: Option<&str>) -> Vec<String> {
+        self.snapshot
+            .load()
+            .catalog_for(None)
+            .map(|catalog| model_names(catalog, provider))
+            .unwrap_or_default()
     }
 }
 

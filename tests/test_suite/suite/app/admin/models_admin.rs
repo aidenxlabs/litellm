@@ -1328,3 +1328,19 @@ async fn renaming_a_group_into_a_stricter_entry_needs_its_deployments_to_declare
         .unwrap();
     assert_eq!(renamed.name, "strict-1");
 }
+
+/// A gateway without a price catalog has no model to offer; a name no adapter answers to is refused
+/// all the same.
+#[tokio::test]
+async fn models_are_offered_from_a_catalog_and_for_a_known_provider_only() {
+    let rig = Rig::new("models_offered", false).await;
+    for provider in [None, Some("openai"), Some("aiohttp_openai")] {
+        assert_eq!(
+            rig.models.catalog_models(provider).unwrap(),
+            [""; 0],
+            "{provider:?}"
+        );
+    }
+    let refused = rig.models.catalog_models(Some("nobody")).unwrap_err();
+    assert_eq!(paths(&refused), ["provider"]);
+}

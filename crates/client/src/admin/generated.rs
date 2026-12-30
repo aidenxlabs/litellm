@@ -798,6 +798,11 @@ pub struct CaptureCheckView {
 pub struct CaptureRateReply {
     pub items: ::std::vec::Vec<CaptureCheckView>,
 }
+#[doc = "`CatalogModelsReply`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct CatalogModelsReply {
+    pub models: ::std::vec::Vec<::std::string::String>,
+}
 #[doc = "`ClaimBody`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct ClaimBody {

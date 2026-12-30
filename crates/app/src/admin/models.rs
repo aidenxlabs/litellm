@@ -31,8 +31,8 @@ use litellm_domain::router::policy::{
 };
 use litellm_domain::usage::detail::EndpointFamily;
 use litellm_ports::admin::{
-    DeploymentProbe, ListScope, ModelAdminRepo, ModelInfoSource, ModelPrices, ModelRepoError,
-    ProbeError, ProviderDirectory,
+    CatalogModels, DeploymentProbe, ListScope, ModelAdminRepo, ModelInfoSource, ModelPrices,
+    ModelRepoError, ProbeError, ProviderDirectory,
 };
 pub use litellm_ports::admin::{GroupRecord, ModelInfo, ProbeSummary, ProviderEntry};
 use litellm_ports::clock::IdGen;
@@ -234,6 +234,7 @@ pub struct ModelsAdmin<R, TR: TenancyRepo, G: IdGen> {
     prices: Arc<dyn ModelPrices>,
     probe: Arc<dyn DeploymentProbe>,
     info: Option<Arc<dyn ModelInfoSource>>,
+    catalog: Option<Arc<dyn CatalogModels>>,
     required_capacity: Option<RequiredCapacity>,
 }
 
@@ -259,6 +260,7 @@ where
             prices,
             probe,
             info: None,
+            catalog: None,
             required_capacity: None,
         }
     }
@@ -273,6 +275,12 @@ where
     /// Lets group reads carry the catalog's price and capability fields.
     pub fn with_info(mut self, info: Arc<dyn ModelInfoSource>) -> Self {
         self.info = Some(info);
+        self
+    }
+
+    /// Lets the catalog's models be listed.
+    pub fn with_catalog(mut self, catalog: Arc<dyn CatalogModels>) -> Self {
+        self.catalog = Some(catalog);
         self
     }
 
@@ -877,6 +885,23 @@ where
         self.providers.providers()
     }
 
+    /// The models of the price catalog: those of `provider`, which may be given by an alias, under
+    /// the names it has for them, or every model. None without a catalog.
+    pub fn catalog_models(&self, provider: Option<&str>) -> Result<Vec<String>, AdminFailure> {
+        let provider = provider
+            .map(|name| {
+                self.providers
+                    .canonical(name)
+                    .ok_or_else(|| field("provider", NO_ADAPTER))
+            })
+            .transpose()?;
+        Ok(self
+            .catalog
+            .as_ref()
+            .map(|catalog| catalog.names(provider.as_deref()))
+            .unwrap_or_default())
+    }
+
     /// A subscription account may cover only the deployments of its own owner: an account of
     /// another organization, or a gateway-wide one for an organization's deployment, would mark
     /// calls as covered by a fee their owner does not pay (there is no usability rule for
@@ -954,7 +979,7 @@ where
     ) -> Result<(), AdminFailure> {
         let mut fields = Fields::default();
         if self.providers.canonical(&d.provider).is_none() {
-            fields.fail("provider", "no adapter answers to this provider");
+            fields.fail("provider", NO_ADAPTER);
         }
         fields.check("endpoint", d.endpoint.validate(d.owner_org.is_none()));
         fields.check(
@@ -1084,6 +1109,8 @@ where
     }
 }
 
+/// Why a name that is neither a provider nor an alias of one is refused.
+const NO_ADAPTER: &str = "no adapter answers to this provider";
 /// Why a deployment write that leaves out a capacity field `[admin.required_capacity]` requires is
 /// refused.
 const REQUIRED_CAPACITY_UNDECLARED: &str =
@@ -1178,6 +1205,7 @@ pub trait ModelsFlows: Send + Sync + 'static {
         target: ProbeTarget,
     ) -> impl Future<Output = Result<ProbeSummary, AdminFailure>> + Send;
     fn providers(&self) -> Vec<ProviderEntry>;
+    fn catalog_models(&self, provider: Option<&str>) -> Result<Vec<String>, AdminFailure>;
     fn group_info(
         &self,
         group: &GroupRecord,
@@ -1294,6 +1322,10 @@ where
 
     fn providers(&self) -> Vec<ProviderEntry> {
         ModelsAdmin::providers(self)
+    }
+
+    fn catalog_models(&self, provider: Option<&str>) -> Result<Vec<String>, AdminFailure> {
+        ModelsAdmin::catalog_models(self, provider)
     }
 
     async fn group_info(&self, group: &GroupRecord) -> Result<Option<ModelInfo>, AdminFailure> {

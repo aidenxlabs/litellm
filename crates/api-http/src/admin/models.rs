@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, RawQuery, Request, State};
 use axum::response::Response;
 use axum::routing::{get, put};
 use http::HeaderValue;
@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use super::error::AdminError;
 use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
-use super::{created, no_content, ok, page_reply, parsed, path_id, shape};
+use super::{created, no_content, ok, page_reply, parsed, path_id, query_param, shape};
 use crate::session::PublicEdge;
 
 pub fn router<Au, M>(auth: Au, service: Arc<M>, edge: PublicEdge) -> Router
@@ -48,6 +48,7 @@ where
             put(set_aliases::<Au, M>),
         )
         .route("/admin/v1/meta/providers", get(providers::<Au, M>))
+        .route("/admin/v1/meta/models", get(catalog_models::<Au, M>))
         .with_state(Group {
             auth,
             service,
@@ -361,6 +362,18 @@ async fn providers<Au: AdminAuthority, M: ModelsFlows>(
     })))
 }
 
+#[utoipa::path(get, path = "/admin/v1/meta/models", tag = "meta", operation_id = "meta_models_list", params(("provider" = Option<String>, Query, description = "the provider, or an alias of it, whose models are listed by the names it has for them; absent for every model of the price catalog by the name it has there")), responses((status = 200, body = CatalogModelsReply), (status = 422, body = crate::admin::openapi::ErrorEnvelope)))]
+async fn catalog_models<Au: AdminAuthority, M: ModelsFlows>(
+    State(st): State<Group<Au, M>>,
+    _caller: AdminCaller,
+    RawQuery(query): RawQuery,
+) -> Result<Response, AdminError> {
+    let provider: Option<String> = query_param(&query, "provider")?;
+    Ok(ok(&shape(&CatalogModelsReply {
+        models: st.service.catalog_models(provider.as_deref())?,
+    })))
+}
+
 /// The catalog's price and capability fields of a group's single priced model.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct ModelInfoView {
@@ -421,4 +434,9 @@ pub struct ProviderView {
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct ProvidersReply {
     pub providers: Vec<ProviderView>,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct CatalogModelsReply {
+    pub models: Vec<String>,
 }

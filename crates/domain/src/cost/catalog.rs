@@ -41,6 +41,9 @@ pub enum Support {
     Unknown,
 }
 
+/// The providers that take the price of any row: they pass a request on to the provider behind them.
+const PRICED_BY_ANY_ROW: [&str; 3] = ["litellm_proxy", "github", "nadir"];
+
 impl Capabilities {
     /// Whether the entry is a price row of `provider` (ruling 204), as the reference decides it
     /// (`litellm/utils.py` `_check_provider_match`): an entry that names no provider fits any; one
@@ -57,7 +60,16 @@ impl Capabilities {
             || (provider == "fireworks_ai" && own.starts_with("fireworks_ai"))
             || (provider.starts_with("bedrock") && own.starts_with("bedrock"))
             || (provider == "azure_ai" && matches!(own, "azure" | "openai"))
-            || matches!(provider, "litellm_proxy" | "github" | "nadir")
+            || PRICED_BY_ANY_ROW.contains(&provider)
+    }
+
+    /// Whether the entry is a model to offer for `provider`: a price row of it, as
+    /// [`serves`](Self::serves) decides, that names a provider. For a provider that takes the price
+    /// of any row only the rows that name it are.
+    pub fn offered_by(&self, provider: &str) -> bool {
+        self.provider.as_deref().is_some_and(|own| {
+            own == provider || (!PRICED_BY_ANY_ROW.contains(&provider) && self.serves(provider))
+        })
     }
 
     /// The catalog's statement on `flag` (`vision`, `reasoning`, ...).

@@ -13641,6 +13641,45 @@
         }
       }
     },
+    "/admin/v1/meta/models": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "operationId": "meta_models_list",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "query",
+            "description": "the provider, or an alias of it, whose models are listed by the names it has for them; absent for every model of the price catalog by the name it has there",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogModelsReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/v1/meta/providers": {
       "get": {
         "tags": [
@@ -28705,6 +28744,20 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CaptureCheckView"
+            }
+          }
+        }
+      },
+      "CatalogModelsReply": {
+        "type": "object",
+        "required": [
+          "models"
+        ],
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         }

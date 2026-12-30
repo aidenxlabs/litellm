@@ -3756,6 +3756,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/v1/meta/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["meta_models_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/v1/meta/providers": {
         parameters: {
             query?: never;
@@ -7490,6 +7506,9 @@ export interface components {
         };
         CaptureRateReply: {
             items: components["schemas"]["CaptureCheckView"][];
+        };
+        CatalogModelsReply: {
+            models: string[];
         };
         ClaimBody: {
             domain: string;
@@ -22073,6 +22092,36 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    meta_models_list: {
+        parameters: {
+            query?: {
+                /** @description the provider, or an alias of it, whose models are listed by the names it has for them; absent for every model of the price catalog by the name it has there */
+                provider?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogModelsReply"];
+                };
+            };
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

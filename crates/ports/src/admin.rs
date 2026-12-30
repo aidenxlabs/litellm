@@ -371,6 +371,13 @@ impl<F: Fn(Option<OrgId>, &str, &str) -> Option<ModelInfo> + Send + Sync> ModelI
     }
 }
 
+/// The models the active price catalog holds, by name.
+pub trait CatalogModels: Send + Sync {
+    /// The models of `provider`, by the names a deployment of it gives as its upstream model;
+    /// without a provider every model, by the name the catalog has it under. Sorted, each once.
+    fn names(&self, provider: Option<&str>) -> Vec<String>;
+}
+
 /// The latest health probe of a public model group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicGroupHealth {

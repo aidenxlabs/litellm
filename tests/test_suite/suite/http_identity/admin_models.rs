@@ -1,5 +1,5 @@
-//! `/admin/v1/model-groups`, `/deployments`, `/credentials`, `/meta/providers`, the routing
-//! resources and `/routing-defaults` (plan P10 Tasks 17 and 18; design §8.11.4) over the real
+//! `/admin/v1/model-groups`, `/deployments`, `/credentials`, `/meta/providers`, `/meta/models`, the
+//! routing resources and `/routing-defaults` (plan P10 Tasks 17 and 18; design §8.11.4) over the real
 //! authentication chain and use cases.
 
 use std::sync::Arc;
@@ -18,6 +18,7 @@ use litellm_app::admin::settings::SettingsAdmin;
 use litellm_app::admin::tenancy::Tenancy;
 use litellm_app::secrets::{CredentialService, PlaintextCache};
 use litellm_domain::authz::Role;
+use litellm_domain::cost::catalog::parse_document;
 use litellm_domain::credential::CredentialKind;
 use litellm_infra_http::{HttpAgentOutbound, HttpClients, HttpConfig};
 use litellm_infra_postgres::admin_models::PgModelAdminRepo;
@@ -26,7 +27,7 @@ use litellm_infra_postgres::kek::PgKekStore;
 use litellm_infra_postgres::settings::PgSettingsRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_secrets::KeyRing;
-use litellm_ports::admin::ProviderDirectory;
+use litellm_ports::admin::{CatalogModels, ProviderDirectory};
 use litellm_ports::secrets::{KekId, KekStore};
 use litellm_ports::tenancy::NewOrg;
 use litellm_test_suite::http_fixture::HttpFixture;
@@ -84,6 +85,22 @@ impl ProviderDirectory for Directory {
     }
 }
 
+/// The models of a catalog that prices two OpenAI models, one of them under its provider's
+/// prefix, and one Ollama model.
+struct Catalog;
+
+impl CatalogModels for Catalog {
+    fn names(&self, provider: Option<&str>) -> Vec<String> {
+        let document = json!({
+            "gpt-test": {"litellm_provider": "openai", "input_cost_per_token": 2e-6},
+            "openai/gpt-old": {"litellm_provider": "openai", "input_cost_per_token": 2e-6},
+            "ollama/llama3": {"litellm_provider": "ollama", "input_cost_per_token": 0},
+        });
+        let catalog = parse_document(document.to_string().as_bytes()).unwrap();
+        litellm_app::catalog::model_names(&catalog, provider)
+    }
+}
+
 fn key_ring() -> KeyRing {
     let mut material = Zeroizing::new([0u8; 32]);
     OsRng.fill_bytes(&mut *material);
@@ -132,7 +149,8 @@ pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge
                     deprecation_date,
                 })
             },
-        )),
+        ))
+        .with_catalog(Arc::new(Catalog)),
     );
     let credentials = Arc::new(CredentialsAdmin::new(
         PgModelAdminRepo::new(&base.pools),
@@ -1017,6 +1035,36 @@ async fn meta_providers_lists_aliases_without_a_second_adapter_entry() {
     let fields = get(&rig, &c.member, "/admin/v1/meta/routing-fields").await;
     assert_eq!(fields.status, StatusCode::OK);
     assert_eq!(fields.body["fallbacks"]["max_chain_len"], 5);
+}
+
+/// A form that names a model offers those the price catalog holds for the chosen provider.
+#[tokio::test]
+async fn meta_models_lists_the_catalog_models_of_a_provider() {
+    let rig = AdminRig::new("models_http_catalog").await;
+    let c = cast(&rig).await;
+    let uri = "/admin/v1/meta/models";
+    for (query, models) in [
+        ("?provider=openai", json!(["gpt-old", "gpt-test"])),
+        // An alias stands for its provider, as it does in a deployment.
+        ("?provider=aiohttp_openai", json!(["gpt-old", "gpt-test"])),
+        ("?provider=ollama", json!(["llama3"])),
+        ("", json!(["gpt-test", "ollama/llama3", "openai/gpt-old"])),
+    ] {
+        let reply = get(&rig, &c.member, &format!("{uri}{query}")).await;
+        assert_eq!(reply.status, StatusCode::OK, "{query}");
+        assert_eq!(reply.body, json!({ "models": models }), "{query}");
+    }
+    let unknown = get(&rig, &c.member, &format!("{uri}?provider=nobody")).await;
+    assert_eq!(
+        (unknown.status, code(&unknown.body)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed")
+    );
+    assert_eq!(
+        unknown.body["error"]["details"]["fields"][0]["path"],
+        "provider"
+    );
+    let anonymous = super::Req::get(uri).send(&rig.app).await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 }
 
 /// A form for a credential has the fields the gateway names for its kind.

@@ -14,7 +14,7 @@ use litellm_app::admin::models::{
 use litellm_app::admin::routing::RoutingAdmin;
 use litellm_app::admin::settings::SettingsAdmin;
 use litellm_app::admin::tenancy::Tenancy;
-use litellm_app::catalog::lookup;
+use litellm_app::catalog::{SnapshotPrices, lookup};
 use litellm_app::config::SnapshotHandle;
 use litellm_app::providers::aliases::AliasTable;
 use litellm_app::secrets::CredentialService;
@@ -93,7 +93,8 @@ pub(crate) fn routes(parts: ModelsParts<'_>) -> Result<Router, StartupError> {
         prices,
         Arc::new(ReachabilityProbe::new(outbound)),
     )
-    .with_info(Arc::new(catalog_info(snapshot.clone())));
+    .with_info(Arc::new(catalog_info(snapshot.clone())))
+    .with_catalog(Arc::new(SnapshotPrices::new(snapshot.clone())));
     if let Some(rule) = &cfg.admin.required_capacity {
         // A provider entry that names no adapter would never match: refuse it like a typo.
         if let Some(unknown) = rule
