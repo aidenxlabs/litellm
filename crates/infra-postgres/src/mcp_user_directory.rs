@@ -18,9 +18,9 @@ fn db(e: impl fmt::Display) -> UserCredentialError {
     UserCredentialError::Db(e.to_string())
 }
 
-/// Resolves a user id to the user's home organization and email. Only an active user with a home
-/// organization resolves: a disabled or deactivated user has no usable upstream credential, and a
-/// user without a home organization has no organization key to open one with.
+/// Resolves a user id to an active organization and email: the user's live home organization when
+/// set, otherwise the user's earliest live non-system membership organization. A disabled,
+/// deactivated or deleted user, or one in no live non-system organization, resolves to `None`.
 #[derive(Clone)]
 pub struct PgCredentialUsers {
     pool: PgPool,
@@ -43,9 +43,18 @@ impl fmt::Debug for PgCredentialUsers {
 impl CredentialUsers for PgCredentialUsers {
     async fn resolve(&self, user: UserId) -> Result<Option<CredentialUser>, UserCredentialError> {
         let row = sqlx::query!(
-            r#"SELECT home_org_id, email
-                 FROM users
-                WHERE id = $1 AND status = 'active' AND home_org_id IS NOT NULL"#,
+            r#"SELECT COALESCE(
+                          (SELECT o.id FROM organizations o
+                            WHERE o.id = u.home_org_id AND o.deleted_at IS NULL AND NOT o.is_system),
+                          (SELECT m.org_id FROM memberships m
+                             JOIN organizations o ON o.id = m.org_id
+                            WHERE m.user_id = u.id AND o.deleted_at IS NULL AND NOT o.is_system
+                            ORDER BY m.id
+                            LIMIT 1)
+                      ) AS org_id,
+                      u.email
+                 FROM users u
+                WHERE u.id = $1 AND u.status = 'active' AND u.deleted_at IS NULL"#,
             to_uuid(user.ulid())
         )
         .fetch_optional(&self.pool)
@@ -54,7 +63,7 @@ impl CredentialUsers for PgCredentialUsers {
         Ok(row.and_then(|row| {
             Some(CredentialUser {
                 id: user,
-                org: OrgId::new(from_uuid(row.home_org_id?)),
+                org: OrgId::new(from_uuid(row.org_id?)),
                 email: Some(row.email),
             })
         }))

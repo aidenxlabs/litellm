@@ -559,8 +559,12 @@ impl GrantAdminRepo for Grants {
         Ok(None)
     }
 
-    async fn grantee_org(&self, _: Grantee) -> Result<Option<OrgId>, CatalogRepoError> {
-        Ok(None)
+    async fn grantee_org(&self, grantee: Grantee) -> Result<Option<OrgId>, CatalogRepoError> {
+        Ok(self
+            .0
+            .iter()
+            .find(|grant| grant.grantee == grantee)
+            .map(|grant| grant.grantee_org))
     }
 
     async fn get(&self, id: GrantId) -> Result<Option<GrantRow>, CatalogRepoError> {
@@ -847,6 +851,199 @@ async fn me_servers_lists_only_the_servers_visible_to_the_user_without_credentia
         assert!(!ids.contains(&hidden.to_string()), "{ids:?}");
     }
     assert!(ids.contains(&r.byok.to_string()), "{ids:?}");
+}
+
+#[tokio::test]
+async fn me_servers_expands_across_multi_org_memberships_and_narrows_to_requested_team() {
+    let (org_a, org_b) = (OrgId::new(Ulid::new()), OrgId::new(Ulid::new()));
+    let (team_a, team_b, foreign_team) = (
+        TeamId::new(Ulid::new()),
+        TeamId::new(Ulid::new()),
+        TeamId::new(Ulid::new()),
+    );
+    let dave = UserId::new(Ulid::new());
+    let users = Users(Arc::new(HashMap::from([(
+        dave,
+        CredentialUser {
+            id: dave,
+            org: org_a,
+            email: Some("dave@example.test".to_owned()),
+        },
+    )])));
+    let roles = Roles(Arc::new(HashMap::from([(
+        dave,
+        vec![
+            (
+                RoleGrant {
+                    role: Role::Member,
+                    scope: RoleScope::Team(team_a),
+                },
+                Some(org_a),
+            ),
+            (
+                RoleGrant {
+                    role: Role::Member,
+                    scope: RoleScope::Team(team_b),
+                },
+                Some(org_b),
+            ),
+        ],
+    )])));
+    let org_a_private = server_row("org_a_private", |row| {
+        row.def.auth = byok();
+        row.def.owner_org = Some(org_a);
+        row.def.visibility = Visibility::Granted;
+    });
+    let org_b_private = server_row("org_b_private", |row| {
+        row.def.auth = byok();
+        row.def.owner_org = Some(org_b);
+        row.def.visibility = Visibility::Granted;
+    });
+    let team_b_granted = server_row("team_b_granted", |row| {
+        row.def.visibility = Visibility::Granted;
+    });
+    let foreign_granted = server_row("foreign_granted", |row| {
+        row.def.visibility = Visibility::Granted;
+    });
+    let public_all = server_row("public_all", |_| {});
+    let ids = (
+        org_a_private.id,
+        org_b_private.id,
+        team_b_granted.id,
+        foreign_granted.id,
+        public_all.id,
+    );
+    let grants = Grants(Arc::new(vec![
+        GrantRow {
+            id: GrantId::new(Ulid::new()),
+            resource: GrantResource::Server(team_b_granted.id),
+            grantee: Grantee::Team(team_b),
+            grantee_org: org_b,
+            resource_owner: None,
+        },
+        GrantRow {
+            id: GrantId::new(Ulid::new()),
+            resource: GrantResource::Server(foreign_granted.id),
+            grantee: Grantee::Team(foreign_team),
+            grantee_org: org_b,
+            resource_owner: None,
+        },
+    ]));
+    let servers = Servers(Arc::new(vec![
+        org_a_private,
+        org_b_private,
+        team_b_granted,
+        foreign_granted,
+        public_all,
+    ]));
+    let creds = Creds::default();
+    let service = Arc::new(UserCredentialService::new(
+        creds.clone(),
+        Vars::default(),
+        NoOAuth,
+        Bus::default(),
+        SetupLinks::new(Url::parse("https://gw.example.test/").unwrap()).unwrap(),
+        CredentialConfig {
+            variable_ttl: Duration::from_secs(300),
+            variable_capacity: 100,
+        },
+    ));
+    let (proxies, edge) = edge(&[]);
+    let app = mcp_me::router(
+        MasterOnly(proxies),
+        Arc::new(CredentialAdminService::new(
+            service,
+            creds.clone(),
+            users,
+            roles,
+            servers,
+            grants,
+            UlidGen,
+        )),
+        edge,
+    );
+    let actor = format!("member:{org_a}");
+
+    // Unfiltered `/admin/v1/me/mcp-servers` includes servers of every organization the user belongs to.
+    let (status, body) = send(
+        &app,
+        "GET",
+        "/admin/v1/me/mcp-servers",
+        &actor,
+        Some(dave),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let all_ids = visible_ids(&body);
+    for expected in [ids.0, ids.1, ids.2, ids.4] {
+        assert!(all_ids.contains(&expected.to_string()), "{all_ids:?}");
+    }
+    assert!(!all_ids.contains(&ids.3.to_string()), "{all_ids:?}");
+
+    // Storing a BYOK key on `org_b_private` seals it under `org_b`, not `dave`'s primary `org_a`.
+    let (status, body) = send(
+        &app,
+        "PUT",
+        &format!("/admin/v1/me/mcp-servers/{}/credential", ids.1),
+        &actor,
+        Some(dave),
+        &[],
+        Some(json!({"key": "sk-org-b-key"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let stored = creds
+        .get(dave, ids.1, UserCredentialKind::ApiKey)
+        .await
+        .unwrap()
+        .expect("stored credential");
+    assert_eq!(stored.org, org_b);
+
+    // `?team_id=<team_b>` narrows to `org_b`'s private server, `team_b`-granted, and `AllKeys` servers.
+    let (status, body) = send(
+        &app,
+        "GET",
+        &format!("/admin/v1/me/mcp-servers?team_id={team_b}"),
+        &actor,
+        Some(dave),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let scoped_ids = visible_ids(&body);
+    for expected in [ids.1, ids.2, ids.4] {
+        assert!(scoped_ids.contains(&expected.to_string()), "{scoped_ids:?}");
+    }
+    assert!(!scoped_ids.contains(&ids.0.to_string()), "{scoped_ids:?}");
+    assert!(!scoped_ids.contains(&ids.3.to_string()), "{scoped_ids:?}");
+
+    // A team the caller does not belong to (or that does not exist) answers 404, never 403.
+    let (status, _) = send(
+        &app,
+        "GET",
+        &format!("/admin/v1/me/mcp-servers?team_id={foreign_team}"),
+        &actor,
+        Some(dave),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = send(
+        &app,
+        "GET",
+        "/admin/v1/me/mcp-servers?team_id=not-a-ulid",
+        &actor,
+        Some(dave),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 fn server_ids(body: &Value, field: &str) -> Vec<String> {
@@ -2201,6 +2398,7 @@ async fn a_platform_administrator_without_a_home_organization_is_refused_alike_o
 /// the real directory, server repository and user lookup of PostgreSQL. Only the credential
 /// stores and the exchange with the upstream are doubles.
 mod pg_adapters {
+    use litellm_app::mcp::me::CredentialAdminFlows;
     use litellm_app::oauth::adapters::{
         CredentialByok, UpstreamConnect, UpstreamUserOAuth, UserActors,
     };
@@ -2505,6 +2703,169 @@ mod pg_adapters {
             .push("oauth_public".to_owned());
         assert!(connect.confidential_client("oauth_public").await.unwrap());
         assert!(!connect.confidential_client("byok_public").await.unwrap());
+
+        pool.close().await;
+        pools.close().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolves_user_without_home_org_from_live_membership_and_serves_visible_mcp_servers() {
+        let db = TestDb::fresh("http_mcp_pg_membership_org").unwrap();
+        let pool = db.pool().await.unwrap();
+        let pools = PgPools::connect(&PoolsConfig {
+            url: SecretValue::new(db.url()),
+            read_replica_url: None,
+            sizes: test_pool_sizes(),
+            acquire_timeout: Duration::from_secs(5),
+            analytics_statement_timeout: Duration::from_secs(30),
+            admission_statement_timeout: Duration::from_secs(30),
+            application_name: "litellm-test-pg-membership-org".to_owned(),
+            close_timeout: Duration::from_secs(30),
+        })
+        .await
+        .unwrap();
+
+        let alpha = OrgId::new(Ulid::new());
+        let beta = OrgId::new(Ulid::new());
+        let deleted_org = OrgId::new(Ulid::new());
+        for (org, name, deleted) in [
+            (alpha, "alpha", false),
+            (beta, "beta", false),
+            (deleted_org, "gone", true),
+        ] {
+            sqlx::query(
+                "INSERT INTO organizations (id, name, deleted_at)
+                 VALUES ($1, $2, CASE WHEN $3 THEN now() ELSE NULL END)",
+            )
+            .bind(to_uuid(org.ulid()))
+            .bind(name)
+            .bind(deleted)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let data_science = TeamId::new(Ulid::new());
+        sqlx::query("INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Data Science')")
+            .bind(to_uuid(data_science.ulid()))
+            .bind(to_uuid(alpha.ulid()))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // A bootstrapped platform administrator has `home_org_id = NULL`.
+        let admin = UserId::new(Ulid::new());
+        sqlx::query(
+            "INSERT INTO users (id, email, platform_role, status)
+             VALUES ($1, 'admin@example.test', 'platform_admin', 'active')",
+        )
+        .bind(to_uuid(admin.ulid()))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let directory = PgCredentialUsers::new(&pools);
+        sqlx::query(
+            "INSERT INTO memberships (id, user_id, org_id, role) VALUES ($1, $2, $3, 'org_admin')",
+        )
+        .bind(to_uuid(Ulid::new()))
+        .bind(to_uuid(admin.ulid()))
+        .bind(to_uuid(deleted_org.ulid()))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(directory.resolve(admin).await.unwrap().is_none());
+
+        sqlx::query(
+            "INSERT INTO memberships (id, user_id, org_id, team_id, role)
+             VALUES ($1, $2, $3, $4, 'member')",
+        )
+        .bind(to_uuid(Ulid::new()))
+        .bind(to_uuid(admin.ulid()))
+        .bind(to_uuid(alpha.ulid()))
+        .bind(to_uuid(data_science.ulid()))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let resolved = directory
+            .resolve(admin)
+            .await
+            .unwrap()
+            .expect("active admin with live team membership resolves");
+        assert_eq!(resolved.id, admin);
+        assert_eq!(resolved.org, alpha);
+        assert_eq!(resolved.email.as_deref(), Some("admin@example.test"));
+
+        let homed = UserId::new(Ulid::new());
+        sqlx::query(
+            "INSERT INTO users (id, email, home_org_id, status)
+             VALUES ($1, 'homed@example.test', $2, 'active')",
+        )
+        .bind(to_uuid(homed.ulid()))
+        .bind(to_uuid(beta.ulid()))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO memberships (id, user_id, org_id, role) VALUES ($1, $2, $3, 'member')",
+        )
+        .bind(to_uuid(Ulid::new()))
+        .bind(to_uuid(homed.ulid()))
+        .bind(to_uuid(alpha.ulid()))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(directory.resolve(homed).await.unwrap().unwrap().org, beta);
+
+        sqlx::query("UPDATE users SET home_org_id = $2 WHERE id = $1")
+            .bind(to_uuid(homed.ulid()))
+            .bind(to_uuid(deleted_org.ulid()))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(directory.resolve(homed).await.unwrap().unwrap().org, alpha);
+
+        sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+            .bind(to_uuid(homed.ulid()))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(directory.resolve(homed).await.unwrap().is_none());
+
+        let repo = PgMcpServerRepo::new(&pools);
+        let alpha_server = insert(&repo, admin, "alpha_tools", |r| {
+            r.def.auth = byok();
+            r.def.owner_org = Some(alpha);
+            r.def.visibility = Visibility::Granted;
+        })
+        .await;
+        let service = Arc::new(UserCredentialService::new(
+            Creds::default(),
+            Vars::default(),
+            NoOAuth,
+            Bus::default(),
+            SetupLinks::new(Url::parse("https://gw.example.test/").unwrap()).unwrap(),
+            CredentialConfig {
+                variable_ttl: Duration::from_secs(300),
+                variable_capacity: 100,
+            },
+        ));
+        let cred_admin = CredentialAdminService::new(
+            service,
+            Creds::default(),
+            PgCredentialUsers::new(&pools),
+            PgMcpDirectory::new(&pools),
+            PgMcpServerRepo::new(&pools),
+            PgMcpCatalogRepo::new(&pools),
+            UlidGen,
+        );
+        let actor = UserActors(PgMcpDirectory::new(&pools))
+            .actor(admin)
+            .await
+            .unwrap();
+        let visible = cred_admin.visible_servers(&actor).await.unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].server, alpha_server);
 
         pool.close().await;
         pools.close().await.unwrap();

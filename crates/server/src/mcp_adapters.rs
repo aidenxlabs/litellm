@@ -351,7 +351,7 @@ where
     ) -> Result<SecretValue, UserOAuthError> {
         let prepared = self.prepare(user, server).await?;
         let up = prepared.upstream(server);
-        let gateway_user = gateway_user(user);
+        let gateway_user = prepared.gateway_user(user);
         self.client
             .token(&up, &gateway_user)
             .await
@@ -371,7 +371,7 @@ where
         let prepared = self.prepare(user, server).await?;
         let up = prepared.upstream(server);
         self.client
-            .refresh(&up, &gateway_user(user), rejected)
+            .refresh(&up, &prepared.gateway_user(user), rejected)
             .await
             .map(|token| token.access_token)
             .map_err(|error| {
@@ -528,6 +528,14 @@ impl PreparedUpstream {
             scopes: &[],
         }
     }
+
+    fn gateway_user(&self, user: &CredentialUser) -> GatewayUser {
+        GatewayUser {
+            id: user.id,
+            org: self.row.def.owner_org.unwrap_or(user.org),
+            email: user.email.clone(),
+        }
+    }
 }
 
 impl<F, V, S, L, C, Sec> UserOAuthAdapter<F, V, S, L, C, Sec>
@@ -555,6 +563,13 @@ where
         let mut row = owned
             .iter()
             .chain(snapshot.global.mcp.servers.iter())
+            .chain(
+                snapshot
+                    .orgs
+                    .iter()
+                    .filter(|(org, _)| **org != user.org)
+                    .flat_map(|(_, config)| config.mcp.servers.iter()),
+            )
             .find(|row| row.id == server)
             .cloned()
             .ok_or(UserOAuthError::Unavailable)?;
@@ -612,7 +627,7 @@ where
     ) -> Result<url::Url, UserOAuthError> {
         let prepared = self.prepare(user, server).await?;
         self.client
-            .start(&prepared.upstream(server), &gateway_user(user), redirect)
+            .start(&prepared.upstream(server), &prepared.gateway_user(user), redirect)
             .await
             .map_err(|error| {
                 tracing::warn!(server = %server, code = error.code(), "mcp_user_authorization_not_started");
@@ -633,7 +648,7 @@ where
         self.client
             .exchange(
                 &prepared.upstream(server),
-                &gateway_user(user),
+                &prepared.gateway_user(user),
                 code,
                 state,
                 issuer,
@@ -695,7 +710,7 @@ where
         self.client
             .exchange_unstored(
                 &prepared.upstream(server),
-                &gateway_user(user),
+                &prepared.gateway_user(user),
                 code,
                 state,
                 issuer,

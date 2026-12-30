@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(\n                          (SELECT o.id FROM organizations o\n                            WHERE o.id = u.home_org_id AND o.deleted_at IS NULL AND NOT o.is_system),\n                          (SELECT m.org_id FROM memberships m\n                             JOIN organizations o ON o.id = m.org_id\n                            WHERE m.user_id = u.id AND o.deleted_at IS NULL AND NOT o.is_system\n                            ORDER BY m.id\n                            LIMIT 1)\n                      ) AS org_id,\n                      u.email\n                 FROM users u\n                WHERE u.id = $1 AND u.status = 'active' AND u.deleted_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "org_id",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "email"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      false
+    ]
+  },
+  "hash": "241d5d311235aeb1cd9e667d911ed18c456fbb30846adbdd4a6408e6ed21dc17"
+}

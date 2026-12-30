@@ -58,15 +58,26 @@ export function AgentBuilder({ pg }: { pg: Session }) {
     setGroup(groups[0] ?? '');
   }
   const [prompt, setPrompt] = useState('');
+  const [forTeam, setForTeam] = useState(pg.team);
   const [chosen, setChosen] = useState<string[]>([]);
+  if (forTeam !== pg.team) {
+    setForTeam(pg.team);
+    setChosen([]);
+  }
   const [saved, setSaved] = useState<StoredAgent | undefined>(undefined);
   const [message, setMessage] = useState('');
   const [reply, setReply] = useState<string | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
   const { state: servers, reload } = useLoad(
     async (signal) =>
-      (await request<{ items: VisibleServer[] }>('GET', '/admin/v1/me/mcp-servers', { signal })).data.items,
-    'agent-builder-mcp-servers',
+      (
+        await request<{ items: VisibleServer[] }>(
+          'GET',
+          `/admin/v1/me/mcp-servers?team_id=${encodeURIComponent(pg.team)}`,
+          { signal },
+        )
+      ).data.items,
+    `agent-builder-mcp-servers:${pg.team}`,
   );
 
   async function save(event: FormEvent) {

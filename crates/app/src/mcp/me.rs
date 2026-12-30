@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use litellm_domain::authz::{
     Action, AdminResource, Decision, OwnerReach, RoleScope, Target, authorize, owner_reach,
 };
-use litellm_domain::ids::{EventId, McpServerId, OrgId, UserId};
+use litellm_domain::ids::{EventId, McpServerId, OrgId, TeamId, UserId};
 use litellm_domain::mcp::auth::UpstreamAuth;
 use litellm_domain::mcp::server::{ApprovalStatus, Visibility};
 use litellm_domain::mcp::variable::{McpVariable, Resolved, VarScope};
@@ -125,12 +125,23 @@ pub trait CredentialAdminFlows: Send + Sync + 'static {
         actor: &Actor,
     ) -> impl Future<Output = Result<Vec<OwnServerCredential>, CredentialAdminError>> + Send;
 
-    /// Every active server the user may see: those of the user's organization, and the global
-    /// ones open to every key or granted to the user's organization, teams or projects.
+    /// Every active server the user may see: those of the user's organizations, and the global
+    /// ones open to every key or granted to the user's organizations, teams or projects.
     fn visible_servers(
         &self,
         actor: &Actor,
     ) -> impl Future<Output = Result<Vec<VisibleServer>, CredentialAdminError>> + Send;
+
+    /// The active servers the user sees when working in `team` (`None` lists every server the user
+    /// sees across their organizations).
+    fn visible_servers_in_team(
+        &self,
+        actor: &Actor,
+        team: Option<TeamId>,
+    ) -> impl Future<Output = Result<Vec<VisibleServer>, CredentialAdminError>> + Send {
+        let _ = team;
+        self.visible_servers(actor)
+    }
 
     fn store_key(
         &self,
@@ -297,14 +308,25 @@ where
         }
     }
 
+    /// The user identity scoped to `row`: an organization's own server seals per-user credentials
+    /// and variables under that organization's key, while a global server uses `user.org`.
+    fn user_for(user: &CredentialUser, row: &McpServerRow) -> CredentialUser {
+        CredentialUser {
+            id: user.id,
+            org: row.def.owner_org.unwrap_or(user.org),
+            email: user.email.clone(),
+        }
+    }
+
     /// A server `user` sees (the one reachability rule of [`Self::visible_rows`], the same as
     /// `me/mcp-servers`); any other is as absent as a missing one.
     async fn own_server(
         &self,
+        actor: &Actor,
         user: &CredentialUser,
         id: McpServerId,
     ) -> Result<McpServerRow, CredentialAdminError> {
-        self.visible_rows(user)
+        self.visible_rows(actor, user, None)
             .await?
             .into_iter()
             .find(|row| row.id == id)
@@ -313,11 +335,14 @@ where
 
     async fn own_servers(
         &self,
-        user: &CredentialUser,
+        orgs: &BTreeSet<OrgId>,
     ) -> Result<Vec<McpServerRow>, CredentialAdminError> {
-        let mut rows = Vec::new();
-        for owner in [None, Some(user.org)] {
-            rows.extend(self.servers.list(owner).await.map_err(|error| {
+        let mut rows = self.servers.list(None).await.map_err(|error| {
+            tracing::error!(%error, "mcp_credential_servers_unavailable");
+            CredentialAdminError::Unavailable
+        })?;
+        for org in orgs {
+            rows.extend(self.servers.list(Some(*org)).await.map_err(|error| {
                 tracing::error!(%error, "mcp_credential_servers_unavailable");
                 CredentialAdminError::Unavailable
             })?);
@@ -332,35 +357,88 @@ where
         audit_entry(actor, EventId::new(self.ids.ulid()))
     }
 
-    /// The organization, teams and projects whose grants reach `user`: the same grantees the data
-    /// plane matches against a principal.
-    async fn grantees(&self, user: &CredentialUser) -> Result<Vec<Grantee>, CredentialAdminError> {
+    /// The organizations and grantees whose grants reach `user` (or `team` alone when requested):
+    /// the same grantees the data plane matches against a principal.
+    async fn scope(
+        &self,
+        actor: &Actor,
+        user: &CredentialUser,
+        team: Option<TeamId>,
+    ) -> Result<(BTreeSet<OrgId>, Vec<Grantee>), CredentialAdminError> {
         let held = self.roles.held(&[user.id]).await.map_err(|error| {
             tracing::error!(%error, "mcp_visible_roles_unavailable");
             CredentialAdminError::Unavailable
         })?;
-        let mut out = vec![Grantee::Org(user.org)];
-        for (grant, _) in held.get(&user.id).map(Vec::as_slice).unwrap_or_default() {
+        let role_rows = held.get(&user.id).map(Vec::as_slice).unwrap_or_default();
+        if let Some(team_id) = team {
+            let team_org = self
+                .grants
+                .grantee_org(Grantee::Team(team_id))
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "mcp_visible_team_unavailable");
+                    CredentialAdminError::Unavailable
+                })?
+                .ok_or(CredentialAdminError::NotFound)?;
+            let in_team = role_rows
+                .iter()
+                .map(|(grant, _)| grant.scope)
+                .chain(actor.subject.grants.iter().map(|grant| grant.scope))
+                .any(|scope| match scope {
+                    RoleScope::Platform => true,
+                    RoleScope::Org(org) => org == team_org,
+                    RoleScope::Team(held_team) => held_team == team_id,
+                    RoleScope::Project(_) => false,
+                });
+            if !in_team {
+                return Err(CredentialAdminError::NotFound);
+            }
+            return Ok((
+                BTreeSet::from([team_org]),
+                vec![Grantee::Org(team_org), Grantee::Team(team_id)],
+            ));
+        }
+        let mut orgs = BTreeSet::from([user.org]);
+        let mut grantees = Vec::new();
+        for (grant, row_org) in role_rows {
+            if let Some(org) = row_org {
+                orgs.insert(*org);
+            }
             match grant.scope {
-                RoleScope::Team(team) => out.push(Grantee::Team(team)),
-                RoleScope::Project(project) => out.push(Grantee::Project(project)),
-                RoleScope::Platform | RoleScope::Org(_) => {}
+                RoleScope::Org(org) => {
+                    orgs.insert(org);
+                }
+                RoleScope::Team(team_id) => grantees.push(Grantee::Team(team_id)),
+                RoleScope::Project(project) => grantees.push(Grantee::Project(project)),
+                RoleScope::Platform => {}
             }
         }
-        Ok(out)
+        grantees.extend(orgs.iter().copied().map(Grantee::Org));
+        Ok((orgs, grantees))
     }
 
-    /// The active servers `user` sees: the organization's own, and the global ones open to every
+    /// The active servers `user` sees: their organizations' own, and the global ones open to every
     /// key or granted to one of the user's grantees. A global server that needs a grant and has
     /// none is absent, as it is on the data plane.
     async fn visible_rows(
         &self,
+        actor: &Actor,
         user: &CredentialUser,
+        team: Option<TeamId>,
     ) -> Result<Vec<McpServerRow>, CredentialAdminError> {
-        let grantees = self.grantees(user).await?;
+        let (orgs, grantees) = self.scope(actor, user, team).await?;
+        let single_org = if orgs.len() == 1 {
+            orgs.first().copied()
+        } else {
+            None
+        };
         let grants = self
             .grants
-            .list(&AdminReach::Orgs(vec![user.org]), None, Some(user.org))
+            .list(
+                &AdminReach::Orgs(orgs.iter().copied().collect()),
+                None,
+                single_org,
+            )
             .await
             .map_err(|error| {
                 tracing::error!(%error, "mcp_visible_grants_unavailable");
@@ -372,11 +450,11 @@ where
             })
         };
         Ok(self
-            .own_servers(user)
+            .own_servers(&orgs)
             .await?
             .into_iter()
             .filter(|row| {
-                row.def.owner_org == Some(user.org)
+                row.def.owner_org.is_some_and(|owner| orgs.contains(&owner))
                     || row.def.visibility == Visibility::AllKeys
                     || granted(row.id)
             })
@@ -526,7 +604,7 @@ where
         let user = self.own_user(actor).await?;
         let none = Resolved::new();
         let mut out = Vec::new();
-        for row in self.visible_rows(&user).await? {
+        for row in self.visible_rows(actor, &user, None).await? {
             let label = auth_label(&row.def.auth);
             if label == "none" && user_variables(&row).next().is_none() {
                 continue;
@@ -540,9 +618,10 @@ where
             } else {
                 self.own_info(&user, row.id, kind).await?
             };
+            let scoped = Self::user_for(&user, &row);
             let missing = self
                 .credentials
-                .variable_status(&user, &[Self::creds(&row, &none)])
+                .variable_status(&scoped, &[Self::creds(&row, &none)])
                 .await?
                 .into_iter()
                 .flat_map(|status| status.names)
@@ -562,10 +641,18 @@ where
         &self,
         actor: &Actor,
     ) -> Result<Vec<VisibleServer>, CredentialAdminError> {
+        self.visible_servers_in_team(actor, None).await
+    }
+
+    async fn visible_servers_in_team(
+        &self,
+        actor: &Actor,
+        team: Option<TeamId>,
+    ) -> Result<Vec<VisibleServer>, CredentialAdminError> {
         let user = self.own_user(actor).await?;
         let none = Resolved::new();
         let mut out = Vec::new();
-        for row in self.visible_rows(&user).await? {
+        for row in self.visible_rows(actor, &user, team).await? {
             let label = auth_label(&row.def.auth);
             let kind = match label {
                 "oauth" => UserCredentialKind::OAuth,
@@ -576,9 +663,10 @@ where
             } else {
                 self.own_info(&user, row.id, kind).await?
             };
+            let scoped = Self::user_for(&user, &row);
             let missing_variables = self
                 .credentials
-                .variable_status(&user, &[Self::creds(&row, &none)])
+                .variable_status(&scoped, &[Self::creds(&row, &none)])
                 .await?
                 .into_iter()
                 .flat_map(|status| status.names)
@@ -602,10 +690,11 @@ where
         key: SecretValue,
     ) -> Result<(), CredentialAdminError> {
         let user = self.own_user(actor).await?;
-        let row = self.own_server(&user, server).await?;
+        let row = self.own_server(actor, &user, server).await?;
+        let scoped = Self::user_for(&user, &row);
         let none = Resolved::new();
         self.credentials
-            .store_byok(&user, &Self::creds(&row, &none), key, &self.audit(actor))
+            .store_byok(&scoped, &Self::creds(&row, &none), key, &self.audit(actor))
             .await?;
         tracing::info!(event = "mcp_user_key_stored", %server, user = %user.id, audit_id = %actor.audit_id);
         Ok(())
@@ -617,12 +706,13 @@ where
         server: McpServerId,
     ) -> Result<(), CredentialAdminError> {
         let user = self.own_user(actor).await?;
-        let row = self.own_server(&user, server).await?;
+        let row = self.own_server(actor, &user, server).await?;
         if auth_label(&row.def.auth) != "byok" {
             return Err(CredentialAdminError::NotByok);
         }
+        let scoped = Self::user_for(&user, &row);
         self.credentials
-            .revoke(&user, server, &|| self.audit(actor))
+            .revoke(&scoped, server, &|| self.audit(actor))
             .await?;
         tracing::info!(event = "mcp_user_key_removed", %server, user = %user.id, audit_id = %actor.audit_id);
         Ok(())
@@ -634,12 +724,13 @@ where
         server: McpServerId,
     ) -> Result<(), CredentialAdminError> {
         let user = self.own_user(actor).await?;
-        let row = self.own_server(&user, server).await?;
+        let row = self.own_server(actor, &user, server).await?;
         if auth_label(&row.def.auth) != "oauth" {
             return Err(CredentialAdminError::NotOauth);
         }
+        let scoped = Self::user_for(&user, &row);
         self.credentials
-            .revoke(&user, server, &|| self.audit(actor))
+            .revoke(&scoped, server, &|| self.audit(actor))
             .await?;
         tracing::info!(event = "mcp_user_authorization_removed", %server, user = %user.id, audit_id = %actor.audit_id);
         Ok(())
@@ -651,7 +742,7 @@ where
         server: McpServerId,
     ) -> Result<Option<CredentialInfo>, CredentialAdminError> {
         let user = self.own_user(actor).await?;
-        let row = self.own_server(&user, server).await?;
+        let row = self.own_server(actor, &user, server).await?;
         if auth_label(&row.def.auth) != "oauth" {
             return Err(CredentialAdminError::NotOauth);
         }
@@ -665,11 +756,12 @@ where
         server: McpServerId,
     ) -> Result<Vec<VariableState>, CredentialAdminError> {
         let user = self.own_user(actor).await?;
-        let row = self.own_server(&user, server).await?;
+        let row = self.own_server(actor, &user, server).await?;
+        let scoped = Self::user_for(&user, &row);
         let none = Resolved::new();
         let missing: BTreeSet<String> = self
             .credentials
-            .variable_status(&user, &[Self::creds(&row, &none)])
+            .variable_status(&scoped, &[Self::creds(&row, &none)])
             .await?
             .into_iter()
             .flat_map(|status| status.names)
@@ -691,7 +783,8 @@ where
         values: BTreeMap<String, String>,
     ) -> Result<(), CredentialAdminError> {
         let user = self.own_user(actor).await?;
-        let row = self.own_server(&user, server).await?;
+        let row = self.own_server(actor, &user, server).await?;
+        let scoped = Self::user_for(&user, &row);
         let none = Resolved::new();
         let resolved: Resolved = values
             .into_iter()
@@ -699,7 +792,7 @@ where
             .collect();
         self.credentials
             .store_variables(
-                &user,
+                &scoped,
                 &Self::creds(&row, &none),
                 resolved,
                 &self.audit(actor),
@@ -715,9 +808,10 @@ where
         server: McpServerId,
     ) -> Result<(), CredentialAdminError> {
         let user = self.own_user(actor).await?;
-        self.own_server(&user, server).await?;
+        let row = self.own_server(actor, &user, server).await?;
+        let scoped = Self::user_for(&user, &row);
         self.credentials
-            .clear_variables(&user, server, &self.audit(actor))
+            .clear_variables(&scoped, server, &self.audit(actor))
             .await?;
         tracing::info!(event = "mcp_user_variables_cleared", %server, user = %user.id, audit_id = %actor.audit_id);
         Ok(())
@@ -728,7 +822,7 @@ where
         actor: &Actor,
     ) -> Result<Vec<(McpServerId, Vec<String>)>, CredentialAdminError> {
         let user = self.own_user(actor).await?;
-        let rows = self.visible_rows(&user).await?;
+        let rows = self.visible_rows(actor, &user, None).await?;
         let none = Resolved::new();
         let creds: Vec<ServerCredentials<'_>> =
             rows.iter().map(|row| Self::creds(row, &none)).collect();

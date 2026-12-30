@@ -18,7 +18,7 @@ use litellm_app::mcp::me::{
     CredentialAdminError, CredentialAdminFlows, CredentialInfo, UserCredentialKind,
     UserCredentialRow,
 };
-use litellm_domain::ids::{McpServerId, UserId};
+use litellm_domain::ids::{McpServerId, TeamId, UserId};
 use litellm_util::secret::SecretValue;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -26,7 +26,7 @@ use serde_json::json;
 use super::error::AdminError;
 use super::extract::{AdminAuthority, AdminCaller, Group, Page, json_body};
 use super::paging::{decode_cursor, encode_cursor, paged};
-use super::{no_content, ok, page_reply, path_id, shape};
+use super::{no_content, ok, page_reply, path_id, query_param, shape};
 use crate::session::{form_pairs, only};
 
 pub fn router<Au, S>(auth: Au, service: Arc<S>, edge: crate::session::PublicEdge) -> Router
@@ -312,8 +312,13 @@ async fn own_credentials<Au: AdminAuthority, S: CredentialAdminFlows>(
 async fn visible_servers<Au: AdminAuthority, S: CredentialAdminFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
+    RawQuery(query): RawQuery,
 ) -> Result<Response, AdminError> {
-    let servers = st.service.visible_servers(&caller.actor).await?;
+    let team = query_param::<TeamId>(&query, "team_id")?;
+    let servers = st
+        .service
+        .visible_servers_in_team(&caller.actor, team)
+        .await?;
     Ok(ok(&shape(&McpVisibleServerList {
         items: servers
             .iter()

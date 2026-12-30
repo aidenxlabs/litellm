@@ -463,7 +463,10 @@ where
     ) -> Result<CredentialUser, AccessIssue> {
         let id = principal.user.ok_or(AccessIssue::AuthRequired)?;
         match self.directory.resolve(id).await {
-            Ok(Some(user)) => Ok(user),
+            Ok(Some(user)) => Ok(CredentialUser {
+                org: row.def.owner_org.unwrap_or(user.org),
+                ..user
+            }),
             Ok(None) => Err(internal(row, "the caller is not a gateway user")),
             Err(error) => {
                 tracing::error!(server = %row.id, %error, "mcp_credential_user_unavailable");

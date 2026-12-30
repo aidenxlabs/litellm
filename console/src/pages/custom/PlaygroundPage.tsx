@@ -244,7 +244,12 @@ function RealtimeRunner({ pg }: { pg: Held }) {
 export function Playground() {
   const { t } = useTranslation();
   const held = usePlayground();
+  const [forTeam, setForTeam] = useState(held.team.id);
   const [attached, setAttached] = useState<string[]>([]);
+  if (forTeam !== held.team.id) {
+    setForTeam(held.team.id);
+    setAttached([]);
+  }
   const caller = useMe();
   /** What `panel` is, with its title, for whoever it is there for. */
   const titled = (panel: Panel): ReactNode => {
@@ -278,7 +283,7 @@ export function Playground() {
                   label={t(`pages.playground.${side}`)}
                   lead={side === 'left'}
                   mcpServers={attached}
-                  tools={<ServerButton attached={attached} onChange={setAttached} />}
+                  tools={<ServerButton attached={attached} onChange={setAttached} teamId={pg.team} />}
                 />
               </Block>
             ))}
@@ -311,7 +316,7 @@ export function Playground() {
         <>
           {TESTS.map(titled)}
           <Block title={t('pages.chat.mcp_attach')}>
-            <McpAttach attached={attached} onChange={setAttached} />
+            <McpAttach attached={attached} onChange={setAttached} teamId={held.team.id} />
           </Block>
           {STORES.map(titled)}
         </>

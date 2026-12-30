@@ -241,4 +241,50 @@ describe('playground and model selection state', () => {
     expect(created.name).toBe('trimmed-agent');
     expect(created.card).toEqual({ name: 'trimmed-agent', description: 'trimmed-agent' });
   });
+
+  it('scopes MCP servers to the active team in Chat and AgentBuilder and clears attachments when switching teams', async () => {
+    const prev = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const url = new URL(String(input), 'http://gateway.test');
+      if (url.pathname === '/admin/v1/me/mcp-servers') {
+        const teamId = url.searchParams.get('team_id');
+        if (teamId === TEAM_A) {
+          return json({
+            items: [{ server_id: 'srv-a', name: 'alpha-mcp', transport: 'http', auth: 'none', credential: null, missing_variables: [] }],
+          });
+        }
+        if (teamId === TEAM_B) {
+          return json({
+            items: [{ server_id: 'srv-b', name: 'beta-mcp', transport: 'http', auth: 'none', credential: null, missing_variables: [] }],
+          });
+        }
+        return json({
+          items: [
+            { server_id: 'srv-a', name: 'alpha-mcp', transport: 'http', auth: 'none', credential: null, missing_variables: [] },
+            { server_id: 'srv-b', name: 'beta-mcp', transport: 'http', auth: 'none', credential: null, missing_variables: [] },
+          ],
+        });
+      }
+      return prev(input, init);
+    };
+
+    const user = userEvent.setup();
+    renderApp('/chat');
+
+    const mcpButton = await screen.findByRole('button', { name: 'MCP servers' });
+    await user.click(mcpButton);
+
+    const alphaCheckbox = await screen.findByRole('checkbox', { name: 'alpha-mcp' });
+    expect(screen.queryByRole('checkbox', { name: 'beta-mcp' })).toBeNull();
+    await user.click(alphaCheckbox);
+    expect(screen.getByRole('button', { name: 'MCP servers (1)' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Team:\s*team-alpha/i }));
+    await user.click(await screen.findByRole('option', { name: /team-beta/i }));
+
+    const nextMcpButton = await screen.findByRole('button', { name: 'MCP servers' });
+    await user.click(nextMcpButton);
+    expect(await screen.findByRole('checkbox', { name: 'beta-mcp' })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: 'alpha-mcp' })).toBeNull();
+  });
 });

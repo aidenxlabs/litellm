@@ -17,15 +17,29 @@ interface VisibleServer {
   name: string;
 }
 
+function mcpServersPath(teamId?: string): string {
+  return teamId === undefined
+    ? '/admin/v1/me/mcp-servers'
+    : `/admin/v1/me/mcp-servers?team_id=${encodeURIComponent(teamId)}`;
+}
+
 /** The MCP servers the caller may see, to attach to the conversation: the tools of the ones
  * checked are offered to the model, and the gateway's own authorization decides what they reach. */
-export function McpAttach({ attached, onChange }: { attached: readonly string[]; onChange: (names: string[]) => void }) {
+export function McpAttach({
+  attached,
+  onChange,
+  teamId,
+}: {
+  attached: readonly string[];
+  onChange: (names: string[]) => void;
+  teamId?: string | undefined;
+}) {
   const { t } = useTranslation();
   const groupId = useId();
   const { state, reload } = useLoad(
     async (signal) =>
-      (await request<{ items: VisibleServer[] }>('GET', '/admin/v1/me/mcp-servers', { signal })).data.items,
-    'me-mcp-servers',
+      (await request<{ items: VisibleServer[] }>('GET', mcpServersPath(teamId), { signal })).data.items,
+    `me-mcp-servers:${teamId ?? ''}`,
   );
   if (state.status === 'loading') return <p role="status">{t('shell.loading')}</p>;
   if (state.status === 'error') {
@@ -54,7 +68,15 @@ export function McpAttach({ attached, onChange }: { attached: readonly string[];
 }
 
 /** The button of the composer that says how many MCP servers are attached and opens their list. */
-export function ServerButton({ attached, onChange }: { attached: readonly string[]; onChange: (names: string[]) => void }) {
+export function ServerButton({
+  attached,
+  onChange,
+  teamId,
+}: {
+  attached: readonly string[];
+  onChange: (names: string[]) => void;
+  teamId?: string | undefined;
+}) {
   const { t } = useTranslation();
   const listId = useId();
   const [open, setOpen] = useState(false);
@@ -70,7 +92,7 @@ export function ServerButton({ attached, onChange }: { attached: readonly string
       </button>
       {open ? (
         <div id={listId} className="composer-servers">
-          <McpAttach attached={attached} onChange={onChange} />
+          <McpAttach attached={attached} onChange={onChange} teamId={teamId} />
         </div>
       ) : null}
     </>
@@ -80,7 +102,12 @@ export function ServerButton({ attached, onChange }: { attached: readonly string
 /** The conversation with the models of one team. */
 function Conversation({ pg, team }: { pg: Playground; team: ReactNode }) {
   const { t } = useTranslation();
+  const [forTeam, setForTeam] = useState(pg.team);
   const [attached, setAttached] = useState<string[]>([]);
+  if (forTeam !== pg.team) {
+    setForTeam(pg.team);
+    setAttached([]);
+  }
   return (
     <ChatPane
       pg={pg}
@@ -88,7 +115,7 @@ function Conversation({ pg, team }: { pg: Playground; team: ReactNode }) {
       lead
       mcpServers={attached}
       team={team}
-      tools={<ServerButton attached={attached} onChange={setAttached} />}
+      tools={<ServerButton attached={attached} onChange={setAttached} teamId={pg.team} />}
       note={t('pages.chat.key_note')}
     />
   );
