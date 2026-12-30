@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE spend_rollups SET cost = cost + $2 WHERE scope_type = 'team' AND scope_id = $1 AND period_type = 'day'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Numeric"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "12b9c30b5cb4db942bfbb66e09ef186692a670357bba7a9f1b64b4d54a6f23ae"
+}

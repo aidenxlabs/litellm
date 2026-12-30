@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DO $$ DECLARE m date; BEGIN\n           FOR m IN SELECT g::date FROM generate_series(date '2026-03-01', date_trunc('month', now() AT TIME ZONE 'UTC') - interval '1 month', interval '1 month') g LOOP\n             IF to_regclass(format('spend_events_p%s', to_char(m, 'YYYYMM'))) IS NULL THEN\n               EXECUTE format('CREATE TABLE spend_events_p%s PARTITION OF spend_events FOR VALUES FROM (%L) TO (%L)',\n                              to_char(m, 'YYYYMM'), m::timestamp AT TIME ZONE 'UTC', (m + interval '1 month')::timestamp AT TIME ZONE 'UTC');\n             END IF;\n           END LOOP; END $$",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "023b9d2f71fbbda03110aa652b3baa65a4fa54afd6137b95a937701a896403bb"
+}

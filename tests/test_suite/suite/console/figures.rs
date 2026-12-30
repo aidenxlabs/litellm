@@ -10,14 +10,25 @@ use std::time::{Duration, Instant};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use litellm_domain::cost::apply::CostBreakdown;
+use litellm_domain::cost::bound::UpperBound;
+use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
+use litellm_domain::ids::{
+    ApiKeyId, CatalogVersionId, MembershipId, ModelGroupId, OrgId, RequestId, TagId, TeamId, UserId,
+};
+use litellm_domain::money::Money;
+use litellm_domain::resource::ResourceRef;
+use litellm_domain::usage::detail::UsageDetail;
 use litellm_infra_postgres::ids::from_uuid;
 use litellm_infra_postgres::revision::read_all;
+use litellm_ports::billing_import::{ImportedOperation, ImportedTag};
 use litellm_ports::config::RevisionVector;
 use litellm_test_suite::console::console_dir;
+use litellm_test_suite::dist_dir;
 use litellm_test_suite::mcp_client::{McpTestClient, PROTOCOL_VERSION_HEADER, rpc_body};
 use litellm_test_suite::mcp_fixture::{FakeMcpConfig, FakeMcpUpstream};
 use litellm_test_suite::recording_server::{RecordingServer, Reply};
-use litellm_test_suite::server::{ServerProcess, free_port};
+use litellm_test_suite::server::{ServerProcess, free_port, run};
 use litellm_test_suite::stalled_sse_peer::StalledSsePeer;
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
@@ -31,8 +42,9 @@ use uuid::Uuid;
 
 use super::fixture_json;
 use super::gateway_seed::{FigureSeed, seed_figures};
+use crate::app::admin::billing_import::contract_record;
 use crate::server::p3_wiring::{post_request, send, test_key};
-use crate::server::p6_wiring::{http, with_master_key};
+use crate::server::p6_wiring::{ADMIN_EMAIL, http, with_master_key};
 use crate::server::{Fixture, STARTUP, set};
 
 /// The layer whose values are what a reader sees, compared letter by letter.
@@ -177,6 +189,9 @@ impl Span {
     }
 }
 
+/// What the fixtures call the day the live traffic is sent on.
+const LIVE_DAY: &str = "{live_day}";
+
 fn utc_day(at: jiff::Timestamp) -> Date {
     at.to_zoned(TimeZone::UTC).date()
 }
@@ -284,6 +299,9 @@ struct Charge {
     /// Whose prices apply; an object priced by the call has its price in `units`.
     of: String,
     usage: Used,
+    /// Tokens the gateway counts although the price does not ask for them.
+    #[serde(default)]
+    counted: Used,
     amount: Decimal,
     #[serde(rename = "_source")]
     source: String,
@@ -318,14 +336,22 @@ struct Live {
     /// Whether the gateway keeps the answers.
     #[serde(default)]
     cached: bool,
+    /// The charge that stays reserved, for a call nobody knows the outcome of.
+    #[serde(default)]
+    held: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct Past {
+    id: String,
     at: jiff::Timestamp,
     team: String,
+    key: Option<String>,
     user: Option<String>,
+    model: String,
+    provider: Option<String>,
     origin: String,
+    tags: Vec<String>,
     amount: Decimal,
 }
 
@@ -335,6 +361,9 @@ struct Bulk {
     from: Date,
     days: u32,
     step: Decimal,
+    key: String,
+    model: String,
+    provider: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -383,12 +412,15 @@ struct Sheet {
     budgets: BTreeMap<String, Decimal>,
     requests: BTreeMap<String, Ask>,
     replies: BTreeMap<String, Answer>,
+    endings: Vec<Ending>,
     live: Vec<Live>,
     history: Vec<Past>,
     bulk: Bulk,
     relative: Vec<Relative>,
     /// An account that is paid by the month.
     subscription: Value,
+    /// What the guardrail decided: the team, the guardrail, the decision and how often.
+    decisions: Vec<(String, String, String, u64)>,
     totals: Totals,
 }
 
@@ -909,6 +941,17 @@ struct Served {
     replies: Vec<String>,
 }
 
+/// A stream without a closing event: how the ledger and the log have to state it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ending {
+    live: Live,
+    basis: String,
+    outcome: String,
+    #[serde(rename = "_source")]
+    source: String,
+}
+
 /// `value` with what its placeholders stand for.
 fn filled(value: &Value, group: &str) -> Value {
     match value {
@@ -995,11 +1038,16 @@ impl Upstream {
 /// One gateway on a database of its own, with everything the entries of `live` need.
 struct World {
     fx: Fixture,
+    /// The day it was opened on.
+    since: Date,
+    config: toml::Table,
     server: ServerProcess,
     /// Everyone who reads the console, signed in; `@admin` runs the platform.
     readers: BTreeMap<String, Session>,
     sheet: Sheet,
     live: Vec<Live>,
+    /// The imported records; none before the import.
+    past: Vec<Past>,
     names: Names,
     /// The secrets of the keys, made by the gateway in this run.
     secrets: BTreeMap<String, SecretValue>,
@@ -1017,9 +1065,22 @@ struct Sent {
     request_ids: Vec<Ulid>,
 }
 
-impl Sent {}
+impl Sent {
+    /// Each request by its name, `@<entry>/<number>`, and its id.
+    fn requests(&self) -> impl Iterator<Item = (String, Ulid)> {
+        let ids = self.request_ids.iter().enumerate();
+        ids.map(|(at, id)| (format!("@{}/{}", self.id, at + 1), *id))
+    }
+}
 
-impl Names {}
+impl Names {
+    /// These and the requests of `sent`.
+    fn with_requests(&self, sent: &[Sent]) -> Names {
+        let mut names = self.clone();
+        names.0.extend(sent.iter().flat_map(Sent::requests));
+        names
+    }
+}
 
 /// A browser that is signed in, as far as the API can tell.
 #[derive(Debug, Clone)]
@@ -1093,10 +1154,13 @@ async fn open_world(test: &str, live: Vec<Live>) -> World {
     let tools = FakeMcpUpstream::start(FakeMcpConfig::default());
     let mut world = World {
         fx,
+        since: utc_day(jiff::Timestamp::now()),
+        config,
         server,
         readers,
         sheet,
         live,
+        past: Vec::new(),
         names: Names(names),
         secrets: BTreeMap::new(),
         upstreams: BTreeMap::new(),
@@ -1108,6 +1172,7 @@ async fn open_world(test: &str, live: Vec<Live>) -> World {
     world.make_keys().await;
     world.make_tool_agent_and_guardrail().await;
     world.make_groups().await;
+    world.make_groups_of_the_past().await;
     world.wait_until_applied().await;
     world
 }
@@ -1180,6 +1245,16 @@ impl World {
         self.manage(method, &path, Some(&version), body).await;
     }
 
+    /// `day` as the fixtures call it when it is one this run has seen: two of them, if midnight
+    /// comes in between.
+    fn day_name(&self, day: Date) -> String {
+        if in_window(day, self.since, utc_day(jiff::Timestamp::now())) {
+            LIVE_DAY.to_owned()
+        } else {
+            day.to_string()
+        }
+    }
+
     /// Knows the membership of a user in a team as `<team>/<user>`.
     async fn name_memberships(&mut self) {
         let mut conn = PgConnection::connect(&self.fx.db.url()).await.unwrap();
@@ -1194,6 +1269,31 @@ impl World {
             let name = self.names.symbolic(&of);
             self.names.0.insert(name, from_uuid(row.id));
         }
+    }
+
+    /// The names after `sent`: its requests, and `@end` for the end user one of them names.
+    async fn names_after(&self, sent: &[Sent]) -> Names {
+        let mut conn = PgConnection::connect(&self.fx.db.url()).await.unwrap();
+        let end = sqlx::query_scalar!("SELECT id FROM end_users")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        let tool = sqlx::query_scalar!("SELECT id FROM mcp_tools WHERE tool_name = 'echo'")
+            .fetch_optional(&mut conn)
+            .await
+            .unwrap();
+        let mut names = self.names.with_requests(sent);
+        let tool = tool.map(|tool| ("@mcp/echo".to_owned(), from_uuid(tool)));
+        names.0.extend(tool);
+        names.0.insert("@end".to_owned(), from_uuid(end));
+        names
+    }
+
+    /// Takes `user` out of `team`.
+    async fn let_go(&self, team: &str, user: &str) {
+        let membership = self.id(&format!("{team}/{user}"));
+        let path = format!("/admin/v1/teams/{}/members/{membership}", self.id(team));
+        self.manage("DELETE", &path, None, &Value::Null).await;
     }
 
     async fn set_prices_and_budgets(&self) {
@@ -1324,6 +1424,20 @@ impl World {
             }
         }
         self.live = live;
+    }
+
+    /// A group whose deployments one stand-in answers. A call
+    /// that failed is not tried again at the same deployment, so there is one for each time the
+    /// stand-in is to be asked.
+    /// The groups the imported history was served by. Nothing is asked of them now.
+    async fn make_groups_of_the_past(&mut self) {
+        let past = whole_past(&self.sheet, jiff::Timestamp::now());
+        let models: BTreeSet<String> = past.into_iter().map(|past| past.model).collect();
+        for model in models {
+            let body = json!({"owner_org_id": null, "name": model});
+            let path = "/admin/v1/model-groups";
+            self.make(&format!("@{model}"), path, &body).await;
+        }
     }
 
     async fn make_group(
@@ -1530,6 +1644,1135 @@ async fn send_live(world: &World, ids: &[&str]) -> Vec<Sent> {
     }
     all
 }
+/// The records of the fixture, the relative ones counted back from `now`.
+fn whole_past(sheet: &Sheet, now: jiff::Timestamp) -> Vec<Past> {
+    let bulk = &sheet.bulk;
+    let of_bulk = (1..=bulk.days).map(|day| Past {
+        id: format!("bulk {day}"),
+        at: noon(bulk.from.checked_add(i64::from(day - 1).days()).unwrap()),
+        team: "@b1".to_owned(),
+        key: Some(bulk.key.clone()),
+        user: Some("@dual".to_owned()),
+        model: bulk.model.clone(),
+        provider: Some(bulk.provider.clone()),
+        origin: "user".to_owned(),
+        tags: Vec::new(),
+        amount: bulk.step * Decimal::from(day),
+    });
+    let of_relative = sheet.relative.iter().map(|relative| Past {
+        id: format!("{} days", relative.days_ago),
+        at: now - jiff::SignedDuration::from_hours(24 * i64::from(relative.days_ago)),
+        team: "@b1".to_owned(),
+        key: Some("@k3".to_owned()),
+        user: Some("@dual".to_owned()),
+        model: "o3-mini".to_owned(),
+        provider: Some("openai".to_owned()),
+        origin: "user".to_owned(),
+        tags: Vec::new(),
+        amount: relative.amount,
+    });
+    let listed = sheet.history.iter().cloned();
+    listed.chain(of_bulk).chain(of_relative).collect()
+}
+
+fn noon(day: Date) -> jiff::Timestamp {
+    day.at(12, 0, 0, 0)
+        .to_zoned(TimeZone::UTC)
+        .unwrap()
+        .timestamp()
+}
+
+fn imported(world: &World, price: PriceVersion, past: &Past) -> ImportedOperation {
+    let id = |name: &String| world.names.id(name);
+    let tags = past.tags.iter().map(|tag| ImportedTag {
+        id: TagId::new(id(tag)),
+        name: format!("fig-{}", tag.trim_start_matches('@')),
+    });
+    let (org, team) = (
+        OrgId::new(id(&world.sheet.teams[&past.team])),
+        TeamId::new(id(&past.team)),
+    );
+    let group = ModelGroupId::new(id(&format!("@{}", past.model)));
+    let base = settlement(
+        (org, team, group),
+        price,
+        past.at,
+        past.amount,
+        &past.provider,
+    );
+    ImportedOperation {
+        request_id: RequestId::from_ulid(id(&format!("@{}", past.id))),
+        origin: past.origin.clone(),
+        key: past.key.as_ref().map(|key| ApiKeyId::new(id(key))),
+        user: past.user.as_ref().map(|user| UserId::new(id(user))),
+        membership: past
+            .user
+            .as_ref()
+            .map(|user| MembershipId::new(world.names.id(&format!("{}/{user}", past.team)))),
+        tags: tags.collect(),
+        ..base
+    }
+}
+
+/// A settlement of `amount` at `at`, as an export of the ledger states it.
+fn settlement(
+    (org, team, group): (OrgId, TeamId, ModelGroupId),
+    price: PriceVersion,
+    at: jiff::Timestamp,
+    amount: Decimal,
+    provider: &Option<String>,
+) -> ImportedOperation {
+    let base = contract_record(org, team, price);
+    let amount = Money::new(amount);
+    ImportedOperation {
+        resource_id: group.ulid(),
+        provider: provider.clone(),
+        upper_bound: amount,
+        bound_units: UpperBound {
+            amount,
+            ..base.bound_units
+        },
+        period_anchor: at,
+        event_at: at,
+        terminal_at: at,
+        amount,
+        detail: UsageDetail::Operation {
+            resource: ResourceRef::ModelGroup(group),
+            deployment: None,
+            provider: provider.clone(),
+        },
+        cost: CostBreakdown {
+            total: amount,
+            ..base.cost
+        },
+        ..base
+    }
+}
+
+/// The partitions of the ledger from March 2026 to last month, without which an import refuses a
+/// record of those months.
+async fn make_months(pool: &sqlx::PgPool) {
+    sqlx::query!(
+        r#"DO $$ DECLARE m date; BEGIN
+           FOR m IN SELECT g::date FROM generate_series(date '2026-03-01', date_trunc('month', now() AT TIME ZONE 'UTC') - interval '1 month', interval '1 month') g LOOP
+             IF to_regclass(format('spend_events_p%s', to_char(m, 'YYYYMM'))) IS NULL THEN
+               EXECUTE format('CREATE TABLE spend_events_p%s PARTITION OF spend_events FOR VALUES FROM (%L) TO (%L)',
+                              to_char(m, 'YYYYMM'), m::timestamp AT TIME ZONE 'UTC', (m + interval '1 month')::timestamp AT TIME ZONE 'UTC');
+             END IF;
+           END LOOP; END $$"#
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Imports the history as a restore does it: with the gateway down, into partitions of the months
+/// the records are of, by the command line of the server in maintenance.
+async fn import_history(world: &mut World, test: &str) {
+    let pool = world.fx.db.pool().await.unwrap();
+    let price = sqlx::query!(
+        r#"SELECT (SELECT id FROM catalog_versions
+                    WHERE is_active AND doc_kind = 'price_catalog') AS "catalog!",
+                  (SELECT max(revision) FROM price_override_versions) AS "overrides!""#
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let price = PriceVersion {
+        catalog: CatalogVersionId::new(from_uuid(price.catalog)),
+        overrides: OverridesRevision(price.overrides.try_into().unwrap()),
+    };
+    world.past = whole_past(&world.sheet, jiff::Timestamp::now());
+    let requests = world
+        .past
+        .iter()
+        .map(|past| (format!("@{}", past.id), Ulid::new()));
+    world.names.0.extend(requests);
+    let past = world.past.iter();
+    let records = past.map(|past| imported(world, price, past)).collect();
+    let left = world.server.stop(STARTUP).unwrap();
+    assert!(left.success(), "{left:?}");
+    make_months(&pool).await;
+    pool.close().await;
+    let mut config = world.config.clone();
+    set(
+        &mut config,
+        "billing.maintenance",
+        toml::Value::Boolean(true),
+    );
+    run_import(&format!("{test}_import"), config, records).await;
+    world.server = world.fx.spawn(test, &world.config, &[]);
+    world.server.wait_ready(STARTUP).await.unwrap();
+    world.wait_until_applied().await;
+}
+
+async fn run_import(case: &str, config: toml::Table, records: Vec<ImportedOperation>) {
+    let dir = dist_dir(case).unwrap();
+    let (settings, file) = (dir.join("litellm.toml"), dir.join("history.jsonl"));
+    std::fs::write(&settings, toml::to_string(&config).unwrap()).unwrap();
+    let lines: Vec<String> = records
+        .iter()
+        .map(|record| serde_json::to_string(record).unwrap())
+        .collect();
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let output = tokio::task::spawn_blocking(move || {
+        let (settings, file) = (settings.display().to_string(), file.display().to_string());
+        let args = [
+            "--config",
+            &settings,
+            "billing-import",
+            "--file",
+            &file,
+            "--actor",
+            ADMIN_EMAIL,
+        ];
+        run(&args, &[]).unwrap()
+    })
+    .await
+    .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let done = said.matches(r#""status":"imported""#).count();
+    assert_eq!(done, records.len(), "{said}");
+}
+/// One settlement as the ledger states it, with names in the place of ids.
+#[derive(Debug, Clone)]
+struct LedgerRow {
+    request: String,
+    day: Date,
+    org: String,
+    team: String,
+    key: Option<String>,
+    user: Option<String>,
+    project: Option<String>,
+    membership: Option<String>,
+    end_user: Option<String>,
+    tags: Vec<String>,
+    /// The kind of the object that was used, and the object.
+    resource: (String, String),
+    provider: Option<String>,
+    origin: String,
+    metered_only: bool,
+    basis: Option<String>,
+    amount: Decimal,
+    /// Input, output, cache read and cache write.
+    tokens: [u64; 4],
+}
+
+/// The usage in the detail of a settlement.
+fn usage_of(detail: &Value) -> &Value {
+    match (detail.get("llm"), detail.get("service")) {
+        (Some(of), _) | (None, Some(of)) => &of["usage"],
+        (None, None) => &Value::Null,
+    }
+}
+
+/// Input, output, cache read and cache write of `usage`, each the sum of its parts.
+fn tokens_of(usage: &Value) -> [u64; 4] {
+    let sum = |parts: &[&str]| parts.iter().filter_map(|part| usage[*part].as_u64()).sum();
+    [
+        sum(&["input_uncached", "audio_in", "image_in", "video_in"]),
+        sum(&["output_text", "output_reasoning", "audio_out", "image_out"]),
+        sum(&["cache_read", "cache_read_audio", "cache_read_image"]),
+        sum(&["cache_write_5m", "cache_write_1h", "cache_write_12h"]),
+    ]
+}
+
+async fn ledger(conn: &mut PgConnection, names: &Names) -> Vec<LedgerRow> {
+    let name = |id: Uuid| names.symbolic(&id.to_string());
+    let rows = sqlx::query!(
+        r#"SELECT e.request_id, (e.event_at AT TIME ZONE 'UTC')::date::text AS "day!", e.org_id,
+                  e.team_id, e.key_id, e.user_id, e.project_id, e.end_user_id, o.membership_id,
+                  o.tag_ids, e.resource_kind, e.resource_id, e.provider, e.origin, e.charge_policy,
+                  e.settlement_basis, e.cost, e.detail
+             FROM spend_events e JOIN billing_operations o ON o.id = e.operation_id
+            ORDER BY e.event_at, e.event_id"#
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap();
+    rows.into_iter()
+        .map(|row| LedgerRow {
+            request: name(row.request_id),
+            day: row.day.parse().unwrap(),
+            org: name(row.org_id),
+            team: name(row.team_id),
+            key: row.key_id.map(name),
+            user: row.user_id.map(name),
+            project: row.project_id.map(name),
+            membership: row.membership_id.map(name),
+            end_user: row.end_user_id.map(name),
+            tags: row.tag_ids.into_iter().map(name).collect(),
+            resource: (row.resource_kind, name(row.resource_id)),
+            provider: row.provider,
+            origin: row.origin,
+            metered_only: row.charge_policy == "metered_only",
+            basis: row.settlement_basis,
+            amount: row.cost,
+            tokens: tokens_of(usage_of(&row.detail)),
+        })
+        .collect()
+}
+
+const ROLLUP_COLUMNS: [&str; 7] = [
+    "cost",
+    "metered_only_cost",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "requests",
+];
+
+/// What the rollups have to hold for `rows`: every settlement counts once in each scope it was
+/// made in, on its day and in its month; a call counts as a request when a user made it.
+fn rolled_up(rows: &[LedgerRow]) -> Vec<Figure> {
+    let mut sums: BTreeMap<Vec<String>, [Decimal; 7]> = BTreeMap::new();
+    for row in rows {
+        let (cost, metered_only) = match row.metered_only {
+            true => (Decimal::ZERO, row.amount),
+            false => (row.amount, Decimal::ZERO),
+        };
+        let [input, output, read, write] = row.tokens.map(Decimal::from);
+        let request = Decimal::from(u8::from(row.origin == "user"));
+        let adds = [cost, metered_only, input, output, read, write, request];
+        let month = row.day.first_of_month();
+        for (scope, id) in scopes_of(row) {
+            for (period, start) in [("day", row.day), ("month", month)] {
+                let (kind, resource) = &row.resource;
+                let at = [scope, &id, period, &start.to_string(), kind, resource]
+                    .map(str::to_owned)
+                    .into_iter()
+                    .chain([row.provider.clone().unwrap_or_default()]);
+                let sum = sums.entry(at.collect()).or_default();
+                sum.iter_mut().zip(adds).for_each(|(sum, add)| *sum += add);
+            }
+        }
+    }
+    sums.into_iter()
+        .flat_map(|(at, sums)| cells("F02/spend_rollups", &at, &ROLLUP_COLUMNS, &sums))
+        .collect()
+}
+
+fn scopes_of(row: &LedgerRow) -> Vec<(&'static str, String)> {
+    let mut scopes = vec![
+        ("org", row.org.clone()),
+        ("team", row.team.clone()),
+        ("org_team", format!("{}:{}", row.org, row.team)),
+    ];
+    for (scope, id) in [
+        ("key", &row.key),
+        ("project", &row.project),
+        ("membership", &row.membership),
+        ("end_user", &row.end_user),
+    ] {
+        scopes.extend(id.clone().map(|id| (scope, id)));
+    }
+    scopes.extend(row.tags.iter().cloned().map(|tag| ("tag", tag)));
+    scopes
+}
+
+/// One figure for each of `columns`.
+fn cells(place: &str, row: &[String], columns: &[&str], values: &[Decimal]) -> Vec<Figure> {
+    let row: Vec<&str> = row.iter().map(String::as_str).collect();
+    columns
+        .iter()
+        .zip(values)
+        .map(|(column, value)| Figure::new(place, &row, column, &value.to_string()))
+        .collect()
+}
+
+async fn rollups(conn: &mut PgConnection, names: &Names) -> Vec<Figure> {
+    let rows = sqlx::query!(
+        r#"SELECT scope_type, scope_id, period_type, period_start::text AS "start!", resource_kind,
+                  resource_id, provider, cost, metered_only_cost, input_tokens, output_tokens,
+                  cache_read_tokens, cache_write_tokens, requests
+             FROM spend_rollups"#
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap();
+    rows.into_iter()
+        .flat_map(|row| {
+            let at = [
+                row.scope_type,
+                names.symbolic(&row.scope_id),
+                row.period_type,
+                row.start,
+                row.resource_kind,
+                names.symbolic(&row.resource_id.to_string()),
+                row.provider,
+            ];
+            let counts = [
+                row.input_tokens,
+                row.output_tokens,
+                row.cache_read_tokens,
+                row.cache_write_tokens,
+                row.requests,
+            ];
+            let mut values = vec![row.cost, row.metered_only_cost];
+            values.extend(counts.map(Decimal::from));
+            cells("F02/spend_rollups", &at, &ROLLUP_COLUMNS, &values)
+        })
+        .collect()
+}
+
+/// The accounts of the scopes as a whole, by the start of their period.
+async fn budgets(conn: &mut PgConnection, names: &Names) -> Vec<Figure> {
+    let rows = sqlx::query!(
+        r#"SELECT scope_kind, scope_id, period_type, period_start::text AS "start!", settled,
+                  reserved, adjustments
+             FROM budget_accounts WHERE resource_kind IS NULL"#
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap();
+    rows.into_iter()
+        .flat_map(|row| {
+            let scope = names.symbolic(&row.scope_id);
+            let at = [row.scope_kind, scope, row.period_type, row.start];
+            let values = [row.settled, row.reserved, row.adjustments];
+            cells(
+                "F04/budget_accounts",
+                &at,
+                &["settled", "reserved", "adjustments"],
+                &values,
+            )
+        })
+        .collect()
+}
+/// One request as the log states it, with names in the place of ids.
+#[derive(Debug, Clone)]
+struct LogRow {
+    request: String,
+    day: Date,
+    status: Option<i16>,
+    outcome: String,
+    cost: Option<Decimal>,
+    duration_ms: i32,
+    /// Input, output, cache read and cache write.
+    tokens: [u64; 4],
+    team: Option<String>,
+    key: Option<String>,
+    provider: Option<String>,
+    tool: Option<String>,
+}
+
+async fn log_rows(conn: &mut PgConnection, names: &Names) -> Vec<LogRow> {
+    let name = |id: Uuid| names.symbolic(&id.to_string());
+    let rows = sqlx::query!(
+        r#"SELECT request_id, (started_at AT TIME ZONE 'UTC')::date::text AS "day!", http_status,
+                  outcome, cost_display, duration_ms, usage_summary, team_id, key_id,
+                  provider, tool_name
+             FROM request_logs ORDER BY started_at, request_id"#
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap();
+    rows.into_iter()
+        .map(|row| LogRow {
+            request: names.symbolic(&row.request_id),
+            day: row.day.parse().unwrap(),
+            status: row.http_status,
+            outcome: row.outcome,
+            cost: row.cost_display,
+            duration_ms: row.duration_ms.unwrap_or_default(),
+            tokens: tokens_of(&row.usage_summary.unwrap_or_default()),
+            team: row.team_id.map(name),
+            key: row.key_id.map(name),
+            provider: row.provider,
+            tool: row.tool_name,
+        })
+        .collect()
+}
+
+/// The log is written in the background, so a row comes a moment after its answer.
+const LOGGED: Duration = Duration::from_secs(20);
+
+/// Waits until the log has a row for every request of `sent`; the names of those it still lacks
+/// when the wait is over.
+async fn wait_for_logs(world: &World, sent: &[Sent]) -> Result<(), Vec<String>> {
+    let names = world.names.with_requests(sent);
+    let until = Instant::now() + LOGGED;
+    let mut conn = PgConnection::connect(&world.fx.db.url()).await.unwrap();
+    loop {
+        let kept: BTreeSet<String> = sqlx::query_scalar!("SELECT request_id FROM request_logs")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap()
+            .iter()
+            .map(|id| names.symbolic(id))
+            .collect();
+        let lacks: Vec<String> = sent
+            .iter()
+            .flat_map(Sent::requests)
+            .map(|(name, _)| name)
+            .filter(|name| !kept.contains(name))
+            .collect();
+        if lacks.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() > until {
+            return Err(lacks);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+/// What a page reads of the summary of requests. It has columns for the other tokens too, which none
+/// does.
+const LOG_COLUMNS: [&str; 4] = ["requests", "errors", "duration_ms_sum", "output_tokens"];
+const CALL_COLUMNS: [&str; 3] = ["calls", "errors", "duration_ms_sum"];
+
+/// The summary of requests by day, team, key, provider and status.
+async fn request_rollups(conn: &mut PgConnection, names: &Names) -> Vec<Figure> {
+    let name = |id: Option<Uuid>| {
+        let name = id.map(|id| names.symbolic(&id.to_string()));
+        name.unwrap_or_default()
+    };
+    let rows = sqlx::query!(
+        r#"SELECT day::text AS "day!", team_id, key_id, provider, http_status,
+                  sum(requests)::numeric AS "requests!", sum(errors)::numeric AS "errors!",
+                  sum(duration_ms_sum)::numeric AS "duration!", sum(output_tokens)::numeric AS "output!"
+             FROM request_rollups GROUP BY 1, 2, 3, 4, 5"#
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap();
+    let cells = rows.into_iter().map(|row| {
+        let status = row.http_status.unwrap_or_default().to_string();
+        let provider = row.provider.unwrap_or_default();
+        let at = [
+            row.day,
+            name(row.team_id),
+            name(row.key_id),
+            provider,
+            status,
+        ];
+        let values = [row.requests, row.errors, row.duration, row.output];
+        cells("F09/request_rollups", &at, &LOG_COLUMNS, &values)
+    });
+    cells.flatten().collect()
+}
+
+/// The summary of the calls of tools.
+async fn tool_rollups(conn: &mut PgConnection, names: &Names) -> Vec<Figure> {
+    let rows = sqlx::query!(
+        r#"SELECT day::text AS "day!", team_id, tool_name, calls, errors, duration_ms_sum
+             FROM tool_call_rollups"#
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap();
+    let cells = rows.into_iter().map(|row| {
+        let team = row.team_id.map(|id| names.symbolic(&id.to_string()));
+        let tool = row.tool_name.unwrap_or_default();
+        let at = [row.day, team.unwrap_or_default(), tool];
+        let values = [row.calls, row.errors, row.duration_ms_sum].map(Decimal::from);
+        cells("F11/tool_call_rollups", &at, &CALL_COLUMNS, &values)
+    });
+    cells.flatten().collect()
+}
+
+/// The summary of what guardrails decided.
+async fn guardrail_rollups(conn: &mut PgConnection, names: &Names) -> Vec<Figure> {
+    let name = |id: Uuid| names.symbolic(&id.to_string());
+    let rows = sqlx::query!(
+        r#"SELECT day::text AS "day!", team_id, subject_id, decision, count
+             FROM guardrail_rollups"#
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap();
+    let figures = rows.into_iter().map(|row| {
+        let (team, guardrail) = (name(row.team_id), name(row.subject_id));
+        let at = [row.day.as_str(), &team, &guardrail, &row.decision];
+        Figure::new(
+            "F15/guardrail_rollups",
+            &at,
+            "count",
+            &row.count.to_string(),
+        )
+    });
+    figures.collect()
+}
+
+/// The three summaries of the log.
+async fn log_rollups(conn: &mut PgConnection, names: &Names) -> Vec<Figure> {
+    let mut found = request_rollups(conn, names).await;
+    found.extend(tool_rollups(conn, names).await);
+    found.extend(guardrail_rollups(conn, names).await);
+    found
+}
+
+/// What the summaries of requests and of tool calls have to hold for `rows`.
+fn log_rolled_up(rows: &[LogRow]) -> Vec<Figure> {
+    let mut requests: BTreeMap<[String; 5], [Decimal; 4]> = BTreeMap::new();
+    let mut calls: BTreeMap<[String; 3], [Decimal; 3]> = BTreeMap::new();
+    for row in rows {
+        let failed = Decimal::from(u8::from(row.outcome != "success"));
+        let took = Decimal::from(row.duration_ms);
+        let day = row.day.to_string();
+        let team = row.team.clone().unwrap_or_default();
+        let at = [
+            day.clone(),
+            team.clone(),
+            row.key.clone().unwrap_or_default(),
+            row.provider.clone().unwrap_or_default(),
+            row.status.unwrap_or_default().to_string(),
+        ];
+        let [_, output, _, _] = row.tokens.map(Decimal::from);
+        let adds = [Decimal::ONE, failed, took, output];
+        let sum = requests.entry(at).or_default();
+        sum.iter_mut().zip(adds).for_each(|(sum, add)| *sum += add);
+        if let Some(tool) = &row.tool {
+            let sum = calls.entry([day, team, tool.clone()]).or_default();
+            let adds = [Decimal::ONE, failed, took];
+            sum.iter_mut().zip(adds).for_each(|(sum, add)| *sum += add);
+        }
+    }
+    let requests = requests
+        .iter()
+        .flat_map(|(at, sums)| cells("F09/request_rollups", at, &LOG_COLUMNS, sums));
+    let calls = calls
+        .iter()
+        .flat_map(|(at, sums)| cells("F11/tool_call_rollups", at, &CALL_COLUMNS, sums));
+    requests.chain(calls).collect()
+}
+/// Input, output, cache read and cache write of what `charge` stands for.
+fn tokens_due(sheet: &Sheet, charge: &Charge) -> [u64; 4] {
+    let used = |what: &str| {
+        let used = charge.usage.get(what).or(charge.counted.get(what));
+        used.copied().unwrap_or_default()
+    };
+    let passed_on = Decimal::from(used("passed_on")) * sheet.broken_off_factor;
+    [
+        used("input") + used("audio_in"),
+        used("output") + u64::try_from(passed_on.ceil()).unwrap(),
+        used("cache_read"),
+        used("cache_write_5m") + used("cache_write_1h"),
+    ]
+}
+
+const TOKEN_COLUMNS: [&str; 4] = [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+];
+
+/// The columns of a ledger row that are compared one by one.
+struct LedgerDue<'a> {
+    day: String,
+    org: &'a str,
+    team: &'a str,
+    key: Option<&'a str>,
+    user: Option<&'a str>,
+    project: Option<&'a str>,
+    provider: Option<&'a str>,
+    origin: &'a str,
+    amount: Decimal,
+    tokens: [u64; 4],
+}
+
+impl LedgerDue<'_> {
+    /// `part` counts the settlements of `request`.
+    fn figures(&self, request: &str, part: usize) -> Vec<Figure> {
+        let part = part.to_string();
+        let of = |column: &str, value: &str| {
+            Figure::new("F01/spend_events", &[request, &part], column, value)
+        };
+        let owner = [
+            ("day", self.day.as_str()),
+            ("org", self.org),
+            ("team", self.team),
+            ("key", self.key.unwrap_or_default()),
+            ("user", self.user.unwrap_or_default()),
+            ("project", self.project.unwrap_or_default()),
+            ("provider", self.provider.unwrap_or_default()),
+            ("origin", self.origin),
+        ];
+        let owner = owner.iter().map(|(column, value)| of(column, value));
+        let tokens = TOKEN_COLUMNS.iter().zip(self.tokens);
+        let tokens = tokens.map(|(column, tokens)| of(column, &tokens.to_string()));
+        let cost = of(COST, &self.amount.to_string());
+        owner.chain(tokens).chain([cost]).collect()
+    }
+}
+
+/// What the ledger has to hold for the traffic of the sheet: one row for each settlement, in the
+/// order they are made, for the owner of the key and from the deployment that was asked.
+fn due_live(sheet: &Sheet, entries: &[Live]) -> Vec<Figure> {
+    let mut due = Vec::new();
+    for entry in entries {
+        let Some(owner) = entry.key.as_ref().map(|key| &sheet.keys[key]) else {
+            continue;
+        };
+        let asked = entry.served_by.iter().zip(&entry.received);
+        let providers: Vec<&str> = asked
+            .flat_map(|(served, times)| std::iter::repeat_n(served.provider.as_str(), *times))
+            .collect();
+        for (request, settled) in entry.settled.iter().enumerate() {
+            // The attempts of one request go from provider to provider. Several requests are
+            // each answered by the first, unless the gateway kept the answer: then by none.
+            let provider = |part: usize| match (request, entry.cached) {
+                (0, _) => providers.get(part).copied(),
+                (_, false) => providers.first().copied(),
+                (_, true) => None,
+            };
+            for (part, charge) in settled.iter().enumerate() {
+                let charge = &sheet.charges[charge];
+                let of = LedgerDue {
+                    day: LIVE_DAY.to_owned(),
+                    org: &sheet.teams[&owner.team],
+                    team: &owner.team,
+                    key: entry.key.as_deref(),
+                    user: Some(&owner.user),
+                    project: owner.project.as_deref(),
+                    provider: provider(part),
+                    origin: "user",
+                    amount: charge.amount,
+                    tokens: tokens_due(sheet, charge),
+                };
+                due.extend(of.figures(&format!("@{}/{}", entry.id, request + 1), part));
+            }
+        }
+    }
+    due
+}
+
+/// The same for the imported records, which state an amount and no usage.
+fn due_past(world: &World) -> Vec<Figure> {
+    let figures = world.past.iter().map(|past| {
+        let of = LedgerDue {
+            day: world.day_name(utc_day(past.at)),
+            org: &world.sheet.teams[&past.team],
+            team: &past.team,
+            key: past.key.as_deref(),
+            user: past.user.as_deref(),
+            project: None,
+            provider: past.provider.as_deref(),
+            origin: &past.origin,
+            amount: past.amount,
+            tokens: [0; 4],
+        };
+        of.figures(&format!("@{}", past.id), 0)
+    });
+    figures.flatten().collect()
+}
+
+/// The rows of the ledger, column by column, the settlements of one request numbered in order.
+fn ledger_figures(world: &World, rows: &[LedgerRow]) -> Vec<Figure> {
+    let mut parts: BTreeMap<&str, usize> = BTreeMap::new();
+    let figures = rows.iter().map(|row| {
+        let part = parts.entry(&row.request).or_default();
+        let of = LedgerDue {
+            day: world.day_name(row.day),
+            org: &row.org,
+            team: &row.team,
+            key: row.key.as_deref(),
+            user: row.user.as_deref(),
+            project: row.project.as_deref(),
+            provider: row.provider.as_deref(),
+            origin: &row.origin,
+            amount: row.amount,
+            tokens: row.tokens,
+        };
+        let figures = of.figures(&row.request, *part);
+        *part += 1;
+        figures
+    });
+    figures.flatten().collect()
+}
+
+/// One request in the log: its day, its status, what it cost, nothing where the log has no amount,
+/// and what it used.
+fn logged(
+    request: &str,
+    day: String,
+    status: u64,
+    cost: Option<Decimal>,
+    tokens: [u64; 4],
+) -> Vec<Figure> {
+    let of =
+        |column: &str, value: String| Figure::new("F16/request_logs", &[request], column, &value);
+    let cost = cost.map(|cost| cost.to_string()).unwrap_or_default();
+    let tokens = TOKEN_COLUMNS.iter().zip(tokens);
+    [
+        of("day", day),
+        of("status", status.to_string()),
+        of(COST, cost),
+    ]
+    .into_iter()
+    .chain(tokens.map(|(column, tokens)| of(column, tokens.to_string())))
+    .collect()
+}
+
+/// What the log has to say of the traffic of the sheet: all the attempts of a request together.
+fn due_log(sheet: &Sheet, entries: &[Live]) -> Vec<Figure> {
+    let mut due = Vec::new();
+    for entry in entries {
+        for (at, status) in entry.statuses.iter().enumerate() {
+            let charges = entry.settled[at]
+                .iter()
+                .map(|charge| &sheet.charges[charge]);
+            let mut tokens = [0; 4];
+            for used in charges.map(|charge| tokens_due(sheet, charge)) {
+                tokens
+                    .iter_mut()
+                    .zip(used)
+                    .for_each(|(sum, add)| *sum += add);
+            }
+            let request = format!("@{}/{}", entry.id, at + 1);
+            let (day, status) = (LIVE_DAY.to_owned(), u64::from(*status));
+            due.extend(logged(&request, day, status, entry.log_cost[at], tokens));
+        }
+    }
+    due
+}
+
+fn log_figures(world: &World, rows: &[LogRow]) -> Vec<Figure> {
+    let figures = rows.iter().map(|row| {
+        let status = u64::try_from(row.status.unwrap_or_default()).unwrap();
+        let day = world.day_name(row.day);
+        logged(&row.request, day, status, row.cost, row.tokens)
+    });
+    figures.flatten().collect()
+}
+type Sums = BTreeMap<String, Decimal>;
+
+/// The sums of `amounts` by name.
+fn summed(amounts: impl IntoIterator<Item = (String, Decimal)>) -> Sums {
+    let mut sums = Sums::new();
+    for (name, amount) in amounts {
+        *sums.entry(name).or_default() += amount;
+    }
+    sums
+}
+
+/// The billed cost of every rollup row `named` takes, summed by the name it gives.
+fn rolled(rollups: &[Figure], named: impl Fn(&Rolled<'_>) -> Option<String>) -> Sums {
+    let costs = rollups.iter().filter(|figure| figure.column == COST);
+    summed(costs.filter_map(|figure| {
+        let [scope, id, period, start, _, resource, provider] = figure.row.as_slice() else {
+            panic!("not a rollup row: {figure:?}");
+        };
+        let row = Rolled {
+            scope,
+            id,
+            period,
+            start,
+            resource,
+            provider,
+        };
+        Some((named(&row)?, figure.value.parse().unwrap()))
+    }))
+}
+
+/// Where a rollup row stands.
+struct Rolled<'a> {
+    scope: &'a str,
+    id: &'a str,
+    period: &'a str,
+    start: &'a str,
+    resource: &'a str,
+    provider: &'a str,
+}
+
+impl Rolled<'_> {
+    fn is(&self, scope: &str, period: &str) -> bool {
+        self.scope == scope && self.period == period
+    }
+}
+
+/// The billed cost of a settlement: what the organization pays for nothing is left out.
+fn billed(row: &LedgerRow) -> Decimal {
+    if row.metered_only {
+        Decimal::ZERO
+    } else {
+        row.amount
+    }
+}
+
+/// What was billed, by the name `name` gives a settlement and its day.
+fn billed_by_day(ledger: &[LedgerRow], name: impl Fn(&LedgerRow) -> Option<String>) -> Sums {
+    let named = ledger.iter().filter_map(|row| Some((name(row)?, row)));
+    summed(named.map(|(name, row)| (format!("{name} {}", row.day), billed(row))))
+}
+
+/// The same out of the daily rollups of `scope`.
+fn rolled_by_day(rollups: &[Figure], scope: &str) -> Sums {
+    rolled(rollups, |row| {
+        let day = format!("{} {}", row.id, row.start);
+        row.is(scope, "day").then_some(day)
+    })
+}
+
+/// Relations 1 and 2: the organizations, their teams and the keys hold what the ledger does, but
+/// for the calls without a key.
+fn assert_scopes_hold_the_ledger(sheet: &Sheet, ledger: &[LedgerRow], rollups: &[Figure]) {
+    let orgs = rolled_by_day(rollups, "org");
+    let of_org = |row: &LedgerRow| Some(row.org.clone());
+    assert_eq!(billed_by_day(ledger, of_org), orgs, "relation 1");
+    let of_team = |row: &LedgerRow| Some(row.team.clone());
+    let teams = rolled_by_day(rollups, "team");
+    assert_eq!(billed_by_day(ledger, of_team), teams, "relation 1");
+    let of_their_teams = rolled(rollups, |row| {
+        let (org, _) = row.id.split_once(':')?;
+        let day = format!("{org} {}", row.start);
+        row.is("org_team", "day").then_some(day)
+    });
+    assert_eq!(of_their_teams, orgs, "relation 1");
+
+    let keys = rolled_by_day(rollups, "key");
+    let of_key = |row: &LedgerRow| row.key.clone();
+    assert_eq!(billed_by_day(ledger, of_key), keys, "relation 2");
+    let all: Decimal = ledger.iter().map(billed).sum();
+    let keyless = sheet.history.iter().filter(|past| past.key.is_none());
+    let keyless: Decimal = keyless.map(|past| past.amount).sum();
+    let keyed: Decimal = keys.values().sum();
+    assert_eq!(all - keyed, keyless, "relation 2");
+}
+
+/// Every kind of scope the rollups count in.
+const SCOPES: [&str; 8] = [
+    "org",
+    "team",
+    "org_team",
+    "key",
+    "project",
+    "membership",
+    "end_user",
+    "tag",
+];
+
+/// Relation 3: the days of a month make up the month, and those of a week the week.
+fn assert_days_make_up_longer_spans(sheet: &Sheet, rollups: &[Figure]) {
+    for scope in SCOPES {
+        let by_month = |period: &str| {
+            rolled(rollups, |row| {
+                let month = format!("{} {}", row.id, &row.start[..7]);
+                row.is(scope, period).then_some(month)
+            })
+        };
+        assert_eq!(by_month("day"), by_month("month"), "relation 3, {scope}");
+    }
+    let monday = jiff::civil::date(2026, 3, 30);
+    let sunday = jiff::civil::date(2026, 4, 5);
+    let week = rolled(rollups, |row| {
+        let inside = in_window(row.start.parse().unwrap(), monday, sunday);
+        (row.is("org", "day") && inside).then(|| "week".to_owned())
+    });
+    assert_eq!(week["week"], sheet.totals.week_of_30_march, "relation 3");
+}
+
+/// Relation 4: it is the same money by resource and by provider.
+fn assert_groupings_agree(ledger: &[LedgerRow], rollups: &[Figure]) {
+    let of =
+        |name: fn(&LedgerRow) -> String| summed(ledger.iter().map(|row| (name(row), billed(row))));
+    let by = |name: fn(&Rolled<'_>) -> String| {
+        rolled(rollups, |row| row.is("team", "day").then(|| name(row)))
+    };
+    let resources = by(|row| row.resource.to_owned());
+    let providers = by(|row| row.provider.to_owned());
+    assert_eq!(of(|row| row.resource.1.clone()), resources, "relation 4");
+    let of_providers = of(|row| row.provider.clone().unwrap_or_default());
+    assert_eq!(of_providers, providers, "relation 4");
+    let total = |sums: &Sums| sums.values().sum::<Decimal>();
+    assert_eq!(total(&resources), total(&providers), "relation 4");
+}
+
+/// Relation 9: a team spent what its `members` did, and what was spent by nobody or by a member
+/// who has left, settlement by settlement.
+fn assert_members_make_up_teams(
+    world: &World,
+    ledger: &[LedgerRow],
+    rollups: &[Figure],
+    members: &BTreeSet<String>,
+) {
+    let of_members = rolled(rollups, |row| {
+        let (team, _) = row.id.split_once('/')?;
+        (row.is("membership", "day") && members.contains(row.id)).then(|| team.to_owned())
+    });
+    let is_of_member = |row: &&LedgerRow| {
+        let membership = row.membership.as_ref();
+        membership.is_some_and(|membership| members.contains(membership))
+    };
+    let others: Vec<&LedgerRow> = ledger.iter().filter(|row| !is_of_member(row)).collect();
+    let of_others = summed(others.iter().map(|row| (row.team.clone(), billed(row))));
+    let teams = rolled(rollups, |row| {
+        row.is("team", "day").then(|| row.id.to_owned())
+    });
+    for (team, total) in &teams {
+        let part = |sums: &Sums| sums.get(team).copied().unwrap_or_default();
+        let parts = part(&of_members) + part(&of_others);
+        assert_eq!(parts, *total, "relation 9, {team}");
+    }
+    let of_others: BTreeSet<&str> = others.iter().map(|row| row.request.as_str()).collect();
+    let due = without_member(world, members);
+    assert_eq!(
+        of_others,
+        due.iter().map(String::as_str).collect(),
+        "relation 9"
+    );
+}
+
+/// The requests of the sheet that no one of `members` made.
+fn without_member(world: &World, members: &BTreeSet<String>) -> BTreeSet<String> {
+    let gone = |team: &str, user: &str| !members.contains(&format!("{team}/{user}"));
+    let past = world.past.iter().filter(|past| {
+        let user = past.user.as_ref();
+        user.is_none_or(|user| gone(&past.team, user))
+    });
+    let mut due: BTreeSet<String> = past.map(|past| format!("@{}", past.id)).collect();
+    for entry in &world.live {
+        let Some(owner) = entry.key.as_ref().map(|key| &world.sheet.keys[key]) else {
+            continue;
+        };
+        if gone(&owner.team, &owner.user) {
+            let settled = entry.settled.iter().enumerate();
+            let settled = settled.filter(|(_, charges)| !charges.is_empty());
+            due.extend(settled.map(|(at, _)| format!("@{}/{}", entry.id, at + 1)));
+        }
+    }
+    due
+}
+
+/// Relation 10: an account has settled what its scope was billed in its month, and only the call
+/// nobody knows the outcome of still holds a reservation.
+fn assert_accounts(world: &World, ledger: &[LedgerRow], accounts: &[Figure]) {
+    let sheet = &world.sheet;
+    let mut reserved = Sums::new();
+    for account in accounts {
+        let [_, scope, period, start] = account.row.as_slice() else {
+            panic!("not an account: {account:?}");
+        };
+        assert_eq!(period, "month", "{account:?}");
+        let value: Decimal = account.value.parse().unwrap();
+        match account.column.as_str() {
+            "settled" => {
+                let of_scope = ledger.iter().filter(|row| {
+                    let month = row.day.first_of_month().to_string();
+                    (row.org == *scope || row.team == *scope) && month == *start
+                });
+                let due: Decimal = of_scope.map(billed).sum();
+                assert_eq!(value, due, "relation 10, {account:?}");
+            }
+            "reserved" => *reserved.entry(scope.clone()).or_default() += value,
+            column => assert_eq!((column, value), ("adjustments", Decimal::ZERO)),
+        }
+    }
+    let mut due: Sums = sheet
+        .budgets
+        .keys()
+        .map(|name| (name.clone(), Decimal::ZERO))
+        .collect();
+    for entry in &world.live {
+        let (Some(held), Some(key)) = (&entry.held, &entry.key) else {
+            continue;
+        };
+        let team = &sheet.keys[key].team;
+        for scope in [team, &sheet.teams[team]] {
+            *due.get_mut(scope).unwrap() += sheet.charges[held].amount;
+        }
+    }
+    assert_eq!(reserved, due, "relation 10");
+}
+/// What the ledger, its rollups, the accounts and the log hold, against the sheet and against each
+/// other. What is off in the log goes into `findings`; the ledger has to be right.
+async fn read_store(world: &World, names: &Names, findings: &mut Findings) {
+    let mut conn = PgConnection::connect(&world.fx.db.url()).await.unwrap();
+    let ledger = ledger(&mut conn, names).await;
+    let mut due = due_live(&world.sheet, &world.live);
+    due.extend(due_past(world));
+    assert_eq!(differences(&due, &ledger_figures(world, &ledger)), []);
+
+    let rollups = rollups(&mut conn, names).await;
+    assert_eq!(differences(&rolled_up(&ledger), &rollups), []);
+    assert_scopes_hold_the_ledger(&world.sheet, &ledger, &rollups);
+    assert_days_make_up_longer_spans(&world.sheet, &rollups);
+    assert_groupings_agree(&ledger, &rollups);
+    let members = sqlx::query_scalar!("SELECT id FROM memberships")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    let members = members.iter().map(|id| names.symbolic(&id.to_string()));
+    assert_members_make_up_teams(world, &ledger, &rollups, &members.collect());
+    assert_accounts(world, &ledger, &budgets(&mut conn, names).await);
+
+    let log = log_rows(&mut conn, names).await;
+    assert_log_costs_what_was_settled(&ledger, &log);
+    let due = due_log(&world.sheet, &world.live);
+    findings.insert(
+        "F16".to_owned(),
+        Some(differences(&due, &log_figures(world, &log))),
+    );
+    read_log_rollups(world, &mut conn, names, &log, findings).await;
+}
+
+/// A request costs in the log what all its settlements together do in the ledger, and it took no
+/// less time than its answer did.
+fn assert_log_costs_what_was_settled(ledger: &[LedgerRow], log: &[LogRow]) {
+    let settled = summed(ledger.iter().map(|row| (row.request.clone(), row.amount)));
+    for row in log {
+        let settled = settled.get(&row.request).copied();
+        let due = settled.unwrap_or_default();
+        assert_eq!(row.cost.unwrap_or_default(), due, "{}", row.request);
+    }
+    let slow = log.iter().find(|row| row.request == "@L01/1").unwrap();
+    assert!(slow.duration_ms >= SLOW_ANSWER_MS, "{slow:?}");
+}
+
+/// The stand-in takes this long to answer L01.
+const SLOW_ANSWER_MS: i32 = 300;
+
+/// The summaries of the log against its rows, once they are written.
+async fn read_log_rollups(
+    world: &World,
+    conn: &mut PgConnection,
+    names: &Names,
+    log: &[LogRow],
+    findings: &mut Findings,
+) {
+    let mut due = log_rolled_up(log);
+    let decisions = world.sheet.decisions.iter();
+    let today = utc_day(jiff::Timestamp::now()).to_string();
+    due.extend(decisions.map(|(team, guardrail, decision, count)| {
+        let at = [today.as_str(), team, guardrail, decision];
+        Figure::new("F15/guardrail_rollups", &at, "count", &count.to_string())
+    }));
+    let until = Instant::now() + LOGGED;
+    let found = loop {
+        let found = log_rollups(conn, names).await;
+        let requests = found.iter().filter(|figure| figure.column == "requests");
+        let requests: Decimal = requests
+            .map(|of| Decimal::from_str(&of.value).unwrap())
+            .sum();
+        if requests == Decimal::from(log.len()) || Instant::now() > until {
+            break found;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let by_day_name = |mut figure: Figure| {
+        figure.row[0] = world.day_name(figure.row[0].parse().unwrap());
+        figure
+    };
+    let due: Vec<Figure> = due.into_iter().map(by_day_name).collect();
+    let found: Vec<Figure> = found.into_iter().map(by_day_name).collect();
+    for name in ["F09", "F11", "F15"] {
+        let of = |figures: &[Figure]| -> Vec<Figure> {
+            let of = figures
+                .iter()
+                .filter(|figure| figure.place.starts_with(name));
+            of.cloned().collect()
+        };
+        let differences = differences(&of(&due), &of(&found));
+        findings.insert(name.to_owned(), Some(differences));
+    }
+}
 /// The status of every request and how often each stand-in was asked, by entry.
 fn answers(world: &World, sent: &[Sent]) -> BTreeMap<String, (Vec<u16>, Vec<usize>)> {
     let asked = |id: &str| {
@@ -1550,13 +2793,234 @@ fn answers_due(live: &[Live]) -> BTreeMap<String, (Vec<u16>, Vec<usize>)> {
         .collect()
 }
 
-/// The proof itself: priced traffic through a real gateway.
+/// A stream can end without its closing event in two ways, and neither is a success: what was
+/// passed on is charged, and the log calls the request failed although its status is 200.
+#[tokio::test(flavor = "multi_thread")]
+async fn stream_endings_are_settled_as_registered() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let endings = sheet().endings;
+    let charges = sheet().charges;
+    let live: Vec<Live> = endings.iter().map(|ending| ending.live.clone()).collect();
+    let world = open_world(&litellm_test_suite::test_id!(), live.clone()).await;
+    let ids: Vec<&str> = live.iter().map(|entry| entry.id.as_str()).collect();
+    let sent = send_live(&world, &ids).await;
+    assert_eq!(answers(&world, &sent), answers_due(&live));
+
+    let names = world.names.with_requests(&sent);
+    wait_for_logs(&world, &sent).await.unwrap();
+    let mut conn = PgConnection::connect(&world.fx.db.url()).await.unwrap();
+    let ledger = ledger(&mut conn, &names).await;
+    let log = log_rows(&mut conn, &names).await;
+    for ending in &endings {
+        assert!(
+            !ending.source.is_empty(),
+            "{} has no source",
+            ending.live.id
+        );
+        let request = format!("@{}/1", ending.live.id);
+        let amount = charges[&ending.live.settled[0][0]].amount;
+        let settled: Vec<_> = ledger
+            .iter()
+            .filter(|row| row.request == request)
+            .map(|row| (row.basis.as_deref(), row.amount))
+            .collect();
+        assert_eq!(
+            settled,
+            [(Some(ending.basis.as_str()), amount)],
+            "{request}"
+        );
+        let logged: Vec<_> = log
+            .iter()
+            .filter(|row| row.request == request)
+            .map(|row| (row.outcome.as_str(), row.status, row.cost))
+            .collect();
+        let due = (ending.outcome.as_str(), Some(200), Some(amount));
+        assert_eq!(logged, [due], "{request}");
+    }
+}
+
+/// The traffic that is sent before the history is imported: it opens the accounts of both
+/// organizations, which an import adds to and does not open.
+const FIRST: [&str; 2] = ["L01", "L07"];
+
+/// The proof itself: priced traffic and imported history, read back in the ledger, its rollups
+/// and the log.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_figure_matches_or_is_registered() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
     let test = litellm_test_suite::test_id!();
-    let world = open_world(&test, sheet().live).await;
-    let ids: Vec<&str> = world.live.iter().map(|entry| entry.id.as_str()).collect();
-    let sent = send_live(&world, &ids).await;
+    let mut world = open_world(&test, sheet().live).await;
+    let mut sent = send_live(&world, &FIRST).await;
+    import_history(&mut world, &test).await;
+    let ids = world.live.iter().map(|entry| entry.id.as_str());
+    let rest: Vec<&str> = ids.filter(|id| !FIRST.contains(id)).collect();
+    sent.extend(send_live(&world, &rest).await);
+    world.let_go("@a2", "@leaver").await;
     assert_eq!(answers(&world, &sent), answers_due(&world.live));
+    wait_for_logs(&world, &sent).await.unwrap();
+
+    let mut findings = Findings::new();
+    let names = world.names_after(&sent).await;
+    read_store(&world, &names, &mut findings).await;
+    let file = dist_dir(&test).unwrap().join("findings.json");
+    std::fs::write(&file, serde_json::to_string_pretty(&findings).unwrap()).unwrap();
+    let verdicts = verdicts(&proof(), &findings);
+    assert_eq!(verdicts, Vec::<String>::new(), "{}", file.display());
+}
+/// A request nobody sent has no row, and the wait says which one it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_log_is_named() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let live: Vec<Live> = sheet()
+        .live
+        .into_iter()
+        .filter(|entry| entry.id == "L01")
+        .collect();
+    let world = open_world(&litellm_test_suite::test_id!(), live).await;
+    let mut sent = send_live(&world, &["L01"]).await;
+    assert_eq!(wait_for_logs(&world, &sent).await, Ok(()));
+    sent[0].request_ids.push(Ulid::new());
+    assert_eq!(
+        wait_for_logs(&world, &sent).await,
+        Err(vec!["@L01/2".to_owned()])
+    );
+}
+
+/// The comparison is worth something only when it sees each way a rollup can be wrong, and says
+/// no more than that.
+#[tokio::test(flavor = "multi_thread")]
+async fn broken_rollups_are_found() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let live: Vec<Live> = sheet()
+        .live
+        .into_iter()
+        .filter(|entry| entry.id == "L01")
+        .collect();
+    let world = open_world(&litellm_test_suite::test_id!(), live).await;
+    let sent = send_live(&world, &["L01"]).await;
+    let names = world.names_after(&sent).await;
+    let mut conn = PgConnection::connect(&world.fx.db.url()).await.unwrap();
+    let whole = rollups(&mut conn, &names).await;
+    assert_eq!(
+        differences(&rolled_up(&ledger(&mut conn, &names).await), &whole),
+        []
+    );
+
+    let of_team: Vec<Figure> = whole
+        .iter()
+        .filter(|figure| figure.row[..3] == ["team", "@a1", "day"])
+        .cloned()
+        .collect();
+    assert_eq!(
+        of_team.len(),
+        ROLLUP_COLUMNS.len(),
+        "one row of the team and the day"
+    );
+    let team = world.names.id("@a1").to_string();
+    for (how, mut due) in every_break(&world, &of_team) {
+        let mut tx = conn.begin().await.unwrap();
+        assert_eq!(how.apply(&mut tx, &team).await, 1, "{how:?}");
+        due.sort();
+        assert_eq!(
+            differences(&whole, &rollups(&mut tx, &names).await),
+            due,
+            "{how:?}"
+        );
+        tx.rollback().await.unwrap();
+    }
+}
+
+/// Each way to break the row `of_team`, with exactly what is off afterwards.
+fn every_break(world: &World, of_team: &[Figure]) -> Vec<(Break, Vec<Difference>)> {
+    let moved = |at: usize, to: &str| {
+        let mut row = of_team.to_vec();
+        row.iter_mut()
+            .for_each(|figure| to.clone_into(&mut figure.row[at]));
+        row
+    };
+    let today: Date = of_team[0].row[3].parse().unwrap();
+    let tomorrow = today.tomorrow().unwrap().to_string();
+    let missing = || of_team.iter().cloned().map(Difference::Missing);
+    let extra = |row: Vec<Figure>| row.into_iter().map(Difference::Extra);
+    let cost = of_team.iter().find(|figure| figure.column == COST).unwrap();
+    let raised = Decimal::from_str(&cost.value).unwrap() + SMALLEST;
+    let changed = Difference::Changed {
+        expected: cost.clone(),
+        actual: raised.to_string(),
+    };
+    let unused = "@org-b";
+    vec![
+        (Break::Drop, missing().collect::<Vec<_>>()),
+        (
+            Break::Add(world.names.id(unused)),
+            extra(moved(5, unused)).collect(),
+        ),
+        (Break::Raise, vec![changed]),
+        (
+            Break::NextDay,
+            missing().chain(extra(moved(3, &tomorrow))).collect(),
+        ),
+        (
+            Break::Team(world.names.id("@a2")),
+            missing().chain(extra(moved(1, "@a2"))).collect(),
+        ),
+    ]
+}
+
+/// The last digit an amount is kept with.
+const SMALLEST: Decimal = Decimal::from_parts(1, 0, 0, false, 10);
+
+/// The ways the row of a team and a day is broken.
+#[derive(Debug)]
+enum Break {
+    Drop,
+    /// The same row once more, for another resource.
+    Add(Ulid),
+    /// The amount is one of its last digit higher.
+    Raise,
+    NextDay,
+    /// The row counts for this team.
+    Team(Ulid),
+}
+
+impl Break {
+    /// Breaks the row and gives how many rows that touched.
+    async fn apply(&self, conn: &mut PgConnection, team: &str) -> u64 {
+        let done = match self {
+            Break::Drop => {
+                sqlx::query!("DELETE FROM spend_rollups WHERE scope_type = 'team' AND scope_id = $1 AND period_type = 'day'", team)
+                    .execute(conn)
+                    .await
+            }
+            Break::Add(resource) => {
+                sqlx::query!(
+                    "INSERT INTO spend_rollups (scope_type, scope_id, period_type, period_start, resource_kind, resource_id, provider,
+                                                cost, metered_only_cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, requests)
+                     SELECT scope_type, scope_id, period_type, period_start, resource_kind, $2, provider,
+                            cost, metered_only_cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, requests
+                       FROM spend_rollups WHERE scope_type = 'team' AND scope_id = $1 AND period_type = 'day'",
+                    team,
+                    Uuid::from(*resource)
+                )
+                .execute(conn)
+                .await
+            }
+            Break::Raise => {
+                sqlx::query!("UPDATE spend_rollups SET cost = cost + $2 WHERE scope_type = 'team' AND scope_id = $1 AND period_type = 'day'", team, SMALLEST)
+                    .execute(conn)
+                    .await
+            }
+            Break::NextDay => {
+                sqlx::query!("UPDATE spend_rollups SET period_start = period_start + 1 WHERE scope_type = 'team' AND scope_id = $1 AND period_type = 'day'", team)
+                    .execute(conn)
+                    .await
+            }
+            Break::Team(to) => {
+                sqlx::query!("UPDATE spend_rollups SET scope_id = $2 WHERE scope_type = 'team' AND scope_id = $1 AND period_type = 'day'", team, to.to_string())
+                    .execute(conn)
+                    .await
+            }
+        };
+        done.unwrap().rows_affected()
+    }
 }

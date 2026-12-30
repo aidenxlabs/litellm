@@ -132,6 +132,10 @@
       "usage": {
         "call": 1
       },
+      "counted": {
+        "input": 27,
+        "output": 31
+      },
       "amount": "0.003",
       "_source": "one call of the agent; its tokens are a quarter of the characters, rounded up: 105 of the parameters and 122 of the answer"
     },
@@ -728,6 +732,80 @@
       "project": null
     }
   },
+  "endings": [
+    {
+      "live": {
+        "id": "L21",
+        "what": "a stream whose connection closes after its first text, without a closing event",
+        "key": "@k1",
+        "statuses": [
+          200
+        ],
+        "settled": [
+          [
+            "P"
+          ]
+        ],
+        "log_cost": [
+          "0.000147"
+        ],
+        "requests": [
+          "chat_stream"
+        ],
+        "served_by": [
+          {
+            "provider": "openai",
+            "model": "o3-mini",
+            "replies": [
+              "stream_that_stops"
+            ]
+          }
+        ],
+        "received": [
+          1
+        ]
+      },
+      "basis": "partial_evidence",
+      "outcome": "upstream_error",
+      "_source": "a body that ends without a terminal event is a lost connection (crates/infra-providers-core/src/events.rs, sse_items), a failure after the first text was passed on settles on what was passed on (crates/app/src/inference/stream.rs, Feed::next and Ending::Partial), and status 200 with an error code is an upstream_error (crates/domain/src/request_log/outcome.rs, classify_outcome)"
+    },
+    {
+      "live": {
+        "id": "L25",
+        "what": "a stream that says after its first text that the provider failed",
+        "key": "@k1",
+        "statuses": [
+          200
+        ],
+        "settled": [
+          [
+            "P"
+          ]
+        ],
+        "log_cost": [
+          "0.000147"
+        ],
+        "requests": [
+          "chat_stream"
+        ],
+        "served_by": [
+          {
+            "provider": "openai",
+            "model": "o3-mini",
+            "replies": [
+              "stream_that_fails"
+            ]
+          }
+        ],
+        "received": [
+          1
+        ]
+      },
+      "basis": "partial_evidence",
+      "outcome": "upstream_error",
+      "_source": "an error event is a failure of the upstream (crates/app/src/inference/stream.rs, Feed::admit), and from there as in L21"
+    }
+  ],
   "live": [
     {
       "id": "L01",
@@ -1647,6 +1725,20 @@
     "currency": "EUR",
     "billing_period_start": "2026-01-31"
   },
+  "decisions": [
+    [
+      "@a1",
+      "@guardrail",
+      "success",
+      1
+    ],
+    [
+      "@a1",
+      "@guardrail",
+      "intervened",
+      1
+    ]
+  ],
   "totals": {
     "live": {
       "@k1": {

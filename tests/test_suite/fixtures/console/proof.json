@@ -1296,7 +1296,73 @@
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "changed": {
+            "expected": {
+              "place": "F16/request_logs",
+              "row": [
+                "@L10/1"
+              ],
+              "column": "input_tokens",
+              "value": "1256"
+            },
+            "actual": "1240"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F16/request_logs",
+              "row": [
+                "@L11/1"
+              ],
+              "column": "input_tokens",
+              "value": "688"
+            },
+            "actual": "640"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F16/request_logs",
+              "row": [
+                "@L17/1"
+              ],
+              "column": "input_tokens",
+              "value": "48"
+            },
+            "actual": "16"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F16/request_logs",
+              "row": [
+                "@L24/1"
+              ],
+              "column": "input_tokens",
+              "value": "27"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F16/request_logs",
+              "row": [
+                "@L24/1"
+              ],
+              "column": "output_tokens",
+              "value": "31"
+            },
+            "actual": "0"
+          }
+        }
+      ]
     },
     "F17": {
       "status": "unproven",

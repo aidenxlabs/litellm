@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT id FROM catalog_versions\n                    WHERE is_active AND doc_kind = 'price_catalog') AS \"catalog!\",\n                  (SELECT max(revision) FROM price_override_versions) AS \"overrides!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "catalog!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "overrides!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "aad105fe73f66fa3aefd1b497e1e9944865f9cffc520f9546774d4e14db11285"
+}

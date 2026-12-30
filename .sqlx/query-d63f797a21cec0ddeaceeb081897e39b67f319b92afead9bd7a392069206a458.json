@@ -1,0 +1,225 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.request_id, (e.event_at AT TIME ZONE 'UTC')::date::text AS \"day!\", e.org_id,\n                  e.team_id, e.key_id, e.user_id, e.project_id, e.end_user_id, o.membership_id,\n                  o.tag_ids, e.resource_kind, e.resource_id, e.provider, e.origin, e.charge_policy,\n                  e.settlement_basis, e.cost, e.detail\n             FROM spend_events e JOIN billing_operations o ON o.id = e.operation_id\n            ORDER BY e.event_at, e.event_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "request_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "request_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "day!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "org_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "org_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "team_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "team_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "key_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "key_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "end_user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "end_user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "membership_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "membership_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "tag_ids",
+        "type_info": "UuidArray",
+        "origin": {
+          "Table": {
+            "table": "billing_operations",
+            "name": "tag_ids"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "resource_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "resource_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "resource_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "resource_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "origin",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "charge_policy",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "charge_policy"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "settlement_basis",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "settlement_basis"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "cost",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "cost"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "detail",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "spend_events",
+            "name": "detail"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "d63f797a21cec0ddeaceeb081897e39b67f319b92afead9bd7a392069206a458"
+}

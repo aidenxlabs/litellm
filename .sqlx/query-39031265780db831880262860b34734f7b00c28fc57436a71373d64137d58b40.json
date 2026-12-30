@@ -1,0 +1,93 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT scope_kind, scope_id, period_type, period_start::text AS \"start!\", settled,\n                  reserved, adjustments\n             FROM budget_accounts WHERE resource_kind IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "scope_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "scope_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "scope_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "scope_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "period_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "period_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "start!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "settled",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "settled"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "reserved",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "reserved"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "adjustments",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "budget_accounts",
+            "name": "adjustments"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "39031265780db831880262860b34734f7b00c28fc57436a71373d64137d58b40"
+}
