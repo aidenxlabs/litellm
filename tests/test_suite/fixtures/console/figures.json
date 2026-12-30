@@ -1717,6 +1717,58 @@
       "amount": "0.32"
     }
   ],
+  "routed": [
+    {
+      "at": "2026-03-10T12:00:00Z",
+      "cost": "0.01",
+      "baseline": "0.05",
+      "tokens": 150
+    },
+    {
+      "at": "2026-03-10T12:01:00Z",
+      "cost": "0.02",
+      "baseline": "0.05",
+      "tokens": 150
+    },
+    {
+      "at": "2026-03-10T12:02:00Z",
+      "cost": "0.03",
+      "baseline": "0.05",
+      "tokens": 150
+    },
+    {
+      "at": "2026-03-10T12:03:00Z",
+      "cost": "0.04",
+      "baseline": "0.05",
+      "tokens": 150
+    }
+  ],
+  "judged": [
+    {
+      "outcome": "tie",
+      "judge_cost": "0.01",
+      "shadow_cost": "0.02",
+      "real_cost": "0.03"
+    },
+    {
+      "outcome": "tie",
+      "judge_cost": "0.01",
+      "shadow_cost": "0.02",
+      "real_cost": "0.03"
+    },
+    {
+      "outcome": "real",
+      "judge_cost": "0.01",
+      "shadow_cost": "0.02",
+      "real_cost": "0.03"
+    },
+    {
+      "outcome": "shadow",
+      "judge_cost": "0.01",
+      "shadow_cost": "0.02",
+      "real_cost": "0.03"
+    }
+  ],
   "subscription": {
     "name": "fig-subscription",
     "provider": "chatgpt",
@@ -1840,5 +1892,9877 @@
       }
     },
     "week_of_30_march": "0.1230011"
+  },
+  "reads": [
+    {
+      "figure": "F01",
+      "caller": "@admin",
+      "what": "org org-a april",
+      "path": "/admin/v1/spend?scope_type=org&scope_id=@org-a&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@admin",
+      "what": "org org-b april",
+      "path": "/admin/v1/spend?scope_type=org&scope_id=@org-b&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@admin",
+      "what": "org org-a april by provider",
+      "path": "/admin/v1/spend?scope_type=org&scope_id=@org-a&from=2026-04-01&to=2026-05-01&group_by=provider",
+      "key": [
+        "period_start",
+        "provider"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@admin",
+      "what": "org org-b april by provider",
+      "path": "/admin/v1/spend?scope_type=org&scope_id=@org-b&from=2026-04-01&to=2026-05-01&group_by=provider",
+      "key": [
+        "period_start",
+        "provider"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@dual",
+      "what": "team a1 april",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@a1&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@dual",
+      "what": "team b1 april",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@b1&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "team a1 april by user",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@a1&from=2026-04-01&to=2026-05-01&group_by=user",
+      "key": [
+        "period_start",
+        "user_id",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "team a2 april by user",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@a2&from=2026-04-01&to=2026-05-01&group_by=user",
+      "key": [
+        "period_start",
+        "user_id",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "team b1 april by user",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@b1&from=2026-04-01&to=2026-05-01&group_by=user",
+      "key": [
+        "period_start",
+        "user_id",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "user member april",
+      "path": "/admin/v1/spend?scope_type=user&scope_id=@member&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "user leaver april",
+      "path": "/admin/v1/spend?scope_type=user&scope_id=@leaver&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "user dual april",
+      "path": "/admin/v1/spend?scope_type=user&scope_id=@dual&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@org_admin",
+      "what": "tag t1 april",
+      "path": "/admin/v1/spend?scope_type=tag&scope_id=@t1&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@org_admin",
+      "what": "tag t2 april",
+      "path": "/admin/v1/spend?scope_type=tag&scope_id=@t2&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@org_admin",
+      "what": "org org-a april",
+      "path": "/admin/v1/spend?scope_type=org&scope_id=@org-a&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@team_admin",
+      "what": "team a1 april",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@a1&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@member",
+      "what": "user member april",
+      "path": "/admin/v1/spend?scope_type=user&scope_id=@member&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@team_admin",
+      "what": "user member april",
+      "path": "/admin/v1/spend?scope_type=user&scope_id=@member&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "key k1 april",
+      "path": "/admin/v1/spend?scope_type=key&scope_id=@k1&from=2026-04-01&to=2026-05-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@admin",
+      "what": "org org-a today",
+      "path": "/admin/v1/spend?scope_type=org&scope_id=@org-a&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@admin",
+      "what": "org org-b today",
+      "path": "/admin/v1/spend?scope_type=org&scope_id=@org-b&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@admin",
+      "what": "org org-a today by provider",
+      "path": "/admin/v1/spend?scope_type=org&scope_id=@org-a&from={live_day}&to={live_day+1}&group_by=provider",
+      "key": [
+        "period_start",
+        "provider"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@admin",
+      "what": "org org-b today by provider",
+      "path": "/admin/v1/spend?scope_type=org&scope_id=@org-b&from={live_day}&to={live_day+1}&group_by=provider",
+      "key": [
+        "period_start",
+        "provider"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@dual",
+      "what": "team a1 today",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@a1&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@dual",
+      "what": "team b1 today",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@b1&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "team a1 today by user",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@a1&from={live_day}&to={live_day+1}&group_by=user",
+      "key": [
+        "period_start",
+        "user_id",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "team a2 today by user",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@a2&from={live_day}&to={live_day+1}&group_by=user",
+      "key": [
+        "period_start",
+        "user_id",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "team b1 today by user",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@b1&from={live_day}&to={live_day+1}&group_by=user",
+      "key": [
+        "period_start",
+        "user_id",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "user member today",
+      "path": "/admin/v1/spend?scope_type=user&scope_id=@member&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "user leaver today",
+      "path": "/admin/v1/spend?scope_type=user&scope_id=@leaver&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "user dual today",
+      "path": "/admin/v1/spend?scope_type=user&scope_id=@dual&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@org_admin",
+      "what": "tag t1 today",
+      "path": "/admin/v1/spend?scope_type=tag&scope_id=@t1&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@org_admin",
+      "what": "tag t2 today",
+      "path": "/admin/v1/spend?scope_type=tag&scope_id=@t2&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@org_admin",
+      "what": "org org-a today",
+      "path": "/admin/v1/spend?scope_type=org&scope_id=@org-a&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@team_admin",
+      "what": "team a1 today",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@a1&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@member",
+      "what": "user member today",
+      "path": "/admin/v1/spend?scope_type=user&scope_id=@member&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@team_admin",
+      "what": "user member today",
+      "path": "/admin/v1/spend?scope_type=user&scope_id=@member&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "key k1 today",
+      "path": "/admin/v1/spend?scope_type=key&scope_id=@k1&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "key k2 today",
+      "path": "/admin/v1/spend?scope_type=key&scope_id=@k2&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "key k2w today",
+      "path": "/admin/v1/spend?scope_type=key&scope_id=@k2w&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "key kp today",
+      "path": "/admin/v1/spend?scope_type=key&scope_id=@kp&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "key kr today",
+      "path": "/admin/v1/spend?scope_type=key&scope_id=@kr&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "key k3 today",
+      "path": "/admin/v1/spend?scope_type=key&scope_id=@k3&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "bulk",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@b1&from=2026-05-01&to=2026-11-27",
+      "key": [
+        "period_start",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "project p1 today",
+      "path": "/admin/v1/spend?scope_type=project&scope_id=@p1&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "end_user end today",
+      "path": "/admin/v1/spend?scope_type=end_user&scope_id=@end&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "agent agent today",
+      "path": "/admin/v1/spend?scope_type=agent&scope_id=@agent&from={live_day}&to={live_day+1}",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@org_admin",
+      "what": "team of another organization",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@b1&from=2026-04-01&to=2026-05-01",
+      "key": [],
+      "columns": [],
+      "status": 404
+    },
+    {
+      "figure": "F02",
+      "caller": "@team_admin",
+      "what": "another team",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@a2&from=2026-04-01&to=2026-05-01",
+      "key": [],
+      "columns": [],
+      "status": 404
+    },
+    {
+      "figure": "F02",
+      "caller": "@member",
+      "what": "another user",
+      "path": "/admin/v1/spend?scope_type=user&scope_id=@leaver&from=2026-04-01&to=2026-05-01",
+      "key": [],
+      "columns": [],
+      "status": 404
+    },
+    {
+      "figure": "F03",
+      "caller": "@admin",
+      "what": "this month",
+      "path": "/admin/v1/keys/usage?ids=@k1,@kp,@kb,@kr,@k2,@k2w,@k3",
+      "key": [
+        "key_id"
+      ],
+      "columns": [
+        "spend_month",
+        "last_used_on"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/model-insights?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "requests",
+        "successful_requests",
+        "failed_requests",
+        "spend",
+        "prompt_tokens",
+        "completion_tokens"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@admin",
+      "what": "april",
+      "path": "/admin/v1/analytics/model-insights?from=2026-04-01&to=2026-04-30",
+      "key": [
+        "period",
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "spend"
+      ]
+    },
+    {
+      "figure": "F08",
+      "caller": "@admin",
+      "what": "requests",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "day"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/requests/items"
+    },
+    {
+      "figure": "F08",
+      "caller": "@admin",
+      "what": "errors by status",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "http_status"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/errors_by_status/items"
+    },
+    {
+      "figure": "F08",
+      "caller": "@admin",
+      "what": "cache",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id"
+      ],
+      "columns": [
+        "requests",
+        "cache_hits"
+      ],
+      "rows": "/cache/items"
+    },
+    {
+      "figure": "F13",
+      "caller": "@admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/cache?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id"
+      ],
+      "columns": [
+        "requests",
+        "cache_hits"
+      ]
+    },
+    {
+      "figure": "F09",
+      "caller": "@admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/requests?from={live_day}&to={live_day}",
+      "key": [
+        "day",
+        "group"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F09",
+      "caller": "@admin",
+      "what": "by status",
+      "path": "/admin/v1/analytics/requests?from={live_day}&to={live_day}&group_by=status",
+      "key": [
+        "day",
+        "group"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F10",
+      "caller": "@admin",
+      "what": "by status",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "http_status"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/by_status/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@admin",
+      "what": "top_keys",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_keys/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@admin",
+      "what": "top_teams",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_teams/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@admin",
+      "what": "top_users",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_users/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@admin",
+      "what": "top_groups",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_groups/items"
+    },
+    {
+      "figure": "F12",
+      "caller": "@admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/user-agents?from={live_day}&to={live_day}",
+      "key": [
+        "client_kind"
+      ],
+      "columns": [
+        "dau",
+        "wau",
+        "mau"
+      ],
+      "rows": "/activity/items"
+    },
+    {
+      "figure": "F12",
+      "caller": "@admin",
+      "what": "users today",
+      "path": "/admin/v1/analytics/user-agents?from={live_day}&to={live_day}",
+      "key": [
+        "client_kind",
+        "user_id"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/users/items"
+    },
+    {
+      "figure": "F14",
+      "caller": "@admin",
+      "what": "prompt caching",
+      "path": "/admin/v1/analytics/prompt-caching?from={live_day}&to={live_day}",
+      "key": [
+        "day"
+      ],
+      "columns": [
+        "input_uncached_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F14",
+      "caller": "@admin",
+      "what": "leaky keys",
+      "path": "/admin/v1/analytics/prompt-caching/leaky-keys?from={live_day}&to={live_day}",
+      "key": [
+        "key_id"
+      ],
+      "columns": [
+        "cache_write_tokens",
+        "requests"
+      ]
+    },
+    {
+      "figure": "F11",
+      "caller": "@admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/tools?from={live_day}&to={live_day}",
+      "key": [
+        "mcp_server_id",
+        "tool_name"
+      ],
+      "columns": [
+        "calls",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F15",
+      "caller": "@admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/guardrails?from={live_day}&to={live_day}",
+      "key": [
+        "guardrail_id",
+        "decision"
+      ],
+      "columns": [
+        "count"
+      ]
+    },
+    {
+      "figure": "F15",
+      "caller": "@admin",
+      "what": "of one guardrail",
+      "path": "/admin/v1/analytics/guardrails/@guardrail?from={live_day}&to={live_day}",
+      "key": [
+        "guardrail_id",
+        "decision"
+      ],
+      "columns": [
+        "count"
+      ]
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "list",
+      "path": "/admin/v1/request-logs?from={live_day}T00:00:00Z&to={live_day+1}T00:00:00Z",
+      "key": [
+        "request_id"
+      ],
+      "columns": [
+        "http_status",
+        "provider",
+        "served_group_id",
+        "cache_hit"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@org_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/model-insights?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "requests",
+        "successful_requests",
+        "failed_requests",
+        "spend",
+        "prompt_tokens",
+        "completion_tokens"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@org_admin",
+      "what": "april",
+      "path": "/admin/v1/analytics/model-insights?from=2026-04-01&to=2026-04-30",
+      "key": [
+        "period",
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "spend"
+      ]
+    },
+    {
+      "figure": "F08",
+      "caller": "@org_admin",
+      "what": "requests",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "day"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/requests/items"
+    },
+    {
+      "figure": "F08",
+      "caller": "@org_admin",
+      "what": "errors by status",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "http_status"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/errors_by_status/items"
+    },
+    {
+      "figure": "F08",
+      "caller": "@org_admin",
+      "what": "cache",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id"
+      ],
+      "columns": [
+        "requests",
+        "cache_hits"
+      ],
+      "rows": "/cache/items"
+    },
+    {
+      "figure": "F13",
+      "caller": "@org_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/cache?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id"
+      ],
+      "columns": [
+        "requests",
+        "cache_hits"
+      ]
+    },
+    {
+      "figure": "F09",
+      "caller": "@org_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/requests?from={live_day}&to={live_day}",
+      "key": [
+        "day",
+        "group"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F09",
+      "caller": "@org_admin",
+      "what": "by status",
+      "path": "/admin/v1/analytics/requests?from={live_day}&to={live_day}&group_by=status",
+      "key": [
+        "day",
+        "group"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F10",
+      "caller": "@org_admin",
+      "what": "by status",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "http_status"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/by_status/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@org_admin",
+      "what": "top_keys",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_keys/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@org_admin",
+      "what": "top_teams",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_teams/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@org_admin",
+      "what": "top_users",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_users/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@org_admin",
+      "what": "top_groups",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_groups/items"
+    },
+    {
+      "figure": "F12",
+      "caller": "@org_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/user-agents?from={live_day}&to={live_day}",
+      "key": [
+        "client_kind"
+      ],
+      "columns": [
+        "dau",
+        "wau",
+        "mau"
+      ],
+      "rows": "/activity/items"
+    },
+    {
+      "figure": "F12",
+      "caller": "@org_admin",
+      "what": "users today",
+      "path": "/admin/v1/analytics/user-agents?from={live_day}&to={live_day}",
+      "key": [
+        "client_kind",
+        "user_id"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/users/items"
+    },
+    {
+      "figure": "F14",
+      "caller": "@org_admin",
+      "what": "prompt caching",
+      "path": "/admin/v1/analytics/prompt-caching?from={live_day}&to={live_day}",
+      "key": [
+        "day"
+      ],
+      "columns": [
+        "input_uncached_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F14",
+      "caller": "@org_admin",
+      "what": "leaky keys",
+      "path": "/admin/v1/analytics/prompt-caching/leaky-keys?from={live_day}&to={live_day}",
+      "key": [
+        "key_id"
+      ],
+      "columns": [
+        "cache_write_tokens",
+        "requests"
+      ]
+    },
+    {
+      "figure": "F11",
+      "caller": "@org_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/tools?from={live_day}&to={live_day}",
+      "key": [
+        "mcp_server_id",
+        "tool_name"
+      ],
+      "columns": [
+        "calls",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F15",
+      "caller": "@org_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/guardrails?from={live_day}&to={live_day}",
+      "key": [
+        "guardrail_id",
+        "decision"
+      ],
+      "columns": [
+        "count"
+      ]
+    },
+    {
+      "figure": "F15",
+      "caller": "@org_admin",
+      "what": "of one guardrail",
+      "path": "/admin/v1/analytics/guardrails/@guardrail?from={live_day}&to={live_day}",
+      "key": [
+        "guardrail_id",
+        "decision"
+      ],
+      "columns": [
+        "count"
+      ]
+    },
+    {
+      "figure": "F16",
+      "caller": "@org_admin",
+      "what": "list",
+      "path": "/admin/v1/request-logs?from={live_day}T00:00:00Z&to={live_day+1}T00:00:00Z",
+      "key": [
+        "request_id"
+      ],
+      "columns": [
+        "http_status",
+        "provider",
+        "served_group_id",
+        "cache_hit"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@team_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/model-insights?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "requests",
+        "successful_requests",
+        "failed_requests",
+        "spend",
+        "prompt_tokens",
+        "completion_tokens"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@team_admin",
+      "what": "april",
+      "path": "/admin/v1/analytics/model-insights?from=2026-04-01&to=2026-04-30",
+      "key": [
+        "period",
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "spend"
+      ]
+    },
+    {
+      "figure": "F08",
+      "caller": "@team_admin",
+      "what": "requests",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "day"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/requests/items"
+    },
+    {
+      "figure": "F08",
+      "caller": "@team_admin",
+      "what": "errors by status",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "http_status"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/errors_by_status/items"
+    },
+    {
+      "figure": "F08",
+      "caller": "@team_admin",
+      "what": "cache",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id"
+      ],
+      "columns": [
+        "requests",
+        "cache_hits"
+      ],
+      "rows": "/cache/items"
+    },
+    {
+      "figure": "F13",
+      "caller": "@team_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/cache?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id"
+      ],
+      "columns": [
+        "requests",
+        "cache_hits"
+      ]
+    },
+    {
+      "figure": "F09",
+      "caller": "@team_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/requests?from={live_day}&to={live_day}",
+      "key": [
+        "day",
+        "group"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F09",
+      "caller": "@team_admin",
+      "what": "by status",
+      "path": "/admin/v1/analytics/requests?from={live_day}&to={live_day}&group_by=status",
+      "key": [
+        "day",
+        "group"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F10",
+      "caller": "@team_admin",
+      "what": "by status",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "http_status"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/by_status/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@team_admin",
+      "what": "top_keys",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_keys/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@team_admin",
+      "what": "top_teams",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_teams/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@team_admin",
+      "what": "top_users",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_users/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@team_admin",
+      "what": "top_groups",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_groups/items"
+    },
+    {
+      "figure": "F12",
+      "caller": "@team_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/user-agents?from={live_day}&to={live_day}",
+      "key": [
+        "client_kind"
+      ],
+      "columns": [
+        "dau",
+        "wau",
+        "mau"
+      ],
+      "rows": "/activity/items"
+    },
+    {
+      "figure": "F12",
+      "caller": "@team_admin",
+      "what": "users today",
+      "path": "/admin/v1/analytics/user-agents?from={live_day}&to={live_day}",
+      "key": [
+        "client_kind",
+        "user_id"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/users/items"
+    },
+    {
+      "figure": "F14",
+      "caller": "@team_admin",
+      "what": "prompt caching",
+      "path": "/admin/v1/analytics/prompt-caching?from={live_day}&to={live_day}",
+      "key": [
+        "day"
+      ],
+      "columns": [
+        "input_uncached_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F14",
+      "caller": "@team_admin",
+      "what": "leaky keys",
+      "path": "/admin/v1/analytics/prompt-caching/leaky-keys?from={live_day}&to={live_day}",
+      "key": [
+        "key_id"
+      ],
+      "columns": [
+        "cache_write_tokens",
+        "requests"
+      ]
+    },
+    {
+      "figure": "F11",
+      "caller": "@team_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/tools?from={live_day}&to={live_day}",
+      "key": [
+        "mcp_server_id",
+        "tool_name"
+      ],
+      "columns": [
+        "calls",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F15",
+      "caller": "@team_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/guardrails?from={live_day}&to={live_day}",
+      "key": [
+        "guardrail_id",
+        "decision"
+      ],
+      "columns": [
+        "count"
+      ]
+    },
+    {
+      "figure": "F15",
+      "caller": "@team_admin",
+      "what": "of one guardrail",
+      "path": "/admin/v1/analytics/guardrails/@guardrail?from={live_day}&to={live_day}",
+      "key": [
+        "guardrail_id",
+        "decision"
+      ],
+      "columns": [
+        "count"
+      ]
+    },
+    {
+      "figure": "F16",
+      "caller": "@team_admin",
+      "what": "list",
+      "path": "/admin/v1/request-logs?from={live_day}T00:00:00Z&to={live_day+1}T00:00:00Z",
+      "key": [
+        "request_id"
+      ],
+      "columns": [
+        "http_status",
+        "provider",
+        "served_group_id",
+        "cache_hit"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@dual",
+      "what": "today",
+      "path": "/admin/v1/analytics/model-insights?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "requests",
+        "successful_requests",
+        "failed_requests",
+        "spend",
+        "prompt_tokens",
+        "completion_tokens"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@dual",
+      "what": "april",
+      "path": "/admin/v1/analytics/model-insights?from=2026-04-01&to=2026-04-30",
+      "key": [
+        "period",
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "spend"
+      ]
+    },
+    {
+      "figure": "F08",
+      "caller": "@dual",
+      "what": "requests",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "day"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/requests/items"
+    },
+    {
+      "figure": "F08",
+      "caller": "@dual",
+      "what": "errors by status",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "http_status"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/errors_by_status/items"
+    },
+    {
+      "figure": "F08",
+      "caller": "@dual",
+      "what": "cache",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id"
+      ],
+      "columns": [
+        "requests",
+        "cache_hits"
+      ],
+      "rows": "/cache/items"
+    },
+    {
+      "figure": "F13",
+      "caller": "@dual",
+      "what": "today",
+      "path": "/admin/v1/analytics/cache?from={live_day}&to={live_day}",
+      "key": [
+        "model_group_id"
+      ],
+      "columns": [
+        "requests",
+        "cache_hits"
+      ]
+    },
+    {
+      "figure": "F09",
+      "caller": "@dual",
+      "what": "today",
+      "path": "/admin/v1/analytics/requests?from={live_day}&to={live_day}",
+      "key": [
+        "day",
+        "group"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F09",
+      "caller": "@dual",
+      "what": "by status",
+      "path": "/admin/v1/analytics/requests?from={live_day}&to={live_day}&group_by=status",
+      "key": [
+        "day",
+        "group"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F10",
+      "caller": "@dual",
+      "what": "by status",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "http_status"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/by_status/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@dual",
+      "what": "top_keys",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_keys/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@dual",
+      "what": "top_teams",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_teams/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@dual",
+      "what": "top_users",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_users/items"
+    },
+    {
+      "figure": "F10",
+      "caller": "@dual",
+      "what": "top_groups",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "requests",
+        "errors"
+      ],
+      "rows": "/top_groups/items"
+    },
+    {
+      "figure": "F12",
+      "caller": "@dual",
+      "what": "today",
+      "path": "/admin/v1/analytics/user-agents?from={live_day}&to={live_day}",
+      "key": [
+        "client_kind"
+      ],
+      "columns": [
+        "dau",
+        "wau",
+        "mau"
+      ],
+      "rows": "/activity/items"
+    },
+    {
+      "figure": "F12",
+      "caller": "@dual",
+      "what": "users today",
+      "path": "/admin/v1/analytics/user-agents?from={live_day}&to={live_day}",
+      "key": [
+        "client_kind",
+        "user_id"
+      ],
+      "columns": [
+        "requests"
+      ],
+      "rows": "/users/items"
+    },
+    {
+      "figure": "F14",
+      "caller": "@dual",
+      "what": "prompt caching",
+      "path": "/admin/v1/analytics/prompt-caching?from={live_day}&to={live_day}",
+      "key": [
+        "day"
+      ],
+      "columns": [
+        "input_uncached_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F14",
+      "caller": "@dual",
+      "what": "leaky keys",
+      "path": "/admin/v1/analytics/prompt-caching/leaky-keys?from={live_day}&to={live_day}",
+      "key": [
+        "key_id"
+      ],
+      "columns": [
+        "cache_write_tokens",
+        "requests"
+      ]
+    },
+    {
+      "figure": "F11",
+      "caller": "@dual",
+      "what": "today",
+      "path": "/admin/v1/analytics/tools?from={live_day}&to={live_day}",
+      "key": [
+        "mcp_server_id",
+        "tool_name"
+      ],
+      "columns": [
+        "calls",
+        "errors"
+      ]
+    },
+    {
+      "figure": "F15",
+      "caller": "@dual",
+      "what": "today",
+      "path": "/admin/v1/analytics/guardrails?from={live_day}&to={live_day}",
+      "key": [
+        "guardrail_id",
+        "decision"
+      ],
+      "columns": [
+        "count"
+      ]
+    },
+    {
+      "figure": "F15",
+      "caller": "@dual",
+      "what": "of one guardrail",
+      "path": "/admin/v1/analytics/guardrails/@guardrail?from={live_day}&to={live_day}",
+      "key": [
+        "guardrail_id",
+        "decision"
+      ],
+      "columns": [
+        "count"
+      ]
+    },
+    {
+      "figure": "F16",
+      "caller": "@dual",
+      "what": "list",
+      "path": "/admin/v1/request-logs?from={live_day}T00:00:00Z&to={live_day+1}T00:00:00Z",
+      "key": [
+        "request_id"
+      ],
+      "columns": [
+        "http_status",
+        "provider",
+        "served_group_id",
+        "cache_hit"
+      ]
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L01/1",
+      "path": "/admin/v1/request-logs/req_@L01/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L02/1",
+      "path": "/admin/v1/request-logs/req_@L02/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L03/1",
+      "path": "/admin/v1/request-logs/req_@L03/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L04/1",
+      "path": "/admin/v1/request-logs/req_@L04/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L05/1",
+      "path": "/admin/v1/request-logs/req_@L05/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L06/1",
+      "path": "/admin/v1/request-logs/req_@L06/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L07/1",
+      "path": "/admin/v1/request-logs/req_@L07/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L08/1",
+      "path": "/admin/v1/request-logs/req_@L08/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L09/1",
+      "path": "/admin/v1/request-logs/req_@L09/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L10/1",
+      "path": "/admin/v1/request-logs/req_@L10/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L11/1",
+      "path": "/admin/v1/request-logs/req_@L11/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L12/1",
+      "path": "/admin/v1/request-logs/req_@L12/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L13/1",
+      "path": "/admin/v1/request-logs/req_@L13/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L13/2",
+      "path": "/admin/v1/request-logs/req_@L13/2",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L14/1",
+      "path": "/admin/v1/request-logs/req_@L14/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L15/1",
+      "path": "/admin/v1/request-logs/req_@L15/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L16/1",
+      "path": "/admin/v1/request-logs/req_@L16/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L16/2",
+      "path": "/admin/v1/request-logs/req_@L16/2",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L17/1",
+      "path": "/admin/v1/request-logs/req_@L17/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L18/1",
+      "path": "/admin/v1/request-logs/req_@L18/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L18/2",
+      "path": "/admin/v1/request-logs/req_@L18/2",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L18/3",
+      "path": "/admin/v1/request-logs/req_@L18/3",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L18/4",
+      "path": "/admin/v1/request-logs/req_@L18/4",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L18/5",
+      "path": "/admin/v1/request-logs/req_@L18/5",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L19/1",
+      "path": "/admin/v1/request-logs/req_@L19/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L20/1",
+      "path": "/admin/v1/request-logs/req_@L20/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L22/1",
+      "path": "/admin/v1/request-logs/req_@L22/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L23/1",
+      "path": "/admin/v1/request-logs/req_@L23/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L23/2",
+      "path": "/admin/v1/request-logs/req_@L23/2",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of @L24/1",
+      "path": "/admin/v1/request-logs/req_@L24/1",
+      "key": [],
+      "columns": [
+        "cost_display"
+      ],
+      "rows": ""
+    },
+    {
+      "figure": "F07",
+      "caller": "@admin",
+      "what": "april",
+      "path": "/admin/v1/analytics/tags?from=2026-04-01&to=2026-04-30",
+      "key": [
+        "day",
+        "tag_id"
+      ],
+      "columns": [
+        "requests",
+        "prompt_tokens",
+        "completion_tokens",
+        "spend"
+      ]
+    },
+    {
+      "figure": "F07",
+      "caller": "@admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/tags?from={live_day}&to={live_day}",
+      "key": [
+        "day",
+        "tag_id"
+      ],
+      "columns": [
+        "requests",
+        "prompt_tokens",
+        "completion_tokens",
+        "spend"
+      ]
+    },
+    {
+      "figure": "F07",
+      "caller": "@org_admin",
+      "what": "april",
+      "path": "/admin/v1/analytics/tags?from=2026-04-01&to=2026-04-30",
+      "key": [
+        "day",
+        "tag_id"
+      ],
+      "columns": [
+        "requests",
+        "prompt_tokens",
+        "completion_tokens",
+        "spend"
+      ]
+    },
+    {
+      "figure": "F07",
+      "caller": "@org_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/tags?from={live_day}&to={live_day}",
+      "key": [
+        "day",
+        "tag_id"
+      ],
+      "columns": [
+        "requests",
+        "prompt_tokens",
+        "completion_tokens",
+        "spend"
+      ]
+    },
+    {
+      "figure": "F07",
+      "caller": "@dual",
+      "what": "april",
+      "path": "/admin/v1/analytics/tags?from=2026-04-01&to=2026-04-30",
+      "key": [
+        "day",
+        "tag_id"
+      ],
+      "columns": [
+        "requests",
+        "prompt_tokens",
+        "completion_tokens",
+        "spend"
+      ]
+    },
+    {
+      "figure": "F07",
+      "caller": "@dual",
+      "what": "today",
+      "path": "/admin/v1/analytics/tags?from={live_day}&to={live_day}",
+      "key": [
+        "day",
+        "tag_id"
+      ],
+      "columns": [
+        "requests",
+        "prompt_tokens",
+        "completion_tokens",
+        "spend"
+      ]
+    },
+    {
+      "figure": "F07",
+      "caller": "@team_admin",
+      "what": "today",
+      "path": "/admin/v1/analytics/tags?from={live_day}&to={live_day}",
+      "key": [
+        "day",
+        "tag_id"
+      ],
+      "columns": [
+        "requests",
+        "prompt_tokens",
+        "completion_tokens",
+        "spend"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@member",
+      "what": "refused",
+      "path": "/admin/v1/analytics/model-insights?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F07",
+      "caller": "@member",
+      "what": "refused",
+      "path": "/admin/v1/analytics/tags?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F08",
+      "caller": "@member",
+      "what": "refused",
+      "path": "/admin/v1/analytics/overview?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F09",
+      "caller": "@member",
+      "what": "refused",
+      "path": "/admin/v1/analytics/requests?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F10",
+      "caller": "@member",
+      "what": "refused",
+      "path": "/admin/v1/analytics/errors?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F11",
+      "caller": "@member",
+      "what": "refused",
+      "path": "/admin/v1/analytics/tools?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F12",
+      "caller": "@member",
+      "what": "refused",
+      "path": "/admin/v1/analytics/user-agents?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F13",
+      "caller": "@member",
+      "what": "refused",
+      "path": "/admin/v1/analytics/cache?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F14",
+      "caller": "@member",
+      "what": "refused",
+      "path": "/admin/v1/analytics/prompt-caching?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F15",
+      "caller": "@member",
+      "what": "refused",
+      "path": "/admin/v1/analytics/guardrails?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F14",
+      "caller": "@member",
+      "what": "leaky keys refused",
+      "path": "/admin/v1/analytics/prompt-caching/leaky-keys?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F15",
+      "caller": "@member",
+      "what": "one guardrail refused",
+      "path": "/admin/v1/analytics/guardrails/@guardrail?from={live_day}&to={live_day}",
+      "key": [],
+      "columns": [],
+      "status": 403
+    },
+    {
+      "figure": "F17",
+      "caller": "@admin",
+      "what": "o3-mini",
+      "path": "/admin/v1/pricing/estimate",
+      "key": [],
+      "columns": [
+        "total"
+      ],
+      "body": {
+        "model": "o3-mini",
+        "provider": "openai",
+        "usage": {
+          "input_uncached": 1240,
+          "output_text": 560,
+          "output_reasoning": 3480
+        }
+      },
+      "rows": ""
+    },
+    {
+      "figure": "F18",
+      "caller": "@admin",
+      "what": "march and april",
+      "path": "/admin/v1/subscription-accounts/usage?start_date=2026-03-01&end_date=2026-04-30",
+      "key": [
+        "account/name"
+      ],
+      "columns": [
+        "fixed_cost",
+        "account/currency"
+      ],
+      "rows": "/accounts"
+    },
+    {
+      "figure": "F20",
+      "caller": "@admin",
+      "what": "of an organization",
+      "path": "/admin/v1/policy-attachments/estimate-impact",
+      "key": [],
+      "columns": [
+        "affected_requests",
+        "truncated"
+      ],
+      "body": {
+        "policy": "fig-policy",
+        "owner_org_id": "@org-a",
+        "scope": "*",
+        "days": 1
+      },
+      "rows": ""
+    },
+    {
+      "figure": "F19",
+      "caller": "@admin",
+      "what": "router",
+      "path": "/admin/v1/router-profiles/@router-profile/benchmarks?start_date=2026-03-01&end_date=2026-03-31",
+      "key": [
+        "router"
+      ],
+      "columns": [
+        "turns",
+        "spend",
+        "saved_spend",
+        "baseline_spend",
+        "saved_percent",
+        "total_tokens",
+        "sessions"
+      ],
+      "rows": "/routers"
+    },
+    {
+      "figure": "F19",
+      "caller": "@admin",
+      "what": "evaluation",
+      "path": "/admin/v1/shadow-evals/@evaluation",
+      "key": [
+        "target_type"
+      ],
+      "columns": [
+        "outcomes/real",
+        "outcomes/shadow",
+        "outcomes/tie",
+        "outcomes/error",
+        "outcomes/judge_cost",
+        "outcomes/shadow_cost",
+        "verdicts/turns",
+        "verdicts/tie_rate_pct",
+        "verdicts/real_win_rate_pct",
+        "verdicts/shadow_win_rate_pct",
+        "verdicts/real_spend",
+        "verdicts/shadow_spend"
+      ],
+      "rows": "/legs"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "of a session",
+      "path": "/admin/v1/sessions/fig-talk/request-logs",
+      "key": [
+        "request_id"
+      ],
+      "columns": [
+        "http_status",
+        "provider",
+        "served_group_id"
+      ]
+    },
+    {
+      "figure": "F04",
+      "caller": "@admin",
+      "what": "org-a",
+      "path": "/admin/v1/budget-balances?scope_type=org&scope_id=@org-a",
+      "key": [
+        "scope_type",
+        "scope_id",
+        "period"
+      ],
+      "columns": [
+        "settled",
+        "reserved",
+        "adjustments",
+        "hard_limit"
+      ]
+    },
+    {
+      "figure": "F04",
+      "caller": "@admin",
+      "what": "a1",
+      "path": "/admin/v1/budget-balances?scope_type=team&scope_id=@a1",
+      "key": [
+        "scope_type",
+        "scope_id",
+        "period"
+      ],
+      "columns": [
+        "settled",
+        "reserved",
+        "adjustments",
+        "hard_limit"
+      ]
+    },
+    {
+      "figure": "F04",
+      "caller": "@admin",
+      "what": "b1",
+      "path": "/admin/v1/budget-balances?scope_type=team&scope_id=@b1",
+      "key": [
+        "scope_type",
+        "scope_id",
+        "period"
+      ],
+      "columns": [
+        "settled",
+        "reserved",
+        "adjustments",
+        "hard_limit"
+      ]
+    },
+    {
+      "figure": "F04",
+      "caller": "@admin",
+      "what": "kb",
+      "path": "/admin/v1/budget-balances?scope_type=key&scope_id=@kb",
+      "key": [
+        "scope_id"
+      ],
+      "columns": [
+        "settled"
+      ]
+    },
+    {
+      "figure": "F05",
+      "caller": "@org_admin",
+      "what": "april",
+      "path": "/admin/v1/spend/exports",
+      "key": [
+        "team_id",
+        "day",
+        "resource_kind",
+        "resource_id",
+        "provider"
+      ],
+      "columns": [
+        "cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ],
+      "rows": "file",
+      "body": {
+        "format": "csv",
+        "org_id": "@org-a",
+        "from": "2026-04-01",
+        "to": "2026-05-01"
+      }
+    }
+  ],
+  "expected": {
+    "F01/api/admin/org org-a april": {
+      "2026-04-01 | model_group | @o3-mini": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | model_group | @o3-mini": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | model_group | @o3-mini": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | model_group | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | model_group | @claude-haiku-4-5": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | model_group | @claude-haiku-4-5": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-13 | model_group | @o3-mini": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-14 | model_group | @o3-mini": [
+        "0.0600013",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-15 | model_group | @o3-mini": [
+        "0.0900023",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/admin/org org-b april": {
+      "2026-04-16 | model_group | @o3-mini": [
+        "0.0800019",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/admin/org org-a april by provider": {
+      "2026-04-01 | openai": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | openai": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | openai": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | openai": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | anthropic": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | anthropic": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-13 | openai": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-14 | ": [
+        "0.0600013",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-15 | openai": [
+        "0.0900023",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/admin/org org-b april by provider": {
+      "2026-04-16 | openai": [
+        "0.0800019",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/dual/team a1 april": {
+      "2026-04-01 | model_group | @o3-mini": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | model_group | @o3-mini": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | model_group | @o3-mini": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | model_group | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | model_group | @claude-haiku-4-5": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | model_group | @claude-haiku-4-5": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-13 | model_group | @o3-mini": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/dual/team b1 april": {
+      "2026-04-16 | model_group | @o3-mini": [
+        "0.0800019",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/team a1 april by user": {
+      "2026-04-01 | @member | @o3-mini": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | @member | @o3-mini": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | @member | @o3-mini": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | @member | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | @member | @claude-haiku-4-5": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | @member | @claude-haiku-4-5": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/team b1 april by user": {
+      "2026-04-16 | @dual | @o3-mini": [
+        "0.0800019",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/user member april": {
+      "2026-04-01 | model_group | @o3-mini": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | model_group | @o3-mini": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | model_group | @o3-mini": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | model_group | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | model_group | @claude-haiku-4-5": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | model_group | @claude-haiku-4-5": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/user leaver april": {
+      "2026-04-15 | model_group | @o3-mini": [
+        "0.0900023",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/user dual april": {
+      "2026-04-16 | model_group | @o3-mini": [
+        "0.0800019",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/org_admin/tag t1 april": {
+      "2026-04-10 | model_group | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/org_admin/tag t2 april": {
+      "2026-04-10 | model_group | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/org_admin/org org-a april": {
+      "2026-04-01 | model_group | @o3-mini": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | model_group | @o3-mini": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | model_group | @o3-mini": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | model_group | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | model_group | @claude-haiku-4-5": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | model_group | @claude-haiku-4-5": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-13 | model_group | @o3-mini": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-14 | model_group | @o3-mini": [
+        "0.0600013",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-15 | model_group | @o3-mini": [
+        "0.0900023",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/team_admin/team a1 april": {
+      "2026-04-01 | model_group | @o3-mini": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | model_group | @o3-mini": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | model_group | @o3-mini": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | model_group | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | model_group | @claude-haiku-4-5": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | model_group | @claude-haiku-4-5": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-13 | model_group | @o3-mini": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/member/user member april": {
+      "2026-04-01 | model_group | @o3-mini": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | model_group | @o3-mini": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | model_group | @o3-mini": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | model_group | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | model_group | @claude-haiku-4-5": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | model_group | @claude-haiku-4-5": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/team_admin/user member april": {
+      "2026-04-01 | model_group | @o3-mini": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | model_group | @o3-mini": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | model_group | @o3-mini": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | model_group | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | model_group | @claude-haiku-4-5": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | model_group | @claude-haiku-4-5": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/key k1 april": {
+      "2026-04-01 | model_group | @o3-mini": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | model_group | @o3-mini": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | model_group | @o3-mini": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | model_group | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | model_group | @claude-haiku-4-5": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | model_group | @claude-haiku-4-5": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-13 | model_group | @o3-mini": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/admin/org org-a today": {
+      "{live_day} | agent | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31",
+        "0",
+        "0"
+      ],
+      "{live_day} | mcp_tool | @mcp/echo": [
+        "0.0125",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L02": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L03": [
+        "0.0147016",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L04": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L05": [
+        "0.0647276",
+        "1",
+        "512",
+        "350",
+        "0",
+        "9216"
+      ],
+      "{live_day} | model_group | @fig-L06": [
+        "0.1141868",
+        "1",
+        "512",
+        "350",
+        "0",
+        "9216"
+      ],
+      "{live_day} | model_group | @fig-L09": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L10": [
+        "0.048208",
+        "2",
+        "1256",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11-next": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L12": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L13": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L16": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L17": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L18": [
+        "0.192787",
+        "5",
+        "4976",
+        "16169",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L19": [
+        "0.000147",
+        "1",
+        "16",
+        "9",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L23": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/admin/org org-b today": {
+      "{live_day} | model_group | @fig-L07": [
+        "0.0000143",
+        "1",
+        "11",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L08": [
+        "0.0003461",
+        "1",
+        "14",
+        "45",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @o3-mini": [
+        "0.01",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/admin/org org-a today by provider": {
+      "{live_day} | ": [
+        "0.0155",
+        "3",
+        "27",
+        "31",
+        "0",
+        "0"
+      ],
+      "{live_day} | anthropic": [
+        "0.2203528",
+        "4",
+        "2304",
+        "1460",
+        "24576",
+        "18432"
+      ],
+      "{live_day} | openai": [
+        "0.5450916",
+        "23",
+        "14424",
+        "44838",
+        "12288",
+        "0"
+      ]
+    },
+    "F01/api/admin/org org-b today by provider": {
+      "{live_day} | cohere": [
+        "0.0000143",
+        "1",
+        "11",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | openai": [
+        "0.0103461",
+        "2",
+        "14",
+        "45",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/dual/team a1 today": {
+      "{live_day} | agent | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31",
+        "0",
+        "0"
+      ],
+      "{live_day} | mcp_tool | @mcp/echo": [
+        "0.0125",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L02": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L03": [
+        "0.0147016",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L09": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L10": [
+        "0.048208",
+        "2",
+        "1256",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11-next": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L12": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L13": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L16": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L17": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L18": [
+        "0.192787",
+        "5",
+        "4976",
+        "16169",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L19": [
+        "0.000147",
+        "1",
+        "16",
+        "9",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L23": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/dual/team b1 today": {
+      "{live_day} | model_group | @fig-L07": [
+        "0.0000143",
+        "1",
+        "11",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L08": [
+        "0.0003461",
+        "1",
+        "14",
+        "45",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @o3-mini": [
+        "0.01",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/team a1 today by user": {
+      "{live_day} | @member | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L02": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L03": [
+        "0.0147016",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L09": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L10": [
+        "0.048208",
+        "2",
+        "1256",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L11": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L11-next": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L12": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L13": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L16": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L17": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L18": [
+        "0.192787",
+        "5",
+        "4976",
+        "16169",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L19": [
+        "0.000147",
+        "1",
+        "16",
+        "9",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @fig-L23": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @member | @mcp/echo": [
+        "0.0125",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/team b1 today by user": {
+      "{live_day} | @dual | @fig-L07": [
+        "0.0000143",
+        "1",
+        "11",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | @dual | @fig-L08": [
+        "0.0003461",
+        "1",
+        "14",
+        "45",
+        "0",
+        "0"
+      ],
+      "{live_day} | @dual | @o3-mini": [
+        "0.01",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/user member today": {
+      "{live_day} | agent | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31",
+        "0",
+        "0"
+      ],
+      "{live_day} | mcp_tool | @mcp/echo": [
+        "0.0125",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L02": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L03": [
+        "0.0147016",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L09": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L10": [
+        "0.048208",
+        "2",
+        "1256",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11-next": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L12": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L13": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L16": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L17": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L18": [
+        "0.192787",
+        "5",
+        "4976",
+        "16169",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L19": [
+        "0.000147",
+        "1",
+        "16",
+        "9",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L23": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/user leaver today": {
+      "{live_day} | model_group | @fig-L04": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L05": [
+        "0.0647276",
+        "1",
+        "512",
+        "350",
+        "0",
+        "9216"
+      ],
+      "{live_day} | model_group | @fig-L06": [
+        "0.1141868",
+        "1",
+        "512",
+        "350",
+        "0",
+        "9216"
+      ]
+    },
+    "F02/api/admin/user dual today": {
+      "{live_day} | model_group | @fig-L07": [
+        "0.0000143",
+        "1",
+        "11",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L08": [
+        "0.0003461",
+        "1",
+        "14",
+        "45",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @o3-mini": [
+        "0.01",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/org_admin/tag t1 today": {
+      "{live_day} | model_group | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/org_admin/tag t2 today": {
+      "{live_day} | model_group | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/org_admin/org org-a today": {
+      "{live_day} | agent | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31",
+        "0",
+        "0"
+      ],
+      "{live_day} | mcp_tool | @mcp/echo": [
+        "0.0125",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L02": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L03": [
+        "0.0147016",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L04": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L05": [
+        "0.0647276",
+        "1",
+        "512",
+        "350",
+        "0",
+        "9216"
+      ],
+      "{live_day} | model_group | @fig-L06": [
+        "0.1141868",
+        "1",
+        "512",
+        "350",
+        "0",
+        "9216"
+      ],
+      "{live_day} | model_group | @fig-L09": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L10": [
+        "0.048208",
+        "2",
+        "1256",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11-next": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L12": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L13": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L16": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L17": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L18": [
+        "0.192787",
+        "5",
+        "4976",
+        "16169",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L19": [
+        "0.000147",
+        "1",
+        "16",
+        "9",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L23": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F01/api/team_admin/team a1 today": {
+      "{live_day} | agent | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31",
+        "0",
+        "0"
+      ],
+      "{live_day} | mcp_tool | @mcp/echo": [
+        "0.0125",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L02": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L03": [
+        "0.0147016",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L09": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L10": [
+        "0.048208",
+        "2",
+        "1256",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11-next": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L12": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L13": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L16": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L17": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L18": [
+        "0.192787",
+        "5",
+        "4976",
+        "16169",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L19": [
+        "0.000147",
+        "1",
+        "16",
+        "9",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L23": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/member/user member today": {
+      "{live_day} | agent | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31",
+        "0",
+        "0"
+      ],
+      "{live_day} | mcp_tool | @mcp/echo": [
+        "0.0125",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L02": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L03": [
+        "0.0147016",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L09": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L10": [
+        "0.048208",
+        "2",
+        "1256",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11-next": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L12": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L13": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L16": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L17": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L18": [
+        "0.192787",
+        "5",
+        "4976",
+        "16169",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L19": [
+        "0.000147",
+        "1",
+        "16",
+        "9",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L23": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/team_admin/user member today": {
+      "{live_day} | agent | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31",
+        "0",
+        "0"
+      ],
+      "{live_day} | mcp_tool | @mcp/echo": [
+        "0.0125",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L02": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L03": [
+        "0.0147016",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L09": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L10": [
+        "0.048208",
+        "2",
+        "1256",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11-next": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L12": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L13": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L16": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L17": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L18": [
+        "0.192787",
+        "5",
+        "4976",
+        "16169",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L19": [
+        "0.000147",
+        "1",
+        "16",
+        "9",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L23": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/key k1 today": {
+      "{live_day} | agent | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31",
+        "0",
+        "0"
+      ],
+      "{live_day} | mcp_tool | @mcp/echo": [
+        "0.0125",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L03": [
+        "0.0147016",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L09": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L10": [
+        "0.048208",
+        "2",
+        "1256",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L11-next": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L12": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L13": [
+        "0.04816",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L17": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L18": [
+        "0.192787",
+        "5",
+        "4976",
+        "16169",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L19": [
+        "0.000147",
+        "1",
+        "16",
+        "9",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L23": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/key k2 today": {
+      "{live_day} | model_group | @fig-L04": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ]
+    },
+    "F02/api/admin/key k2w today": {
+      "{live_day} | model_group | @fig-L05": [
+        "0.0647276",
+        "1",
+        "512",
+        "350",
+        "0",
+        "9216"
+      ],
+      "{live_day} | model_group | @fig-L06": [
+        "0.1141868",
+        "1",
+        "512",
+        "350",
+        "0",
+        "9216"
+      ]
+    },
+    "F02/api/admin/key kp today": {
+      "{live_day} | model_group | @fig-L02": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/key kr today": {
+      "{live_day} | model_group | @fig-L16": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/key k3 today": {
+      "{live_day} | model_group | @fig-L07": [
+        "0.0000143",
+        "1",
+        "11",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @fig-L08": [
+        "0.0003461",
+        "1",
+        "14",
+        "45",
+        "0",
+        "0"
+      ],
+      "{live_day} | model_group | @o3-mini": [
+        "0.01",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/bulk": {
+      "2026-05-01 | @embed-english-v3.0": [
+        "0.0001",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-02 | @embed-english-v3.0": [
+        "0.0002",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-03 | @embed-english-v3.0": [
+        "0.0003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-04 | @embed-english-v3.0": [
+        "0.0004",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-05 | @embed-english-v3.0": [
+        "0.0005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-06 | @embed-english-v3.0": [
+        "0.0006",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-07 | @embed-english-v3.0": [
+        "0.0007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-08 | @embed-english-v3.0": [
+        "0.0008",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-09 | @embed-english-v3.0": [
+        "0.0009",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-10 | @embed-english-v3.0": [
+        "0.001",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-11 | @embed-english-v3.0": [
+        "0.0011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-12 | @embed-english-v3.0": [
+        "0.0012",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-13 | @embed-english-v3.0": [
+        "0.0013",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-14 | @embed-english-v3.0": [
+        "0.0014",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-15 | @embed-english-v3.0": [
+        "0.0015",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-16 | @embed-english-v3.0": [
+        "0.0016",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-17 | @embed-english-v3.0": [
+        "0.0017",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-18 | @embed-english-v3.0": [
+        "0.0018",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-19 | @embed-english-v3.0": [
+        "0.0019",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-20 | @embed-english-v3.0": [
+        "0.002",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-21 | @embed-english-v3.0": [
+        "0.0021",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-22 | @embed-english-v3.0": [
+        "0.0022",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-23 | @embed-english-v3.0": [
+        "0.0023",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-24 | @embed-english-v3.0": [
+        "0.0024",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-25 | @embed-english-v3.0": [
+        "0.0025",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-26 | @embed-english-v3.0": [
+        "0.0026",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-27 | @embed-english-v3.0": [
+        "0.0027",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-28 | @embed-english-v3.0": [
+        "0.0028",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-29 | @embed-english-v3.0": [
+        "0.0029",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-30 | @embed-english-v3.0": [
+        "0.003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-05-31 | @embed-english-v3.0": [
+        "0.0031",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-01 | @embed-english-v3.0": [
+        "0.0032",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-02 | @embed-english-v3.0": [
+        "0.0033",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-03 | @embed-english-v3.0": [
+        "0.0034",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-04 | @embed-english-v3.0": [
+        "0.0035",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-05 | @embed-english-v3.0": [
+        "0.0036",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-06 | @embed-english-v3.0": [
+        "0.0037",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-07 | @embed-english-v3.0": [
+        "0.0038",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-08 | @embed-english-v3.0": [
+        "0.0039",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-09 | @embed-english-v3.0": [
+        "0.004",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-10 | @embed-english-v3.0": [
+        "0.0041",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-11 | @embed-english-v3.0": [
+        "0.0042",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-12 | @embed-english-v3.0": [
+        "0.0043",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-13 | @embed-english-v3.0": [
+        "0.0044",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-14 | @embed-english-v3.0": [
+        "0.0045",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-15 | @embed-english-v3.0": [
+        "0.0046",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-16 | @embed-english-v3.0": [
+        "0.0047",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-17 | @embed-english-v3.0": [
+        "0.0048",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-18 | @embed-english-v3.0": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-19 | @embed-english-v3.0": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-20 | @embed-english-v3.0": [
+        "0.0051",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-21 | @embed-english-v3.0": [
+        "0.0052",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-22 | @embed-english-v3.0": [
+        "0.0053",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-23 | @embed-english-v3.0": [
+        "0.0054",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-24 | @embed-english-v3.0": [
+        "0.0055",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-25 | @embed-english-v3.0": [
+        "0.0056",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-26 | @embed-english-v3.0": [
+        "0.0057",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-27 | @embed-english-v3.0": [
+        "0.0058",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-28 | @embed-english-v3.0": [
+        "0.0059",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-29 | @embed-english-v3.0": [
+        "0.006",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-06-30 | @embed-english-v3.0": [
+        "0.0061",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-01 | @embed-english-v3.0": [
+        "0.0062",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-02 | @embed-english-v3.0": [
+        "0.0063",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-03 | @embed-english-v3.0": [
+        "0.0064",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-04 | @embed-english-v3.0": [
+        "0.0065",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-05 | @embed-english-v3.0": [
+        "0.0066",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-06 | @embed-english-v3.0": [
+        "0.0067",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-07 | @embed-english-v3.0": [
+        "0.0068",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-08 | @embed-english-v3.0": [
+        "0.0069",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-09 | @embed-english-v3.0": [
+        "0.007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-10 | @embed-english-v3.0": [
+        "0.0071",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-11 | @embed-english-v3.0": [
+        "0.0072",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-12 | @embed-english-v3.0": [
+        "0.0073",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-13 | @embed-english-v3.0": [
+        "0.0074",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-14 | @embed-english-v3.0": [
+        "0.0075",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-15 | @embed-english-v3.0": [
+        "0.0076",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-16 | @embed-english-v3.0": [
+        "0.0077",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-17 | @embed-english-v3.0": [
+        "0.0078",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-18 | @embed-english-v3.0": [
+        "0.0079",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-19 | @embed-english-v3.0": [
+        "0.008",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-20 | @embed-english-v3.0": [
+        "0.0081",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-21 | @embed-english-v3.0": [
+        "0.0082",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-22 | @embed-english-v3.0": [
+        "0.0083",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-23 | @embed-english-v3.0": [
+        "0.0084",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-24 | @embed-english-v3.0": [
+        "0.0085",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-25 | @embed-english-v3.0": [
+        "0.0086",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-26 | @embed-english-v3.0": [
+        "0.0087",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-27 | @embed-english-v3.0": [
+        "0.0088",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-28 | @embed-english-v3.0": [
+        "0.0089",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-29 | @embed-english-v3.0": [
+        "0.009",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-30 | @embed-english-v3.0": [
+        "0.0091",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-07-31 | @embed-english-v3.0": [
+        "0.0092",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-01 | @embed-english-v3.0": [
+        "0.0093",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-02 | @embed-english-v3.0": [
+        "0.0094",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-03 | @embed-english-v3.0": [
+        "0.0095",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-04 | @embed-english-v3.0": [
+        "0.0096",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-05 | @embed-english-v3.0": [
+        "0.0097",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-06 | @embed-english-v3.0": [
+        "0.0098",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-07 | @embed-english-v3.0": [
+        "0.0099",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-08 | @embed-english-v3.0": [
+        "0.01",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-09 | @embed-english-v3.0": [
+        "0.0101",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-10 | @embed-english-v3.0": [
+        "0.0102",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-11 | @embed-english-v3.0": [
+        "0.0103",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-12 | @embed-english-v3.0": [
+        "0.0104",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-13 | @embed-english-v3.0": [
+        "0.0105",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-14 | @embed-english-v3.0": [
+        "0.0106",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-15 | @embed-english-v3.0": [
+        "0.0107",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-16 | @embed-english-v3.0": [
+        "0.0108",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-17 | @embed-english-v3.0": [
+        "0.0109",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-18 | @embed-english-v3.0": [
+        "0.011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-19 | @embed-english-v3.0": [
+        "0.0111",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-20 | @embed-english-v3.0": [
+        "0.0112",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-21 | @embed-english-v3.0": [
+        "0.0113",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-22 | @embed-english-v3.0": [
+        "0.0114",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-23 | @embed-english-v3.0": [
+        "0.0115",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-24 | @embed-english-v3.0": [
+        "0.0116",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-25 | @embed-english-v3.0": [
+        "0.0117",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-26 | @embed-english-v3.0": [
+        "0.0118",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-27 | @embed-english-v3.0": [
+        "0.0119",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-28 | @embed-english-v3.0": [
+        "0.012",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-29 | @embed-english-v3.0": [
+        "0.0121",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-30 | @embed-english-v3.0": [
+        "0.0122",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-08-31 | @embed-english-v3.0": [
+        "0.0123",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-01 | @embed-english-v3.0": [
+        "0.0124",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-02 | @embed-english-v3.0": [
+        "0.0125",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-03 | @embed-english-v3.0": [
+        "0.0126",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-04 | @embed-english-v3.0": [
+        "0.0127",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-05 | @embed-english-v3.0": [
+        "0.0128",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-06 | @embed-english-v3.0": [
+        "0.0129",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-07 | @embed-english-v3.0": [
+        "0.013",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-08 | @embed-english-v3.0": [
+        "0.0131",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-09 | @embed-english-v3.0": [
+        "0.0132",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-10 | @embed-english-v3.0": [
+        "0.0133",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-11 | @embed-english-v3.0": [
+        "0.0134",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-12 | @embed-english-v3.0": [
+        "0.0135",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-13 | @embed-english-v3.0": [
+        "0.0136",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-14 | @embed-english-v3.0": [
+        "0.0137",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-15 | @embed-english-v3.0": [
+        "0.0138",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-16 | @embed-english-v3.0": [
+        "0.0139",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-17 | @embed-english-v3.0": [
+        "0.014",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-18 | @embed-english-v3.0": [
+        "0.0141",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-19 | @embed-english-v3.0": [
+        "0.0142",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-20 | @embed-english-v3.0": [
+        "0.0143",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-21 | @embed-english-v3.0": [
+        "0.0144",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-22 | @embed-english-v3.0": [
+        "0.0145",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-23 | @embed-english-v3.0": [
+        "0.0146",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-24 | @embed-english-v3.0": [
+        "0.0147",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-25 | @embed-english-v3.0": [
+        "0.0148",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-26 | @embed-english-v3.0": [
+        "0.0149",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-27 | @embed-english-v3.0": [
+        "0.015",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-28 | @embed-english-v3.0": [
+        "0.0151",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-29 | @embed-english-v3.0": [
+        "0.0152",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-09-30 | @embed-english-v3.0": [
+        "0.0153",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-01 | @embed-english-v3.0": [
+        "0.0154",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-02 | @embed-english-v3.0": [
+        "0.0155",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-03 | @embed-english-v3.0": [
+        "0.0156",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-04 | @embed-english-v3.0": [
+        "0.0157",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-05 | @embed-english-v3.0": [
+        "0.0158",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-06 | @embed-english-v3.0": [
+        "0.0159",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-07 | @embed-english-v3.0": [
+        "0.016",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-08 | @embed-english-v3.0": [
+        "0.0161",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-09 | @embed-english-v3.0": [
+        "0.0162",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-10 | @embed-english-v3.0": [
+        "0.0163",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-11 | @embed-english-v3.0": [
+        "0.0164",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-12 | @embed-english-v3.0": [
+        "0.0165",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-13 | @embed-english-v3.0": [
+        "0.0166",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-14 | @embed-english-v3.0": [
+        "0.0167",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-15 | @embed-english-v3.0": [
+        "0.0168",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-16 | @embed-english-v3.0": [
+        "0.0169",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-17 | @embed-english-v3.0": [
+        "0.017",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-18 | @embed-english-v3.0": [
+        "0.0171",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-19 | @embed-english-v3.0": [
+        "0.0172",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-20 | @embed-english-v3.0": [
+        "0.0173",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-21 | @embed-english-v3.0": [
+        "0.0174",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-22 | @embed-english-v3.0": [
+        "0.0175",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-23 | @embed-english-v3.0": [
+        "0.0176",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-24 | @embed-english-v3.0": [
+        "0.0177",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-25 | @embed-english-v3.0": [
+        "0.0178",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-26 | @embed-english-v3.0": [
+        "0.0179",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-27 | @embed-english-v3.0": [
+        "0.018",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-28 | @embed-english-v3.0": [
+        "0.0181",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-29 | @embed-english-v3.0": [
+        "0.0182",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-30 | @embed-english-v3.0": [
+        "0.0183",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-10-31 | @embed-english-v3.0": [
+        "0.0184",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-01 | @embed-english-v3.0": [
+        "0.0185",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-02 | @embed-english-v3.0": [
+        "0.0186",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-03 | @embed-english-v3.0": [
+        "0.0187",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-04 | @embed-english-v3.0": [
+        "0.0188",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-05 | @embed-english-v3.0": [
+        "0.0189",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-06 | @embed-english-v3.0": [
+        "0.019",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-07 | @embed-english-v3.0": [
+        "0.0191",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-08 | @embed-english-v3.0": [
+        "0.0192",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-09 | @embed-english-v3.0": [
+        "0.0193",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-10 | @embed-english-v3.0": [
+        "0.0194",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-11 | @embed-english-v3.0": [
+        "0.0195",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-12 | @embed-english-v3.0": [
+        "0.0196",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-13 | @embed-english-v3.0": [
+        "0.0197",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-14 | @embed-english-v3.0": [
+        "0.0198",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-15 | @embed-english-v3.0": [
+        "0.0199",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-16 | @embed-english-v3.0": [
+        "0.02",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-17 | @embed-english-v3.0": [
+        "0.0201",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-18 | @embed-english-v3.0": [
+        "0.0202",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-19 | @embed-english-v3.0": [
+        "0.0203",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-20 | @embed-english-v3.0": [
+        "0.0204",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-21 | @embed-english-v3.0": [
+        "0.0205",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-22 | @embed-english-v3.0": [
+        "0.0206",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-23 | @embed-english-v3.0": [
+        "0.0207",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-24 | @embed-english-v3.0": [
+        "0.0208",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-25 | @embed-english-v3.0": [
+        "0.0209",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-11-26 | @embed-english-v3.0": [
+        "0.021",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/project p1 today": {
+      "{live_day} | model_group | @fig-L02": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/end_user end today": {
+      "{live_day} | model_group | @fig-L01": [
+        "0.04816",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/agent agent today": {
+      "{live_day} | agent | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31",
+        "0",
+        "0"
+      ]
+    },
+    "F03/api/admin/this month": {
+      "@k1": [
+        "0.4849908",
+        "{live_day}"
+      ],
+      "@kp": [
+        "0.04816",
+        "{live_day}"
+      ],
+      "@kr": [
+        "0.04816",
+        "{live_day}"
+      ],
+      "@kb": [
+        "0",
+        ""
+      ],
+      "@k2": [
+        "0.0207192",
+        "{live_day}"
+      ],
+      "@k2w": [
+        "0.1789144",
+        "{live_day}"
+      ],
+      "@k3": [
+        "{this_month:@b1}",
+        "{live_day}"
+      ]
+    },
+    "F06/api/admin/today": {
+      " | ": [
+        "6",
+        "2",
+        "4",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L01 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L02 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L03 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "@fig-L04 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "@fig-L05 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0647276",
+        "512",
+        "350"
+      ],
+      "@fig-L06 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.1141868",
+        "512",
+        "350"
+      ],
+      "@fig-L07 | cohere": [
+        "1",
+        "1",
+        "0",
+        "0.0000143",
+        "11",
+        "0"
+      ],
+      "@fig-L08 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0003461",
+        "14",
+        "45"
+      ],
+      "@fig-L09 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L10 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "@fig-L11 | openai": [
+        "0",
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "@fig-L11-next | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "@fig-L12 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L13 | openai": [
+        "2",
+        "2",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L16 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L17 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "@fig-L18 | openai": [
+        "5",
+        "4",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "@fig-L19 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "@fig-L20 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L23 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@o3-mini | openai": [
+        "0",
+        "0",
+        "0",
+        "0.01",
+        "0",
+        "0"
+      ]
+    },
+    "F06/api/admin/april": {
+      "2026-04-01 | @o3-mini | openai": [
+        "0.0200003"
+      ],
+      "2026-04-05 | @o3-mini | openai": [
+        "0.0030007"
+      ],
+      "2026-04-06 | @o3-mini | openai": [
+        "0.0004011"
+      ],
+      "2026-04-10 | @o3-mini | openai": [
+        "1234.505"
+      ],
+      "2026-04-11 | @claude-haiku-4-5 | anthropic": [
+        "0.005"
+      ],
+      "2026-04-12 | @claude-haiku-4-5 | anthropic": [
+        "0.0049"
+      ],
+      "2026-04-14 | @o3-mini | ": [
+        "0.0600013"
+      ],
+      "2026-04-15 | @o3-mini | openai": [
+        "0.0900023"
+      ],
+      "2026-04-16 | @o3-mini | openai": [
+        "0.0800019"
+      ]
+    },
+    "F08/api/admin/requests": {
+      "{live_day}": [
+        "30",
+        "9"
+      ]
+    },
+    "F08/api/admin/errors by status": {
+      "200": [
+        "2"
+      ],
+      "400": [
+        "2"
+      ],
+      "401": [
+        "1"
+      ],
+      "402": [
+        "1"
+      ],
+      "429": [
+        "1"
+      ],
+      "502": [
+        "2"
+      ]
+    },
+    "F08/api/admin/cache": {
+      "": [
+        "6",
+        "0"
+      ],
+      "@fig-L01": [
+        "1",
+        "0"
+      ],
+      "@fig-L02": [
+        "1",
+        "0"
+      ],
+      "@fig-L03": [
+        "1",
+        "0"
+      ],
+      "@fig-L04": [
+        "1",
+        "0"
+      ],
+      "@fig-L05": [
+        "1",
+        "0"
+      ],
+      "@fig-L06": [
+        "1",
+        "0"
+      ],
+      "@fig-L07": [
+        "1",
+        "0"
+      ],
+      "@fig-L08": [
+        "1",
+        "0"
+      ],
+      "@fig-L09": [
+        "1",
+        "0"
+      ],
+      "@fig-L10": [
+        "1",
+        "0"
+      ],
+      "@fig-L11-next": [
+        "1",
+        "0"
+      ],
+      "@fig-L12": [
+        "1",
+        "0"
+      ],
+      "@fig-L13": [
+        "2",
+        "1"
+      ],
+      "@fig-L16": [
+        "1",
+        "0"
+      ],
+      "@fig-L17": [
+        "1",
+        "0"
+      ],
+      "@fig-L18": [
+        "5",
+        "0"
+      ],
+      "@fig-L19": [
+        "1",
+        "0"
+      ],
+      "@fig-L20": [
+        "1",
+        "0"
+      ],
+      "@fig-L23": [
+        "1",
+        "0"
+      ]
+    },
+    "F13/api/admin/today": {
+      "": [
+        "6",
+        "0"
+      ],
+      "@fig-L01": [
+        "1",
+        "0"
+      ],
+      "@fig-L02": [
+        "1",
+        "0"
+      ],
+      "@fig-L03": [
+        "1",
+        "0"
+      ],
+      "@fig-L04": [
+        "1",
+        "0"
+      ],
+      "@fig-L05": [
+        "1",
+        "0"
+      ],
+      "@fig-L06": [
+        "1",
+        "0"
+      ],
+      "@fig-L07": [
+        "1",
+        "0"
+      ],
+      "@fig-L08": [
+        "1",
+        "0"
+      ],
+      "@fig-L09": [
+        "1",
+        "0"
+      ],
+      "@fig-L10": [
+        "1",
+        "0"
+      ],
+      "@fig-L11-next": [
+        "1",
+        "0"
+      ],
+      "@fig-L12": [
+        "1",
+        "0"
+      ],
+      "@fig-L13": [
+        "2",
+        "1"
+      ],
+      "@fig-L16": [
+        "1",
+        "0"
+      ],
+      "@fig-L17": [
+        "1",
+        "0"
+      ],
+      "@fig-L18": [
+        "5",
+        "0"
+      ],
+      "@fig-L19": [
+        "1",
+        "0"
+      ],
+      "@fig-L20": [
+        "1",
+        "0"
+      ],
+      "@fig-L23": [
+        "1",
+        "0"
+      ]
+    },
+    "F09/api/admin/today": {
+      "{live_day} | ": [
+        "30",
+        "9"
+      ]
+    },
+    "F09/api/admin/by status": {
+      "{live_day} | 200": [
+        "23",
+        "2"
+      ],
+      "{live_day} | 400": [
+        "2",
+        "2"
+      ],
+      "{live_day} | 401": [
+        "1",
+        "1"
+      ],
+      "{live_day} | 402": [
+        "1",
+        "1"
+      ],
+      "{live_day} | 429": [
+        "1",
+        "1"
+      ],
+      "{live_day} | 502": [
+        "2",
+        "2"
+      ]
+    },
+    "F10/api/admin/by status": {
+      "200": [
+        "2"
+      ],
+      "400": [
+        "2"
+      ],
+      "401": [
+        "1"
+      ],
+      "402": [
+        "1"
+      ],
+      "429": [
+        "1"
+      ],
+      "502": [
+        "2"
+      ]
+    },
+    "F10/api/admin/top_keys": {
+      "": [
+        "1",
+        "1"
+      ],
+      "@k1": [
+        "20",
+        "6"
+      ],
+      "@kb": [
+        "1",
+        "1"
+      ],
+      "@kr": [
+        "2",
+        "1"
+      ]
+    },
+    "F10/api/admin/top_teams": {
+      "": [
+        "1",
+        "1"
+      ],
+      "@a1": [
+        "24",
+        "8"
+      ]
+    },
+    "F10/api/admin/top_users": {
+      "": [
+        "1",
+        "1"
+      ],
+      "@member": [
+        "24",
+        "8"
+      ]
+    },
+    "F10/api/admin/top_groups": {
+      "": [
+        "6",
+        "4"
+      ],
+      "@fig-L12": [
+        "1",
+        "1"
+      ],
+      "@fig-L17": [
+        "1",
+        "1"
+      ],
+      "@fig-L18": [
+        "5",
+        "1"
+      ],
+      "@fig-L19": [
+        "1",
+        "1"
+      ],
+      "@fig-L20": [
+        "1",
+        "1"
+      ]
+    },
+    "F12/api/admin/today": {
+      "claude_code": [
+        "1",
+        "1",
+        "1"
+      ],
+      "other": [
+        "3",
+        "3",
+        "3"
+      ]
+    },
+    "F12/api/admin/users today": {
+      "claude_code | @member": [
+        "1"
+      ],
+      "other | @dual": [
+        "2"
+      ],
+      "other | @leaver": [
+        "3"
+      ],
+      "other | @member": [
+        "23"
+      ]
+    },
+    "F14/api/admin/prompt caching": {
+      "{live_day}": [
+        "16766",
+        "36864",
+        "18432"
+      ]
+    },
+    "F14/api/admin/leaky keys": {
+      "@k2w": [
+        "18432",
+        "2"
+      ]
+    },
+    "F11/api/admin/today": {
+      "@mcp | echo": [
+        "1",
+        "0"
+      ]
+    },
+    "F15/api/admin/today": {
+      "@guardrail | success": [
+        "1"
+      ],
+      "@guardrail | intervened": [
+        "1"
+      ]
+    },
+    "F15/api/admin/of one guardrail": {
+      "@guardrail | success": [
+        "1"
+      ],
+      "@guardrail | intervened": [
+        "1"
+      ]
+    },
+    "F16/api/admin/list": {
+      "@L01/1": [
+        "200",
+        "openai",
+        "@fig-L01",
+        "false"
+      ],
+      "@L02/1": [
+        "200",
+        "openai",
+        "@fig-L02",
+        "false"
+      ],
+      "@L03/1": [
+        "200",
+        "openai",
+        "@fig-L03",
+        "false"
+      ],
+      "@L04/1": [
+        "200",
+        "anthropic",
+        "@fig-L04",
+        "false"
+      ],
+      "@L05/1": [
+        "200",
+        "anthropic",
+        "@fig-L05",
+        "false"
+      ],
+      "@L06/1": [
+        "200",
+        "anthropic",
+        "@fig-L06",
+        "false"
+      ],
+      "@L07/1": [
+        "200",
+        "cohere",
+        "@fig-L07",
+        "false"
+      ],
+      "@L08/1": [
+        "200",
+        "openai",
+        "@fig-L08",
+        "false"
+      ],
+      "@L09/1": [
+        "200",
+        "openai",
+        "@fig-L09",
+        "false"
+      ],
+      "@L10/1": [
+        "200",
+        "openai",
+        "@fig-L10",
+        "false"
+      ],
+      "@L11/1": [
+        "200",
+        "anthropic",
+        "@fig-L11-next",
+        "false"
+      ],
+      "@L12/1": [
+        "400",
+        "openai",
+        "@fig-L12",
+        "false"
+      ],
+      "@L13/1": [
+        "200",
+        "openai",
+        "@fig-L13",
+        "false"
+      ],
+      "@L13/2": [
+        "200",
+        "openai",
+        "@fig-L13",
+        "true"
+      ],
+      "@L14/1": [
+        "401",
+        "",
+        "",
+        "false"
+      ],
+      "@L15/1": [
+        "402",
+        "",
+        "",
+        "false"
+      ],
+      "@L16/1": [
+        "200",
+        "openai",
+        "@fig-L16",
+        "false"
+      ],
+      "@L16/2": [
+        "429",
+        "",
+        "",
+        "false"
+      ],
+      "@L17/1": [
+        "502",
+        "openai",
+        "@fig-L17",
+        "false"
+      ],
+      "@L18/1": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/2": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/3": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/4": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/5": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L19/1": [
+        "200",
+        "openai",
+        "@fig-L19",
+        "false"
+      ],
+      "@L20/1": [
+        "502",
+        "openai",
+        "@fig-L20",
+        "false"
+      ],
+      "@L22/1": [
+        "200",
+        "",
+        "",
+        "false"
+      ],
+      "@L23/1": [
+        "200",
+        "openai",
+        "@fig-L23",
+        "false"
+      ],
+      "@L23/2": [
+        "400",
+        "",
+        "",
+        "false"
+      ],
+      "@L24/1": [
+        "200",
+        "",
+        "",
+        "false"
+      ]
+    },
+    "F06/api/org_admin/today": {
+      " | ": [
+        "5",
+        "2",
+        "3",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L01 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L02 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L03 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "@fig-L04 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "@fig-L05 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0647276",
+        "512",
+        "350"
+      ],
+      "@fig-L06 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.1141868",
+        "512",
+        "350"
+      ],
+      "@fig-L09 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L10 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "@fig-L11 | openai": [
+        "0",
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "@fig-L11-next | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "@fig-L12 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L13 | openai": [
+        "2",
+        "2",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L16 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L17 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "@fig-L18 | openai": [
+        "5",
+        "4",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "@fig-L19 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "@fig-L20 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L23 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ]
+    },
+    "F06/api/org_admin/april": {
+      "2026-04-01 | @o3-mini | openai": [
+        "0.0200003"
+      ],
+      "2026-04-05 | @o3-mini | openai": [
+        "0.0030007"
+      ],
+      "2026-04-06 | @o3-mini | openai": [
+        "0.0004011"
+      ],
+      "2026-04-10 | @o3-mini | openai": [
+        "1234.505"
+      ],
+      "2026-04-11 | @claude-haiku-4-5 | anthropic": [
+        "0.005"
+      ],
+      "2026-04-12 | @claude-haiku-4-5 | anthropic": [
+        "0.0049"
+      ],
+      "2026-04-14 | @o3-mini | ": [
+        "0.0600013"
+      ],
+      "2026-04-15 | @o3-mini | openai": [
+        "0.0900023"
+      ]
+    },
+    "F08/api/org_admin/requests": {
+      "{live_day}": [
+        "27",
+        "8"
+      ]
+    },
+    "F08/api/org_admin/errors by status": {
+      "200": [
+        "2"
+      ],
+      "400": [
+        "2"
+      ],
+      "402": [
+        "1"
+      ],
+      "429": [
+        "1"
+      ],
+      "502": [
+        "2"
+      ]
+    },
+    "F08/api/org_admin/cache": {
+      "": [
+        "5",
+        "0"
+      ],
+      "@fig-L01": [
+        "1",
+        "0"
+      ],
+      "@fig-L02": [
+        "1",
+        "0"
+      ],
+      "@fig-L03": [
+        "1",
+        "0"
+      ],
+      "@fig-L04": [
+        "1",
+        "0"
+      ],
+      "@fig-L05": [
+        "1",
+        "0"
+      ],
+      "@fig-L06": [
+        "1",
+        "0"
+      ],
+      "@fig-L09": [
+        "1",
+        "0"
+      ],
+      "@fig-L10": [
+        "1",
+        "0"
+      ],
+      "@fig-L11-next": [
+        "1",
+        "0"
+      ],
+      "@fig-L12": [
+        "1",
+        "0"
+      ],
+      "@fig-L13": [
+        "2",
+        "1"
+      ],
+      "@fig-L16": [
+        "1",
+        "0"
+      ],
+      "@fig-L17": [
+        "1",
+        "0"
+      ],
+      "@fig-L18": [
+        "5",
+        "0"
+      ],
+      "@fig-L19": [
+        "1",
+        "0"
+      ],
+      "@fig-L20": [
+        "1",
+        "0"
+      ],
+      "@fig-L23": [
+        "1",
+        "0"
+      ]
+    },
+    "F13/api/org_admin/today": {
+      "": [
+        "5",
+        "0"
+      ],
+      "@fig-L01": [
+        "1",
+        "0"
+      ],
+      "@fig-L02": [
+        "1",
+        "0"
+      ],
+      "@fig-L03": [
+        "1",
+        "0"
+      ],
+      "@fig-L04": [
+        "1",
+        "0"
+      ],
+      "@fig-L05": [
+        "1",
+        "0"
+      ],
+      "@fig-L06": [
+        "1",
+        "0"
+      ],
+      "@fig-L09": [
+        "1",
+        "0"
+      ],
+      "@fig-L10": [
+        "1",
+        "0"
+      ],
+      "@fig-L11-next": [
+        "1",
+        "0"
+      ],
+      "@fig-L12": [
+        "1",
+        "0"
+      ],
+      "@fig-L13": [
+        "2",
+        "1"
+      ],
+      "@fig-L16": [
+        "1",
+        "0"
+      ],
+      "@fig-L17": [
+        "1",
+        "0"
+      ],
+      "@fig-L18": [
+        "5",
+        "0"
+      ],
+      "@fig-L19": [
+        "1",
+        "0"
+      ],
+      "@fig-L20": [
+        "1",
+        "0"
+      ],
+      "@fig-L23": [
+        "1",
+        "0"
+      ]
+    },
+    "F09/api/org_admin/today": {
+      "{live_day} | ": [
+        "27",
+        "8"
+      ]
+    },
+    "F09/api/org_admin/by status": {
+      "{live_day} | 200": [
+        "21",
+        "2"
+      ],
+      "{live_day} | 400": [
+        "2",
+        "2"
+      ],
+      "{live_day} | 402": [
+        "1",
+        "1"
+      ],
+      "{live_day} | 429": [
+        "1",
+        "1"
+      ],
+      "{live_day} | 502": [
+        "2",
+        "2"
+      ]
+    },
+    "F10/api/org_admin/by status": {
+      "200": [
+        "2"
+      ],
+      "400": [
+        "2"
+      ],
+      "402": [
+        "1"
+      ],
+      "429": [
+        "1"
+      ],
+      "502": [
+        "2"
+      ]
+    },
+    "F10/api/org_admin/top_keys": {
+      "@k1": [
+        "20",
+        "6"
+      ],
+      "@kb": [
+        "1",
+        "1"
+      ],
+      "@kr": [
+        "2",
+        "1"
+      ]
+    },
+    "F10/api/org_admin/top_teams": {
+      "@a1": [
+        "24",
+        "8"
+      ]
+    },
+    "F10/api/org_admin/top_users": {
+      "@member": [
+        "24",
+        "8"
+      ]
+    },
+    "F10/api/org_admin/top_groups": {
+      "": [
+        "5",
+        "3"
+      ],
+      "@fig-L12": [
+        "1",
+        "1"
+      ],
+      "@fig-L17": [
+        "1",
+        "1"
+      ],
+      "@fig-L18": [
+        "5",
+        "1"
+      ],
+      "@fig-L19": [
+        "1",
+        "1"
+      ],
+      "@fig-L20": [
+        "1",
+        "1"
+      ]
+    },
+    "F12/api/org_admin/today": {
+      "claude_code": [
+        "1",
+        "1",
+        "1"
+      ],
+      "other": [
+        "2",
+        "2",
+        "2"
+      ]
+    },
+    "F12/api/org_admin/users today": {
+      "claude_code | @member": [
+        "1"
+      ],
+      "other | @leaver": [
+        "3"
+      ],
+      "other | @member": [
+        "23"
+      ]
+    },
+    "F14/api/org_admin/prompt caching": {
+      "{live_day}": [
+        "16755",
+        "36864",
+        "18432"
+      ]
+    },
+    "F14/api/org_admin/leaky keys": {
+      "@k2w": [
+        "18432",
+        "2"
+      ]
+    },
+    "F11/api/org_admin/today": {
+      "@mcp | echo": [
+        "1",
+        "0"
+      ]
+    },
+    "F15/api/org_admin/today": {
+      "@guardrail | success": [
+        "1"
+      ],
+      "@guardrail | intervened": [
+        "1"
+      ]
+    },
+    "F15/api/org_admin/of one guardrail": {
+      "@guardrail | success": [
+        "1"
+      ],
+      "@guardrail | intervened": [
+        "1"
+      ]
+    },
+    "F16/api/org_admin/list": {
+      "@L01/1": [
+        "200",
+        "openai",
+        "@fig-L01",
+        "false"
+      ],
+      "@L02/1": [
+        "200",
+        "openai",
+        "@fig-L02",
+        "false"
+      ],
+      "@L03/1": [
+        "200",
+        "openai",
+        "@fig-L03",
+        "false"
+      ],
+      "@L04/1": [
+        "200",
+        "anthropic",
+        "@fig-L04",
+        "false"
+      ],
+      "@L05/1": [
+        "200",
+        "anthropic",
+        "@fig-L05",
+        "false"
+      ],
+      "@L06/1": [
+        "200",
+        "anthropic",
+        "@fig-L06",
+        "false"
+      ],
+      "@L09/1": [
+        "200",
+        "openai",
+        "@fig-L09",
+        "false"
+      ],
+      "@L10/1": [
+        "200",
+        "openai",
+        "@fig-L10",
+        "false"
+      ],
+      "@L11/1": [
+        "200",
+        "anthropic",
+        "@fig-L11-next",
+        "false"
+      ],
+      "@L12/1": [
+        "400",
+        "openai",
+        "@fig-L12",
+        "false"
+      ],
+      "@L13/1": [
+        "200",
+        "openai",
+        "@fig-L13",
+        "false"
+      ],
+      "@L13/2": [
+        "200",
+        "openai",
+        "@fig-L13",
+        "true"
+      ],
+      "@L15/1": [
+        "402",
+        "",
+        "",
+        "false"
+      ],
+      "@L16/1": [
+        "200",
+        "openai",
+        "@fig-L16",
+        "false"
+      ],
+      "@L16/2": [
+        "429",
+        "",
+        "",
+        "false"
+      ],
+      "@L17/1": [
+        "502",
+        "openai",
+        "@fig-L17",
+        "false"
+      ],
+      "@L18/1": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/2": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/3": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/4": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/5": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L19/1": [
+        "200",
+        "openai",
+        "@fig-L19",
+        "false"
+      ],
+      "@L20/1": [
+        "502",
+        "openai",
+        "@fig-L20",
+        "false"
+      ],
+      "@L22/1": [
+        "200",
+        "",
+        "",
+        "false"
+      ],
+      "@L23/1": [
+        "200",
+        "openai",
+        "@fig-L23",
+        "false"
+      ],
+      "@L23/2": [
+        "400",
+        "",
+        "",
+        "false"
+      ],
+      "@L24/1": [
+        "200",
+        "",
+        "",
+        "false"
+      ]
+    },
+    "F06/api/team_admin/today": {
+      " | ": [
+        "5",
+        "2",
+        "3",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L01 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L02 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L03 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "@fig-L09 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L10 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "@fig-L11 | openai": [
+        "0",
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "@fig-L11-next | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "@fig-L12 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L13 | openai": [
+        "2",
+        "2",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L16 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L17 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "@fig-L18 | openai": [
+        "5",
+        "4",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "@fig-L19 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "@fig-L20 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L23 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ]
+    },
+    "F06/api/team_admin/april": {
+      "2026-04-01 | @o3-mini | openai": [
+        "0.0200003"
+      ],
+      "2026-04-05 | @o3-mini | openai": [
+        "0.0030007"
+      ],
+      "2026-04-06 | @o3-mini | openai": [
+        "0.0004011"
+      ],
+      "2026-04-10 | @o3-mini | openai": [
+        "1234.505"
+      ],
+      "2026-04-11 | @claude-haiku-4-5 | anthropic": [
+        "0.005"
+      ],
+      "2026-04-12 | @claude-haiku-4-5 | anthropic": [
+        "0.0049"
+      ]
+    },
+    "F08/api/team_admin/requests": {
+      "{live_day}": [
+        "24",
+        "8"
+      ]
+    },
+    "F08/api/team_admin/errors by status": {
+      "200": [
+        "2"
+      ],
+      "400": [
+        "2"
+      ],
+      "402": [
+        "1"
+      ],
+      "429": [
+        "1"
+      ],
+      "502": [
+        "2"
+      ]
+    },
+    "F08/api/team_admin/cache": {
+      "": [
+        "5",
+        "0"
+      ],
+      "@fig-L01": [
+        "1",
+        "0"
+      ],
+      "@fig-L02": [
+        "1",
+        "0"
+      ],
+      "@fig-L03": [
+        "1",
+        "0"
+      ],
+      "@fig-L09": [
+        "1",
+        "0"
+      ],
+      "@fig-L10": [
+        "1",
+        "0"
+      ],
+      "@fig-L11-next": [
+        "1",
+        "0"
+      ],
+      "@fig-L12": [
+        "1",
+        "0"
+      ],
+      "@fig-L13": [
+        "2",
+        "1"
+      ],
+      "@fig-L16": [
+        "1",
+        "0"
+      ],
+      "@fig-L17": [
+        "1",
+        "0"
+      ],
+      "@fig-L18": [
+        "5",
+        "0"
+      ],
+      "@fig-L19": [
+        "1",
+        "0"
+      ],
+      "@fig-L20": [
+        "1",
+        "0"
+      ],
+      "@fig-L23": [
+        "1",
+        "0"
+      ]
+    },
+    "F13/api/team_admin/today": {
+      "": [
+        "5",
+        "0"
+      ],
+      "@fig-L01": [
+        "1",
+        "0"
+      ],
+      "@fig-L02": [
+        "1",
+        "0"
+      ],
+      "@fig-L03": [
+        "1",
+        "0"
+      ],
+      "@fig-L09": [
+        "1",
+        "0"
+      ],
+      "@fig-L10": [
+        "1",
+        "0"
+      ],
+      "@fig-L11-next": [
+        "1",
+        "0"
+      ],
+      "@fig-L12": [
+        "1",
+        "0"
+      ],
+      "@fig-L13": [
+        "2",
+        "1"
+      ],
+      "@fig-L16": [
+        "1",
+        "0"
+      ],
+      "@fig-L17": [
+        "1",
+        "0"
+      ],
+      "@fig-L18": [
+        "5",
+        "0"
+      ],
+      "@fig-L19": [
+        "1",
+        "0"
+      ],
+      "@fig-L20": [
+        "1",
+        "0"
+      ],
+      "@fig-L23": [
+        "1",
+        "0"
+      ]
+    },
+    "F09/api/team_admin/today": {
+      "{live_day} | ": [
+        "24",
+        "8"
+      ]
+    },
+    "F09/api/team_admin/by status": {
+      "{live_day} | 200": [
+        "18",
+        "2"
+      ],
+      "{live_day} | 400": [
+        "2",
+        "2"
+      ],
+      "{live_day} | 402": [
+        "1",
+        "1"
+      ],
+      "{live_day} | 429": [
+        "1",
+        "1"
+      ],
+      "{live_day} | 502": [
+        "2",
+        "2"
+      ]
+    },
+    "F10/api/team_admin/by status": {
+      "200": [
+        "2"
+      ],
+      "400": [
+        "2"
+      ],
+      "402": [
+        "1"
+      ],
+      "429": [
+        "1"
+      ],
+      "502": [
+        "2"
+      ]
+    },
+    "F10/api/team_admin/top_keys": {
+      "@k1": [
+        "20",
+        "6"
+      ],
+      "@kb": [
+        "1",
+        "1"
+      ],
+      "@kr": [
+        "2",
+        "1"
+      ]
+    },
+    "F10/api/team_admin/top_teams": {
+      "@a1": [
+        "24",
+        "8"
+      ]
+    },
+    "F10/api/team_admin/top_users": {
+      "@member": [
+        "24",
+        "8"
+      ]
+    },
+    "F10/api/team_admin/top_groups": {
+      "": [
+        "5",
+        "3"
+      ],
+      "@fig-L12": [
+        "1",
+        "1"
+      ],
+      "@fig-L17": [
+        "1",
+        "1"
+      ],
+      "@fig-L18": [
+        "5",
+        "1"
+      ],
+      "@fig-L19": [
+        "1",
+        "1"
+      ],
+      "@fig-L20": [
+        "1",
+        "1"
+      ]
+    },
+    "F12/api/team_admin/today": {
+      "claude_code": [
+        "1",
+        "1",
+        "1"
+      ],
+      "other": [
+        "1",
+        "1",
+        "1"
+      ]
+    },
+    "F12/api/team_admin/users today": {
+      "claude_code | @member": [
+        "1"
+      ],
+      "other | @member": [
+        "23"
+      ]
+    },
+    "F14/api/team_admin/prompt caching": {
+      "{live_day}": [
+        "15091",
+        "24576",
+        "0"
+      ]
+    },
+    "F11/api/team_admin/today": {
+      "@mcp | echo": [
+        "1",
+        "0"
+      ]
+    },
+    "F15/api/team_admin/today": {
+      "@guardrail | success": [
+        "1"
+      ],
+      "@guardrail | intervened": [
+        "1"
+      ]
+    },
+    "F15/api/team_admin/of one guardrail": {
+      "@guardrail | success": [
+        "1"
+      ],
+      "@guardrail | intervened": [
+        "1"
+      ]
+    },
+    "F16/api/team_admin/list": {
+      "@L01/1": [
+        "200",
+        "openai",
+        "@fig-L01",
+        "false"
+      ],
+      "@L02/1": [
+        "200",
+        "openai",
+        "@fig-L02",
+        "false"
+      ],
+      "@L03/1": [
+        "200",
+        "openai",
+        "@fig-L03",
+        "false"
+      ],
+      "@L09/1": [
+        "200",
+        "openai",
+        "@fig-L09",
+        "false"
+      ],
+      "@L10/1": [
+        "200",
+        "openai",
+        "@fig-L10",
+        "false"
+      ],
+      "@L11/1": [
+        "200",
+        "anthropic",
+        "@fig-L11-next",
+        "false"
+      ],
+      "@L12/1": [
+        "400",
+        "openai",
+        "@fig-L12",
+        "false"
+      ],
+      "@L13/1": [
+        "200",
+        "openai",
+        "@fig-L13",
+        "false"
+      ],
+      "@L13/2": [
+        "200",
+        "openai",
+        "@fig-L13",
+        "true"
+      ],
+      "@L15/1": [
+        "402",
+        "",
+        "",
+        "false"
+      ],
+      "@L16/1": [
+        "200",
+        "openai",
+        "@fig-L16",
+        "false"
+      ],
+      "@L16/2": [
+        "429",
+        "",
+        "",
+        "false"
+      ],
+      "@L17/1": [
+        "502",
+        "openai",
+        "@fig-L17",
+        "false"
+      ],
+      "@L18/1": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/2": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/3": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/4": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/5": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L19/1": [
+        "200",
+        "openai",
+        "@fig-L19",
+        "false"
+      ],
+      "@L20/1": [
+        "502",
+        "openai",
+        "@fig-L20",
+        "false"
+      ],
+      "@L22/1": [
+        "200",
+        "",
+        "",
+        "false"
+      ],
+      "@L23/1": [
+        "200",
+        "openai",
+        "@fig-L23",
+        "false"
+      ],
+      "@L23/2": [
+        "400",
+        "",
+        "",
+        "false"
+      ],
+      "@L24/1": [
+        "200",
+        "",
+        "",
+        "false"
+      ]
+    },
+    "F06/api/dual/today": {
+      " | ": [
+        "5",
+        "2",
+        "3",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L01 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L02 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L03 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "@fig-L04 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "@fig-L05 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0647276",
+        "512",
+        "350"
+      ],
+      "@fig-L06 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.1141868",
+        "512",
+        "350"
+      ],
+      "@fig-L07 | cohere": [
+        "1",
+        "1",
+        "0",
+        "0.0000143",
+        "11",
+        "0"
+      ],
+      "@fig-L08 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0003461",
+        "14",
+        "45"
+      ],
+      "@fig-L09 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L10 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "@fig-L11 | openai": [
+        "0",
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "@fig-L11-next | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "@fig-L12 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L13 | openai": [
+        "2",
+        "2",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L16 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@fig-L17 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "@fig-L18 | openai": [
+        "5",
+        "4",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "@fig-L19 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "@fig-L20 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L23 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "@o3-mini | openai": [
+        "0",
+        "0",
+        "0",
+        "0.01",
+        "0",
+        "0"
+      ]
+    },
+    "F06/api/dual/april": {
+      "2026-04-01 | @o3-mini | openai": [
+        "0.0200003"
+      ],
+      "2026-04-05 | @o3-mini | openai": [
+        "0.0030007"
+      ],
+      "2026-04-06 | @o3-mini | openai": [
+        "0.0004011"
+      ],
+      "2026-04-10 | @o3-mini | openai": [
+        "1234.505"
+      ],
+      "2026-04-11 | @claude-haiku-4-5 | anthropic": [
+        "0.005"
+      ],
+      "2026-04-12 | @claude-haiku-4-5 | anthropic": [
+        "0.0049"
+      ],
+      "2026-04-14 | @o3-mini | ": [
+        "0.0600013"
+      ],
+      "2026-04-15 | @o3-mini | openai": [
+        "0.0900023"
+      ],
+      "2026-04-16 | @o3-mini | openai": [
+        "0.0800019"
+      ]
+    },
+    "F08/api/dual/requests": {
+      "{live_day}": [
+        "29",
+        "8"
+      ]
+    },
+    "F08/api/dual/errors by status": {
+      "200": [
+        "2"
+      ],
+      "400": [
+        "2"
+      ],
+      "402": [
+        "1"
+      ],
+      "429": [
+        "1"
+      ],
+      "502": [
+        "2"
+      ]
+    },
+    "F08/api/dual/cache": {
+      "": [
+        "5",
+        "0"
+      ],
+      "@fig-L01": [
+        "1",
+        "0"
+      ],
+      "@fig-L02": [
+        "1",
+        "0"
+      ],
+      "@fig-L03": [
+        "1",
+        "0"
+      ],
+      "@fig-L04": [
+        "1",
+        "0"
+      ],
+      "@fig-L05": [
+        "1",
+        "0"
+      ],
+      "@fig-L06": [
+        "1",
+        "0"
+      ],
+      "@fig-L07": [
+        "1",
+        "0"
+      ],
+      "@fig-L08": [
+        "1",
+        "0"
+      ],
+      "@fig-L09": [
+        "1",
+        "0"
+      ],
+      "@fig-L10": [
+        "1",
+        "0"
+      ],
+      "@fig-L11-next": [
+        "1",
+        "0"
+      ],
+      "@fig-L12": [
+        "1",
+        "0"
+      ],
+      "@fig-L13": [
+        "2",
+        "1"
+      ],
+      "@fig-L16": [
+        "1",
+        "0"
+      ],
+      "@fig-L17": [
+        "1",
+        "0"
+      ],
+      "@fig-L18": [
+        "5",
+        "0"
+      ],
+      "@fig-L19": [
+        "1",
+        "0"
+      ],
+      "@fig-L20": [
+        "1",
+        "0"
+      ],
+      "@fig-L23": [
+        "1",
+        "0"
+      ]
+    },
+    "F13/api/dual/today": {
+      "": [
+        "5",
+        "0"
+      ],
+      "@fig-L01": [
+        "1",
+        "0"
+      ],
+      "@fig-L02": [
+        "1",
+        "0"
+      ],
+      "@fig-L03": [
+        "1",
+        "0"
+      ],
+      "@fig-L04": [
+        "1",
+        "0"
+      ],
+      "@fig-L05": [
+        "1",
+        "0"
+      ],
+      "@fig-L06": [
+        "1",
+        "0"
+      ],
+      "@fig-L07": [
+        "1",
+        "0"
+      ],
+      "@fig-L08": [
+        "1",
+        "0"
+      ],
+      "@fig-L09": [
+        "1",
+        "0"
+      ],
+      "@fig-L10": [
+        "1",
+        "0"
+      ],
+      "@fig-L11-next": [
+        "1",
+        "0"
+      ],
+      "@fig-L12": [
+        "1",
+        "0"
+      ],
+      "@fig-L13": [
+        "2",
+        "1"
+      ],
+      "@fig-L16": [
+        "1",
+        "0"
+      ],
+      "@fig-L17": [
+        "1",
+        "0"
+      ],
+      "@fig-L18": [
+        "5",
+        "0"
+      ],
+      "@fig-L19": [
+        "1",
+        "0"
+      ],
+      "@fig-L20": [
+        "1",
+        "0"
+      ],
+      "@fig-L23": [
+        "1",
+        "0"
+      ]
+    },
+    "F09/api/dual/today": {
+      "{live_day} | ": [
+        "29",
+        "8"
+      ]
+    },
+    "F09/api/dual/by status": {
+      "{live_day} | 200": [
+        "23",
+        "2"
+      ],
+      "{live_day} | 400": [
+        "2",
+        "2"
+      ],
+      "{live_day} | 402": [
+        "1",
+        "1"
+      ],
+      "{live_day} | 429": [
+        "1",
+        "1"
+      ],
+      "{live_day} | 502": [
+        "2",
+        "2"
+      ]
+    },
+    "F10/api/dual/by status": {
+      "200": [
+        "2"
+      ],
+      "400": [
+        "2"
+      ],
+      "402": [
+        "1"
+      ],
+      "429": [
+        "1"
+      ],
+      "502": [
+        "2"
+      ]
+    },
+    "F10/api/dual/top_keys": {
+      "@k1": [
+        "20",
+        "6"
+      ],
+      "@kb": [
+        "1",
+        "1"
+      ],
+      "@kr": [
+        "2",
+        "1"
+      ]
+    },
+    "F10/api/dual/top_teams": {
+      "@a1": [
+        "24",
+        "8"
+      ]
+    },
+    "F10/api/dual/top_users": {
+      "@member": [
+        "24",
+        "8"
+      ]
+    },
+    "F10/api/dual/top_groups": {
+      "": [
+        "5",
+        "3"
+      ],
+      "@fig-L12": [
+        "1",
+        "1"
+      ],
+      "@fig-L17": [
+        "1",
+        "1"
+      ],
+      "@fig-L18": [
+        "5",
+        "1"
+      ],
+      "@fig-L19": [
+        "1",
+        "1"
+      ],
+      "@fig-L20": [
+        "1",
+        "1"
+      ]
+    },
+    "F12/api/dual/today": {
+      "claude_code": [
+        "1",
+        "1",
+        "1"
+      ],
+      "other": [
+        "3",
+        "3",
+        "3"
+      ]
+    },
+    "F12/api/dual/users today": {
+      "claude_code | @member": [
+        "1"
+      ],
+      "other | @dual": [
+        "2"
+      ],
+      "other | @leaver": [
+        "3"
+      ],
+      "other | @member": [
+        "23"
+      ]
+    },
+    "F14/api/dual/prompt caching": {
+      "{live_day}": [
+        "16766",
+        "36864",
+        "18432"
+      ]
+    },
+    "F14/api/dual/leaky keys": {
+      "@k2w": [
+        "18432",
+        "2"
+      ]
+    },
+    "F11/api/dual/today": {
+      "@mcp | echo": [
+        "1",
+        "0"
+      ]
+    },
+    "F15/api/dual/today": {
+      "@guardrail | success": [
+        "1"
+      ],
+      "@guardrail | intervened": [
+        "1"
+      ]
+    },
+    "F15/api/dual/of one guardrail": {
+      "@guardrail | success": [
+        "1"
+      ],
+      "@guardrail | intervened": [
+        "1"
+      ]
+    },
+    "F16/api/dual/list": {
+      "@L01/1": [
+        "200",
+        "openai",
+        "@fig-L01",
+        "false"
+      ],
+      "@L02/1": [
+        "200",
+        "openai",
+        "@fig-L02",
+        "false"
+      ],
+      "@L03/1": [
+        "200",
+        "openai",
+        "@fig-L03",
+        "false"
+      ],
+      "@L04/1": [
+        "200",
+        "anthropic",
+        "@fig-L04",
+        "false"
+      ],
+      "@L05/1": [
+        "200",
+        "anthropic",
+        "@fig-L05",
+        "false"
+      ],
+      "@L06/1": [
+        "200",
+        "anthropic",
+        "@fig-L06",
+        "false"
+      ],
+      "@L07/1": [
+        "200",
+        "cohere",
+        "@fig-L07",
+        "false"
+      ],
+      "@L08/1": [
+        "200",
+        "openai",
+        "@fig-L08",
+        "false"
+      ],
+      "@L09/1": [
+        "200",
+        "openai",
+        "@fig-L09",
+        "false"
+      ],
+      "@L10/1": [
+        "200",
+        "openai",
+        "@fig-L10",
+        "false"
+      ],
+      "@L11/1": [
+        "200",
+        "anthropic",
+        "@fig-L11-next",
+        "false"
+      ],
+      "@L12/1": [
+        "400",
+        "openai",
+        "@fig-L12",
+        "false"
+      ],
+      "@L13/1": [
+        "200",
+        "openai",
+        "@fig-L13",
+        "false"
+      ],
+      "@L13/2": [
+        "200",
+        "openai",
+        "@fig-L13",
+        "true"
+      ],
+      "@L15/1": [
+        "402",
+        "",
+        "",
+        "false"
+      ],
+      "@L16/1": [
+        "200",
+        "openai",
+        "@fig-L16",
+        "false"
+      ],
+      "@L16/2": [
+        "429",
+        "",
+        "",
+        "false"
+      ],
+      "@L17/1": [
+        "502",
+        "openai",
+        "@fig-L17",
+        "false"
+      ],
+      "@L18/1": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/2": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/3": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/4": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L18/5": [
+        "200",
+        "openai",
+        "@fig-L18",
+        "false"
+      ],
+      "@L19/1": [
+        "200",
+        "openai",
+        "@fig-L19",
+        "false"
+      ],
+      "@L20/1": [
+        "502",
+        "openai",
+        "@fig-L20",
+        "false"
+      ],
+      "@L22/1": [
+        "200",
+        "",
+        "",
+        "false"
+      ],
+      "@L23/1": [
+        "200",
+        "openai",
+        "@fig-L23",
+        "false"
+      ],
+      "@L23/2": [
+        "400",
+        "",
+        "",
+        "false"
+      ],
+      "@L24/1": [
+        "200",
+        "",
+        "",
+        "false"
+      ]
+    },
+    "F16/api/admin/cost of @L01/1": {
+      "": [
+        "0.04816"
+      ]
+    },
+    "F16/api/admin/cost of @L02/1": {
+      "": [
+        "0.04816"
+      ]
+    },
+    "F16/api/admin/cost of @L03/1": {
+      "": [
+        "0.0147016"
+      ]
+    },
+    "F16/api/admin/cost of @L04/1": {
+      "": [
+        "0.0207192"
+      ]
+    },
+    "F16/api/admin/cost of @L05/1": {
+      "": [
+        "0.0647276"
+      ]
+    },
+    "F16/api/admin/cost of @L06/1": {
+      "": [
+        "0.1141868"
+      ]
+    },
+    "F16/api/admin/cost of @L07/1": {
+      "": [
+        "0.0000143"
+      ]
+    },
+    "F16/api/admin/cost of @L08/1": {
+      "": [
+        "0.0003461"
+      ]
+    },
+    "F16/api/admin/cost of @L09/1": {
+      "": [
+        "0.04816"
+      ]
+    },
+    "F16/api/admin/cost of @L10/1": {
+      "": [
+        "0.048208"
+      ]
+    },
+    "F16/api/admin/cost of @L11/1": {
+      "": [
+        "0.0208632"
+      ]
+    },
+    "F16/api/admin/cost of @L12/1": {
+      "": [
+        "0"
+      ]
+    },
+    "F16/api/admin/cost of @L13/1": {
+      "": [
+        "0.04816"
+      ]
+    },
+    "F16/api/admin/cost of @L13/2": {
+      "": [
+        "0"
+      ]
+    },
+    "F16/api/admin/cost of @L14/1": {
+      "": [
+        ""
+      ]
+    },
+    "F16/api/admin/cost of @L15/1": {
+      "": [
+        ""
+      ]
+    },
+    "F16/api/admin/cost of @L16/1": {
+      "": [
+        "0.04816"
+      ]
+    },
+    "F16/api/admin/cost of @L16/2": {
+      "": [
+        ""
+      ]
+    },
+    "F16/api/admin/cost of @L17/1": {
+      "": [
+        "0.000144"
+      ]
+    },
+    "F16/api/admin/cost of @L18/1": {
+      "": [
+        "0.04816"
+      ]
+    },
+    "F16/api/admin/cost of @L18/2": {
+      "": [
+        "0.04816"
+      ]
+    },
+    "F16/api/admin/cost of @L18/3": {
+      "": [
+        "0.04816"
+      ]
+    },
+    "F16/api/admin/cost of @L18/4": {
+      "": [
+        "0.04816"
+      ]
+    },
+    "F16/api/admin/cost of @L18/5": {
+      "": [
+        "0.000147"
+      ]
+    },
+    "F16/api/admin/cost of @L19/1": {
+      "": [
+        "0.000147"
+      ]
+    },
+    "F16/api/admin/cost of @L20/1": {
+      "": [
+        "0"
+      ]
+    },
+    "F16/api/admin/cost of @L22/1": {
+      "": [
+        "0.0125"
+      ]
+    },
+    "F16/api/admin/cost of @L23/1": {
+      "": [
+        "0.04816"
+      ]
+    },
+    "F16/api/admin/cost of @L23/2": {
+      "": [
+        ""
+      ]
+    },
+    "F16/api/admin/cost of @L24/1": {
+      "": [
+        "0.003"
+      ]
+    },
+    "F07/api/admin/april": {
+      "2026-04-10 | @t1": [
+        "1",
+        "0",
+        "0",
+        "1234.505"
+      ],
+      "2026-04-10 | @t2": [
+        "1",
+        "0",
+        "0",
+        "1234.505"
+      ]
+    },
+    "F07/api/admin/today": {
+      "{live_day} | @t1": [
+        "1",
+        "1240",
+        "4040",
+        "0.04816"
+      ],
+      "{live_day} | @t2": [
+        "1",
+        "1240",
+        "4040",
+        "0.04816"
+      ]
+    },
+    "F07/api/org_admin/april": {
+      "2026-04-10 | @t1": [
+        "1",
+        "0",
+        "0",
+        "1234.505"
+      ],
+      "2026-04-10 | @t2": [
+        "1",
+        "0",
+        "0",
+        "1234.505"
+      ]
+    },
+    "F07/api/org_admin/today": {
+      "{live_day} | @t1": [
+        "1",
+        "1240",
+        "4040",
+        "0.04816"
+      ],
+      "{live_day} | @t2": [
+        "1",
+        "1240",
+        "4040",
+        "0.04816"
+      ]
+    },
+    "F07/api/dual/april": {
+      "2026-04-10 | @t1": [
+        "1",
+        "0",
+        "0",
+        "1234.505"
+      ],
+      "2026-04-10 | @t2": [
+        "1",
+        "0",
+        "0",
+        "1234.505"
+      ]
+    },
+    "F07/api/dual/today": {
+      "{live_day} | @t1": [
+        "1",
+        "1240",
+        "4040",
+        "0.04816"
+      ],
+      "{live_day} | @t2": [
+        "1",
+        "1240",
+        "4040",
+        "0.04816"
+      ]
+    },
+    "F17/api/admin/o3-mini": {
+      "": [
+        "0.04816"
+      ]
+    },
+    "F18/api/admin/march and april": {
+      "fig-subscription": [
+        "40.00",
+        "EUR"
+      ]
+    },
+    "F20/api/admin/of an organization": {
+      "": [
+        "23",
+        "false"
+      ]
+    },
+    "F19/api/admin/router": {
+      "fig-router": [
+        "4",
+        "0.1",
+        "0.1",
+        "0.2",
+        "50",
+        "600",
+        "1"
+      ]
+    },
+    "F19/api/admin/evaluation": {
+      "team": [
+        "1",
+        "1",
+        "2",
+        "0",
+        "0.04",
+        "0.08",
+        "4",
+        "50",
+        "25",
+        "25",
+        "0.12",
+        "0.08"
+      ]
+    },
+    "F16/api/admin/of a session": {
+      "@L01/1": [
+        "200",
+        "openai",
+        "@fig-L01"
+      ]
+    },
+    "F04/api/admin/org-a": {
+      "org | @org-a | month": [
+        "0.7809444",
+        "1.100048",
+        "0",
+        "5000"
+      ]
+    },
+    "F04/api/admin/a1": {
+      "team | @a1 | month": [
+        "0.5813108",
+        "1.100048",
+        "0",
+        "2000"
+      ]
+    },
+    "F04/api/admin/b1": {
+      "team | @b1 | month": [
+        "{this_month:@b1}",
+        "0",
+        "0",
+        "100"
+      ]
+    },
+    "F05/api/org_admin/april": {
+      "@a1 | 2026-04-01 | model_group | @o3-mini | openai": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-04-05 | model_group | @o3-mini | openai": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-04-06 | model_group | @o3-mini | openai": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-04-10 | model_group | @o3-mini | openai": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-04-11 | model_group | @claude-haiku-4-5 | anthropic": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-04-12 | model_group | @claude-haiku-4-5 | anthropic": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-04-13 | model_group | @o3-mini | openai": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a2 | 2026-04-14 | model_group | @o3-mini | ": [
+        "0.0600013",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a2 | 2026-04-15 | model_group | @o3-mini | openai": [
+        "0.0900023",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    }
   }
 }

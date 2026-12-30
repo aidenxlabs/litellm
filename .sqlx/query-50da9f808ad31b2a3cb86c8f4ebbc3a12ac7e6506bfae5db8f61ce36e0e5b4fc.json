@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO router_profiles (id, owner_org, name, kind, config)\n         VALUES ($1, NULL, 'fig-router', 'adaptive', $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "50da9f808ad31b2a3cb86c8f4ebbc3a12ac7e6506bfae5db8f61ce36e0e5b4fc"
+}

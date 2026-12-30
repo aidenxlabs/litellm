@@ -1212,7 +1212,312 @@
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "extra": {
+            "place": "F02/api/admin/user leaver april",
+            "row": [],
+            "column": "status",
+            "value": "404"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver april",
+            "row": [
+              "2026-04-15",
+              "model_group",
+              "@o3-mini"
+            ],
+            "column": "cost",
+            "value": "0.0900023"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver april",
+            "row": [
+              "2026-04-15",
+              "model_group",
+              "@o3-mini"
+            ],
+            "column": "requests",
+            "value": "1"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver april",
+            "row": [
+              "2026-04-15",
+              "model_group",
+              "@o3-mini"
+            ],
+            "column": "input_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver april",
+            "row": [
+              "2026-04-15",
+              "model_group",
+              "@o3-mini"
+            ],
+            "column": "output_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver april",
+            "row": [
+              "2026-04-15",
+              "model_group",
+              "@o3-mini"
+            ],
+            "column": "cache_read_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver april",
+            "row": [
+              "2026-04-15",
+              "model_group",
+              "@o3-mini"
+            ],
+            "column": "cache_write_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "extra": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [],
+            "column": "status",
+            "value": "404"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L04"
+            ],
+            "column": "cost",
+            "value": "0.0207192"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L04"
+            ],
+            "column": "requests",
+            "value": "1"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L04"
+            ],
+            "column": "input_tokens",
+            "value": "640"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L04"
+            ],
+            "column": "output_tokens",
+            "value": "380"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L04"
+            ],
+            "column": "cache_read_tokens",
+            "value": "12288"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L04"
+            ],
+            "column": "cache_write_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L05"
+            ],
+            "column": "cost",
+            "value": "0.0647276"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L05"
+            ],
+            "column": "requests",
+            "value": "1"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L05"
+            ],
+            "column": "input_tokens",
+            "value": "512"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L05"
+            ],
+            "column": "output_tokens",
+            "value": "350"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L05"
+            ],
+            "column": "cache_read_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L05"
+            ],
+            "column": "cache_write_tokens",
+            "value": "9216"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L06"
+            ],
+            "column": "cost",
+            "value": "0.1141868"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L06"
+            ],
+            "column": "requests",
+            "value": "1"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L06"
+            ],
+            "column": "input_tokens",
+            "value": "512"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L06"
+            ],
+            "column": "output_tokens",
+            "value": "350"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L06"
+            ],
+            "column": "cache_read_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/api/admin/user leaver today",
+            "row": [
+              "{live_day}",
+              "model_group",
+              "@fig-L06"
+            ],
+            "column": "cache_write_tokens",
+            "value": "9216"
+          }
+        }
+      ]
     },
     "F03": {
       "status": "unproven",
@@ -1249,6 +1554,2634 @@
             },
             "actual": "0"
           }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "successful_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "failed_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.000144"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "prompt_tokens",
+            "value": "48"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "completion_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/admin/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "successful_requests",
+              "value": "4"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "successful_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "failed_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.01"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "prompt_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "completion_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/april",
+            "row": [
+              "2026-04-01",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0200003"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/april",
+            "row": [
+              "2026-04-05",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0030007"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/april",
+            "row": [
+              "2026-04-06",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0004011"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/april",
+            "row": [
+              "2026-04-10",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "1234.505"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/april",
+            "row": [
+              "2026-04-11",
+              "@claude-haiku-4-5",
+              "anthropic"
+            ],
+            "column": "spend",
+            "value": "0.005"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/april",
+            "row": [
+              "2026-04-12",
+              "@claude-haiku-4-5",
+              "anthropic"
+            ],
+            "column": "spend",
+            "value": "0.0049"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/april",
+            "row": [
+              "2026-04-14",
+              "@o3-mini",
+              ""
+            ],
+            "column": "spend",
+            "value": "0.0600013"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/april",
+            "row": [
+              "2026-04-15",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0900023"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/admin/april",
+            "row": [
+              "2026-04-16",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0800019"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L01",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L01",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L01",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L02",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L02",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L02",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L03",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.0147016"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L03",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "640"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L03",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "380"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L04",
+                "anthropic"
+              ],
+              "column": "spend",
+              "value": "0.0207192"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L04",
+                "anthropic"
+              ],
+              "column": "prompt_tokens",
+              "value": "640"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L04",
+                "anthropic"
+              ],
+              "column": "completion_tokens",
+              "value": "380"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L05",
+                "anthropic"
+              ],
+              "column": "spend",
+              "value": "0.0647276"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L05",
+                "anthropic"
+              ],
+              "column": "prompt_tokens",
+              "value": "512"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L05",
+                "anthropic"
+              ],
+              "column": "completion_tokens",
+              "value": "350"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L06",
+                "anthropic"
+              ],
+              "column": "spend",
+              "value": "0.1141868"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L06",
+                "anthropic"
+              ],
+              "column": "prompt_tokens",
+              "value": "512"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L06",
+                "anthropic"
+              ],
+              "column": "completion_tokens",
+              "value": "350"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L09",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L09",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L09",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L10",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.048208"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L10",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1256"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L10",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "successful_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "failed_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.000144"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "prompt_tokens",
+            "value": "48"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "completion_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L11-next",
+                "anthropic"
+              ],
+              "column": "spend",
+              "value": "0.0207192"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L11-next",
+                "anthropic"
+              ],
+              "column": "prompt_tokens",
+              "value": "640"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L11-next",
+                "anthropic"
+              ],
+              "column": "completion_tokens",
+              "value": "380"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L13",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L13",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L13",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L16",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L16",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L16",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L17",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.000144"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L17",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "48"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "successful_requests",
+              "value": "4"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.192787"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "4976"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "16169"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L19",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.000147"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L19",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "16"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L19",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "9"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L23",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L23",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/org_admin/today",
+              "row": [
+                "@fig-L23",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/april",
+            "row": [
+              "2026-04-01",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0200003"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/april",
+            "row": [
+              "2026-04-05",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0030007"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/april",
+            "row": [
+              "2026-04-06",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0004011"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/april",
+            "row": [
+              "2026-04-10",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "1234.505"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/april",
+            "row": [
+              "2026-04-11",
+              "@claude-haiku-4-5",
+              "anthropic"
+            ],
+            "column": "spend",
+            "value": "0.005"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/april",
+            "row": [
+              "2026-04-12",
+              "@claude-haiku-4-5",
+              "anthropic"
+            ],
+            "column": "spend",
+            "value": "0.0049"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/april",
+            "row": [
+              "2026-04-14",
+              "@o3-mini",
+              ""
+            ],
+            "column": "spend",
+            "value": "0.0600013"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/org_admin/april",
+            "row": [
+              "2026-04-15",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0900023"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L01",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L01",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L01",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L02",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L02",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L02",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L03",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.0147016"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L03",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "640"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L03",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "380"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L09",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L09",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L09",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L10",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.048208"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L10",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1256"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L10",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "successful_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "failed_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.000144"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "prompt_tokens",
+            "value": "48"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "completion_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L11-next",
+                "anthropic"
+              ],
+              "column": "spend",
+              "value": "0.0207192"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L11-next",
+                "anthropic"
+              ],
+              "column": "prompt_tokens",
+              "value": "640"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L11-next",
+                "anthropic"
+              ],
+              "column": "completion_tokens",
+              "value": "380"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L13",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L13",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L13",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L16",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L16",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L16",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L17",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.000144"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L17",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "48"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "successful_requests",
+              "value": "4"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.192787"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "4976"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "16169"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L19",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.000147"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L19",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "16"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L19",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "9"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L23",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L23",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/team_admin/today",
+              "row": [
+                "@fig-L23",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/april",
+            "row": [
+              "2026-04-01",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0200003"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/april",
+            "row": [
+              "2026-04-05",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0030007"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/april",
+            "row": [
+              "2026-04-06",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0004011"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/april",
+            "row": [
+              "2026-04-10",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "1234.505"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/april",
+            "row": [
+              "2026-04-11",
+              "@claude-haiku-4-5",
+              "anthropic"
+            ],
+            "column": "spend",
+            "value": "0.005"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/team_admin/april",
+            "row": [
+              "2026-04-12",
+              "@claude-haiku-4-5",
+              "anthropic"
+            ],
+            "column": "spend",
+            "value": "0.0049"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L01",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L01",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L01",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L02",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L02",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L02",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L03",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.0147016"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L03",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "640"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L03",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "380"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L04",
+                "anthropic"
+              ],
+              "column": "spend",
+              "value": "0.0207192"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L04",
+                "anthropic"
+              ],
+              "column": "prompt_tokens",
+              "value": "640"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L04",
+                "anthropic"
+              ],
+              "column": "completion_tokens",
+              "value": "380"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L05",
+                "anthropic"
+              ],
+              "column": "spend",
+              "value": "0.0647276"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L05",
+                "anthropic"
+              ],
+              "column": "prompt_tokens",
+              "value": "512"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L05",
+                "anthropic"
+              ],
+              "column": "completion_tokens",
+              "value": "350"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L06",
+                "anthropic"
+              ],
+              "column": "spend",
+              "value": "0.1141868"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L06",
+                "anthropic"
+              ],
+              "column": "prompt_tokens",
+              "value": "512"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L06",
+                "anthropic"
+              ],
+              "column": "completion_tokens",
+              "value": "350"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L07",
+                "cohere"
+              ],
+              "column": "spend",
+              "value": "0.0000143"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L07",
+                "cohere"
+              ],
+              "column": "prompt_tokens",
+              "value": "11"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L08",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.0003461"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L08",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "14"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L08",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "45"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L09",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L09",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L09",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L10",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.048208"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L10",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1256"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L10",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "successful_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "failed_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.000144"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "prompt_tokens",
+            "value": "48"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@fig-L11",
+              "openai"
+            ],
+            "column": "completion_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L11-next",
+                "anthropic"
+              ],
+              "column": "spend",
+              "value": "0.0207192"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L11-next",
+                "anthropic"
+              ],
+              "column": "prompt_tokens",
+              "value": "640"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L11-next",
+                "anthropic"
+              ],
+              "column": "completion_tokens",
+              "value": "380"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L13",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L13",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L13",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L16",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L16",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L16",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L17",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.000144"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L17",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "48"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "successful_requests",
+              "value": "4"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.192787"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "4976"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L18",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "16169"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L19",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.000147"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L19",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "16"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L19",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "9"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L23",
+                "openai"
+              ],
+              "column": "spend",
+              "value": "0.04816"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L23",
+                "openai"
+              ],
+              "column": "prompt_tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/api/dual/today",
+              "row": [
+                "@fig-L23",
+                "openai"
+              ],
+              "column": "completion_tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "successful_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "failed_requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.01"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "prompt_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/today",
+            "row": [
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "completion_tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/april",
+            "row": [
+              "2026-04-01",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0200003"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/april",
+            "row": [
+              "2026-04-05",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0030007"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/april",
+            "row": [
+              "2026-04-06",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0004011"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/april",
+            "row": [
+              "2026-04-10",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "1234.505"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/april",
+            "row": [
+              "2026-04-11",
+              "@claude-haiku-4-5",
+              "anthropic"
+            ],
+            "column": "spend",
+            "value": "0.005"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/april",
+            "row": [
+              "2026-04-12",
+              "@claude-haiku-4-5",
+              "anthropic"
+            ],
+            "column": "spend",
+            "value": "0.0049"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/april",
+            "row": [
+              "2026-04-14",
+              "@o3-mini",
+              ""
+            ],
+            "column": "spend",
+            "value": "0.0600013"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/april",
+            "row": [
+              "2026-04-15",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0900023"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/api/dual/april",
+            "row": [
+              "2026-04-16",
+              "@o3-mini",
+              "openai"
+            ],
+            "column": "spend",
+            "value": "0.0800019"
+          }
         }
       ]
     },
@@ -1262,7 +4195,60 @@
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "changed": {
+            "expected": {
+              "place": "F08/api/admin/errors by status",
+              "row": [
+                "200"
+              ],
+              "column": "requests",
+              "value": "2"
+            },
+            "actual": "6"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F08/api/org_admin/errors by status",
+              "row": [
+                "200"
+              ],
+              "column": "requests",
+              "value": "2"
+            },
+            "actual": "6"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F08/api/team_admin/errors by status",
+              "row": [
+                "200"
+              ],
+              "column": "requests",
+              "value": "2"
+            },
+            "actual": "6"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F08/api/dual/errors by status",
+              "row": [
+                "200"
+              ],
+              "column": "requests",
+              "value": "2"
+            },
+            "actual": "6"
+          }
+        }
+      ]
     },
     "F09": {
       "status": "unproven",
@@ -1274,7 +4260,60 @@
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "changed": {
+            "expected": {
+              "place": "F10/api/admin/by status",
+              "row": [
+                "200"
+              ],
+              "column": "requests",
+              "value": "2"
+            },
+            "actual": "6"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F10/api/org_admin/by status",
+              "row": [
+                "200"
+              ],
+              "column": "requests",
+              "value": "2"
+            },
+            "actual": "6"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F10/api/team_admin/by status",
+              "row": [
+                "200"
+              ],
+              "column": "requests",
+              "value": "2"
+            },
+            "actual": "6"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F10/api/dual/by status",
+              "row": [
+                "200"
+              ],
+              "column": "requests",
+              "value": "2"
+            },
+            "actual": "6"
+          }
+        }
+      ]
     },
     "F11": {
       "status": "unproven",
@@ -1312,7 +4351,60 @@
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "changed": {
+            "expected": {
+              "place": "F14/api/admin/prompt caching",
+              "row": [
+                "{live_day}"
+              ],
+              "column": "input_uncached_tokens",
+              "value": "16766"
+            },
+            "actual": "16643"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F14/api/org_admin/prompt caching",
+              "row": [
+                "{live_day}"
+              ],
+              "column": "input_uncached_tokens",
+              "value": "16755"
+            },
+            "actual": "16632"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F14/api/team_admin/prompt caching",
+              "row": [
+                "{live_day}"
+              ],
+              "column": "input_uncached_tokens",
+              "value": "15091"
+            },
+            "actual": "14968"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F14/api/dual/prompt caching",
+              "row": [
+                "{live_day}"
+              ],
+              "column": "input_uncached_tokens",
+              "value": "16766"
+            },
+            "actual": "16643"
+          }
+        }
+      ]
     },
     "F15": {
       "status": "unproven",

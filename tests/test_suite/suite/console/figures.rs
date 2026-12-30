@@ -4,10 +4,12 @@
 //! proven and what is known to be wrong is listed in `fixtures/console/proof.json`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read as _;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use flate2::read::MultiGzDecoder;
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -16,25 +18,35 @@ use litellm_domain::cost::apply::CostBreakdown;
 use litellm_domain::cost::bound::UpperBound;
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::ids::{
-    ApiKeyId, CatalogVersionId, MembershipId, ModelGroupId, OrgId, RequestId, TagId, TeamId, UserId,
+    ApiKeyId, CatalogVersionId, EventId, MembershipId, ModelGroupId, OrgId, RequestId,
+    ShadowEvalJobId, TagId, TeamId, UserId,
 };
 use litellm_domain::money::Money;
 use litellm_domain::request_log::{Outcome, RequestLogRecord};
 use litellm_domain::resource::ResourceRef;
+use litellm_domain::smart_routing::decision::{Cause, RoutingDecision};
+use litellm_domain::smart_routing::profile::RouterKind;
+use litellm_domain::smart_routing::rollup::cache_facts;
 use litellm_domain::usage::Usage;
 use litellm_domain::usage::detail::UsageDetail;
-use litellm_infra_postgres::ids::from_uuid;
+use litellm_infra_postgres::ids::{from_uuid, to_uuid};
+use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::request_log::PgAnalytics;
 use litellm_infra_postgres::revision::read_all;
+use litellm_infra_postgres::shadow_evals::PgShadowEvalRunRepo;
+use litellm_infra_postgres::smart_rollups::PgSmartRollupStore;
 use litellm_ports::billing_import::{
     BillingImportRepo, ImportOutcome, ImportedOperation, ImportedTag,
 };
 use litellm_ports::config::RevisionVector;
 use litellm_ports::request_log::{AnalyticsQuery, DayWindow, RequestGrouping, RequestLogSink};
+use litellm_ports::shadow_evals::{AttemptOutcome, NewAttempt, ShadowEvalRunRepo};
+use litellm_ports::smart_rollups::{RollupTurn, SmartRollupStore, TurnOutcome};
 use litellm_test_suite::console::console_dir;
 use litellm_test_suite::dist_dir;
 use litellm_test_suite::mcp_client::{McpTestClient, PROTOCOL_VERSION_HEADER, rpc_body};
 use litellm_test_suite::mcp_fixture::{FakeMcpConfig, FakeMcpUpstream};
+use litellm_test_suite::pg::test_pool_sizes;
 use litellm_test_suite::recording_server::{RecordingServer, Reply};
 use litellm_test_suite::server::{ServerProcess, free_port, run};
 use litellm_test_suite::stalled_sse_peer::StalledSsePeer;
@@ -408,6 +420,26 @@ struct Totals {
     week_of_30_march: Decimal,
 }
 
+/// One turn a router sent to a model: what it cost, and what it would have cost otherwise.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Routed {
+    at: jiff::Timestamp,
+    cost: Decimal,
+    baseline: Decimal,
+    tokens: u64,
+}
+
+/// One request a second model answered as well, and which answer was found better.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Judged {
+    outcome: String,
+    judge_cost: Decimal,
+    shadow_cost: Decimal,
+    real_cost: Decimal,
+}
+
 /// `fixtures/console/figures.json`: what is sent and imported, and what has to come of it.
 #[derive(Debug, Clone, Deserialize)]
 struct Sheet {
@@ -429,6 +461,11 @@ struct Sheet {
     relative: Vec<Relative>,
     /// An account that is paid by the month.
     subscription: Value,
+    routed: Vec<Routed>,
+    judged: Vec<Judged>,
+    /// What is read of the management API, and what it has to answer.
+    reads: Vec<Read>,
+    expected: Expected,
     /// What the guardrail decided: the team, the guardrail, the decision and how often.
     decisions: Vec<(String, String, String, u64)>,
     totals: Totals,
@@ -2783,6 +2820,426 @@ async fn read_log_rollups(
         findings.insert(name.to_owned(), Some(differences));
     }
 }
+/// One answer of the management API that is read and compared.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Read {
+    figure: String,
+    caller: String,
+    /// What it reads, which tells it from the other reads of the figure.
+    what: String,
+    path: String,
+    /// What is posted; nothing where the answer is only fetched.
+    #[serde(default)]
+    body: Option<Value>,
+    /// Where in the answer the rows are; [`FILE`] when what is posted makes a file of them.
+    #[serde(default = "items")]
+    rows: String,
+    /// The fields that tell a row from the others.
+    key: Vec<String>,
+    /// The fields that are compared; `/` leads into an object.
+    columns: Vec<String>,
+    #[serde(default = "answered")]
+    status: u16,
+}
+
+fn items() -> String {
+    "/items".to_owned()
+}
+
+fn answered() -> u16 {
+    200
+}
+
+/// What has to come of the reads: by place, by the parts of a row, the values of its columns.
+type Expected = BTreeMap<String, BTreeMap<String, Vec<String>>>;
+
+/// What stands between the parts of a row in the fixture.
+const PARTS: &str = " | ";
+
+impl Read {
+    fn place(&self) -> String {
+        let caller = self.caller.trim_start_matches('@');
+        format!("{}/api/{caller}/{}", self.figure, self.what)
+    }
+
+    fn due(&self, world: &World) -> Vec<Figure> {
+        let place = self.place();
+        let rows = world.sheet.expected.get(&place).into_iter().flatten();
+        let figures = rows.flat_map(|(row, values)| {
+            assert_eq!(values.len(), self.columns.len(), "{place} {row}");
+            let row: Vec<&str> = match self.key.as_slice() {
+                [] => Vec::new(),
+                [_, ..] => row.split(PARTS).collect(),
+            };
+            let cells = self.columns.iter().zip(values);
+            let cells = cells
+                .map(|(column, value)| Figure::new(&place, &row, column, &world.worked_out(value)));
+            cells.collect::<Vec<_>>()
+        });
+        figures.collect()
+    }
+
+    fn figures(&self, world: &World, names: &Names, row: &Value) -> Vec<Figure> {
+        let read = |field: &String| world.shown(names, row, field);
+        let at: Vec<String> = self.key.iter().map(read).collect();
+        let at: Vec<&str> = at.iter().map(String::as_str).collect();
+        let place = self.place();
+        let cells = self.columns.iter();
+        cells
+            .map(|column| Figure::new(&place, &at, column, &read(column)))
+            .collect()
+    }
+}
+
+impl World {
+    /// An expected value; `{this_month:<team>}` is what the team has spent since the first of the
+    /// month, which depends on the day of the run.
+    fn worked_out(&self, value: &str) -> String {
+        let month = value.strip_prefix("{this_month:");
+        let Some(team) = month.and_then(|rest| rest.strip_suffix('}')) else {
+            return value.to_owned();
+        };
+        let (from, to) = Span::Month.days(noon(self.since));
+        let past = self
+            .past
+            .iter()
+            .filter(|past| past.team == team && in_window(utc_day(past.at), from, to));
+        let past: Decimal = past.map(|past| past.amount).sum();
+        (past + self.sheet.totals.live[team].cost).to_string()
+    }
+
+    /// A field of an answer as the fixtures write it.
+    fn shown(&self, names: &Names, row: &Value, field: &str) -> String {
+        let text = match row.pointer(&format!("/{field}")) {
+            // Nothing leads into an object that is not there.
+            None => {
+                let outer = field.split('/').next().unwrap();
+                assert!(
+                    row[outer].is_null() && row.get(outer).is_some(),
+                    "no {field} in {row}"
+                );
+                return String::new();
+            }
+            Some(Value::Null) => return String::new(),
+            Some(Value::String(text)) => names.symbolic(text),
+            Some(other) => other.to_string(),
+        };
+        match text.parse::<Date>() {
+            Ok(day) => self.day_name(day),
+            Err(_) => text,
+        }
+    }
+
+    /// `text` with ids in the place of names, and the days of the run in the place of
+    /// `{live_day}` and the day after it.
+    fn addressed(&self, names: &Names, text: &str) -> String {
+        let next = self.since.tomorrow().unwrap();
+        let text = text.replace(LIVE_DAY, &self.since.to_string());
+        let text = text.replace("{live_day+1}", &next.to_string());
+        // The longest first: a name can begin with another one.
+        let mut names: Vec<(&String, &Ulid)> = names.0.iter().collect();
+        names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+        names.into_iter().fold(text, |text, (name, id)| {
+            text.replace(name.as_str(), &id.to_string())
+        })
+    }
+
+    /// The same for every text in `body`.
+    fn addressed_body(&self, names: &Names, body: &Value) -> Value {
+        match body {
+            Value::String(text) => Value::String(self.addressed(names, text)),
+            Value::Array(items) => {
+                let items = items.iter().map(|item| self.addressed_body(names, item));
+                Value::Array(items.collect())
+            }
+            Value::Object(fields) => {
+                let field = |(name, value): (&String, &Value)| {
+                    (name.clone(), self.addressed_body(names, value))
+                };
+                Value::Object(fields.iter().map(field).collect())
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => body.clone(),
+        }
+    }
+
+    /// The bytes behind `path`. Asked for in HTTP/1.0, they come in one piece.
+    async fn download(&self, reader: &str, path: &str) -> Vec<u8> {
+        let cookie = &self.readers[reader].cookie;
+        let ask = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nCookie: {cookie}\r\n\r\n");
+        let to = ("127.0.0.1", self.server.port());
+        let mut stream = TcpStream::connect(to).await.unwrap();
+        stream.write_all(ask.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.unwrap();
+        let end = answer
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .unwrap();
+        let body = answer.split_off(end + 4);
+        let head = String::from_utf8(answer).unwrap();
+        assert!(head.contains(" 200 "), "{path}: {head}");
+        body
+    }
+}
+
+/// The rows of a read that are lines of an exported file.
+const FILE: &str = "file";
+
+/// All the rows of `read`, page after page of `limit` rows.
+async fn read_figures(
+    world: &World,
+    names: &Names,
+    read: &Read,
+    limit: Option<u32>,
+) -> Vec<Figure> {
+    let place = read.place();
+    let whole = world.addressed(names, &read.path);
+    let more = |name: &str, value: String| {
+        let first = if whole.contains('?') { '&' } else { '?' };
+        format!("{first}{name}={value}")
+    };
+    let limit = limit.map(|limit| more("limit", limit.to_string()));
+    let whole = whole.clone() + &limit.unwrap_or_default();
+    let mut path = whole.clone();
+    let mut found = Vec::new();
+    loop {
+        let (method, body) = match &read.body {
+            Some(body) => ("POST", world.addressed_body(names, body)),
+            None => ("GET", Value::Null),
+        };
+        let (status, answer) = world.call(&read.caller, method, &path, None, &body).await;
+        if status != read.status {
+            return vec![Figure::new(&place, &[], "status", &status.to_string())];
+        }
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let rows = match answer.pointer(&read.rows) {
+            Some(Value::Array(rows)) => rows.as_slice(),
+            Some(row) => std::slice::from_ref(row),
+            None => &[],
+        };
+        assert!(status == 200 || rows.is_empty(), "{place}: {answer}");
+        found.extend(rows.iter().flat_map(|row| read.figures(world, names, row)));
+        match answer["next_cursor"].as_str() {
+            Some(next) => path = whole.clone() + &more("cursor", next.to_owned()),
+            None => return found,
+        }
+    }
+}
+
+/// Has the file of `read` made, waits for it and reads its lines.
+async fn exported(world: &World, names: &Names, read: &Read) -> Vec<Figure> {
+    let body = world.addressed_body(names, read.body.as_ref().unwrap());
+    let made = world
+        .call(&read.caller, "POST", &read.path, None, &body)
+        .await;
+    let (201, made) = made else {
+        panic!("{}: {made:?}", read.place());
+    };
+    let made: Value = serde_json::from_str(&made).unwrap();
+    let path = format!("{}/{}", read.path, made["id"].as_str().unwrap());
+    let until = Instant::now() + STARTUP;
+    loop {
+        let (_, state) = world
+            .call(&read.caller, "GET", &path, None, &Value::Null)
+            .await;
+        let state: Value = serde_json::from_str(&state).unwrap();
+        if state["state"] == "succeeded" {
+            break;
+        }
+        assert!(Instant::now() < until, "the file is not ready: {state}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let file = world
+        .download(&read.caller, &format!("{path}/download"))
+        .await;
+    let mut text = String::new();
+    MultiGzDecoder::new(file.as_slice())
+        .read_to_string(&mut text)
+        .unwrap();
+    let mut lines = text.lines().map(|line| line.split(','));
+    let head: Vec<&str> = lines.next().unwrap().collect();
+    let rows = lines.map(|line| {
+        let row = head
+            .iter()
+            .zip(line)
+            .map(|(name, value)| ((*name).to_owned(), json!(value)));
+        read.figures(world, names, &Value::Object(row.collect()))
+    });
+    rows.flatten().collect()
+}
+
+/// Reads everything the fixture lists and adds what is off to `findings`.
+async fn read_api(world: &World, names: &Names, findings: &mut Findings) {
+    for read in &world.sheet.reads {
+        let due = read.due(world);
+        let found = match read.rows.as_str() {
+            FILE => exported(world, names, read).await,
+            _ => read_figures(world, names, read, None).await,
+        };
+        let off = findings
+            .entry(read.figure.clone())
+            .or_insert_with(|| Some(Vec::new()));
+        off.get_or_insert_default()
+            .extend(differences(&due, &found));
+        if read.what == "bulk" {
+            // Few or many rows to a page: none comes twice and none is left out.
+            for limit in [50, 200] {
+                let paged = read_figures(world, names, read, Some(limit)).await;
+                assert_eq!(differences(&found, &paged), [], "{limit} to a page");
+            }
+        }
+    }
+}
+/// The stores behind the reports, on the database of the world.
+async fn pools_of(world: &World) -> PgPools {
+    PgPools::connect(&PoolsConfig {
+        url: SecretValue::new(world.fx.db.url()),
+        read_replica_url: None,
+        sizes: test_pool_sizes(),
+        acquire_timeout: Duration::from_secs(5),
+        analytics_statement_timeout: Duration::from_secs(30),
+        admission_statement_timeout: Duration::from_secs(30),
+        application_name: "litellm-test-figures".to_owned(),
+        close_timeout: Duration::from_secs(30),
+    })
+    .await
+    .unwrap()
+}
+
+/// Records of a router and of a shadow evaluation (F19), written by the stores of the gateway:
+/// a real router would need a model that judges. The turns are of a month nothing else looks at.
+async fn write_reports(world: &World, names: &mut Names) {
+    let pools = pools_of(world).await;
+    let pool = world.fx.db.pool().await.unwrap();
+    let (profile, router, evaluation) = (Ulid::new(), Ulid::new(), Ulid::new());
+    names.0.insert("@router-profile".to_owned(), profile);
+    names.0.insert("@router".to_owned(), router);
+    names.0.insert("@evaluation".to_owned(), evaluation);
+    sqlx::query!(
+        "INSERT INTO router_profiles (id, owner_org, name, kind, config)
+         VALUES ($1, NULL, 'fig-router', 'adaptive', $2)",
+        to_uuid(profile),
+        json!({"available_models": ["o3-mini", "claude-haiku-4-5"]}),
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO model_groups (id, owner_org, name, kind, router_profile_id)
+         VALUES ($1, NULL, 'fig-router', 'smart_router', $2)",
+        to_uuid(router),
+        to_uuid(profile),
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for turn in &world.sheet.routed {
+        write_turn(&pools, &pool, names, turn).await;
+    }
+    write_evaluation(&pools, &pool, names, &world.sheet.judged).await;
+    pool.close().await;
+    pools.close().await.unwrap();
+}
+
+/// The router chose the model by what it had learnt.
+fn decided_by(router: Ulid) -> RoutingDecision {
+    RoutingDecision {
+        router_group_id: ModelGroupId::new(router),
+        router_type: RouterKind::Adaptive,
+        profile_version: 1,
+        cause: Cause::Bandit,
+        tier: None,
+        classifier_model: None,
+        classifier_cost: None,
+        savings_baseline_model: None,
+        savings_baseline_deployment_id: None,
+        classifier_failure: None,
+    }
+}
+
+async fn write_turn(pools: &PgPools, pool: &sqlx::PgPool, names: &Names, turn: &Routed) {
+    let event = EventId::new(Ulid::new());
+    sqlx::query!(
+        "INSERT INTO spend_events
+           (event_at, event_id, operation_id, request_id, attempt_index, part_index, slot, role,
+            origin, org_id, team_id, resource_kind, resource_id, charge_policy, status,
+            catalog_version_id, overrides_revision, cost, price_missing, detail, cost_breakdown,
+            routing_decision, baseline_cost, saved_spend)
+         VALUES ($1::text::timestamptz, $2, gen_random_uuid(), gen_random_uuid(), 0, 0, 0,
+                 'primary', 'user', $3, $4, 'model_group', $5, 'billable', 'settled',
+                 gen_random_uuid(), 0, $6, false, '{}'::jsonb, '{}'::jsonb, $7, $8, $9)",
+        turn.at.to_string(),
+        to_uuid(event.ulid()),
+        to_uuid(names.id("@org-a")),
+        to_uuid(names.id("@a1")),
+        to_uuid(names.id("@o3-mini")),
+        turn.cost,
+        serde_json::to_value(decided_by(names.id("@router"))).unwrap(),
+        turn.baseline,
+        turn.baseline - turn.cost,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let turn = RollupTurn {
+        event_id: event,
+        event_at: turn.at,
+        org: OrgId::new(names.id("@org-a")),
+        key: Some(ApiKeyId::new(names.id("@k1"))),
+        user: Some(UserId::new(names.id("@member"))),
+        session: Some("fig-session".to_owned()),
+        served_group: ModelGroupId::new(names.id("@o3-mini")),
+        cache: cache_facts(true, 0, 0, 0, 0),
+        total_tokens: turn.tokens,
+        cost: turn.cost,
+    };
+    let written = PgSmartRollupStore::new(pools).apply_turn(&turn).await;
+    assert_eq!(written.unwrap(), TurnOutcome::Applied);
+}
+
+async fn write_evaluation(pools: &PgPools, pool: &sqlx::PgPool, names: &Names, judged: &[Judged]) {
+    let leg = names.id("@evaluation");
+    sqlx::query!(
+        "INSERT INTO shadow_eval_jobs
+           (id, group_id, target_type, target_id, router_group_ids, direction, judge_model,
+            shadow_percentage, max_turns, max_budget, ends_at)
+         VALUES ($1, $1, 'team', $2, ARRAY[$3]::uuid[], 'forward', 'o3-mini', 50, 100, 10,
+                 now() + interval '1 day')",
+        to_uuid(leg),
+        to_uuid(names.id("@a1")),
+        to_uuid(names.id("@router")),
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let repo = PgShadowEvalRunRepo::new(pools);
+    for judged in judged {
+        let attempt = NewAttempt {
+            leg: ShadowEvalJobId::new(leg),
+            request: Ulid::new(),
+            router: ModelGroupId::new(names.id("@router")),
+            outcome: match judged.outcome.as_str() {
+                "real" => AttemptOutcome::Real,
+                "shadow" => AttemptOutcome::Shadow,
+                "tie" => AttemptOutcome::Tie,
+                other => panic!("no outcome is called {other}"),
+            },
+            tier: None,
+            real_model: Some("o3-mini".to_owned()),
+            shadow_model: Some("claude-haiku-4-5".to_owned()),
+            confidence: Some(1.0),
+            judge_cost: judged.judge_cost,
+            shadow_cost: judged.shadow_cost,
+            real_cost: Some(judged.real_cost),
+            real_classifier_cost: None,
+            shadow_classifier_cost: None,
+            real_cache_hit: false,
+            error: None,
+        };
+        assert!(repo.record_attempt(&attempt).await.unwrap());
+    }
+}
 /// The status of every request and how often each stand-in was asked, by entry.
 fn answers(world: &World, sent: &[Sent]) -> BTreeMap<String, (Vec<u16>, Vec<usize>)> {
     let asked = |id: &str| {
@@ -2853,8 +3310,7 @@ async fn stream_endings_are_settled_as_registered() {
 /// organizations, which an import adds to and does not open.
 const FIRST: [&str; 2] = ["L01", "L07"];
 
-/// The proof itself: priced traffic and imported history, read back in the ledger, its rollups
-/// and the log.
+/// The proof itself: priced traffic and imported history, read back in every layer.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_figure_matches_or_is_registered() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
@@ -2870,8 +3326,10 @@ async fn every_figure_matches_or_is_registered() {
     wait_for_logs(&world, &sent).await.unwrap();
 
     let mut findings = Findings::new();
-    let names = world.names_after(&sent).await;
+    let mut names = world.names_after(&sent).await;
     read_store(&world, &names, &mut findings).await;
+    write_reports(&world, &mut names).await;
+    read_api(&world, &names, &mut findings).await;
     let file = dist_dir(&test).unwrap().join("findings.json");
     std::fs::write(&file, serde_json::to_string_pretty(&findings).unwrap()).unwrap();
     let verdicts = verdicts(&proof(), &findings);
@@ -3218,4 +3676,102 @@ async fn monthly_users_are_counted_over_thirty_days() {
     let found: Vec<Figure> = found.collect();
     assert_eq!(differences(&due, &found), registered_in_store("F12"));
     ledger.close().await;
+}
+impl Sheet {
+    /// The sum of `column` over the rows that are due at `place`.
+    fn due_in(&self, place: &str, column: &str) -> Decimal {
+        let read = self.reads.iter().find(|read| read.place() == place);
+        let read = read.unwrap_or_else(|| panic!("nothing reads {place}"));
+        let at = read.columns.iter().position(|name| name == column);
+        let rows = self.expected[place].values();
+        rows.map(|row| row[at.unwrap()].parse::<Decimal>().unwrap())
+            .sum()
+    }
+}
+
+/// What the answers are due to be is written down row by row, and the totals once more by hand:
+/// both have to say the same.
+#[test]
+fn the_answers_due_make_up_the_totals() {
+    let sheet = sheet();
+    // One of the relative records is of today.
+    let mut today = sheet.totals.live.clone();
+    today.insert("@b1".to_owned(), with_recent(&sheet, 1, &today["@b1"]));
+    for (span, totals) in [("today", &today), ("april", &sheet.totals.april)] {
+        let places = [
+            ("F01/api/admin/org org-a", "@org-a"),
+            ("F01/api/org_admin/org org-a", "@org-a"),
+            ("F01/api/team_admin/team a1", "@a1"),
+            ("F01/api/dual/team b1", "@b1"),
+            ("F02/api/member/user member", "@member"),
+            ("F02/api/team_admin/user member", "@member"),
+        ];
+        for (place, of) in places {
+            let place = format!("{place} {span}");
+            let due = &totals[of];
+            assert_eq!(sheet.due_in(&place, "cost"), due.cost, "{place}");
+            let requests = sheet.due_in(&place, "requests");
+            assert_eq!(requests, Decimal::from(due.requests), "{place}");
+        }
+        for org in ["org-a", "org-b"] {
+            let place = format!("F01/api/admin/org {org} {span}");
+            for column in ["cost", "requests", "input_tokens", "output_tokens"] {
+                let by_provider = sheet.due_in(&format!("{place} by provider"), column);
+                assert_eq!(
+                    sheet.due_in(&place, column),
+                    by_provider,
+                    "{place} {column}"
+                );
+            }
+        }
+    }
+    let file = sheet.due_in("F05/api/org_admin/april", "cost");
+    assert_eq!(file, sheet.totals.april["@org-a"].cost);
+}
+
+/// The log counts what clients sent, whoever looks.
+#[test]
+fn the_requests_due_are_the_ones_sent() {
+    let sheet = sheet();
+    let sent = |of: &str| Decimal::from(sheet.totals.live_sent[of]);
+    let seen = [
+        ("admin", sent("*")),
+        ("org_admin", sent("@org-a")),
+        ("team_admin", sent("@a1")),
+        ("dual", sent("@org-a") + sent("@b1")),
+    ];
+    for (caller, sent) in seen {
+        for place in [
+            format!("F09/api/{caller}/today"),
+            format!("F06/api/{caller}/today"),
+        ] {
+            assert_eq!(sheet.due_in(&place, "requests"), sent, "{place}");
+        }
+    }
+}
+
+/// A part is never more than its whole, and a request either succeeds or fails.
+#[test]
+fn the_answers_due_agree_with_themselves() {
+    let sheet = sheet();
+    let mut looked = 0;
+    for read in &sheet.reads {
+        let place = read.place();
+        for (row, values) in sheet.expected.get(&place).into_iter().flatten() {
+            let of = |column: &str| {
+                let at = read.columns.iter().position(|name| name == column)?;
+                values[at].parse::<Decimal>().ok()
+            };
+            for part in ["errors", "cache_hits", "failed_requests"] {
+                if let (Some(part), Some(whole)) = (of(part), of("requests")) {
+                    assert!(part <= whole, "{place} {row}");
+                    looked += 1;
+                }
+            }
+            if let (Some(done), Some(failed)) = (of("successful_requests"), of("failed_requests")) {
+                assert_eq!(Some(done + failed), of("requests"), "{place} {row}");
+            }
+        }
+    }
+    assert!(looked > 0, "no row was looked at");
 }
