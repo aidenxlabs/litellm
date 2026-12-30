@@ -113,8 +113,8 @@ describe('models', () => {
     await user.click(provider);
     const listed = within(screen.getByRole('listbox', { name: say('pickers.provider') })).getAllByRole('option');
     expect(listed.length).toBe(known.providers.length);
-    expect(listed.map((option) => option.textContent)).toContain('OpenAI openai');
-    await user.click(screen.getByRole('option', { name: /^OpenAI openai$/ }));
+    expect(listed.map((option) => option.textContent)).toContain('OpenAI openai, aiohttp_openai, text-completion-openai');
+    await user.click(screen.getByRole('option', { name: /^OpenAI openai,/ }));
     expect(panel.getByRole('textbox', { name: say('fields.address') })).toHaveValue('https://api.openai.com/v1');
     const group = panel.getByRole('combobox', { name: say('fields.group_id') });
     await user.type(group, name);
