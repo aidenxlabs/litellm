@@ -6165,11 +6165,11 @@
           "fig-router"
         ],
         [
-          "Start date (YYYY-MM-DD)",
+          "Start date",
           "2026-03-01"
         ],
         [
-          "End date (YYYY-MM-DD)",
+          "End date",
           "2026-03-31"
         ]
       ],
