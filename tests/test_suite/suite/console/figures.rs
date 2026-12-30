@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -3226,13 +3227,10 @@ impl World {
     }
 }
 
-/// Has a browser read every place the fixture lists; `None` where there is no browser.
-async fn read_browser(world: &World, names: &Names, test: &str) -> Option<Reading> {
-    if !ensure_browser_ready(test).unwrap() {
-        return None;
-    }
+/// Has a browser read every place the fixture lists; what it has read stays in `dir`.
+async fn read_browser(world: &World, names: &Names, dir: &Path) -> Reading {
     build_console();
-    let out = dist_dir(test).unwrap().join("pages.json");
+    let out = dir.join("pages.json");
     let views = world.sheet.views.iter();
     let views: Vec<Value> = views.map(|view| view.directions(world, names)).collect();
     let mut seed = world.seed.clone();
@@ -3248,7 +3246,7 @@ async fn read_browser(world: &World, names: &Names, test: &str) -> Option<Readin
         "{:#?}",
         report.failures
     );
-    Some(serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap())
+    serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap()
 }
 
 /// A second after the last of the live traffic, which is the present of the pages.
@@ -3315,17 +3313,9 @@ impl World {
     }
 }
 
-/// Reads the pages and adds what is off to `findings`; a figure without a page was not read.
-async fn read_pages(world: &World, names: &Names, test: &str, findings: &mut Findings) {
-    let Some(read) = read_browser(world, names, test).await else {
-        let unread = world
-            .sheet
-            .views
-            .iter()
-            .map(|view| (view.figure.clone(), None));
-        findings.extend(unread);
-        return;
-    };
+/// Reads the pages and adds what is off to `findings`.
+async fn read_pages(world: &World, names: &Names, dir: &Path, findings: &mut Findings) {
+    let read = read_browser(world, names, dir).await;
     for view in &world.sheet.views {
         let place = view.place();
         let due = world.due(&place, &view.key, &view.columns);
@@ -3345,7 +3335,7 @@ async fn read_pages(world: &World, names: &Names, test: &str, findings: &mut Fin
         .get_or_insert_default()
         .extend(off);
     assert_tampered(world, names, &read.tampered);
-    assert_routes(test, &read.routes);
+    assert_routes(dir, &read.routes);
 }
 
 /// Whoever opens a page asks no model for anything: that leaves no request in the log.
@@ -3381,7 +3371,7 @@ fn assert_tampered(world: &World, names: &Names, read: &BTreeMap<String, Vec<Cel
 
 /// No page asks for what neither `pages.json` nor the proof lists. What a page asks for and only
 /// another one declares is written down beside the findings.
-fn assert_routes(test: &str, asked: &BTreeMap<String, Vec<String>>) {
+fn assert_routes(dir: &Path, asked: &BTreeMap<String, Vec<String>>) {
     let (_, pages) = declared();
     assert!(
         asked.keys().eq(pages.keys()),
@@ -3391,8 +3381,8 @@ fn assert_routes(test: &str, asked: &BTreeMap<String, Vec<String>>) {
     let known = proof.routes.keys().chain(proof.undeclared.keys());
     let known: Vec<String> = known.cloned().collect();
     let (nowhere, elsewhere) = strays(&known, &pages, asked);
-    let file = dist_dir(test).unwrap().join("routes.json");
-    std::fs::write(&file, serde_json::to_string_pretty(&elsewhere).unwrap()).unwrap();
+    let elsewhere = serde_json::to_string_pretty(&elsewhere).unwrap();
+    std::fs::write(dir.join("routes.json"), elsewhere).unwrap();
     assert_eq!(nowhere, BTreeMap::new(), "nobody declares these");
 }
 
@@ -3727,8 +3717,13 @@ async fn every_figure_matches_or_is_registered() {
     read_store(&world, &names, &mut findings).await;
     write_reports(&world, &mut names).await;
     read_api(&world, &names, &mut findings).await;
-    read_pages(&world, &names, &test, &mut findings).await;
-    let file = dist_dir(&test).unwrap().join("findings.json");
+    // Making the directory empties it: once for all that is written there.
+    let dir = dist_dir(&test).unwrap();
+    match ensure_browser_ready(&test).unwrap() {
+        true => read_pages(&world, &names, &dir, &mut findings).await,
+        false => findings.values_mut().for_each(|found| *found = None),
+    }
+    let file = dir.join("findings.json");
     std::fs::write(&file, serde_json::to_string_pretty(&findings).unwrap()).unwrap();
     let proof = proof();
     println!("{}", standing(&proof).join("\n"));

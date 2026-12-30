@@ -3050,6 +3050,7 @@
         "day"
       ],
       "columns": [
+        "requests",
         "input_uncached_tokens",
         "cache_read_tokens",
         "cache_write_tokens"
@@ -3344,6 +3345,7 @@
         "day"
       ],
       "columns": [
+        "requests",
         "input_uncached_tokens",
         "cache_read_tokens",
         "cache_write_tokens"
@@ -3638,6 +3640,7 @@
         "day"
       ],
       "columns": [
+        "requests",
         "input_uncached_tokens",
         "cache_read_tokens",
         "cache_write_tokens"
@@ -3932,6 +3935,7 @@
         "day"
       ],
       "columns": [
+        "requests",
         "input_uncached_tokens",
         "cache_read_tokens",
         "cache_write_tokens"
@@ -4827,6 +4831,7 @@
       "key": [],
       "columns": [
         "Spend",
+        "Spend: note",
         "Requests",
         "Cost of 1,000 requests"
       ],
@@ -4950,7 +4955,8 @@
       "columns": [
         "Spend",
         "Share",
-        "Requests"
+        "Requests",
+        "Budget used"
       ],
       "page": "usage",
       "within": "Spend overview",
@@ -5878,6 +5884,7 @@
         "Day"
       ],
       "columns": [
+        "Requests",
         "Input uncached tokens",
         "Cache read tokens",
         "Cache write tokens"
@@ -6072,8 +6079,14 @@
       "key": [],
       "columns": [
         "Total",
+        "Lines/0/quantity",
+        "Lines/0/unit_price",
         "Lines/0/amount",
+        "Lines/1/quantity",
+        "Lines/1/unit_price",
         "Lines/1/amount",
+        "Lines/2/quantity",
+        "Lines/2/unit_price",
         "Lines/2/amount"
       ],
       "page": "cost-tracking",
@@ -6133,6 +6146,8 @@
         "Router"
       ],
       "columns": [
+        "Avg session seconds",
+        "Avg tokens per session",
         "Baseline spend",
         "Avg tokens per turn",
         "Avg turns per session",
@@ -10664,6 +10679,7 @@
     },
     "F14/api/admin/prompt caching": {
       "{live_day}": [
+        "25",
         "16766",
         "36864",
         "18432"
@@ -11352,6 +11368,7 @@
     },
     "F14/api/org_admin/prompt caching": {
       "{live_day}": [
+        "23",
         "16755",
         "36864",
         "18432"
@@ -11965,6 +11982,7 @@
     },
     "F14/api/team_admin/prompt caching": {
       "{live_day}": [
+        "20",
         "15091",
         "24576",
         "0"
@@ -12657,6 +12675,7 @@
     },
     "F14/api/dual/prompt caching": {
       "{live_day}": [
+        "25",
         "16766",
         "36864",
         "18432"
@@ -13276,6 +13295,7 @@
     "F01/page/org_admin/cards this month": {
       "": [
         "$0.78",
+        "of $5,000 budgeted",
         "30",
         "$26.03"
       ]
@@ -13314,22 +13334,26 @@
       "console-team": [
         "$1,234.54",
         "100%",
-        "7"
+        "7",
+        "0% of $2,000 this month"
       ],
       "figures-team-a2": [
         "$0.15",
         "0%",
-        "1"
+        "1",
+        "—"
       ],
       "org-system": [
         "$0.00",
         "0%",
-        "0"
+        "0",
+        "—"
       ],
       "All teams": [
         "$1,234.69",
         "100%",
-        "8"
+        "8",
+        "0% of $5,000 this month"
       ]
     },
     "F01/page/team_admin/members april": {
@@ -15256,6 +15280,7 @@
     },
     "F14/page/admin/prompt caching": {
       "{live_day}": [
+        "25",
         "16766",
         "36864",
         "18432"
@@ -15765,8 +15790,14 @@
     "F17/page/admin/estimate": {
       "": [
         "0.048160",
+        "1240",
+        "0.000003",
         "0.003720",
+        "560",
+        "0.000011",
         "0.006160",
+        "3480",
+        "0.000011",
         "0.038280"
       ]
     },
@@ -15778,6 +15809,8 @@
     },
     "F19/page/admin/router": {
       "fig-router": [
+        "180",
+        "600",
         "0.20",
         "150",
         "4",
