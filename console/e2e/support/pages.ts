@@ -172,6 +172,71 @@ export async function rowAction(section: Locator, key: string, id: string): Prom
   return section.getByRole('menuitem', { name: of(text(`actions.${key}`)) });
 }
 
+/** One value a page shows, as it is written there. */
+export interface Cell {
+  row: string[];
+  column: string;
+  value: string;
+}
+
+/** What stands in `place`, on one line. */
+const written = async (place: Locator): Promise<string> => (await place.innerText()).replace(/\s+/g, ' ').trim();
+
+/** The cells of `table` by the heads of their columns; a row is told by its cells under `key`, or
+ * without any by the id the button of its details ends with. What a table says when it has no rows is
+ * a cell too. */
+export async function tableFigures(table: Locator, key: readonly string[]): Promise<Cell[]> {
+  const heads: string[] = [];
+  for (const head of await table.getByRole('columnheader').all()) heads.push(await written(head));
+  const missing = heads.length === 0 ? [] : key.filter((name) => !heads.includes(name));
+  if (missing.length > 0) throw new Error(`no column ${missing.join(', ')} in ${heads.join(', ')}`);
+  const cells: Cell[] = [];
+  for (const row of await table.locator('tbody tr, tfoot tr').all()) {
+    const values: string[] = [];
+    for (const cell of await row.locator('td, th').all()) values.push(await written(cell));
+    if (values.length !== heads.length) {
+      cells.push({ row: [], column: '', value: values.join(' ') });
+      continue;
+    }
+    const opens = row.getByRole('button', { name: new RegExp(`^${text('actions.details')} `) });
+    const at = key.map((name) => values[heads.indexOf(name)] ?? '');
+    if (key.length === 0 && (await opens.count()) > 0) at.push((await opens.first().getAttribute('aria-label'))?.split(' ').at(-1) ?? '');
+    heads.forEach((column, n) => {
+      if (!key.includes(column)) cells.push({ row: at, column, value: values[n] ?? '' });
+    });
+  }
+  return cells;
+}
+
+/** The plain values in `value`, each with the way to it behind `name`. */
+function leaves(name: string, value: unknown): Cell[] {
+  if (typeof value !== 'object' || value === null) return [{ row: [], column: name, value: String(value) }];
+  return Object.entries(value).flatMap(([field, held]) => leaves(`${name}/${field}`, held));
+}
+
+/** The pairs of the lists of terms within `place`; a document in one of them is read value by value. */
+export async function cardFigures(place: Locator): Promise<Cell[]> {
+  const cells: Cell[] = [];
+  for (const pair of await place.locator('dl > div, dl:not(:has(> div))').all()) {
+    const [names, values] = [await pair.locator('dt').all(), await pair.locator('dd').all()];
+    for (const [n, name] of names.entries()) {
+      const value = values[n];
+      if (value === undefined) continue;
+      // The figure of a card stands out from what is said about it.
+      const [column, whole] = [await written(name), await written(value)];
+      const figure = value.locator('strong');
+      const told = (await figure.count()) === 1 ? await written(figure) : whole;
+      if (/^[[{]/.test(told)) {
+        cells.push(...leaves(column, JSON.parse(told)));
+        continue;
+      }
+      cells.push({ row: [], column, value: told });
+      if (told !== whole) cells.push({ row: [], column: `${column}: note`, value: whole.slice(told.length).trim() });
+    }
+  }
+  return cells;
+}
+
 /** The signed-in principals of the seeded gateway that have somewhere to land: the platform
  * administrator, the administrator of an organization and a plain member. */
 export function callers(): { name: string; credentials: Credentials }[] {

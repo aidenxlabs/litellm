@@ -692,7 +692,14 @@
     "@kp": {
       "team": "@a1",
       "user": "@member",
-      "project": "@p1"
+      "project": "@p1",
+      "limit_policy": {
+        "budget": {
+          "hard_limit": "30",
+          "soft_limit": null,
+          "period": "month"
+        }
+      }
     },
     "@kb": {
       "team": "@a1",
@@ -4721,6 +4728,40 @@
       ]
     },
     {
+      "figure": "F04",
+      "caller": "@admin",
+      "what": "kp",
+      "path": "/admin/v1/budget-balances?scope_type=key&scope_id=@kp",
+      "key": [
+        "scope_type",
+        "scope_id",
+        "period"
+      ],
+      "columns": [
+        "settled",
+        "reserved",
+        "adjustments",
+        "hard_limit"
+      ]
+    },
+    {
+      "figure": "F04",
+      "caller": "@member",
+      "what": "own",
+      "path": "/admin/v1/budget-balances?scope=me",
+      "key": [
+        "scope_type",
+        "scope_id",
+        "period"
+      ],
+      "columns": [
+        "settled",
+        "reserved",
+        "adjustments",
+        "hard_limit"
+      ]
+    },
+    {
       "figure": "F05",
       "caller": "@org_admin",
       "what": "april",
@@ -4747,6 +4788,1304 @@
         "from": "2026-04-01",
         "to": "2026-05-01"
       }
+    }
+  ],
+  "views": [
+    {
+      "figure": "F01",
+      "caller": "@org_admin",
+      "what": "cards april",
+      "key": [],
+      "columns": [
+        "Spend",
+        "Requests",
+        "Requests: note",
+        "Cost of 1,000 requests"
+      ],
+      "page": "usage",
+      "within": "Spend overview",
+      "read": "cards",
+      "choose": [
+        [
+          "Period",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-04-01"
+        ],
+        [
+          "To",
+          "2026-04-30"
+        ]
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@org_admin",
+      "what": "cards this month",
+      "key": [],
+      "columns": [
+        "Spend",
+        "Requests",
+        "Cost of 1,000 requests"
+      ],
+      "page": "usage",
+      "within": "Spend overview",
+      "read": "cards"
+    },
+    {
+      "figure": "F01",
+      "caller": "@team_admin",
+      "what": "cards april",
+      "key": [],
+      "columns": [
+        "Spend",
+        "Requests",
+        "Requests: note",
+        "Cost of 1,000 requests"
+      ],
+      "page": "usage",
+      "within": "Spend overview",
+      "read": "cards",
+      "choose": [
+        [
+          "Period",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-04-01"
+        ],
+        [
+          "To",
+          "2026-04-30"
+        ]
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@member",
+      "what": "cards april",
+      "key": [],
+      "columns": [
+        "Spend",
+        "Requests",
+        "Requests: note",
+        "Cost of 1,000 requests"
+      ],
+      "page": "usage",
+      "within": "Spend overview",
+      "read": "cards",
+      "choose": [
+        [
+          "Period",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-04-01"
+        ],
+        [
+          "To",
+          "2026-04-30"
+        ]
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@admin",
+      "what": "last 7 days",
+      "key": [],
+      "columns": [
+        "Spend",
+        "Requests",
+        "Cost of 1,000 requests"
+      ],
+      "page": "usage",
+      "within": "Spend overview",
+      "read": "cards",
+      "choose": [
+        [
+          "Organization",
+          "figures-org-b"
+        ],
+        [
+          "Period",
+          "Last 7 days"
+        ]
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@admin",
+      "what": "last 30 days",
+      "key": [],
+      "columns": [
+        "Spend",
+        "Requests",
+        "Cost of 1,000 requests"
+      ],
+      "page": "usage",
+      "within": "Spend overview",
+      "read": "cards",
+      "choose": [
+        [
+          "Organization",
+          "figures-org-b"
+        ],
+        [
+          "Period",
+          "Last 30 days"
+        ]
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@org_admin",
+      "what": "teams april",
+      "key": [
+        "Team"
+      ],
+      "columns": [
+        "Spend",
+        "Share",
+        "Requests"
+      ],
+      "page": "usage",
+      "within": "Spend overview",
+      "read": "table",
+      "choose": [
+        [
+          "Period",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-04-01"
+        ],
+        [
+          "To",
+          "2026-04-30"
+        ]
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@team_admin",
+      "what": "members april",
+      "key": [
+        "Member"
+      ],
+      "columns": [
+        "Spend",
+        "Share",
+        "Requests"
+      ],
+      "page": "usage",
+      "within": "Spend overview",
+      "read": "table",
+      "choose": [
+        [
+          "Period",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-04-01"
+        ],
+        [
+          "To",
+          "2026-04-30"
+        ],
+        [
+          "Split by",
+          "Member"
+        ]
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@team_admin",
+      "what": "days april",
+      "key": [
+        "Day"
+      ],
+      "columns": [
+        "openai",
+        "anthropic",
+        "Total"
+      ],
+      "page": "usage",
+      "within": "Spend overview",
+      "read": "table",
+      "choose": [
+        [
+          "Period",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-04-01"
+        ],
+        [
+          "To",
+          "2026-04-30"
+        ],
+        [
+          "Split by",
+          "Provider"
+        ]
+      ],
+      "press": [
+        "Table"
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@dual",
+      "what": "choices",
+      "key": [],
+      "columns": [
+        "choice"
+      ],
+      "page": "usage",
+      "within": "Spend overview",
+      "read": "choices",
+      "control": "Team"
+    },
+    {
+      "figure": "F02",
+      "caller": "@member",
+      "what": "my usage april",
+      "key": [
+        "Period start",
+        "Resource"
+      ],
+      "columns": [
+        "Cost",
+        "Requests",
+        "Input tokens",
+        "Output tokens",
+        "Cache read tokens",
+        "Cache write tokens"
+      ],
+      "page": "chat-usage",
+      "section": "my_usage",
+      "choose": [
+        [
+          "Time range",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-04-01"
+        ],
+        [
+          "To",
+          "2026-04-30"
+        ]
+      ],
+      "read": "table"
+    },
+    {
+      "figure": "F02",
+      "caller": "@member",
+      "what": "my usage today",
+      "key": [
+        "Period start",
+        "Resource"
+      ],
+      "columns": [
+        "Cost",
+        "Requests",
+        "Input tokens",
+        "Output tokens",
+        "Cache read tokens",
+        "Cache write tokens"
+      ],
+      "page": "chat-usage",
+      "section": "my_usage",
+      "choose": [
+        [
+          "Time range",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "{live_day}"
+        ],
+        [
+          "To",
+          "{live_day}"
+        ]
+      ],
+      "read": "table"
+    },
+    {
+      "figure": "F02",
+      "caller": "@team_admin",
+      "what": "by member april",
+      "key": [
+        "Period start",
+        "Resource",
+        "User"
+      ],
+      "columns": [
+        "Cost",
+        "Requests",
+        "Input tokens",
+        "Output tokens",
+        "Cache read tokens",
+        "Cache write tokens"
+      ],
+      "page": "teams",
+      "section": "spend_by_member",
+      "choose": [
+        [
+          "Team",
+          "console-team"
+        ],
+        [
+          "Time range",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-04-01"
+        ],
+        [
+          "To",
+          "2026-04-30"
+        ]
+      ],
+      "read": "table"
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "one team april",
+      "key": [
+        "Period start",
+        "Resource"
+      ],
+      "columns": [
+        "Cost",
+        "Requests",
+        "Input tokens",
+        "Output tokens"
+      ],
+      "page": "models-and-endpoints",
+      "section": "per_model_spend",
+      "choose": [
+        [
+          "Scope type",
+          "Team"
+        ],
+        [
+          "Team",
+          "console-team"
+        ],
+        [
+          "Time range",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-04-01"
+        ],
+        [
+          "To",
+          "2026-04-30"
+        ]
+      ],
+      "read": "table"
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "agent",
+      "key": [
+        "Period start",
+        "Resource"
+      ],
+      "columns": [
+        "Cost",
+        "Requests",
+        "Input tokens",
+        "Output tokens"
+      ],
+      "page": "agents",
+      "section": "agent_spend",
+      "choose": [
+        [
+          "Agent",
+          "fig-agent"
+        ],
+        [
+          "Time range",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "{live_day}"
+        ],
+        [
+          "To",
+          "{live_day}"
+        ]
+      ],
+      "read": "table"
+    },
+    {
+      "figure": "F03",
+      "caller": "@admin",
+      "what": "keys",
+      "key": [
+        "Name"
+      ],
+      "columns": [
+        "Spend this month",
+        "Last used"
+      ],
+      "page": "api-keys",
+      "read": "table"
+    },
+    {
+      "figure": "F04",
+      "caller": "@admin",
+      "what": "one key",
+      "key": [
+        "Period"
+      ],
+      "columns": [
+        "Hard limit",
+        "Settled",
+        "Reserved"
+      ],
+      "page": "api-keys",
+      "row": "@kp",
+      "tab": "Spend",
+      "read": "table"
+    },
+    {
+      "figure": "F04",
+      "caller": "@member",
+      "what": "remaining",
+      "key": [
+        "Scope type",
+        "Period"
+      ],
+      "columns": [
+        "Hard limit",
+        "Settled",
+        "Reserved"
+      ],
+      "page": "chat-usage",
+      "section": "budget_remaining",
+      "read": "table"
+    },
+    {
+      "figure": "F05",
+      "caller": "@org_admin",
+      "what": "file up to april 15",
+      "key": [
+        "team_id",
+        "day",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "requests"
+      ],
+      "page": "usage",
+      "section": "export_with_progress",
+      "choose": [
+        [
+          "From",
+          "2026-04-01"
+        ],
+        [
+          "To",
+          "2026-04-15"
+        ]
+      ],
+      "press": [
+        "Export"
+      ],
+      "read": "file"
+    },
+    {
+      "figure": "F06",
+      "caller": "@admin",
+      "what": "share",
+      "key": [
+        "Model group",
+        "Period",
+        "Provider"
+      ],
+      "columns": [
+        "Requests",
+        "Failed requests",
+        "Spend",
+        "Prompt tokens",
+        "Completion tokens"
+      ],
+      "page": "model-insights",
+      "read": "table",
+      "choose": [
+        [
+          "Time range",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "{live_day}"
+        ],
+        [
+          "To",
+          "{live_day}"
+        ]
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@admin",
+      "what": "usage by model",
+      "key": [
+        "Model group",
+        "Period",
+        "Provider"
+      ],
+      "columns": [
+        "Requests",
+        "Failed requests",
+        "Spend",
+        "Prompt tokens",
+        "Completion tokens"
+      ],
+      "page": "cost-optimization",
+      "section": "usage_tab",
+      "read": "table",
+      "choose": [
+        [
+          "Time range",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "{live_day}"
+        ],
+        [
+          "To",
+          "{live_day}"
+        ]
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@org_admin",
+      "what": "share",
+      "key": [
+        "Model group",
+        "Period",
+        "Provider"
+      ],
+      "columns": [
+        "Requests",
+        "Failed requests",
+        "Spend",
+        "Prompt tokens",
+        "Completion tokens"
+      ],
+      "page": "model-insights",
+      "read": "table",
+      "choose": [
+        [
+          "Time range",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "{live_day}"
+        ],
+        [
+          "To",
+          "{live_day}"
+        ]
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@member",
+      "what": "entry",
+      "key": [],
+      "columns": [
+        "links",
+        "page"
+      ],
+      "page": "model-insights",
+      "read": "entry"
+    },
+    {
+      "figure": "F07",
+      "caller": "@member",
+      "what": "entry",
+      "key": [],
+      "columns": [
+        "links",
+        "page"
+      ],
+      "page": "tag-management",
+      "read": "entry"
+    },
+    {
+      "figure": "F08",
+      "caller": "@member",
+      "what": "entry",
+      "key": [],
+      "columns": [
+        "links",
+        "page"
+      ],
+      "page": "home",
+      "read": "entry"
+    },
+    {
+      "figure": "F11",
+      "caller": "@member",
+      "what": "entry",
+      "key": [],
+      "columns": [
+        "links",
+        "page"
+      ],
+      "page": "tool-policies",
+      "read": "entry"
+    },
+    {
+      "figure": "F13",
+      "caller": "@member",
+      "what": "entry",
+      "key": [],
+      "columns": [
+        "links",
+        "page"
+      ],
+      "page": "caching",
+      "read": "entry"
+    },
+    {
+      "figure": "F14",
+      "caller": "@member",
+      "what": "entry",
+      "key": [],
+      "columns": [
+        "links",
+        "page"
+      ],
+      "page": "cost-optimization",
+      "read": "entry"
+    },
+    {
+      "figure": "F15",
+      "caller": "@member",
+      "what": "entry",
+      "key": [],
+      "columns": [
+        "links",
+        "page"
+      ],
+      "page": "guardrails-monitor",
+      "read": "entry"
+    },
+    {
+      "figure": "F07",
+      "caller": "@admin",
+      "what": "tags",
+      "key": [
+        "Day",
+        "Tag name"
+      ],
+      "columns": [
+        "Requests",
+        "Prompt tokens",
+        "Completion tokens",
+        "Spend"
+      ],
+      "page": "tag-management",
+      "section": "tag_usage",
+      "read": "table"
+    },
+    {
+      "figure": "F08",
+      "caller": "@admin",
+      "what": "requests",
+      "key": [
+        "Day"
+      ],
+      "columns": [
+        "Requests",
+        "Errors"
+      ],
+      "page": "home",
+      "section": "overview_cards",
+      "read": "table",
+      "within": "Requests"
+    },
+    {
+      "figure": "F08",
+      "caller": "@admin",
+      "what": "statuses",
+      "key": [
+        "HTTP status"
+      ],
+      "columns": [
+        "Requests"
+      ],
+      "page": "home",
+      "section": "overview_cards",
+      "read": "table",
+      "within": "Errors by status"
+    },
+    {
+      "figure": "F08",
+      "caller": "@admin",
+      "what": "cache",
+      "key": [
+        "Model group"
+      ],
+      "columns": [
+        "Requests",
+        "Cache hits"
+      ],
+      "page": "home",
+      "section": "overview_cards",
+      "read": "table",
+      "within": "Cache"
+    },
+    {
+      "figure": "F13",
+      "caller": "@admin",
+      "what": "hits",
+      "key": [
+        "Model group"
+      ],
+      "columns": [
+        "Requests",
+        "Cache hits"
+      ],
+      "page": "caching",
+      "section": "hit_rate",
+      "read": "table"
+    },
+    {
+      "figure": "F09",
+      "caller": "@admin",
+      "what": "requests",
+      "key": [
+        "Day"
+      ],
+      "columns": [
+        "Requests",
+        "Errors"
+      ],
+      "page": "usage",
+      "section": "cost_models_keys_users_mcp_endpoints_errors_tabs",
+      "read": "table",
+      "within": "Requests"
+    },
+    {
+      "figure": "F10",
+      "caller": "@admin",
+      "what": "statuses",
+      "key": [
+        "HTTP status"
+      ],
+      "columns": [
+        "Requests"
+      ],
+      "page": "usage",
+      "section": "cost_models_keys_users_mcp_endpoints_errors_tabs",
+      "read": "table",
+      "within": "By status"
+    },
+    {
+      "figure": "F10",
+      "caller": "@admin",
+      "what": "top groups",
+      "key": [
+        "ID"
+      ],
+      "columns": [
+        "Requests",
+        "Errors"
+      ],
+      "page": "usage",
+      "section": "cost_models_keys_users_mcp_endpoints_errors_tabs",
+      "read": "table",
+      "within": "Top groups"
+    },
+    {
+      "figure": "F10",
+      "caller": "@admin",
+      "what": "top keys",
+      "key": [
+        "ID"
+      ],
+      "columns": [
+        "Requests",
+        "Errors"
+      ],
+      "page": "usage",
+      "section": "cost_models_keys_users_mcp_endpoints_errors_tabs",
+      "read": "table",
+      "within": "Top keys"
+    },
+    {
+      "figure": "F10",
+      "caller": "@admin",
+      "what": "top teams",
+      "key": [
+        "ID"
+      ],
+      "columns": [
+        "Requests",
+        "Errors"
+      ],
+      "page": "usage",
+      "section": "cost_models_keys_users_mcp_endpoints_errors_tabs",
+      "read": "table",
+      "within": "Top teams"
+    },
+    {
+      "figure": "F10",
+      "caller": "@admin",
+      "what": "top users",
+      "key": [
+        "ID"
+      ],
+      "columns": [
+        "Requests",
+        "Errors"
+      ],
+      "page": "usage",
+      "section": "cost_models_keys_users_mcp_endpoints_errors_tabs",
+      "read": "table",
+      "within": "Top users"
+    },
+    {
+      "figure": "F11",
+      "caller": "@admin",
+      "what": "tools",
+      "key": [
+        "MCP server",
+        "Tool name"
+      ],
+      "columns": [
+        "Calls",
+        "Errors"
+      ],
+      "page": "usage",
+      "section": "cost_models_keys_users_mcp_endpoints_errors_tabs",
+      "read": "table",
+      "within": "Use of tools"
+    },
+    {
+      "figure": "F11",
+      "caller": "@admin",
+      "what": "tool usage",
+      "key": [
+        "MCP server",
+        "Tool name"
+      ],
+      "columns": [
+        "Calls",
+        "Errors"
+      ],
+      "page": "tool-policies",
+      "section": "detail_logs_and_spend",
+      "within": "Use of tools",
+      "read": "table"
+    },
+    {
+      "figure": "F12",
+      "caller": "@admin",
+      "what": "activity",
+      "key": [
+        "Client kind"
+      ],
+      "columns": [
+        "Daily active users",
+        "Weekly active users",
+        "Monthly active users"
+      ],
+      "page": "usage",
+      "section": "user_agent_analytics",
+      "within": "Activity",
+      "read": "table"
+    },
+    {
+      "figure": "F12",
+      "caller": "@admin",
+      "what": "users",
+      "key": [
+        "Client kind",
+        "User"
+      ],
+      "columns": [
+        "Requests"
+      ],
+      "page": "usage",
+      "section": "user_agent_analytics",
+      "within": "Users",
+      "read": "table"
+    },
+    {
+      "figure": "F12",
+      "caller": "@admin",
+      "what": "window",
+      "key": [],
+      "columns": [
+        "Time range"
+      ],
+      "page": "usage",
+      "section": "user_agent_analytics",
+      "read": "control",
+      "control": "Time range"
+    },
+    {
+      "figure": "F14",
+      "caller": "@admin",
+      "what": "prompt caching",
+      "key": [
+        "Day"
+      ],
+      "columns": [
+        "Input uncached tokens",
+        "Cache read tokens",
+        "Cache write tokens"
+      ],
+      "page": "cost-optimization",
+      "section": "prompt_caching_leaks",
+      "read": "table",
+      "within": "Use of the prompt cache"
+    },
+    {
+      "figure": "F14",
+      "caller": "@admin",
+      "what": "leaky keys",
+      "key": [
+        "Key"
+      ],
+      "columns": [
+        "Cache write tokens",
+        "Requests"
+      ],
+      "page": "cost-optimization",
+      "section": "prompt_caching_leaks",
+      "read": "table",
+      "within": "Keys that miss the prompt cache"
+    },
+    {
+      "figure": "F15",
+      "caller": "@admin",
+      "what": "overview",
+      "key": [
+        "Decision",
+        "Guardrail"
+      ],
+      "columns": [
+        "Count"
+      ],
+      "page": "guardrails-monitor",
+      "section": "overview",
+      "read": "table"
+    },
+    {
+      "figure": "F15",
+      "caller": "@admin",
+      "what": "one guardrail",
+      "key": [
+        "Decision",
+        "Guardrail"
+      ],
+      "columns": [
+        "Count"
+      ],
+      "page": "guardrails-monitor",
+      "section": "detail_and_distribution",
+      "choose": [
+        [
+          "Guardrail",
+          "fig-guardrail"
+        ]
+      ],
+      "read": "table"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "logs",
+      "key": [],
+      "columns": [
+        "Result",
+        "What happened",
+        "Key",
+        "Model",
+        "Status"
+      ],
+      "page": "logs",
+      "section": "request_logs_filter_detail_session_body_permission",
+      "read": "table"
+    },
+    {
+      "figure": "F16",
+      "caller": "@member",
+      "what": "my logs",
+      "key": [],
+      "columns": [
+        "Result",
+        "What happened",
+        "Key",
+        "Model",
+        "Status"
+      ],
+      "page": "chat-logs",
+      "read": "table"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "recent",
+      "key": [
+        "Request"
+      ],
+      "columns": [
+        "Outcome",
+        "HTTP status",
+        "Requested model",
+        "Provider"
+      ],
+      "page": "home",
+      "section": "recent_requests",
+      "read": "table"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of L10/1",
+      "key": [],
+      "columns": [
+        "Cost"
+      ],
+      "page": "logs",
+      "section": "request_logs_filter_detail_session_body_permission",
+      "row": "req_@L10/1",
+      "read": "cards"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of L13/2",
+      "key": [],
+      "columns": [
+        "Cost"
+      ],
+      "page": "logs",
+      "section": "request_logs_filter_detail_session_body_permission",
+      "row": "req_@L13/2",
+      "read": "cards"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of L15/1",
+      "key": [],
+      "columns": [
+        "Cost"
+      ],
+      "page": "logs",
+      "section": "request_logs_filter_detail_session_body_permission",
+      "row": "req_@L15/1",
+      "read": "cards"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of L20/1",
+      "key": [],
+      "columns": [
+        "Cost"
+      ],
+      "page": "logs",
+      "section": "request_logs_filter_detail_session_body_permission",
+      "row": "req_@L20/1",
+      "read": "cards"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of L22/1",
+      "key": [],
+      "columns": [
+        "Cost"
+      ],
+      "page": "logs",
+      "section": "request_logs_filter_detail_session_body_permission",
+      "row": "req_@L22/1",
+      "read": "cards"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "cost of L24/1",
+      "key": [],
+      "columns": [
+        "Cost"
+      ],
+      "page": "logs",
+      "section": "request_logs_filter_detail_session_body_permission",
+      "row": "req_@L24/1",
+      "read": "cards"
+    },
+    {
+      "figure": "F17",
+      "caller": "@admin",
+      "what": "estimate",
+      "key": [],
+      "columns": [
+        "Total",
+        "Lines/0/amount",
+        "Lines/1/amount",
+        "Lines/2/amount"
+      ],
+      "page": "cost-tracking",
+      "section": "cost_estimator",
+      "choose": [
+        [
+          "Model",
+          "o3-mini"
+        ],
+        [
+          "Provider",
+          "OpenAI"
+        ],
+        [
+          "Usage (JSON)",
+          "{\"input_uncached\":1240,\"output_text\":560,\"output_reasoning\":3480}"
+        ]
+      ],
+      "press": [
+        "Estimate cost"
+      ],
+      "read": "cards"
+    },
+    {
+      "figure": "F18",
+      "caller": "@admin",
+      "what": "march and april",
+      "key": [],
+      "columns": [
+        "Fixed cost",
+        "Currency"
+      ],
+      "page": "usage",
+      "section": "subscription_accounts",
+      "within": "Use and fixed cost",
+      "choose": [
+        [
+          "Time range",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-03-01"
+        ],
+        [
+          "To",
+          "2026-04-30"
+        ]
+      ],
+      "read": "table"
+    },
+    {
+      "figure": "F19",
+      "caller": "@admin",
+      "what": "router",
+      "key": [
+        "Router"
+      ],
+      "columns": [
+        "Baseline spend",
+        "Avg tokens per turn",
+        "Avg turns per session",
+        "Spend",
+        "Saved spend",
+        "Saved percent",
+        "Turns",
+        "Sessions"
+      ],
+      "page": "cost-optimization",
+      "section": "router_benchmarks",
+      "choose": [
+        [
+          "Router profile",
+          "fig-router"
+        ],
+        [
+          "Start date (YYYY-MM-DD)",
+          "2026-03-01"
+        ],
+        [
+          "End date (YYYY-MM-DD)",
+          "2026-03-31"
+        ]
+      ],
+      "read": "table"
+    },
+    {
+      "figure": "F19",
+      "caller": "@admin",
+      "what": "evaluation",
+      "key": [],
+      "columns": [
+        "Legs/0/outcomes/real",
+        "Legs/0/outcomes/shadow",
+        "Legs/0/outcomes/tie",
+        "Legs/0/outcomes/judge_cost",
+        "Legs/0/outcomes/shadow_cost",
+        "Legs/0/verdicts/tie_rate_pct",
+        "Legs/0/verdicts/real_win_rate_pct",
+        "Legs/0/verdicts/shadow_win_rate_pct",
+        "Legs/0/verdicts/real_spend"
+      ],
+      "page": "cost-optimization",
+      "section": "shadow_eval",
+      "row": "@evaluation",
+      "read": "cards"
+    },
+    {
+      "figure": "F20",
+      "caller": "@admin",
+      "what": "impact",
+      "key": [],
+      "columns": [
+        "Affected requests",
+        "Truncated"
+      ],
+      "page": "policies",
+      "section": "attachments_and_impact_estimate",
+      "choose": [
+        [
+          "Request (JSON)",
+          "{\"policy\":\"fig-policy\",\"owner_org_id\":\"@org-a\",\"scope\":\"*\",\"days\":1}"
+        ]
+      ],
+      "press": [
+        "Estimate impact"
+      ],
+      "read": "cards"
     }
   ],
   "expected": {
@@ -11690,6 +13029,22 @@
         "100"
       ]
     },
+    "F04/api/admin/kp": {
+      "key | @kp | month": [
+        "0.04816",
+        "0",
+        "0",
+        "30"
+      ]
+    },
+    "F04/api/member/own": {
+      "key | @kp | month": [
+        "0.04816",
+        "0",
+        "0",
+        "30"
+      ]
+    },
     "F05/api/org_admin/april": {
       "@a1 | 2026-04-01 | model_group | @o3-mini | openai": [
         "0.0200003",
@@ -11762,6 +13117,1997 @@
         "0",
         "0",
         "0"
+      ]
+    },
+    "F01/page/org_admin/cards april": {
+      "": [
+        "$1,234.69",
+        "8",
+        "April 1 – 30",
+        "$154,336.04"
+      ]
+    },
+    "F01/page/org_admin/cards this month": {
+      "": [
+        "$0.78",
+        "30",
+        "$26.03"
+      ]
+    },
+    "F01/page/team_admin/cards april": {
+      "": [
+        "$1,234.54",
+        "7",
+        "April 1 – 30",
+        "$176,362.61"
+      ]
+    },
+    "F01/page/member/cards april": {
+      "": [
+        "$1,234.54",
+        "6",
+        "April 1 – 30",
+        "$205,756.38"
+      ]
+    },
+    "F01/page/admin/last 7 days": {
+      "": [
+        "$0.07",
+        "5",
+        "$14.07"
+      ]
+    },
+    "F01/page/admin/last 30 days": {
+      "": [
+        "$0.31",
+        "7",
+        "$44.34"
+      ]
+    },
+    "F01/page/org_admin/teams april": {
+      "console-team": [
+        "$1,234.54",
+        "100%",
+        "7"
+      ],
+      "figures-team-a2": [
+        "$0.15",
+        "0%",
+        "1"
+      ],
+      "org-system": [
+        "$0.00",
+        "0%",
+        "0"
+      ],
+      "All teams": [
+        "$1,234.69",
+        "100%",
+        "8"
+      ]
+    },
+    "F01/page/team_admin/members april": {
+      "@member": [
+        "$1,234.54",
+        "100%",
+        "6"
+      ],
+      "Not tied to a current member": [
+        "$0.00",
+        "0%",
+        "1"
+      ],
+      "console-team": [
+        "$1,234.54",
+        "100%",
+        "7"
+      ]
+    },
+    "F01/page/team_admin/days april": {
+      "Apr 1, 2026": [
+        "$0.02",
+        "$0.00",
+        "$0.02"
+      ],
+      "Apr 2, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 3, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 4, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 5, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 6, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 7, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 8, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 9, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 10, 2026": [
+        "$1,234.51",
+        "$0.00",
+        "$1,234.51"
+      ],
+      "Apr 11, 2026": [
+        "$0.00",
+        "$0.01",
+        "$0.01"
+      ],
+      "Apr 12, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 13, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 14, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 15, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 16, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 17, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 18, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 19, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 20, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 21, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 22, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 23, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 24, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 25, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 26, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 27, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 28, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 29, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ],
+      "Apr 30, 2026": [
+        "$0.00",
+        "$0.00",
+        "$0.00"
+      ]
+    },
+    "F01/page/dual/choices": {
+      "All teams": [
+        "All teams"
+      ],
+      "console-team": [
+        "console-team"
+      ],
+      "figures-team-a2": [
+        "figures-team-a2"
+      ],
+      "org-system": [
+        "org-system"
+      ],
+      "figures-team-b1": [
+        "figures-team-b1"
+      ]
+    },
+    "F02/page/member/my usage april": {
+      "2026-04-01 | @o3-mini": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | @o3-mini": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | @o3-mini": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | @claude-haiku-4-5": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | @claude-haiku-4-5": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/page/member/my usage today": {
+      "{live_day} | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L01": [
+        "0.048160",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L02": [
+        "0.048160",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L03": [
+        "0.0147016",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | @fig-L09": [
+        "0.048160",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L10": [
+        "0.048208",
+        "2",
+        "1256",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L11": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L11-next": [
+        "0.0207192",
+        "1",
+        "640",
+        "380",
+        "12288",
+        "0"
+      ],
+      "{live_day} | @fig-L12": [
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L13": [
+        "0.048160",
+        "2",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L16": [
+        "0.048160",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L17": [
+        "0.000144",
+        "3",
+        "48",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L18": [
+        "0.192787",
+        "5",
+        "4976",
+        "16169",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L19": [
+        "0.000147",
+        "1",
+        "16",
+        "9",
+        "0",
+        "0"
+      ],
+      "{live_day} | @fig-L23": [
+        "0.048160",
+        "1",
+        "1240",
+        "4040",
+        "0",
+        "0"
+      ],
+      "{live_day} | @mcp/echo": [
+        "0.0125",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/page/team_admin/by member april": {
+      "2026-04-01 | @o3-mini | @member": [
+        "0.0200003",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | @o3-mini | @member": [
+        "0.0030007",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | @o3-mini | @member": [
+        "0.0004011",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | @o3-mini | @member": [
+        "1234.505",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | @claude-haiku-4-5 | @member": [
+        "0.005",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | @claude-haiku-4-5 | @member": [
+        "0.0049",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/page/admin/one team april": {
+      "2026-04-01 | @o3-mini": [
+        "0.0200003",
+        "1",
+        "0",
+        "0"
+      ],
+      "2026-04-05 | @o3-mini": [
+        "0.0030007",
+        "1",
+        "0",
+        "0"
+      ],
+      "2026-04-06 | @o3-mini": [
+        "0.0004011",
+        "1",
+        "0",
+        "0"
+      ],
+      "2026-04-10 | @o3-mini": [
+        "1234.505",
+        "1",
+        "0",
+        "0"
+      ],
+      "2026-04-11 | @claude-haiku-4-5": [
+        "0.005",
+        "1",
+        "0",
+        "0"
+      ],
+      "2026-04-12 | @claude-haiku-4-5": [
+        "0.0049",
+        "1",
+        "0",
+        "0"
+      ],
+      "2026-04-13 | @o3-mini": [
+        "0",
+        "1",
+        "0",
+        "0"
+      ]
+    },
+    "F02/page/admin/agent": {
+      "{live_day} | @agent": [
+        "0.003",
+        "1",
+        "27",
+        "31"
+      ]
+    },
+    "F03/page/admin/keys": {
+      "fig-k1": [
+        "$0.48",
+        "{used}"
+      ],
+      "fig-kp": [
+        "$0.05",
+        "{used}"
+      ],
+      "fig-kb": [
+        "$0.00",
+        "No use recorded"
+      ],
+      "fig-kr": [
+        "$0.05",
+        "{used}"
+      ],
+      "fig-k2": [
+        "$0.02",
+        "{used}"
+      ],
+      "fig-k2w": [
+        "$0.18",
+        "{used}"
+      ],
+      "fig-k3": [
+        "${this_month:@b1}",
+        "{used}"
+      ]
+    },
+    "F04/page/admin/one key": {
+      "Month": [
+        "30",
+        "0.048160",
+        "0"
+      ]
+    },
+    "F04/page/member/remaining": {
+      "API key | Month": [
+        "30",
+        "0.048160",
+        "0"
+      ]
+    },
+    "F05/page/org_admin/file up to april 15": {
+      "@a1 | 2026-04-01 | @o3-mini": [
+        "0.0200003",
+        "1"
+      ],
+      "@a1 | 2026-04-05 | @o3-mini": [
+        "0.0030007",
+        "1"
+      ],
+      "@a1 | 2026-04-06 | @o3-mini": [
+        "0.0004011",
+        "1"
+      ],
+      "@a1 | 2026-04-10 | @o3-mini": [
+        "1234.505",
+        "1"
+      ],
+      "@a1 | 2026-04-11 | @claude-haiku-4-5": [
+        "0.005",
+        "1"
+      ],
+      "@a1 | 2026-04-12 | @claude-haiku-4-5": [
+        "0.0049",
+        "1"
+      ],
+      "@a1 | 2026-04-13 | @o3-mini": [
+        "0",
+        "1"
+      ],
+      "@a2 | 2026-04-14 | @o3-mini": [
+        "0.0600013",
+        "0"
+      ],
+      "@a2 | 2026-04-15 | @o3-mini": [
+        "0.0900023",
+        "1"
+      ]
+    },
+    "F06/page/admin/share": {
+      " | {live_day} | ": [
+        "6",
+        "4",
+        "0",
+        "0",
+        "0"
+      ],
+      "@o3-mini | {live_day} | OpenAI": [
+        "0",
+        "0",
+        "0.01",
+        "0",
+        "0"
+      ],
+      "fig-L01 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L02 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L03 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "fig-L04 | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "fig-L05 | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.0647276",
+        "512",
+        "350"
+      ],
+      "fig-L06 | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.1141868",
+        "512",
+        "350"
+      ],
+      "fig-L07 | {live_day} | cohere": [
+        "1",
+        "0",
+        "0.0000143",
+        "11",
+        "0"
+      ],
+      "fig-L08 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.0003461",
+        "14",
+        "45"
+      ],
+      "fig-L09 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L10 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "fig-L11 | {live_day} | OpenAI": [
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "fig-L11-next | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "fig-L12 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "fig-L13 | {live_day} | OpenAI": [
+        "2",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L16 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L17 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "fig-L18 | {live_day} | OpenAI": [
+        "5",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "fig-L19 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "fig-L20 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "fig-L23 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ]
+    },
+    "F06/page/admin/usage by model": {
+      " | {live_day} | ": [
+        "6",
+        "4",
+        "0",
+        "0",
+        "0"
+      ],
+      "@o3-mini | {live_day} | OpenAI": [
+        "0",
+        "0",
+        "0.01",
+        "0",
+        "0"
+      ],
+      "fig-L01 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L02 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L03 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "fig-L04 | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "fig-L05 | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.0647276",
+        "512",
+        "350"
+      ],
+      "fig-L06 | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.1141868",
+        "512",
+        "350"
+      ],
+      "fig-L07 | {live_day} | cohere": [
+        "1",
+        "0",
+        "0.0000143",
+        "11",
+        "0"
+      ],
+      "fig-L08 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.0003461",
+        "14",
+        "45"
+      ],
+      "fig-L09 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L10 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "fig-L11 | {live_day} | OpenAI": [
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "fig-L11-next | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "fig-L12 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "fig-L13 | {live_day} | OpenAI": [
+        "2",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L16 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L17 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "fig-L18 | {live_day} | OpenAI": [
+        "5",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "fig-L19 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "fig-L20 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "fig-L23 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ]
+    },
+    "F06/page/org_admin/share": {
+      " | {live_day} | ": [
+        "5",
+        "3",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L01 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "@fig-L02 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "@fig-L03 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "@fig-L04 | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "@fig-L05 | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.0647276",
+        "512",
+        "350"
+      ],
+      "@fig-L06 | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.1141868",
+        "512",
+        "350"
+      ],
+      "@fig-L09 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "@fig-L10 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "@fig-L11 | {live_day} | OpenAI": [
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "@fig-L11-next | {live_day} | Anthropic": [
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "@fig-L12 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L13 | {live_day} | OpenAI": [
+        "2",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "@fig-L16 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "@fig-L17 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "@fig-L18 | {live_day} | OpenAI": [
+        "5",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "@fig-L19 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "@fig-L20 | {live_day} | OpenAI": [
+        "1",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "@fig-L23 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ]
+    },
+    "F06/page/member/entry": {
+      "": [
+        "0",
+        "You do not have permission to see this page."
+      ]
+    },
+    "F07/page/member/entry": {
+      "": [
+        "0",
+        "You do not have permission to see this page."
+      ]
+    },
+    "F08/page/member/entry": {
+      "": [
+        "0",
+        "You do not have permission to see this page."
+      ]
+    },
+    "F11/page/member/entry": {
+      "": [
+        "0",
+        "You do not have permission to see this page."
+      ]
+    },
+    "F13/page/member/entry": {
+      "": [
+        "0",
+        "You do not have permission to see this page."
+      ]
+    },
+    "F14/page/member/entry": {
+      "": [
+        "0",
+        "You do not have permission to see this page."
+      ]
+    },
+    "F15/page/member/entry": {
+      "": [
+        "0",
+        "You do not have permission to see this page."
+      ]
+    },
+    "F07/page/admin/tags": {
+      "{live_day} | fig-t1": [
+        "1",
+        "1240",
+        "4040",
+        "0.048160"
+      ],
+      "{live_day} | fig-t2": [
+        "1",
+        "1240",
+        "4040",
+        "0.048160"
+      ]
+    },
+    "F08/page/admin/requests": {
+      "{live_day}": [
+        "30",
+        "9"
+      ]
+    },
+    "F08/page/admin/statuses": {
+      "200": [
+        "2"
+      ],
+      "400": [
+        "2"
+      ],
+      "401": [
+        "1"
+      ],
+      "402": [
+        "1"
+      ],
+      "429": [
+        "1"
+      ],
+      "502": [
+        "2"
+      ]
+    },
+    "F08/page/admin/cache": {
+      "": [
+        "6",
+        "0"
+      ],
+      "fig-L01": [
+        "1",
+        "0"
+      ],
+      "fig-L02": [
+        "1",
+        "0"
+      ],
+      "fig-L03": [
+        "1",
+        "0"
+      ],
+      "fig-L04": [
+        "1",
+        "0"
+      ],
+      "fig-L05": [
+        "1",
+        "0"
+      ],
+      "fig-L06": [
+        "1",
+        "0"
+      ],
+      "fig-L07": [
+        "1",
+        "0"
+      ],
+      "fig-L08": [
+        "1",
+        "0"
+      ],
+      "fig-L09": [
+        "1",
+        "0"
+      ],
+      "fig-L10": [
+        "1",
+        "0"
+      ],
+      "fig-L11-next": [
+        "1",
+        "0"
+      ],
+      "fig-L12": [
+        "1",
+        "0"
+      ],
+      "fig-L13": [
+        "2",
+        "1"
+      ],
+      "fig-L16": [
+        "1",
+        "0"
+      ],
+      "fig-L17": [
+        "1",
+        "0"
+      ],
+      "fig-L18": [
+        "5",
+        "0"
+      ],
+      "fig-L19": [
+        "1",
+        "0"
+      ],
+      "fig-L20": [
+        "1",
+        "0"
+      ],
+      "fig-L23": [
+        "1",
+        "0"
+      ]
+    },
+    "F13/page/admin/hits": {
+      "": [
+        "6",
+        "0"
+      ],
+      "fig-L01": [
+        "1",
+        "0"
+      ],
+      "fig-L02": [
+        "1",
+        "0"
+      ],
+      "fig-L03": [
+        "1",
+        "0"
+      ],
+      "fig-L04": [
+        "1",
+        "0"
+      ],
+      "fig-L05": [
+        "1",
+        "0"
+      ],
+      "fig-L06": [
+        "1",
+        "0"
+      ],
+      "fig-L07": [
+        "1",
+        "0"
+      ],
+      "fig-L08": [
+        "1",
+        "0"
+      ],
+      "fig-L09": [
+        "1",
+        "0"
+      ],
+      "fig-L10": [
+        "1",
+        "0"
+      ],
+      "fig-L11-next": [
+        "1",
+        "0"
+      ],
+      "fig-L12": [
+        "1",
+        "0"
+      ],
+      "fig-L13": [
+        "2",
+        "1"
+      ],
+      "fig-L16": [
+        "1",
+        "0"
+      ],
+      "fig-L17": [
+        "1",
+        "0"
+      ],
+      "fig-L18": [
+        "5",
+        "0"
+      ],
+      "fig-L19": [
+        "1",
+        "0"
+      ],
+      "fig-L20": [
+        "1",
+        "0"
+      ],
+      "fig-L23": [
+        "1",
+        "0"
+      ]
+    },
+    "F09/page/admin/requests": {
+      "{live_day}": [
+        "30",
+        "9"
+      ]
+    },
+    "F10/page/admin/statuses": {
+      "200": [
+        "2"
+      ],
+      "400": [
+        "2"
+      ],
+      "401": [
+        "1"
+      ],
+      "402": [
+        "1"
+      ],
+      "429": [
+        "1"
+      ],
+      "502": [
+        "2"
+      ]
+    },
+    "F10/page/admin/top groups": {
+      "": [
+        "6",
+        "4"
+      ],
+      "@fig-L12": [
+        "1",
+        "1"
+      ],
+      "@fig-L17": [
+        "1",
+        "1"
+      ],
+      "@fig-L18": [
+        "5",
+        "1"
+      ],
+      "@fig-L19": [
+        "1",
+        "1"
+      ],
+      "@fig-L20": [
+        "1",
+        "1"
+      ]
+    },
+    "F10/page/admin/top keys": {
+      "": [
+        "1",
+        "1"
+      ],
+      "@k1": [
+        "20",
+        "6"
+      ],
+      "@kb": [
+        "1",
+        "1"
+      ],
+      "@kr": [
+        "2",
+        "1"
+      ]
+    },
+    "F10/page/admin/top teams": {
+      "": [
+        "1",
+        "1"
+      ],
+      "@a1": [
+        "24",
+        "8"
+      ]
+    },
+    "F10/page/admin/top users": {
+      "": [
+        "1",
+        "1"
+      ],
+      "@member": [
+        "24",
+        "8"
+      ]
+    },
+    "F11/page/admin/tools": {
+      "@mcp | echo": [
+        "1",
+        "0"
+      ]
+    },
+    "F11/page/admin/tool usage": {
+      "@mcp | echo": [
+        "1",
+        "0"
+      ]
+    },
+    "F12/page/admin/activity": {
+      "Claude code": [
+        "1",
+        "1",
+        "1"
+      ],
+      "Other": [
+        "3",
+        "3",
+        "3"
+      ]
+    },
+    "F12/page/admin/users": {
+      "Claude code | console-member@example.test": [
+        "1"
+      ],
+      "Other | console-member@example.test": [
+        "23"
+      ],
+      "Other | figures-leaver@example.test": [
+        "3"
+      ],
+      "Other | figures-dual@example.test": [
+        "2"
+      ]
+    },
+    "F12/page/admin/window": {
+      "": [
+        "Last 30 days"
+      ]
+    },
+    "F14/page/admin/prompt caching": {
+      "{live_day}": [
+        "16766",
+        "36864",
+        "18432"
+      ]
+    },
+    "F14/page/admin/leaky keys": {
+      "fig-k2w": [
+        "18432",
+        "2"
+      ]
+    },
+    "F15/page/admin/overview": {
+      "intervened | fig-guardrail": [
+        "1"
+      ],
+      "success | fig-guardrail": [
+        "1"
+      ]
+    },
+    "F15/page/admin/one guardrail": {
+      "intervened | fig-guardrail": [
+        "1"
+      ],
+      "success | fig-guardrail": [
+        "1"
+      ]
+    },
+    "F16/page/admin/logs": {
+      "@L01/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L01",
+        "200"
+      ],
+      "@L02/1": [
+        "Answered",
+        "Answered",
+        "fig-kp",
+        "fig-L02",
+        "200"
+      ],
+      "@L03/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L03",
+        "200"
+      ],
+      "@L04/1": [
+        "Answered",
+        "Answered",
+        "fig-k2",
+        "fig-L04",
+        "200"
+      ],
+      "@L05/1": [
+        "Answered",
+        "Answered",
+        "fig-k2w",
+        "fig-L05",
+        "200"
+      ],
+      "@L06/1": [
+        "Answered",
+        "Answered",
+        "fig-k2w",
+        "fig-L06",
+        "200"
+      ],
+      "@L07/1": [
+        "Answered",
+        "Answered",
+        "fig-k3",
+        "fig-L07",
+        "200"
+      ],
+      "@L08/1": [
+        "Answered",
+        "Answered",
+        "fig-k3",
+        "fig-L08",
+        "200"
+      ],
+      "@L09/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L09",
+        "200"
+      ],
+      "@L10/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L10",
+        "200"
+      ],
+      "@L11/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L11",
+        "200"
+      ],
+      "@L12/1": [
+        "Failed",
+        "The request was not valid",
+        "fig-k1",
+        "fig-L12",
+        "400"
+      ],
+      "@L13/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L13",
+        "200"
+      ],
+      "@L13/2": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L13",
+        "200"
+      ],
+      "@L14/1": [
+        "Failed",
+        "No key starts with {unknown key}",
+        "{unknown key}",
+        "",
+        "401"
+      ],
+      "@L15/1": [
+        "Failed",
+        "The budget is used up",
+        "fig-kb",
+        "fig-L15",
+        "402"
+      ],
+      "@L16/1": [
+        "Answered",
+        "Answered",
+        "fig-kr",
+        "fig-L16",
+        "200"
+      ],
+      "@L16/2": [
+        "Failed",
+        "Too many requests",
+        "fig-kr",
+        "",
+        "429"
+      ],
+      "@L17/1": [
+        "Failed",
+        "The provider returned an error",
+        "fig-k1",
+        "fig-L17",
+        "502"
+      ],
+      "@L18/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L18",
+        "200"
+      ],
+      "@L18/2": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L18",
+        "200"
+      ],
+      "@L18/3": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L18",
+        "200"
+      ],
+      "@L18/4": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L18",
+        "200"
+      ],
+      "@L18/5": [
+        "Failed",
+        "The provider returned an error",
+        "fig-k1",
+        "fig-L18",
+        "200"
+      ],
+      "@L19/1": [
+        "Cancelled",
+        "Cancelled by the caller",
+        "fig-k1",
+        "fig-L19",
+        "200"
+      ],
+      "@L20/1": [
+        "Failed",
+        "The provider returned an error",
+        "fig-k1",
+        "fig-L20",
+        "502"
+      ],
+      "@L22/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "",
+        "200"
+      ],
+      "@L23/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L23",
+        "200"
+      ],
+      "@L23/2": [
+        "Failed",
+        "Blocked by a guardrail",
+        "fig-k1",
+        "fig-L23",
+        "400"
+      ],
+      "@L24/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "",
+        "200"
+      ]
+    },
+    "F16/page/member/my logs": {
+      "@L01/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L01",
+        "200"
+      ],
+      "@L02/1": [
+        "Answered",
+        "Answered",
+        "fig-kp",
+        "fig-L02",
+        "200"
+      ],
+      "@L03/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L03",
+        "200"
+      ],
+      "@L09/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L09",
+        "200"
+      ],
+      "@L10/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L10",
+        "200"
+      ],
+      "@L11/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L11",
+        "200"
+      ],
+      "@L12/1": [
+        "Failed",
+        "The request was not valid",
+        "fig-k1",
+        "fig-L12",
+        "400"
+      ],
+      "@L13/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L13",
+        "200"
+      ],
+      "@L13/2": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L13",
+        "200"
+      ],
+      "@L15/1": [
+        "Failed",
+        "The budget is used up",
+        "fig-kb",
+        "fig-L15",
+        "402"
+      ],
+      "@L16/1": [
+        "Answered",
+        "Answered",
+        "fig-kr",
+        "fig-L16",
+        "200"
+      ],
+      "@L16/2": [
+        "Failed",
+        "Too many requests",
+        "fig-kr",
+        "",
+        "429"
+      ],
+      "@L17/1": [
+        "Failed",
+        "The provider returned an error",
+        "fig-k1",
+        "fig-L17",
+        "502"
+      ],
+      "@L18/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L18",
+        "200"
+      ],
+      "@L18/2": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L18",
+        "200"
+      ],
+      "@L18/3": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L18",
+        "200"
+      ],
+      "@L18/4": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L18",
+        "200"
+      ],
+      "@L18/5": [
+        "Failed",
+        "The provider returned an error",
+        "fig-k1",
+        "fig-L18",
+        "200"
+      ],
+      "@L19/1": [
+        "Cancelled",
+        "Cancelled by the caller",
+        "fig-k1",
+        "fig-L19",
+        "200"
+      ],
+      "@L20/1": [
+        "Failed",
+        "The provider returned an error",
+        "fig-k1",
+        "fig-L20",
+        "502"
+      ],
+      "@L22/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "",
+        "200"
+      ],
+      "@L23/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "fig-L23",
+        "200"
+      ],
+      "@L23/2": [
+        "Failed",
+        "Blocked by a guardrail",
+        "fig-k1",
+        "fig-L23",
+        "400"
+      ],
+      "@L24/1": [
+        "Answered",
+        "Answered",
+        "fig-k1",
+        "",
+        "200"
+      ]
+    },
+    "F16/page/admin/recent": {
+      "@L18/2": [
+        "Success",
+        "200",
+        "fig-L18",
+        "OpenAI"
+      ],
+      "@L18/3": [
+        "Success",
+        "200",
+        "fig-L18",
+        "OpenAI"
+      ],
+      "@L18/4": [
+        "Success",
+        "200",
+        "fig-L18",
+        "OpenAI"
+      ],
+      "@L18/5": [
+        "Provider error",
+        "200",
+        "fig-L18",
+        "OpenAI"
+      ],
+      "@L19/1": [
+        "Cancelled by the client",
+        "200",
+        "fig-L19",
+        "OpenAI"
+      ],
+      "@L20/1": [
+        "Provider error",
+        "502",
+        "fig-L20",
+        "OpenAI"
+      ],
+      "@L22/1": [
+        "Success",
+        "200",
+        "",
+        ""
+      ],
+      "@L23/1": [
+        "Success",
+        "200",
+        "fig-L23",
+        "OpenAI"
+      ],
+      "@L23/2": [
+        "Blocked by a guardrail",
+        "400",
+        "fig-L23",
+        ""
+      ],
+      "@L24/1": [
+        "Success",
+        "200",
+        "",
+        ""
+      ]
+    },
+    "F16/page/admin/cost of L10/1": {
+      "": [
+        "$0.048208"
+      ]
+    },
+    "F16/page/admin/cost of L13/2": {
+      "": [
+        "$0.00"
+      ]
+    },
+    "F16/page/admin/cost of L15/1": {
+      "": [
+        "—"
+      ]
+    },
+    "F16/page/admin/cost of L20/1": {
+      "": [
+        "$0.00"
+      ]
+    },
+    "F16/page/admin/cost of L22/1": {
+      "": [
+        "$0.0125"
+      ]
+    },
+    "F16/page/admin/cost of L24/1": {
+      "": [
+        "$0.003"
+      ]
+    },
+    "F17/page/admin/estimate": {
+      "": [
+        "0.048160",
+        "0.003720",
+        "0.006160",
+        "0.038280"
+      ]
+    },
+    "F18/page/admin/march and april": {
+      "": [
+        "40.00",
+        "EUR"
+      ]
+    },
+    "F19/page/admin/router": {
+      "fig-router": [
+        "0.20",
+        "150",
+        "4",
+        "0.10",
+        "0.10",
+        "50",
+        "4",
+        "1"
+      ]
+    },
+    "F19/page/admin/evaluation": {
+      "": [
+        "1",
+        "1",
+        "2",
+        "0.04",
+        "0.08",
+        "50",
+        "25",
+        "25",
+        "0.12"
+      ]
+    },
+    "F20/page/admin/impact": {
+      "": [
+        "23",
+        "No"
       ]
     }
   }

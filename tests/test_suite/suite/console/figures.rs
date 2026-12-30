@@ -42,7 +42,7 @@ use litellm_ports::config::RevisionVector;
 use litellm_ports::request_log::{AnalyticsQuery, DayWindow, RequestGrouping, RequestLogSink};
 use litellm_ports::shadow_evals::{AttemptOutcome, NewAttempt, ShadowEvalRunRepo};
 use litellm_ports::smart_rollups::{RollupTurn, SmartRollupStore, TurnOutcome};
-use litellm_test_suite::console::console_dir;
+use litellm_test_suite::console::{console_dir, ensure_browser_ready, run_playwright};
 use litellm_test_suite::dist_dir;
 use litellm_test_suite::mcp_client::{McpTestClient, PROTOCOL_VERSION_HEADER, rpc_body};
 use litellm_test_suite::mcp_fixture::{FakeMcpConfig, FakeMcpUpstream};
@@ -51,7 +51,7 @@ use litellm_test_suite::recording_server::{RecordingServer, Reply};
 use litellm_test_suite::server::{ServerProcess, free_port, run};
 use litellm_test_suite::stalled_sse_peer::StalledSsePeer;
 use litellm_util::secret::SecretValue;
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
@@ -60,6 +60,7 @@ use tokio::net::TcpStream;
 use ulid::Ulid;
 use uuid::Uuid;
 
+use super::e2e::build_console;
 use super::fixture_json;
 use super::gateway_seed::{FigureSeed, audit, seed_figures};
 use crate::app::admin::billing_import::contract_record;
@@ -465,6 +466,7 @@ struct Sheet {
     judged: Vec<Judged>,
     /// What is read of the management API, and what it has to answer.
     reads: Vec<Read>,
+    views: Vec<View>,
     expected: Expected,
     /// What the guardrail decided: the team, the guardrail, the decision and how often.
     decisions: Vec<(String, String, String, u64)>,
@@ -1089,6 +1091,10 @@ struct World {
     since: Date,
     config: toml::Table,
     server: ServerProcess,
+    /// What the browser needs to sign in, as every spec of the console gets it.
+    seed: Value,
+    /// A key nobody was given.
+    unknown_key: String,
     /// Everyone who reads the console, signed in; `@admin` runs the platform.
     readers: BTreeMap<String, Session>,
     sheet: Sheet,
@@ -1204,6 +1210,8 @@ async fn open_world(test: &str, live: Vec<Live>) -> World {
         since: utc_day(jiff::Timestamp::now()),
         config,
         server,
+        seed: json,
+        unknown_key: test_key(),
         readers,
         sheet,
         live,
@@ -1540,10 +1548,9 @@ impl World {
 
     /// Sends one request of `entry` and gives the status and the id it was answered with.
     async fn ask(&self, entry: &Live, ask: &Ask) -> (u16, String) {
-        let unknown = test_key();
         let key = match &entry.key {
             Some(key) => self.secrets[key].expose(),
-            None => unknown.as_str(),
+            None => &self.unknown_key,
         };
         let raw = match ask {
             Ask::Json {
@@ -2703,7 +2710,8 @@ fn assert_accounts(world: &World, ledger: &[LedgerRow], accounts: &[Figure]) {
             "settled" => {
                 let of_scope = ledger.iter().filter(|row| {
                     let month = row.day.first_of_month().to_string();
-                    (row.org == *scope || row.team == *scope) && month == *start
+                    let of = [Some(&row.org), Some(&row.team), row.key.as_ref()];
+                    of.contains(&Some(scope)) && month == *start
                 });
                 let due: Decimal = of_scope.map(billed).sum();
                 assert_eq!(value, due, "relation 10, {account:?}");
@@ -2712,11 +2720,17 @@ fn assert_accounts(world: &World, ledger: &[LedgerRow], accounts: &[Figure]) {
             column => assert_eq!((column, value), ("adjustments", Decimal::ZERO)),
         }
     }
-    let mut due: Sums = sheet
-        .budgets
-        .keys()
-        .map(|name| (name.clone(), Decimal::ZERO))
-        .collect();
+    // A key that was refused at once has a budget and no account.
+    let limited = sheet.keys.iter().filter(|(name, key)| {
+        let budget = key
+            .limit_policy
+            .as_ref()
+            .and_then(|policy| policy.get("budget"));
+        budget.is_some() && ledger.iter().any(|row| row.key.as_ref() == Some(name))
+    });
+    let limited = limited.map(|(name, _)| name);
+    let scopes = sheet.budgets.keys().chain(limited);
+    let mut due: Sums = scopes.map(|name| (name.clone(), Decimal::ZERO)).collect();
     for entry in &world.live {
         let (Some(held), Some(key)) = (&entry.held, &entry.key) else {
             continue;
@@ -2863,23 +2877,6 @@ impl Read {
         format!("{}/api/{caller}/{}", self.figure, self.what)
     }
 
-    fn due(&self, world: &World) -> Vec<Figure> {
-        let place = self.place();
-        let rows = world.sheet.expected.get(&place).into_iter().flatten();
-        let figures = rows.flat_map(|(row, values)| {
-            assert_eq!(values.len(), self.columns.len(), "{place} {row}");
-            let row: Vec<&str> = match self.key.as_slice() {
-                [] => Vec::new(),
-                [_, ..] => row.split(PARTS).collect(),
-            };
-            let cells = self.columns.iter().zip(values);
-            let cells = cells
-                .map(|(column, value)| Figure::new(&place, &row, column, &world.worked_out(value)));
-            cells.collect::<Vec<_>>()
-        });
-        figures.collect()
-    }
-
     fn figures(&self, world: &World, names: &Names, row: &Value) -> Vec<Figure> {
         let read = |field: &String| world.shown(names, row, field);
         let at: Vec<String> = self.key.iter().map(read).collect();
@@ -2893,9 +2890,31 @@ impl Read {
 }
 
 impl World {
+    /// What has to come of `place`: the values of `columns` in every row the fixture has for it.
+    fn due(&self, place: &str, key: &[String], columns: &[String]) -> Vec<Figure> {
+        let rows = self.sheet.expected.get(place).into_iter().flatten();
+        let figures = rows.flat_map(|(row, values)| {
+            assert_eq!(values.len(), columns.len(), "{place} {row}");
+            let row: Vec<&str> = match (key, row.as_str()) {
+                ([], "") => Vec::new(),
+                (_, row) => row.split(PARTS).collect(),
+            };
+            let cells = columns.iter().zip(values);
+            let cells = cells
+                .map(|(column, value)| Figure::new(place, &row, column, &self.worked_out(value)));
+            cells.collect::<Vec<_>>()
+        });
+        figures.collect()
+    }
+
     /// An expected value; `{this_month:<team>}` is what the team has spent since the first of the
-    /// month, which depends on the day of the run.
+    /// month, which depends on the day of the run, and behind a `$` as a page writes it.
     fn worked_out(&self, value: &str) -> String {
+        if let Some(amount) = value.strip_prefix("${") {
+            let amount: Decimal = self.worked_out(&format!("{{{amount}")).parse().unwrap();
+            let cents = RoundingStrategy::MidpointAwayFromZero;
+            return format!("${:.2}", amount.round_dp_with_strategy(2, cents));
+        }
         let month = value.strip_prefix("{this_month:");
         let Some(team) = month.and_then(|rest| rest.strip_suffix('}')) else {
             return value.to_owned();
@@ -3072,7 +3091,7 @@ async fn exported(world: &World, names: &Names, read: &Read) -> Vec<Figure> {
 /// Reads everything the fixture lists and adds what is off to `findings`.
 async fn read_api(world: &World, names: &Names, findings: &mut Findings) {
     for read in &world.sheet.reads {
-        let due = read.due(world);
+        let due = world.due(&read.place(), &read.key, &read.columns);
         let found = match read.rows.as_str() {
             FILE => exported(world, names, read).await,
             _ => read_figures(world, names, read, None).await,
@@ -3089,6 +3108,191 @@ async fn read_api(world: &World, names: &Names, findings: &mut Findings) {
                 assert_eq!(differences(&found, &paged), [], "{limit} to a page");
             }
         }
+    }
+}
+/// One place where the console shows figures. The browser is told how to get there, and what it
+/// reads there is held against what the place has to show.
+#[derive(Debug, Clone, Deserialize)]
+struct View {
+    figure: String,
+    caller: String,
+    /// What it shows, which tells it from the other places of the figure.
+    what: String,
+    /// The columns that tell a row from the others, as the page heads them.
+    key: Vec<String>,
+    /// The columns that are compared.
+    columns: Vec<String>,
+    /// The page, its section and what is chosen there: `View` in `console/e2e/figures.spec.ts`.
+    #[serde(flatten)]
+    way: serde_json::Map<String, Value>,
+}
+
+/// One value as a page has it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cell {
+    row: Vec<String>,
+    column: String,
+    value: String,
+}
+
+impl View {
+    fn place(&self) -> String {
+        let caller = self.caller.trim_start_matches('@');
+        format!("{}/page/{caller}/{}", self.figure, self.what)
+    }
+
+    /// What the browser gets of it.
+    fn directions(&self, world: &World, names: &Names) -> Value {
+        let mut way = self.way.clone();
+        way.insert("place".to_owned(), json!(self.place()));
+        way.insert(
+            "caller".to_owned(),
+            json!(self.caller.trim_start_matches('@')),
+        );
+        way.insert("key".to_owned(), json!(self.key));
+        world.addressed_body(names, &Value::Object(way))
+    }
+}
+
+impl World {
+    /// A text of a page as the fixtures write it.
+    fn read_off(&self, names: &Names, column: &str, text: &str) -> String {
+        let unknown = format!("{}…", self.unknown_key.split_at(11).0);
+        let text = names.symbolic(text).replace(&unknown, "{unknown key}");
+        // How long ago it was changes with every run.
+        if column == "Last used" && (text == "now" || text.ends_with(" ago")) {
+            return "{used}".to_owned();
+        }
+        match text.parse::<Date>() {
+            Ok(day) => self.day_name(day),
+            Err(_) => text,
+        }
+    }
+}
+
+/// Has a browser read every place the fixture lists; `None` where there is no browser.
+async fn read_browser(
+    world: &World,
+    names: &Names,
+    test: &str,
+) -> Option<BTreeMap<String, Vec<Cell>>> {
+    if !ensure_browser_ready(test).unwrap() {
+        return None;
+    }
+    build_console();
+    let out = dist_dir(test).unwrap().join("pages.json");
+    let views = world.sheet.views.iter();
+    let views: Vec<Value> = views.map(|view| view.directions(world, names)).collect();
+    let mut seed = world.seed.clone();
+    seed["figures"] = json!({"out": out, "now": after_the_traffic(world).await, "views": views});
+    let seed = seed.to_string();
+    let run = move || run_playwright("figures.spec.ts", &[("LITELLM_CONSOLE_SEED", &seed)]);
+    let report = tokio::task::spawn_blocking(run).await.unwrap().unwrap();
+    assert_eq!(
+        (report.failed, report.skipped),
+        (0, 0),
+        "{:#?}",
+        report.failures
+    );
+    Some(serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap())
+}
+
+/// A second after the last of the live traffic, which is the present of the pages.
+async fn after_the_traffic(world: &World) -> String {
+    let mut conn = PgConnection::connect(&world.fx.db.url()).await.unwrap();
+    let after = sqlx::query_scalar!(
+        r#"SELECT to_char((max(ended_at) + interval '1 second') AT TIME ZONE 'UTC',
+                  'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "after!"
+             FROM request_logs"#
+    );
+    after.fetch_one(&mut conn).await.unwrap()
+}
+
+/// Reads the pages and adds what is off to `findings`; a figure without a page was not read.
+async fn read_pages(world: &World, names: &Names, test: &str, findings: &mut Findings) {
+    let Some(read) = read_browser(world, names, test).await else {
+        let unread = world
+            .sheet
+            .views
+            .iter()
+            .map(|view| (view.figure.clone(), None));
+        findings.extend(unread);
+        return;
+    };
+    for view in &world.sheet.views {
+        let place = view.place();
+        let due = world.due(&place, &view.key, &view.columns);
+        let cells = read[&place].iter();
+        let cells = cells.filter(|cell| view.columns.contains(&cell.column));
+        let found = cells.map(|cell| {
+            let row = cell.row.iter().map(|part| world.read_off(names, "", part));
+            let row: Vec<String> = row.collect();
+            let row: Vec<&str> = row.iter().map(String::as_str).collect();
+            let value = world.read_off(names, &cell.column, &cell.value);
+            Figure::new(&place, &row, &cell.column, &value)
+        });
+        let found: Vec<Figure> = found.collect();
+        let off = findings
+            .entry(view.figure.clone())
+            .or_insert_with(|| Some(Vec::new()));
+        off.get_or_insert_default()
+            .extend(differences(&due, &found));
+    }
+    assert_times(world, names, &read).await;
+}
+
+/// The pages of the log say when each request came and how long it took as the log has it.
+async fn assert_times(world: &World, names: &Names, read: &BTreeMap<String, Vec<Cell>>) {
+    let day = "from={live_day}T00:00:00Z&to={live_day+1}T00:00:00Z";
+    let path = world.addressed(names, &format!("/admin/v1/request-logs?{day}"));
+    let (_, log) = world.call("@admin", "GET", &path, None, &Value::Null).await;
+    let log: Value = serde_json::from_str(&log).unwrap();
+    let rows = log["items"].as_array().unwrap().iter().map(|row| {
+        let started: jiff::Timestamp = row["started_at"].as_str().unwrap().parse().unwrap();
+        let clock = started
+            .to_zoned(TimeZone::UTC)
+            .strftime("%H:%M:%S")
+            .to_string();
+        let request = names.symbolic(row["request_id"].as_str().unwrap());
+        (request, (clock, row["duration_ms"].as_i64().unwrap()))
+    });
+    let rows: BTreeMap<String, (String, i64)> = rows.collect();
+    let mut told = 0;
+    for cell in read
+        .iter()
+        .filter(|(place, _)| place.starts_with("F16/"))
+        .flat_map(|(_, cells)| cells)
+    {
+        let Some((clock, millis)) = cell
+            .row
+            .first()
+            .and_then(|row| rows.get(&names.symbolic(row)))
+        else {
+            continue;
+        };
+        match cell.column.as_str() {
+            "Time" => assert_eq!(cell.value, *clock, "{cell:?}"),
+            "Took" => assert!(says(&cell.value, *millis), "{cell:?} of {millis}"),
+            "Duration ms" => assert_eq!(cell.value, millis.to_string(), "{cell:?}"),
+            _ => continue,
+        }
+        told += 1;
+    }
+    // The time and the duration of every request, once more those of the member, and the ten last.
+    assert_eq!(told, 2 * (rows.len() + 24) + 10);
+}
+
+/// Whether `text` is `millis` as a page writes it: whole up to a second, then to a tenth of one.
+fn says(text: &str, millis: i64) -> bool {
+    match text.split_once(' ') {
+        Some((whole, "ms")) => whole == millis.to_string(),
+        Some((seconds, "sec")) => {
+            let seconds: Decimal = seconds.parse().unwrap();
+            let apart = seconds * Decimal::from(1000) - Decimal::from(millis);
+            millis >= 1000 && apart.abs() <= Decimal::from(50)
+        }
+        Some(_) | None => false,
     }
 }
 /// The stores behind the reports, on the database of the world.
@@ -3330,6 +3534,7 @@ async fn every_figure_matches_or_is_registered() {
     read_store(&world, &names, &mut findings).await;
     write_reports(&world, &mut names).await;
     read_api(&world, &names, &mut findings).await;
+    read_pages(&world, &names, &test, &mut findings).await;
     let file = dist_dir(&test).unwrap().join("findings.json");
     std::fs::write(&file, serde_json::to_string_pretty(&findings).unwrap()).unwrap();
     let verdicts = verdicts(&proof(), &findings);

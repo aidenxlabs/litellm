@@ -1206,7 +1206,48 @@
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "missing": {
+            "place": "F01/page/team_admin/members april",
+            "row": [
+              "Not tied to a current member"
+            ],
+            "column": "Spend",
+            "value": "$0.00"
+          }
+        },
+        {
+          "missing": {
+            "place": "F01/page/team_admin/members april",
+            "row": [
+              "Not tied to a current member"
+            ],
+            "column": "Share",
+            "value": "0%"
+          }
+        },
+        {
+          "missing": {
+            "place": "F01/page/team_admin/members april",
+            "row": [
+              "Not tied to a current member"
+            ],
+            "column": "Requests",
+            "value": "1"
+          }
+        },
+        {
+          "missing": {
+            "place": "F01/page/dual/choices",
+            "row": [
+              "figures-team-b1"
+            ],
+            "column": "choice",
+            "value": "figures-team-b1"
+          }
+        }
+      ]
     },
     "F02": {
       "status": "unproven",
@@ -1535,7 +1576,32 @@
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "missing": {
+            "place": "F05/page/org_admin/file up to april 15",
+            "row": [
+              "@a2",
+              "2026-04-15",
+              "@o3-mini"
+            ],
+            "column": "cost",
+            "value": "0.0900023"
+          }
+        },
+        {
+          "missing": {
+            "place": "F05/page/org_admin/file up to april 15",
+            "row": [
+              "@a2",
+              "2026-04-15",
+              "@o3-mini"
+            ],
+            "column": "requests",
+            "value": "1"
+          }
+        }
+      ]
     },
     "F06": {
       "status": "unproven",
@@ -4182,6 +4248,966 @@
             "column": "spend",
             "value": "0.0800019"
           }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/share",
+            "row": [
+              "@o3-mini",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/share",
+            "row": [
+              "@o3-mini",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Failed requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/share",
+            "row": [
+              "@o3-mini",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Spend",
+            "value": "0.01"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/share",
+            "row": [
+              "@o3-mini",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Prompt tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/share",
+            "row": [
+              "@o3-mini",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Completion tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/share",
+            "row": [
+              "fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/share",
+            "row": [
+              "fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Failed requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/share",
+            "row": [
+              "fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Spend",
+            "value": "0.000144"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/share",
+            "row": [
+              "fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Prompt tokens",
+            "value": "48"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/share",
+            "row": [
+              "fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Completion tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/usage by model",
+            "row": [
+              "@o3-mini",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/usage by model",
+            "row": [
+              "@o3-mini",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Failed requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/usage by model",
+            "row": [
+              "@o3-mini",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Spend",
+            "value": "0.01"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/usage by model",
+            "row": [
+              "@o3-mini",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Prompt tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/usage by model",
+            "row": [
+              "@o3-mini",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Completion tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/usage by model",
+            "row": [
+              "fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/usage by model",
+            "row": [
+              "fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Failed requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/usage by model",
+            "row": [
+              "fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Spend",
+            "value": "0.000144"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/usage by model",
+            "row": [
+              "fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Prompt tokens",
+            "value": "48"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/admin/usage by model",
+            "row": [
+              "fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Completion tokens",
+            "value": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L01",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Spend",
+              "value": "0.048160"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L01",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Prompt tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L01",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Completion tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L02",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Spend",
+              "value": "0.048160"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L02",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Prompt tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L02",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Completion tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L03",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Spend",
+              "value": "0.0147016"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L03",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Prompt tokens",
+              "value": "640"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L03",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Completion tokens",
+              "value": "380"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L04",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Spend",
+              "value": "0.0207192"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L04",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Prompt tokens",
+              "value": "640"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L04",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Completion tokens",
+              "value": "380"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L05",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Spend",
+              "value": "0.0647276"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L05",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Prompt tokens",
+              "value": "512"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L05",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Completion tokens",
+              "value": "350"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L06",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Spend",
+              "value": "0.1141868"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L06",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Prompt tokens",
+              "value": "512"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L06",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Completion tokens",
+              "value": "350"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L09",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Spend",
+              "value": "0.048160"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L09",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Prompt tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L09",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Completion tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L10",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Spend",
+              "value": "0.048208"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L10",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Prompt tokens",
+              "value": "1256"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L10",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Completion tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/org_admin/share",
+            "row": [
+              "@fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/org_admin/share",
+            "row": [
+              "@fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Failed requests",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/org_admin/share",
+            "row": [
+              "@fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Spend",
+            "value": "0.000144"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/org_admin/share",
+            "row": [
+              "@fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Prompt tokens",
+            "value": "48"
+          }
+        },
+        {
+          "missing": {
+            "place": "F06/page/org_admin/share",
+            "row": [
+              "@fig-L11",
+              "{live_day}",
+              "OpenAI"
+            ],
+            "column": "Completion tokens",
+            "value": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L11-next",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Spend",
+              "value": "0.0207192"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L11-next",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Prompt tokens",
+              "value": "640"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L11-next",
+                "{live_day}",
+                "Anthropic"
+              ],
+              "column": "Completion tokens",
+              "value": "380"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L13",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Spend",
+              "value": "0.048160"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L13",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Prompt tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L13",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Completion tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L16",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Spend",
+              "value": "0.048160"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L16",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Prompt tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L16",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Completion tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L17",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Spend",
+              "value": "0.000144"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L17",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Prompt tokens",
+              "value": "48"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L18",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Spend",
+              "value": "0.192787"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L18",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Prompt tokens",
+              "value": "4976"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L18",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Completion tokens",
+              "value": "16169"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L19",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Spend",
+              "value": "0.000147"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L19",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Prompt tokens",
+              "value": "16"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L19",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Completion tokens",
+              "value": "9"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L23",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Spend",
+              "value": "0.048160"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L23",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Prompt tokens",
+              "value": "1240"
+            },
+            "actual": "0"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/page/org_admin/share",
+              "row": [
+                "@fig-L23",
+                "{live_day}",
+                "OpenAI"
+              ],
+              "column": "Completion tokens",
+              "value": "4040"
+            },
+            "actual": "0"
+          }
         }
       ]
     },
@@ -4189,7 +5215,30 @@
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "missing": {
+            "place": "F07/page/admin/tags",
+            "row": [
+              "{live_day}",
+              "fig-t1"
+            ],
+            "column": "Spend",
+            "value": "0.048160"
+          }
+        },
+        {
+          "missing": {
+            "place": "F07/page/admin/tags",
+            "row": [
+              "{live_day}",
+              "fig-t2"
+            ],
+            "column": "Spend",
+            "value": "0.048160"
+          }
+        }
+      ]
     },
     "F08": {
       "status": "unproven",
@@ -4243,6 +5292,19 @@
                 "200"
               ],
               "column": "requests",
+              "value": "2"
+            },
+            "actual": "6"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F08/page/admin/statuses",
+              "row": [
+                "200"
+              ],
+              "column": "Requests",
               "value": "2"
             },
             "actual": "6"
@@ -4312,6 +5374,19 @@
             },
             "actual": "6"
           }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F10/page/admin/statuses",
+              "row": [
+                "200"
+              ],
+              "column": "Requests",
+              "value": "2"
+            },
+            "actual": "6"
+          }
         }
       ]
     },
@@ -4337,6 +5412,17 @@
               "value": "2"
             },
             "actual": "1"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F12/page/admin/window",
+              "row": [],
+              "column": "Time range",
+              "value": "Last 30 days"
+            },
+            "actual": "Last 7 days"
           }
         }
       ]
@@ -4399,6 +5485,19 @@
                 "{live_day}"
               ],
               "column": "input_uncached_tokens",
+              "value": "16766"
+            },
+            "actual": "16643"
+          }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F14/page/admin/prompt caching",
+              "row": [
+                "{live_day}"
+              ],
+              "column": "Input uncached tokens",
               "value": "16766"
             },
             "actual": "16643"
@@ -4494,13 +5593,73 @@
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "missing": {
+            "place": "F18/page/admin/march and april",
+            "row": [],
+            "column": "Currency",
+            "value": "EUR"
+          }
+        }
+      ]
     },
     "F19": {
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "missing": {
+            "place": "F19/page/admin/router",
+            "row": [
+              "fig-router"
+            ],
+            "column": "Spend",
+            "value": "0.10"
+          }
+        },
+        {
+          "missing": {
+            "place": "F19/page/admin/router",
+            "row": [
+              "fig-router"
+            ],
+            "column": "Saved spend",
+            "value": "0.10"
+          }
+        },
+        {
+          "missing": {
+            "place": "F19/page/admin/router",
+            "row": [
+              "fig-router"
+            ],
+            "column": "Saved percent",
+            "value": "50"
+          }
+        },
+        {
+          "missing": {
+            "place": "F19/page/admin/router",
+            "row": [
+              "fig-router"
+            ],
+            "column": "Turns",
+            "value": "4"
+          }
+        },
+        {
+          "missing": {
+            "place": "F19/page/admin/router",
+            "row": [
+              "fig-router"
+            ],
+            "column": "Sessions",
+            "value": "1"
+          }
+        }
+      ]
     },
     "F20": {
       "status": "unproven",
