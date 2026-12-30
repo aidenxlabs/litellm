@@ -215,6 +215,34 @@ impl Span {
 
 /// What the fixtures call the day the live traffic is sent on.
 const LIVE_DAY: &str = "{live_day}";
+/// And the first days of the week and of the month that day is in.
+const LIVE_WEEK: &str = "{live_week}";
+const LIVE_MONTH: &str = "{live_month}";
+
+/// `text` with the days that follow from `live`, the day of the run, which keeps its own name.
+fn dated(text: &str, live: Date) -> String {
+    let since_monday = i64::from(live.weekday().to_monday_zero_offset());
+    let monday = live.saturating_sub(since_monday.days());
+    let days = [(LIVE_WEEK, monday), (LIVE_MONTH, live.first_of_month())];
+    days.into_iter().fold(text.to_owned(), |text, (name, day)| {
+        if day == live {
+            text.replace(name, LIVE_DAY)
+        } else {
+            text.replace(name, &day.to_string())
+        }
+    })
+}
+
+/// How long the main case may take, with room to spare.
+const RUN: jiff::SignedDuration = jiff::SignedDuration::from_mins(10);
+
+/// How long to wait at `now` for a day that is long enough for a run.
+fn until_a_long_day(now: jiff::Timestamp) -> Option<Duration> {
+    let midnight = utc_day(now).tomorrow().unwrap();
+    let midnight = midnight.to_zoned(TimeZone::UTC).unwrap().timestamp();
+    let left = midnight.duration_since(now);
+    (left < RUN).then(|| left.unsigned_abs())
+}
 
 fn utc_day(at: jiff::Timestamp) -> Date {
     at.to_zoned(TimeZone::UTC).date()
@@ -397,6 +425,19 @@ struct Past {
     origin: String,
     tags: Vec<String>,
     amount: Decimal,
+    /// Counted, and not charged for.
+    #[serde(default)]
+    metered_only: bool,
+}
+
+impl Past {
+    /// What it adds to the cost of whoever made it.
+    fn billed(&self) -> Decimal {
+        match self.metered_only {
+            true => Decimal::ZERO,
+            false => self.amount,
+        }
+    }
 }
 
 /// A record on each of many days, the amount growing by `step` a day.
@@ -460,6 +501,9 @@ struct Judged {
     judge_cost: Decimal,
     shadow_cost: Decimal,
     real_cost: Decimal,
+    /// What it cost to choose the model, where that was recorded.
+    real_classifier_cost: Option<Decimal>,
+    shadow_classifier_cost: Option<Decimal>,
 }
 
 /// `fixtures/console/figures.json`: what is sent and imported, and what has to come of it.
@@ -474,6 +518,8 @@ struct Sheet {
     keys: BTreeMap<String, KeyOwner>,
     /// The monthly budget of a team or an organization.
     budgets: BTreeMap<String, Decimal>,
+    /// What is credited to the budget of a key.
+    adjusted: BTreeMap<String, Decimal>,
     requests: BTreeMap<String, Ask>,
     replies: BTreeMap<String, Answer>,
     endings: Vec<Ending>,
@@ -559,7 +605,7 @@ fn past_totals(sheet: &Sheet, from: Date, to: Date) -> BTreeMap<String, Total> {
             let mut names = vec![past.team.as_str(), &sheet.teams[&past.team], "*"];
             names.extend(past.user.as_deref());
             let requests = u64::from(past.origin == "user");
-            count_for(&mut totals, &names, past.amount, requests);
+            count_for(&mut totals, &names, past.billed(), requests);
         }
     }
     totals
@@ -803,6 +849,72 @@ fn claimed(status: &str, limits: &str, defect: &[Difference]) -> Proof {
 
 fn found(differences: Option<Vec<Difference>>) -> Findings {
     BTreeMap::from([("F01".to_owned(), differences)])
+}
+
+/// What is asked for by the week or by the month is found under its first day, which the pages and
+/// the API call by its date unless it is the day of the run.
+#[test]
+fn the_week_and_the_month_of_the_run_have_a_first_day() {
+    let of = |live: &str| {
+        dated(
+            "{live_week} | {live_month} | {live_day}",
+            live.parse().unwrap(),
+        )
+    };
+    assert_eq!(of("2026-12-30"), "2026-12-28 | 2026-12-01 | {live_day}");
+    assert_eq!(of("2027-01-03"), "2026-12-28 | 2027-01-01 | {live_day}");
+    assert_eq!(of("2027-02-01"), "{live_day} | {live_day} | {live_day}");
+}
+
+/// What is sent after midnight is of another day than the one that is asked for.
+#[test]
+fn a_run_does_not_begin_shortly_before_midnight() {
+    let wait = |at: &str| until_a_long_day(at.parse().unwrap());
+    assert_eq!(wait("2026-04-01T00:00:00Z"), None);
+    assert_eq!(wait("2026-04-01T23:50:00Z"), None);
+    assert_eq!(wait("2026-04-01T23:50:01Z"), Some(Duration::from_secs(599)));
+    assert_eq!(
+        wait("2026-04-01T23:59:59.5Z"),
+        Some(Duration::from_millis(500))
+    );
+}
+
+/// An answer without the list that is read is wrong, not one without rows.
+#[test]
+fn a_list_that_is_not_there_is_no_empty_one() {
+    let answer = json!({"items": [], "one": {"id": 1}});
+    assert_eq!(rows_at(&answer, "/items"), Some([].as_slice()));
+    let one = [json!({"id": 1})];
+    assert_eq!(rows_at(&answer, "/one"), Some(one.as_slice()));
+    assert_eq!(rows_at(&answer, "/rows"), None);
+}
+
+/// A column of a page that is neither compared nor left out for a reason is named, and so is a
+/// reason for one that is not there.
+#[test]
+fn a_column_nobody_compares_is_named() {
+    let view = json!({
+        "figure": "F02", "caller": "@admin", "what": "spend", "key": ["Day"],
+        "columns": ["Cost"], "left_out": {"Share": "worked out from the cost"},
+    });
+    let view: View = serde_json::from_value(view).unwrap();
+    let read = |columns: &[&str]| {
+        let cells = columns.iter().map(|column| Cell {
+            row: vec!["2026-04-01".to_owned()],
+            column: (*column).to_owned(),
+            value: "1".to_owned(),
+        });
+        view.unaccounted(&cells.collect::<Vec<Cell>>())
+    };
+    assert_eq!(read(&["Day", "Cost", "Share"]), Vec::<String>::new());
+    assert_eq!(
+        read(&["Day", "Cost", "Share", "Requests", "Requests"]),
+        ["F02/page/admin/spend shows Requests"]
+    );
+    assert_eq!(
+        read(&["Day", "Cost"]),
+        ["F02/page/admin/spend has no Share"]
+    );
 }
 
 #[test]
@@ -1215,6 +1327,9 @@ fn configured(fx: &Fixture) -> toml::Table {
 }
 
 async fn open_world(test: &str, live: Vec<Live>) -> World {
+    if let Some(wait) = until_a_long_day(jiff::Timestamp::now()) {
+        tokio::time::sleep(wait).await;
+    }
     let fx = Fixture::new(test);
     let config = configured(&fx);
     let server = fx.spawn(test, &config, &[]);
@@ -1372,6 +1487,18 @@ impl World {
         let membership = self.id(&format!("{team}/{user}"));
         let path = format!("/admin/v1/teams/{}/members/{membership}", self.id(team));
         self.manage("DELETE", &path, None, &Value::Null).await;
+    }
+
+    /// Credits the budgets the sheet names, which takes an account that is open.
+    async fn adjust_budgets(&self) {
+        for (key, amount) in &self.sheet.adjusted {
+            let body = json!({
+                "scope_type": "key", "scope_id": self.id(key), "period": "month",
+                "amount": amount.to_string(), "reason": "a credit of the figures",
+            });
+            self.manage("POST", "/admin/v1/budget-adjustments", None, &body)
+                .await;
+        }
     }
 
     async fn set_prices_and_budgets(&self) {
@@ -1735,6 +1862,7 @@ fn whole_past(sheet: &Sheet, now: jiff::Timestamp) -> Vec<Past> {
         origin: "user".to_owned(),
         tags: Vec::new(),
         amount: bulk.step * Decimal::from(day),
+        metered_only: false,
     });
     let of_relative = sheet.relative.iter().map(|relative| Past {
         id: format!("{} days", relative.days_ago),
@@ -1747,6 +1875,7 @@ fn whole_past(sheet: &Sheet, now: jiff::Timestamp) -> Vec<Past> {
         origin: "user".to_owned(),
         tags: Vec::new(),
         amount: relative.amount,
+        metered_only: false,
     });
     let listed = sheet.history.iter().cloned();
     listed.chain(of_bulk).chain(of_relative).collect()
@@ -1780,6 +1909,10 @@ fn imported(world: &World, price: PriceVersion, past: &Past) -> ImportedOperatio
     ImportedOperation {
         request_id: RequestId::from_ulid(id(&format!("@{}", past.id))),
         origin: past.origin.clone(),
+        charge_policy: match past.metered_only {
+            true => "metered_only".to_owned(),
+            false => base.charge_policy.clone(),
+        },
         key: past.key.as_ref().map(|key| ApiKeyId::new(id(key))),
         user: past.user.as_ref().map(|user| UserId::new(id(user))),
         membership: past
@@ -2351,6 +2484,7 @@ struct LedgerDue<'a> {
     project: Option<&'a str>,
     provider: Option<&'a str>,
     origin: &'a str,
+    metered_only: bool,
     amount: Decimal,
     tokens: [u64; 4],
 }
@@ -2371,6 +2505,7 @@ impl LedgerDue<'_> {
             ("project", self.project.unwrap_or_default()),
             ("provider", self.provider.unwrap_or_default()),
             ("origin", self.origin),
+            ("metered_only", if self.metered_only { "yes" } else { "no" }),
         ];
         let owner = owner.iter().map(|(column, value)| of(column, value));
         let tokens = TOKEN_COLUMNS.iter().zip(self.tokens);
@@ -2411,6 +2546,7 @@ fn due_live(sheet: &Sheet, entries: &[Live]) -> Vec<Figure> {
                     project: owner.project.as_deref(),
                     provider: provider(part),
                     origin: "user",
+                    metered_only: false,
                     amount: charge.amount,
                     tokens: tokens_due(sheet, charge),
                 };
@@ -2433,6 +2569,7 @@ fn due_past(world: &World) -> Vec<Figure> {
             project: None,
             provider: past.provider.as_deref(),
             origin: &past.origin,
+            metered_only: past.metered_only,
             amount: past.amount,
             tokens: [0; 4],
         };
@@ -2455,6 +2592,7 @@ fn ledger_figures(world: &World, rows: &[LedgerRow]) -> Vec<Figure> {
             project: row.project.as_deref(),
             provider: row.provider.as_deref(),
             origin: &row.origin,
+            metered_only: row.metered_only,
             amount: row.amount,
             tokens: row.tokens,
         };
@@ -2740,7 +2878,11 @@ fn assert_accounts(world: &World, ledger: &[LedgerRow], accounts: &[Figure]) {
                 assert_eq!(value, due, "relation 10, {account:?}");
             }
             "reserved" => *reserved.entry(scope.clone()).or_default() += value,
-            column => assert_eq!((column, value), ("adjustments", Decimal::ZERO)),
+            "adjustments" => {
+                let due = sheet.adjusted.get(scope).copied().unwrap_or_default();
+                assert_eq!(value, due, "{account:?}");
+            }
+            column => panic!("nobody works out {column}"),
         }
     }
     // A key that was refused at once has a budget and no account.
@@ -2913,16 +3055,25 @@ impl Read {
 }
 
 impl World {
+    /// The proof, with the days of this run in it.
+    fn proof(&self) -> Proof {
+        let proof = fixture_json("proof.json").to_string();
+        serde_json::from_str(&dated(&proof, self.since)).unwrap()
+    }
+
     /// What has to come of `place`: the values of `columns` in every row the fixture has for it.
+    /// Rows that nothing tells apart stand behind each other under their one key.
     fn due(&self, place: &str, key: &[String], columns: &[String]) -> Vec<Figure> {
         let rows = self.sheet.expected.get(place).into_iter().flatten();
         let figures = rows.flat_map(|(row, values)| {
-            assert_eq!(values.len(), columns.len(), "{place} {row}");
+            let whole = !values.is_empty() && values.len().is_multiple_of(columns.len());
+            assert!(whole, "{place} {row}");
+            let row = dated(row, self.since);
             let row: Vec<&str> = match (key, row.as_str()) {
                 ([], "") => Vec::new(),
                 (_, row) => row.split(PARTS).collect(),
             };
-            let cells = columns.iter().zip(values);
+            let cells = columns.iter().cycle().zip(values);
             let cells = cells
                 .map(|(column, value)| Figure::new(place, &row, column, &self.worked_out(value)));
             cells.collect::<Vec<_>>()
@@ -2940,14 +3091,14 @@ impl World {
         }
         let month = value.strip_prefix("{this_month:");
         let Some(team) = month.and_then(|rest| rest.strip_suffix('}')) else {
-            return value.to_owned();
+            return dated(value, self.since);
         };
         let (from, to) = Span::Month.days(noon(self.since));
         let past = self
             .past
             .iter()
             .filter(|past| past.team == team && in_window(utc_day(past.at), from, to));
-        let past: Decimal = past.map(|past| past.amount).sum();
+        let past: Decimal = past.map(Past::billed).sum();
         (past + self.sheet.totals.live[team].cost).to_string()
     }
 
@@ -3028,6 +3179,14 @@ impl World {
 /// The rows of a read that are lines of an exported file.
 const FILE: &str = "file";
 
+/// The rows `answer` has at `at`, one or a list of them.
+fn rows_at<'a>(answer: &'a Value, at: &str) -> Option<&'a [Value]> {
+    Some(match answer.pointer(at)? {
+        Value::Array(rows) => rows.as_slice(),
+        row => std::slice::from_ref(row),
+    })
+}
+
 /// All the rows of `read`, page after page of `limit` rows.
 async fn read_figures(
     world: &World,
@@ -3055,12 +3214,14 @@ async fn read_figures(
             return vec![Figure::new(&place, &[], "status", &status.to_string())];
         }
         let answer: Value = serde_json::from_str(&answer).unwrap();
-        let rows = match answer.pointer(&read.rows) {
-            Some(Value::Array(rows)) => rows.as_slice(),
-            Some(row) => std::slice::from_ref(row),
-            None => &[],
+        let rows = rows_at(&answer, &read.rows);
+        if status != 200 {
+            assert!(rows.is_none_or(<[Value]>::is_empty), "{place}: {answer}");
+            return Vec::new();
+        }
+        let Some(rows) = rows else {
+            panic!("{place}: no {} in {answer}", read.rows);
         };
-        assert!(status == 200 || rows.is_empty(), "{place}: {answer}");
         found.extend(rows.iter().flat_map(|row| read.figures(world, names, row)));
         match answer["next_cursor"].as_str() {
             Some(next) => path = whole.clone() + &more("cursor", next.to_owned()),
@@ -3145,6 +3306,9 @@ struct View {
     key: Vec<String>,
     /// The columns that are compared.
     columns: Vec<String>,
+    /// Those that are not, and why.
+    #[serde(default)]
+    left_out: BTreeMap<String, String>,
     /// The page, its section and what is chosen there: `View` in `console/e2e/figures.spec.ts`.
     #[serde(flatten)]
     way: serde_json::Map<String, Value>,
@@ -3193,6 +3357,24 @@ struct Reading {
 }
 
 impl View {
+    /// What is wrong with the lists of columns once `cells` were read: a column the page has and
+    /// neither list names, or one that is left out and not there.
+    fn unaccounted(&self, cells: &[Cell]) -> Vec<String> {
+        let place = self.place();
+        let read: BTreeSet<&String> = cells.iter().map(|cell| &cell.column).collect();
+        let named = |column: &String| {
+            [&self.key, &self.columns]
+                .iter()
+                .any(|list| list.contains(column))
+                || self.left_out.contains_key(column)
+        };
+        let shown = read.iter().filter(|column| !named(column));
+        let shown = shown.map(|column| format!("{place} shows {column}"));
+        let gone = self.left_out.keys().filter(|column| !read.contains(column));
+        let gone = gone.map(|column| format!("{place} has no {column}"));
+        shown.chain(gone).collect()
+    }
+
     fn place(&self) -> String {
         let caller = self.caller.trim_start_matches('@');
         format!("{}/page/{caller}/{}", self.figure, self.what)
@@ -3313,13 +3495,21 @@ impl World {
     }
 }
 
-/// Reads the pages and adds what is off to `findings`.
-async fn read_pages(world: &World, names: &Names, dir: &Path, findings: &mut Findings) {
+/// Reads the pages and adds what is off to `findings`; gives back the columns nobody accounts for.
+async fn read_pages(
+    world: &World,
+    names: &Names,
+    dir: &Path,
+    findings: &mut Findings,
+) -> Vec<String> {
     let read = read_browser(world, names, dir).await;
+    let mut unaccounted = Vec::new();
     for view in &world.sheet.views {
         let place = view.place();
         let due = world.due(&place, &view.key, &view.columns);
-        let found = world.figures_in(names, view, &read.places[&place]);
+        let cells = &read.places[&place];
+        unaccounted.extend(view.unaccounted(cells));
+        let found = world.figures_in(names, view, cells);
         let off = findings
             .entry(view.figure.clone())
             .or_insert_with(|| Some(Vec::new()));
@@ -3327,7 +3517,7 @@ async fn read_pages(world: &World, names: &Names, dir: &Path, findings: &mut Fin
             .extend(differences(&due, &found));
     }
     let log = read_log(world, names).await;
-    assert_times(names, &log, &read.places);
+    assert_times(world, names, &log, &read.places);
     let off = left_behind(world, &log);
     findings
         .entry("F16".to_owned())
@@ -3336,17 +3526,23 @@ async fn read_pages(world: &World, names: &Names, dir: &Path, findings: &mut Fin
         .extend(off);
     assert_tampered(world, names, &read.tampered);
     assert_routes(dir, &read.routes);
+    unaccounted
 }
 
-/// Whoever opens a page asks no model for anything: that leaves no request in the log.
+/// Whoever opens a page asks no model for anything: that leaves no request in the log, whatever
+/// it would have been answered with.
 fn left_behind(world: &World, log: &Times) -> Vec<Difference> {
-    let (place, column) = (
-        "F16/page/admin/opening every page",
-        "Requests left in the log",
-    );
-    let unsent = log.keys().filter(|request| !request.contains('@')).count();
-    let found = Figure::new(place, &[], column, &unsent.to_string());
-    differences(&world.due(place, &[], &[column.to_owned()]), &[found])
+    let place = "F16/page/admin/opening every page";
+    let [status, column] = ["HTTP status", "Requests left in the log"].map(str::to_owned);
+    let mut unsent: BTreeMap<String, u32> = BTreeMap::new();
+    for (_, logged) in log.iter().filter(|(request, _)| !request.contains('@')) {
+        *unsent.entry(logged.status.to_string()).or_default() += 1;
+    }
+    let found = unsent
+        .iter()
+        .map(|(status, count)| Figure::new(place, &[status], &column, &count.to_string()));
+    let found: Vec<Figure> = found.collect();
+    differences(&world.due(place, &[status], &[column]), &found)
 }
 
 /// Every change of the reply is seen on the page, and nothing else is.
@@ -3418,8 +3614,15 @@ fn fits(route: &str, path: &str) -> bool {
     route.len() == path.len() && route.iter().zip(&path).all(fit)
 }
 
-/// When every request of the day came and how many milliseconds it took, as the log has it.
-type Times = BTreeMap<String, (String, i64)>;
+/// When a request came, how many milliseconds it took and what it was answered with.
+struct Logged {
+    clock: String,
+    millis: i64,
+    status: i64,
+}
+
+/// Every request of the day, as the log has it.
+type Times = BTreeMap<String, Logged>;
 
 async fn read_log(world: &World, names: &Names) -> Times {
     let day = "from={live_day}T00:00:00Z&to={live_day+1}T00:00:00Z";
@@ -3433,23 +3636,27 @@ async fn read_log(world: &World, names: &Names) -> Times {
             .strftime("%H:%M:%S")
             .to_string();
         let request = names.symbolic(row["request_id"].as_str().unwrap());
-        (request, (clock, row["duration_ms"].as_i64().unwrap()))
+        let logged = Logged {
+            clock,
+            millis: row["duration_ms"].as_i64().unwrap(),
+            status: row["http_status"].as_i64().unwrap(),
+        };
+        (request, logged)
     });
     rows.collect()
 }
 
 /// The pages of the log say of each request what `log` has.
-fn assert_times(names: &Names, log: &Times, read: &BTreeMap<String, Vec<Cell>>) {
+fn assert_times(world: &World, names: &Names, log: &Times, read: &BTreeMap<String, Vec<Cell>>) {
     let mut told = 0;
-    for cell in read
-        .iter()
-        .filter(|(place, _)| place.starts_with("F16/"))
-        .flat_map(|(_, cells)| cells)
-    {
-        let Some((clock, millis)) = cell
-            .row
-            .first()
-            .and_then(|row| log.get(&names.symbolic(row)))
+    let views = world.sheet.views.iter().filter(|view| view.figure == "F16");
+    let cells = views.flat_map(|view| read[&view.place()].iter().map(move |cell| (view, cell)));
+    for (view, cell) in cells {
+        // A request that was opened is named by none of its lines.
+        let opened = view.way.get("row").and_then(Value::as_str);
+        let request = cell.row.first().map(String::as_str).or(opened);
+        let request = request.map(|request| names.symbolic(request).replace("req_@", "@"));
+        let Some(Logged { clock, millis, .. }) = request.and_then(|request| log.get(&request))
         else {
             continue;
         };
@@ -3461,9 +3668,10 @@ fn assert_times(names: &Names, log: &Times, read: &BTreeMap<String, Vec<Cell>>) 
         }
         told += 1;
     }
-    // The time and the duration of every request, once more those of the member, and the ten last.
+    // The time and the duration of every request, once more those of the member, the ten last, the
+    // six that were opened, and what is folded away in one of them.
     let sent = log.keys().filter(|request| request.contains('@')).count();
-    assert_eq!(told, 2 * (sent + 24) + 10);
+    assert_eq!(told, 2 * (sent + 24) + 10 + 6 + 1);
 }
 
 /// Whether `text` is `millis` as a page writes it: whole up to a second, then to a tenth of one.
@@ -3495,7 +3703,7 @@ async fn pools_of(world: &World) -> PgPools {
 }
 
 /// Records of a router and of a shadow evaluation (F19), written by the stores of the gateway:
-/// a real router would need a model that judges. The turns are of a month nothing else looks at.
+/// a real router would need a model that judges. The turns are of a month without live traffic.
 async fn write_reports(world: &World, names: &mut Names) {
     let pools = pools_of(world).await;
     let pool = world.fx.db.pool().await.unwrap();
@@ -3619,8 +3827,8 @@ async fn write_evaluation(pools: &PgPools, pool: &sqlx::PgPool, names: &Names, j
             judge_cost: judged.judge_cost,
             shadow_cost: judged.shadow_cost,
             real_cost: Some(judged.real_cost),
-            real_classifier_cost: None,
-            shadow_classifier_cost: None,
+            real_classifier_cost: judged.real_classifier_cost,
+            shadow_classifier_cost: judged.shadow_classifier_cost,
             real_cache_hit: false,
             error: None,
         };
@@ -3709,6 +3917,7 @@ async fn every_figure_matches_or_is_registered() {
     let rest: Vec<&str> = ids.filter(|id| !FIRST.contains(id)).collect();
     sent.extend(send_live(&world, &rest).await);
     world.let_go("@a2", "@leaver").await;
+    world.adjust_budgets().await;
     assert_eq!(answers(&world, &sent), answers_due(&world.live));
     wait_for_logs(&world, &sent).await.unwrap();
 
@@ -3719,16 +3928,17 @@ async fn every_figure_matches_or_is_registered() {
     read_api(&world, &names, &mut findings).await;
     // Making the directory empties it: once for all that is written there.
     let dir = dist_dir(&test).unwrap();
+    let mut wrong = Vec::new();
     match ensure_browser_ready(&test).unwrap() {
-        true => read_pages(&world, &names, &dir, &mut findings).await,
+        true => wrong = read_pages(&world, &names, &dir, &mut findings).await,
         false => findings.values_mut().for_each(|found| *found = None),
     }
     let file = dir.join("findings.json");
     std::fs::write(&file, serde_json::to_string_pretty(&findings).unwrap()).unwrap();
-    let proof = proof();
+    let proof = world.proof();
     println!("{}", standing(&proof).join("\n"));
-    let verdicts = verdicts(&proof, &findings);
-    assert_eq!(verdicts, Vec::<String>::new(), "{}", file.display());
+    wrong.extend(verdicts(&proof, &findings));
+    assert_eq!(wrong, Vec::<String>::new(), "{}", file.display());
 }
 /// A request nobody sent has no row, and the wait says which one it is.
 #[tokio::test(flavor = "multi_thread")]
@@ -4006,6 +4216,22 @@ async fn sampled_details_are_weighted_back() {
     ledger.close().await;
 }
 
+/// The models on the first two days of April, by the day or by the week.
+async fn insights(analytics: &PgAnalytics, weekly: bool) -> Vec<Figure> {
+    let window = days("2026-04-01", "2026-04-02");
+    let rows = analytics.model_insights(&VisibleScope::Platform, window, weekly);
+    let rows = rows.await.unwrap();
+    let figures = rows.iter().flat_map(|row| {
+        let of =
+            |column: &str, value: String| Figure::new("F06/store", &[&row.period], column, &value);
+        [
+            of("requests", row.requests.to_string()),
+            of("spend", row.spend.to_string()),
+        ]
+    });
+    figures.collect()
+}
+
 /// A call that arrives before midnight and is let through after it is one call of one day.
 #[tokio::test]
 async fn a_request_across_midnight_is_on_one_day() {
@@ -4031,20 +4257,14 @@ async fn a_request_across_midnight_is_on_one_day() {
         of("2026-04-01", "requests", "1"),
         of("2026-04-01", "spend", "0.05"),
     ];
-    let window = days("2026-04-01", "2026-04-02");
-    let found = analytics.model_insights(&VisibleScope::Platform, window, false);
-    let found: Vec<Figure> = found
-        .await
-        .unwrap()
-        .iter()
-        .flat_map(|row| {
-            [
-                of(&row.period, "requests", &row.requests.to_string()),
-                of(&row.period, "spend", &row.spend.to_string()),
-            ]
-        })
-        .collect();
+    let found = insights(&analytics, false).await;
     assert_eq!(differences(&due, &found), registered_in_store("F06"));
+    // Both days are of one week, which has the request and what it cost in one row.
+    let due = [
+        of("2026-03-30", "requests", "1"),
+        of("2026-03-30", "spend", "0.05"),
+    ];
+    assert_eq!(differences(&due, &insights(&analytics, true).await), []);
     ledger.close().await;
 }
 

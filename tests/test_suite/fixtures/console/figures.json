@@ -683,6 +683,9 @@
     "@a1": "2000",
     "@b1": "100"
   },
+  "adjusted": {
+    "@kp": "1.5"
+  },
   "keys": {
     "@k1": {
       "team": "@a1",
@@ -1688,6 +1691,19 @@
       "origin": "user",
       "tags": [],
       "amount": "0.0800019"
+    },
+    {
+      "id": "H12",
+      "at": "2026-03-10T12:00:00Z",
+      "team": "@a1",
+      "key": "@k1",
+      "user": "@member",
+      "model": "o3-mini",
+      "provider": "openai",
+      "origin": "user",
+      "tags": [],
+      "metered_only": true,
+      "amount": "0.5"
     }
   ],
   "bulk": {
@@ -1773,7 +1789,9 @@
       "outcome": "shadow",
       "judge_cost": "0.01",
       "shadow_cost": "0.02",
-      "real_cost": "0.03"
+      "real_cost": "0.03",
+      "real_classifier_cost": "0.005",
+      "shadow_classifier_cost": "0.003"
     }
   ],
   "subscription": {
@@ -1913,6 +1931,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -1932,6 +1951,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -1950,6 +1970,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -1968,6 +1989,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -1987,6 +2009,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2006,6 +2029,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2025,6 +2049,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2044,6 +2069,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2063,6 +2089,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2082,6 +2109,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2101,6 +2129,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2120,6 +2149,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2139,6 +2169,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2158,6 +2189,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2177,6 +2209,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2196,6 +2229,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2215,6 +2249,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2234,6 +2269,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2253,6 +2289,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2272,6 +2309,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2291,6 +2329,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2309,6 +2348,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2327,6 +2367,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2346,6 +2387,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2365,6 +2407,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2384,6 +2427,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2403,6 +2447,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2422,6 +2467,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2441,6 +2487,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2460,6 +2507,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2479,6 +2527,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2498,6 +2547,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2517,6 +2567,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2536,6 +2587,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2555,6 +2607,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2574,6 +2627,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2593,6 +2647,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2612,6 +2667,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2631,6 +2687,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2650,6 +2707,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2669,6 +2727,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2688,6 +2747,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2707,6 +2767,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2725,6 +2786,47 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "team a1 march",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@a1&from=2026-03-01&to=2026-04-01",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "metered_only_cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ]
+    },
+    {
+      "figure": "F02",
+      "caller": "@admin",
+      "what": "team a1 by month",
+      "path": "/admin/v1/spend?scope_type=team&scope_id=@a1&from=2026-03-01&to=2026-05-01&granularity=month",
+      "key": [
+        "period_start",
+        "resource_kind",
+        "resource_id"
+      ],
+      "columns": [
+        "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2744,6 +2846,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2763,6 +2866,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2782,6 +2886,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -2850,6 +2955,25 @@
     {
       "figure": "F06",
       "caller": "@admin",
+      "what": "this week",
+      "path": "/admin/v1/analytics/model-insights?from={live_day}&to={live_day}&granularity=week",
+      "key": [
+        "period",
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "requests",
+        "successful_requests",
+        "failed_requests",
+        "spend",
+        "prompt_tokens",
+        "completion_tokens"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@admin",
       "what": "april",
       "path": "/admin/v1/analytics/model-insights?from=2026-04-01&to=2026-04-30",
       "key": [
@@ -3130,6 +3254,25 @@
       "what": "today",
       "path": "/admin/v1/analytics/model-insights?from={live_day}&to={live_day}",
       "key": [
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "requests",
+        "successful_requests",
+        "failed_requests",
+        "spend",
+        "prompt_tokens",
+        "completion_tokens"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@org_admin",
+      "what": "this week",
+      "path": "/admin/v1/analytics/model-insights?from={live_day}&to={live_day}&granularity=week",
+      "key": [
+        "period",
         "model_group_id",
         "provider"
       ],
@@ -3440,6 +3583,25 @@
     {
       "figure": "F06",
       "caller": "@team_admin",
+      "what": "this week",
+      "path": "/admin/v1/analytics/model-insights?from={live_day}&to={live_day}&granularity=week",
+      "key": [
+        "period",
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "requests",
+        "successful_requests",
+        "failed_requests",
+        "spend",
+        "prompt_tokens",
+        "completion_tokens"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@team_admin",
       "what": "april",
       "path": "/admin/v1/analytics/model-insights?from=2026-04-01&to=2026-04-30",
       "key": [
@@ -3735,6 +3897,25 @@
     {
       "figure": "F06",
       "caller": "@dual",
+      "what": "this week",
+      "path": "/admin/v1/analytics/model-insights?from={live_day}&to={live_day}&granularity=week",
+      "key": [
+        "period",
+        "model_group_id",
+        "provider"
+      ],
+      "columns": [
+        "requests",
+        "successful_requests",
+        "failed_requests",
+        "spend",
+        "prompt_tokens",
+        "completion_tokens"
+      ]
+    },
+    {
+      "figure": "F06",
+      "caller": "@dual",
       "what": "april",
       "path": "/admin/v1/analytics/model-insights?from=2026-04-01&to=2026-04-30",
       "key": [
@@ -4012,332 +4193,962 @@
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L01/1",
+      "what": "details of @L01/1",
       "path": "/admin/v1/request-logs/req_@L01/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L02/1",
+      "what": "ledger of @L01/1",
+      "path": "/admin/v1/request-logs/req_@L01/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L02/1",
       "path": "/admin/v1/request-logs/req_@L02/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L03/1",
+      "what": "ledger of @L02/1",
+      "path": "/admin/v1/request-logs/req_@L02/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L03/1",
       "path": "/admin/v1/request-logs/req_@L03/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L04/1",
+      "what": "ledger of @L03/1",
+      "path": "/admin/v1/request-logs/req_@L03/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L04/1",
       "path": "/admin/v1/request-logs/req_@L04/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L05/1",
+      "what": "ledger of @L04/1",
+      "path": "/admin/v1/request-logs/req_@L04/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L05/1",
       "path": "/admin/v1/request-logs/req_@L05/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L06/1",
+      "what": "ledger of @L05/1",
+      "path": "/admin/v1/request-logs/req_@L05/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L06/1",
       "path": "/admin/v1/request-logs/req_@L06/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L07/1",
+      "what": "ledger of @L06/1",
+      "path": "/admin/v1/request-logs/req_@L06/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L07/1",
       "path": "/admin/v1/request-logs/req_@L07/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L08/1",
+      "what": "ledger of @L07/1",
+      "path": "/admin/v1/request-logs/req_@L07/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L08/1",
       "path": "/admin/v1/request-logs/req_@L08/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L09/1",
+      "what": "ledger of @L08/1",
+      "path": "/admin/v1/request-logs/req_@L08/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L09/1",
       "path": "/admin/v1/request-logs/req_@L09/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L10/1",
+      "what": "ledger of @L09/1",
+      "path": "/admin/v1/request-logs/req_@L09/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L10/1",
       "path": "/admin/v1/request-logs/req_@L10/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L11/1",
+      "what": "ledger of @L10/1",
+      "path": "/admin/v1/request-logs/req_@L10/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L11/1",
       "path": "/admin/v1/request-logs/req_@L11/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L12/1",
+      "what": "ledger of @L11/1",
+      "path": "/admin/v1/request-logs/req_@L11/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L12/1",
       "path": "/admin/v1/request-logs/req_@L12/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L13/1",
+      "what": "ledger of @L12/1",
+      "path": "/admin/v1/request-logs/req_@L12/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L13/1",
       "path": "/admin/v1/request-logs/req_@L13/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L13/2",
+      "what": "ledger of @L13/1",
+      "path": "/admin/v1/request-logs/req_@L13/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L13/2",
       "path": "/admin/v1/request-logs/req_@L13/2",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L14/1",
+      "what": "ledger of @L13/2",
+      "path": "/admin/v1/request-logs/req_@L13/2",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L14/1",
       "path": "/admin/v1/request-logs/req_@L14/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L15/1",
+      "what": "ledger of @L14/1",
+      "path": "/admin/v1/request-logs/req_@L14/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L15/1",
       "path": "/admin/v1/request-logs/req_@L15/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L16/1",
+      "what": "ledger of @L15/1",
+      "path": "/admin/v1/request-logs/req_@L15/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L16/1",
       "path": "/admin/v1/request-logs/req_@L16/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L16/2",
+      "what": "ledger of @L16/1",
+      "path": "/admin/v1/request-logs/req_@L16/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L16/2",
       "path": "/admin/v1/request-logs/req_@L16/2",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L17/1",
+      "what": "ledger of @L16/2",
+      "path": "/admin/v1/request-logs/req_@L16/2",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L17/1",
       "path": "/admin/v1/request-logs/req_@L17/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L18/1",
+      "what": "ledger of @L17/1",
+      "path": "/admin/v1/request-logs/req_@L17/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L18/1",
       "path": "/admin/v1/request-logs/req_@L18/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L18/2",
+      "what": "ledger of @L18/1",
+      "path": "/admin/v1/request-logs/req_@L18/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L18/2",
       "path": "/admin/v1/request-logs/req_@L18/2",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L18/3",
+      "what": "ledger of @L18/2",
+      "path": "/admin/v1/request-logs/req_@L18/2",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L18/3",
       "path": "/admin/v1/request-logs/req_@L18/3",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L18/4",
+      "what": "ledger of @L18/3",
+      "path": "/admin/v1/request-logs/req_@L18/3",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L18/4",
       "path": "/admin/v1/request-logs/req_@L18/4",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L18/5",
+      "what": "ledger of @L18/4",
+      "path": "/admin/v1/request-logs/req_@L18/4",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L18/5",
       "path": "/admin/v1/request-logs/req_@L18/5",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L19/1",
+      "what": "ledger of @L18/5",
+      "path": "/admin/v1/request-logs/req_@L18/5",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L19/1",
       "path": "/admin/v1/request-logs/req_@L19/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L20/1",
+      "what": "ledger of @L19/1",
+      "path": "/admin/v1/request-logs/req_@L19/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L20/1",
       "path": "/admin/v1/request-logs/req_@L20/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L22/1",
+      "what": "ledger of @L20/1",
+      "path": "/admin/v1/request-logs/req_@L20/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L22/1",
       "path": "/admin/v1/request-logs/req_@L22/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L23/1",
+      "what": "ledger of @L22/1",
+      "path": "/admin/v1/request-logs/req_@L22/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L23/1",
       "path": "/admin/v1/request-logs/req_@L23/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L23/2",
+      "what": "ledger of @L23/1",
+      "path": "/admin/v1/request-logs/req_@L23/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L23/2",
       "path": "/admin/v1/request-logs/req_@L23/2",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
     },
     {
       "figure": "F16",
       "caller": "@admin",
-      "what": "cost of @L24/1",
+      "what": "ledger of @L23/2",
+      "path": "/admin/v1/request-logs/req_@L23/2",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "details of @L24/1",
       "path": "/admin/v1/request-logs/req_@L24/1",
       "key": [],
       "columns": [
-        "cost_display"
+        "cost_display",
+        "usage_summary/input_uncached",
+        "usage_summary/audio_in",
+        "usage_summary/cache_read",
+        "usage_summary/cache_write_5m",
+        "usage_summary/cache_write_1h",
+        "usage_summary/output_text",
+        "usage_summary/output_reasoning"
       ],
       "rows": ""
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "ledger of @L24/1",
+      "path": "/admin/v1/request-logs/req_@L24/1",
+      "key": [
+        "kind"
+      ],
+      "columns": [
+        "cost",
+        "state"
+      ],
+      "rows": "/ledger"
     },
     {
       "figure": "F07",
@@ -4650,9 +5461,91 @@
         "verdicts/real_win_rate_pct",
         "verdicts/shadow_win_rate_pct",
         "verdicts/real_spend",
-        "verdicts/shadow_spend"
+        "verdicts/shadow_spend",
+        "verdicts/unpriced_turns"
       ],
       "rows": "/legs"
+    },
+    {
+      "figure": "F19",
+      "caller": "@admin",
+      "what": "evaluation by model",
+      "path": "/admin/v1/shadow-evals/@evaluation",
+      "key": [
+        "group"
+      ],
+      "columns": [
+        "turns",
+        "tie_rate_pct",
+        "real_win_rate_pct",
+        "shadow_win_rate_pct",
+        "real_spend",
+        "shadow_spend",
+        "avg_judge_confidence",
+        "cache_hit_turns",
+        "unpriced_turns"
+      ],
+      "rows": "/summaries/by_model"
+    },
+    {
+      "figure": "F19",
+      "caller": "@admin",
+      "what": "evaluation by router",
+      "path": "/admin/v1/shadow-evals/@evaluation",
+      "key": [
+        "group"
+      ],
+      "columns": [
+        "turns",
+        "tie_rate_pct",
+        "real_win_rate_pct",
+        "shadow_win_rate_pct",
+        "real_spend",
+        "shadow_spend",
+        "avg_judge_confidence",
+        "cache_hit_turns",
+        "unpriced_turns"
+      ],
+      "rows": "/summaries/by_router"
+    },
+    {
+      "figure": "F19",
+      "caller": "@admin",
+      "what": "evaluation by tier",
+      "path": "/admin/v1/shadow-evals/@evaluation",
+      "key": [
+        "group"
+      ],
+      "columns": [
+        "turns",
+        "tie_rate_pct",
+        "real_win_rate_pct",
+        "shadow_win_rate_pct",
+        "real_spend",
+        "shadow_spend",
+        "avg_judge_confidence",
+        "cache_hit_turns",
+        "unpriced_turns"
+      ],
+      "rows": "/summaries/by_tier"
+    },
+    {
+      "figure": "F19",
+      "caller": "@admin",
+      "what": "evaluation as a whole",
+      "path": "/admin/v1/shadow-evals/@evaluation",
+      "key": [],
+      "columns": [
+        "judged",
+        "unpriced_turns",
+        "errors",
+        "judge_cost",
+        "overall_shadow_win_rate_pct",
+        "overall_tie_rate_pct",
+        "sampled_real_spend",
+        "sampled_shadow_spend"
+      ],
+      "rows": "/summaries"
     },
     {
       "figure": "F16",
@@ -4779,6 +5672,7 @@
       ],
       "columns": [
         "cost",
+        "metered_only_cost",
         "requests",
         "input_tokens",
         "output_tokens",
@@ -4791,6 +5685,35 @@
         "org_id": "@org-a",
         "from": "2026-04-01",
         "to": "2026-05-01"
+      }
+    },
+    {
+      "figure": "F05",
+      "caller": "@org_admin",
+      "what": "march",
+      "path": "/admin/v1/spend/exports",
+      "key": [
+        "team_id",
+        "day",
+        "resource_kind",
+        "resource_id",
+        "provider"
+      ],
+      "columns": [
+        "cost",
+        "metered_only_cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ],
+      "rows": "file",
+      "body": {
+        "format": "csv",
+        "org_id": "@org-a",
+        "from": "2026-03-01",
+        "to": "2026-04-01"
       }
     }
   ],
@@ -4837,7 +5760,10 @@
       ],
       "page": "usage",
       "within": "Spend overview",
-      "read": "cards"
+      "read": "cards",
+      "left_out": {
+        "Requests: note": "Names the days of the window, which are others with every run; the cards of April are held to theirs."
+      }
     },
     {
       "figure": "F01",
@@ -4919,7 +5845,10 @@
           "Period",
           "Last 7 days"
         ]
-      ]
+      ],
+      "left_out": {
+        "Requests: note": "Names the days of the window, which are others with every run; the cards of April are held to theirs."
+      }
     },
     {
       "figure": "F01",
@@ -4943,7 +5872,10 @@
           "Period",
           "Last 30 days"
         ]
-      ]
+      ],
+      "left_out": {
+        "Requests: note": "Names the days of the window, which are others with every run; the cards of April are held to theirs."
+      }
     },
     {
       "figure": "F01",
@@ -5003,6 +5935,44 @@
         [
           "To",
           "2026-04-30"
+        ],
+        [
+          "Split by",
+          "Member"
+        ]
+      ]
+    },
+    {
+      "figure": "F01",
+      "caller": "@org_admin",
+      "what": "members april of a team someone left",
+      "key": [
+        "Member"
+      ],
+      "columns": [
+        "Spend",
+        "Share",
+        "Requests"
+      ],
+      "page": "usage",
+      "within": "Spend overview",
+      "read": "table",
+      "choose": [
+        [
+          "Period",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-04-01"
+        ],
+        [
+          "To",
+          "2026-04-30"
+        ],
+        [
+          "Team",
+          "figures-team-a2"
         ],
         [
           "Split by",
@@ -5179,18 +6149,60 @@
     {
       "figure": "F02",
       "caller": "@member",
+      "what": "my usage march",
+      "key": [
+        "Period start",
+        "Resource"
+      ],
+      "columns": [
+        "Resource kind",
+        "Provider",
+        "Cost",
+        "Requests",
+        "Input tokens",
+        "Output tokens",
+        "Metered only cost",
+        "Cache read tokens",
+        "Cache write tokens",
+        "User"
+      ],
+      "page": "chat-usage",
+      "section": "my_usage",
+      "choose": [
+        [
+          "Time range",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "2026-03-01"
+        ],
+        [
+          "To",
+          "2026-03-31"
+        ]
+      ],
+      "read": "table"
+    },
+    {
+      "figure": "F02",
+      "caller": "@member",
       "what": "my usage april",
       "key": [
         "Period start",
         "Resource"
       ],
       "columns": [
+        "Resource kind",
+        "Provider",
         "Cost",
         "Requests",
         "Input tokens",
         "Output tokens",
+        "Metered only cost",
         "Cache read tokens",
-        "Cache write tokens"
+        "Cache write tokens",
+        "User"
       ],
       "page": "chat-usage",
       "section": "my_usage",
@@ -5219,12 +6231,16 @@
         "Resource"
       ],
       "columns": [
+        "Resource kind",
+        "Provider",
         "Cost",
         "Requests",
         "Input tokens",
         "Output tokens",
+        "Metered only cost",
         "Cache read tokens",
-        "Cache write tokens"
+        "Cache write tokens",
+        "User"
       ],
       "page": "chat-usage",
       "section": "my_usage",
@@ -5254,10 +6270,13 @@
         "User"
       ],
       "columns": [
+        "Resource kind",
+        "Provider",
         "Cost",
         "Requests",
         "Input tokens",
         "Output tokens",
+        "Metered only cost",
         "Cache read tokens",
         "Cache write tokens"
       ],
@@ -5292,6 +6311,8 @@
         "Resource"
       ],
       "columns": [
+        "Resource kind",
+        "Provider",
         "Cost",
         "Requests",
         "Input tokens",
@@ -5332,10 +6353,16 @@
         "Resource"
       ],
       "columns": [
+        "Resource kind",
+        "Provider",
         "Cost",
         "Requests",
         "Input tokens",
-        "Output tokens"
+        "Output tokens",
+        "Metered only cost",
+        "Cache read tokens",
+        "Cache write tokens",
+        "User"
       ],
       "page": "agents",
       "section": "agent_spend",
@@ -5371,7 +6398,16 @@
         "Last used"
       ],
       "page": "api-keys",
-      "read": "table"
+      "read": "table",
+      "left_out": {
+        "": "No figure: what the page does with a key belongs to the second phase.",
+        "Key": "No figure: what the page does with a key belongs to the second phase.",
+        "Team": "No figure: what the page does with a key belongs to the second phase.",
+        "Owner": "No figure: what the page does with a key belongs to the second phase.",
+        "Expires": "No figure: what the page does with a key belongs to the second phase.",
+        "Status": "No figure: what the page does with a key belongs to the second phase.",
+        "Actions": "No figure: what the page does with a key belongs to the second phase."
+      }
     },
     {
       "figure": "F04",
@@ -5383,12 +6419,18 @@
       "columns": [
         "Hard limit",
         "Settled",
-        "Reserved"
+        "Reserved",
+        "Adjustments",
+        "Period start"
       ],
       "page": "api-keys",
       "row": "@kp",
       "tab": "Spend",
-      "read": "table"
+      "read": "table",
+      "left_out": {
+        "Scope": "Says whose row it is, no figure.",
+        "Scope type": "Says whose row it is, no figure."
+      }
     },
     {
       "figure": "F04",
@@ -5401,11 +6443,16 @@
       "columns": [
         "Hard limit",
         "Settled",
-        "Reserved"
+        "Reserved",
+        "Soft limit"
       ],
       "page": "chat-usage",
       "section": "budget_remaining",
-      "read": "table"
+      "read": "table",
+      "left_out": {
+        "Scope": "Says whose row it is, no figure.",
+        "Resource": "Says whose row it is, no figure."
+      }
     },
     {
       "figure": "F05",
@@ -5414,11 +6461,19 @@
       "key": [
         "team_id",
         "day",
-        "resource_id"
+        "resource_kind",
+        "resource_id",
+        "provider"
       ],
       "columns": [
+        "org_id",
         "cost",
-        "requests"
+        "metered_only_cost",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
       ],
       "page": "usage",
       "section": "export_with_progress",
@@ -5453,7 +6508,6 @@
         "Prompt tokens",
         "Completion tokens"
       ],
-      "page": "model-insights",
       "read": "table",
       "choose": [
         [
@@ -5468,7 +6522,45 @@
           "To",
           "{live_day}"
         ]
-      ]
+      ],
+      "page": "model-insights"
+    },
+    {
+      "figure": "F06",
+      "caller": "@admin",
+      "what": "share by week",
+      "key": [
+        "Model group",
+        "Period",
+        "Provider"
+      ],
+      "columns": [
+        "Requests",
+        "Failed requests",
+        "Spend",
+        "Prompt tokens",
+        "Completion tokens"
+      ],
+      "read": "table",
+      "choose": [
+        [
+          "Time range",
+          "Choose dates"
+        ],
+        [
+          "From",
+          "{live_day}"
+        ],
+        [
+          "To",
+          "{live_day}"
+        ],
+        [
+          "Granularity",
+          "Week"
+        ]
+      ],
+      "page": "model-insights"
     },
     {
       "figure": "F06",
@@ -5486,8 +6578,6 @@
         "Prompt tokens",
         "Completion tokens"
       ],
-      "page": "cost-optimization",
-      "section": "usage_tab",
       "read": "table",
       "choose": [
         [
@@ -5502,7 +6592,9 @@
           "To",
           "{live_day}"
         ]
-      ]
+      ],
+      "page": "cost-optimization",
+      "section": "usage_tab"
     },
     {
       "figure": "F06",
@@ -5520,7 +6612,6 @@
         "Prompt tokens",
         "Completion tokens"
       ],
-      "page": "model-insights",
       "read": "table",
       "choose": [
         [
@@ -5535,7 +6626,8 @@
           "To",
           "{live_day}"
         ]
-      ]
+      ],
+      "page": "model-insights"
     },
     {
       "figure": "F06",
@@ -5633,11 +6725,16 @@
         "Requests",
         "Prompt tokens",
         "Completion tokens",
+        "Cache read tokens",
+        "Cache write tokens",
         "Spend"
       ],
       "page": "tag-management",
       "section": "tag_usage",
-      "read": "table"
+      "read": "table",
+      "left_out": {
+        "Tag": "An id, which is another one in every run."
+      }
     },
     {
       "figure": "F08",
@@ -5811,7 +6908,10 @@
       "page": "usage",
       "section": "cost_models_keys_users_mcp_endpoints_errors_tabs",
       "read": "table",
-      "within": "Use of tools"
+      "within": "Use of tools",
+      "left_out": {
+        "Duration ms sum": "How long the calls took differs with every run; its sum is proven in the database."
+      }
     },
     {
       "figure": "F11",
@@ -5828,7 +6928,10 @@
       "page": "tool-policies",
       "section": "detail_logs_and_spend",
       "within": "Use of tools",
-      "read": "table"
+      "read": "table",
+      "left_out": {
+        "Duration ms sum": "How long the calls took differs with every run; its sum is proven in the database."
+      }
     },
     {
       "figure": "F12",
@@ -5923,7 +7026,10 @@
       ],
       "page": "guardrails-monitor",
       "section": "overview",
-      "read": "table"
+      "read": "table",
+      "left_out": {
+        "Duration ms sum": "How long the checks took differs with every run and is not proven."
+      }
     },
     {
       "figure": "F15",
@@ -5944,7 +7050,10 @@
           "fig-guardrail"
         ]
       ],
-      "read": "table"
+      "read": "table",
+      "left_out": {
+        "Duration ms sum": "How long the checks took differs with every run and is not proven."
+      }
     },
     {
       "figure": "F16",
@@ -5960,7 +7069,11 @@
       ],
       "page": "logs",
       "section": "request_logs_filter_detail_session_body_permission",
-      "read": "table"
+      "read": "table",
+      "left_out": {
+        "Time": "Held to the log, which has the time and the duration of every request.",
+        "Took": "Held to the log, which has the time and the duration of every request."
+      }
     },
     {
       "figure": "F16",
@@ -5975,7 +7088,11 @@
         "Status"
       ],
       "page": "chat-logs",
-      "read": "table"
+      "read": "table",
+      "left_out": {
+        "Time": "Held to the log, which has the time and the duration of every request.",
+        "Took": "Held to the log, which has the time and the duration of every request."
+      }
     },
     {
       "figure": "F16",
@@ -5992,7 +7109,11 @@
       ],
       "page": "home",
       "section": "recent_requests",
-      "read": "table"
+      "read": "table",
+      "left_out": {
+        "Started": "Says how long ago it was, which is now.",
+        "Duration ms": "Held to the log, which has the time and the duration of every request."
+      }
     },
     {
       "figure": "F16",
@@ -6000,12 +7121,22 @@
       "what": "cost of L10/1",
       "key": [],
       "columns": [
-        "Cost"
+        "Request",
+        "Model",
+        "Status",
+        "Key",
+        "Cost",
+        "Request ID"
       ],
       "page": "logs",
       "section": "request_logs_filter_detail_session_body_permission",
       "row": "req_@L10/1",
-      "read": "cards"
+      "read": "cards",
+      "left_out": {
+        "Team": "Says whose row it is, no figure.",
+        "Took": "Held to the log, which has the time and the duration of every request.",
+        "": "Folded away; what L10 has there is compared."
+      }
     },
     {
       "figure": "F16",
@@ -6013,12 +7144,22 @@
       "what": "cost of L13/2",
       "key": [],
       "columns": [
-        "Cost"
+        "Request",
+        "Model",
+        "Status",
+        "Key",
+        "Cost",
+        "Request ID"
       ],
       "page": "logs",
       "section": "request_logs_filter_detail_session_body_permission",
       "row": "req_@L13/2",
-      "read": "cards"
+      "read": "cards",
+      "left_out": {
+        "Team": "Says whose row it is, no figure.",
+        "Took": "Held to the log, which has the time and the duration of every request.",
+        "": "Folded away; what L10 has there is compared."
+      }
     },
     {
       "figure": "F16",
@@ -6026,12 +7167,22 @@
       "what": "cost of L15/1",
       "key": [],
       "columns": [
-        "Cost"
+        "Request",
+        "Model",
+        "Status",
+        "Key",
+        "Cost",
+        "Request ID"
       ],
       "page": "logs",
       "section": "request_logs_filter_detail_session_body_permission",
       "row": "req_@L15/1",
-      "read": "cards"
+      "read": "cards",
+      "left_out": {
+        "Team": "Says whose row it is, no figure.",
+        "Took": "Held to the log, which has the time and the duration of every request.",
+        "": "Folded away; what L10 has there is compared."
+      }
     },
     {
       "figure": "F16",
@@ -6039,12 +7190,22 @@
       "what": "cost of L20/1",
       "key": [],
       "columns": [
-        "Cost"
+        "Request",
+        "Model",
+        "Status",
+        "Key",
+        "Cost",
+        "Request ID"
       ],
       "page": "logs",
       "section": "request_logs_filter_detail_session_body_permission",
       "row": "req_@L20/1",
-      "read": "cards"
+      "read": "cards",
+      "left_out": {
+        "Team": "Says whose row it is, no figure.",
+        "Took": "Held to the log, which has the time and the duration of every request.",
+        "": "Folded away; what L10 has there is compared."
+      }
     },
     {
       "figure": "F16",
@@ -6052,12 +7213,22 @@
       "what": "cost of L22/1",
       "key": [],
       "columns": [
-        "Cost"
+        "Request",
+        "Model",
+        "Status",
+        "Key",
+        "Cost",
+        "Request ID"
       ],
       "page": "logs",
       "section": "request_logs_filter_detail_session_body_permission",
       "row": "req_@L22/1",
-      "read": "cards"
+      "read": "cards",
+      "left_out": {
+        "Team": "Says whose row it is, no figure.",
+        "Took": "Held to the log, which has the time and the duration of every request.",
+        "": "Folded away; what L10 has there is compared."
+      }
     },
     {
       "figure": "F16",
@@ -6065,12 +7236,110 @@
       "what": "cost of L24/1",
       "key": [],
       "columns": [
-        "Cost"
+        "Request",
+        "Model",
+        "Status",
+        "Key",
+        "Cost",
+        "Request ID"
       ],
       "page": "logs",
       "section": "request_logs_filter_detail_session_body_permission",
       "row": "req_@L24/1",
-      "read": "cards"
+      "read": "cards",
+      "left_out": {
+        "Team": "Says whose row it is, no figure.",
+        "Took": "Held to the log, which has the time and the duration of every request.",
+        "": "Folded away; what L10 has there is compared."
+      }
+    },
+    {
+      "figure": "F16",
+      "caller": "@admin",
+      "what": "all of L10/1",
+      "key": [],
+      "columns": [
+        "Request ID",
+        "HTTP status",
+        "Outcome",
+        "Error code",
+        "Error message",
+        "Attempts",
+        "Fallback used",
+        "Cache hit",
+        "Stream",
+        "Provider",
+        "Requested model",
+        "Cost display",
+        "Sample weight",
+        "Sampled",
+        "Usage summary/input_uncached",
+        "Usage summary/audio_in",
+        "Usage summary/cache_read",
+        "Usage summary/cache_write_5m",
+        "Usage summary/cache_write_1h",
+        "Usage summary/output_text",
+        "Usage summary/output_reasoning",
+        "Usage summary/cache_write_12h",
+        "Usage summary/audio_out",
+        "Usage summary/image_in",
+        "Usage summary/image_out",
+        "Usage summary/video_in",
+        "Usage summary/cache_read_audio",
+        "Usage summary/cache_read_image",
+        "Usage summary/citation",
+        "Ledger/0/kind",
+        "Ledger/0/state",
+        "Ledger/0/cost",
+        "Ledger/1/kind",
+        "Ledger/1/state",
+        "Ledger/1/cost",
+        "Ledger/2/kind",
+        "Ledger/2/state",
+        "Ledger/2/cost",
+        "Ledger/3/kind",
+        "Ledger/3/state",
+        "Ledger/3/cost"
+      ],
+      "page": "logs",
+      "section": "request_logs_filter_detail_session_body_permission",
+      "row": "req_@L10/1",
+      "unfold": "All recorded fields",
+      "read": "cards",
+      "left_out": {
+        "Key ID": "Says whose row it is, no figure.",
+        "Key prefix": "Says whose row it is, no figure.",
+        "Rejected key": "Says whose row it is, no figure.",
+        "Organization ID": "Says whose row it is, no figure.",
+        "Team ID": "Says whose row it is, no figure.",
+        "Project ID": "Says whose row it is, no figure.",
+        "User ID": "Says whose row it is, no figure.",
+        "End user ID": "Says whose row it is, no figure.",
+        "Agent ID": "Says whose row it is, no figure.",
+        "Session ID": "Says whose row it is, no figure.",
+        "Served group ID": "Says whose row it is, no figure.",
+        "Deployment ID": "Says whose row it is, no figure.",
+        "Trace ID": "Says whose row it is, no figure.",
+        "MCP server ID": "Says whose row it is, no figure.",
+        "Tool name": "Says whose row it is, no figure.",
+        "Surface": "Says whose row it is, no figure.",
+        "Route family": "Says whose row it is, no figure.",
+        "Tags": "Says whose row it is, no figure.",
+        "Guardrail summary": "Says whose row it is, no figure.",
+        "Duration ms": "Held to the log, which has the time and the duration of every request.",
+        "Started at": "The time of the page above is held to the log, this one is not.",
+        "Ttft ms": "Not proven: the fixture says nothing of it.",
+        "Upstream status": "Not proven: the fixture says nothing of it.",
+        "Body stored": "Not proven: the fixture says nothing of it.",
+        "Usage summary/requests": "Not proven: the fixture says nothing of it.",
+        "Usage summary/service_tier": "Not proven: the fixture says nothing of it.",
+        "Usage summary/region_class": "Not proven: the fixture says nothing of it.",
+        "Usage summary/usage_source": "Not proven: the fixture says nothing of it.",
+        "Ledger/0/id": "An id, which is another one in every run.",
+        "Ledger/1/id": "An id, which is another one in every run.",
+        "Ledger/2/id": "An id, which is another one in every run.",
+        "Ledger/3/id": "An id, which is another one in every run."
+      }
     },
     {
       "figure": "F17",
@@ -6078,6 +7347,11 @@
       "what": "estimate",
       "key": [],
       "columns": [
+        "Price missing",
+        "Price tier fallback",
+        "Lines/0/meter/input/token",
+        "Lines/1/meter/output/token",
+        "Lines/2/meter/output",
         "Total",
         "Lines/0/quantity",
         "Lines/0/unit_price",
@@ -6108,7 +7382,11 @@
       "press": [
         "Estimate cost"
       ],
-      "read": "cards"
+      "read": "cards",
+      "left_out": {
+        "Price version/catalog": "Which prices were asked, which every run sets anew.",
+        "Price version/overrides": "Which prices were asked, which every run sets anew."
+      }
     },
     {
       "figure": "F18",
@@ -6146,6 +7424,8 @@
         "Router"
       ],
       "columns": [
+        "Router type",
+        "Classifier spend complete",
         "Avg session seconds",
         "Avg tokens per session",
         "Baseline spend",
@@ -6181,20 +7461,93 @@
       "what": "evaluation",
       "key": [],
       "columns": [
+        "Legs/0/funnel/not_sampled",
+        "Legs/0/funnel/shed",
+        "Legs/0/funnel/unjudgeable",
+        "Legs/0/funnel/withheld",
+        "Summaries/funnel/not_sampled",
+        "Summaries/funnel/shed",
+        "Summaries/funnel/unjudgeable",
+        "Summaries/funnel/withheld",
         "Legs/0/outcomes/real",
         "Legs/0/outcomes/shadow",
         "Legs/0/outcomes/tie",
+        "Legs/0/outcomes/error",
         "Legs/0/outcomes/judge_cost",
         "Legs/0/outcomes/shadow_cost",
+        "Legs/0/verdicts/turns",
         "Legs/0/verdicts/tie_rate_pct",
         "Legs/0/verdicts/real_win_rate_pct",
         "Legs/0/verdicts/shadow_win_rate_pct",
-        "Legs/0/verdicts/real_spend"
+        "Legs/0/verdicts/real_spend",
+        "Legs/0/verdicts/shadow_spend",
+        "Legs/0/verdicts/avg_judge_confidence",
+        "Legs/0/verdicts/cache_hit_turns",
+        "Legs/0/verdicts/unpriced_turns",
+        "Summaries/by_model/0/group",
+        "Summaries/by_model/0/turns",
+        "Summaries/by_model/0/tie_rate_pct",
+        "Summaries/by_model/0/real_win_rate_pct",
+        "Summaries/by_model/0/shadow_win_rate_pct",
+        "Summaries/by_model/0/real_spend",
+        "Summaries/by_model/0/shadow_spend",
+        "Summaries/by_model/0/avg_judge_confidence",
+        "Summaries/by_model/0/cache_hit_turns",
+        "Summaries/by_model/0/unpriced_turns",
+        "Summaries/by_router/0/group",
+        "Summaries/by_router/0/turns",
+        "Summaries/by_router/0/tie_rate_pct",
+        "Summaries/by_router/0/real_win_rate_pct",
+        "Summaries/by_router/0/shadow_win_rate_pct",
+        "Summaries/by_router/0/real_spend",
+        "Summaries/by_router/0/shadow_spend",
+        "Summaries/by_router/0/avg_judge_confidence",
+        "Summaries/by_router/0/cache_hit_turns",
+        "Summaries/by_router/0/unpriced_turns",
+        "Summaries/by_tier/0/group",
+        "Summaries/by_tier/0/turns",
+        "Summaries/by_tier/0/tie_rate_pct",
+        "Summaries/by_tier/0/real_win_rate_pct",
+        "Summaries/by_tier/0/shadow_win_rate_pct",
+        "Summaries/by_tier/0/real_spend",
+        "Summaries/by_tier/0/shadow_spend",
+        "Summaries/by_tier/0/avg_judge_confidence",
+        "Summaries/by_tier/0/cache_hit_turns",
+        "Summaries/by_tier/0/unpriced_turns",
+        "Summaries/judged",
+        "Summaries/unpriced_turns",
+        "Summaries/errors",
+        "Summaries/judge_cost",
+        "Summaries/overall_shadow_win_rate_pct",
+        "Summaries/overall_tie_rate_pct",
+        "Summaries/sampled_real_spend",
+        "Summaries/sampled_shadow_spend"
       ],
       "page": "cost-optimization",
       "section": "shadow_eval",
       "row": "@evaluation",
-      "read": "cards"
+      "read": "cards",
+      "left_out": {
+        "Active": "What the evaluation was set up with, no figure.",
+        "Baseline model": "What the evaluation was set up with, no figure.",
+        "Created at": "What the evaluation was set up with, no figure.",
+        "Direction": "What the evaluation was set up with, no figure.",
+        "ID": "What the evaluation was set up with, no figure.",
+        "Judge model": "What the evaluation was set up with, no figure.",
+        "Last error": "What the evaluation was set up with, no figure.",
+        "Models": "What the evaluation was set up with, no figure.",
+        "Organization ID": "What the evaluation was set up with, no figure.",
+        "Router group IDs": "What the evaluation was set up with, no figure.",
+        "Shadow percentage": "What the evaluation was set up with, no figure.",
+        "Legs/0/ends_at": "What the evaluation was set up with, no figure.",
+        "Legs/0/id": "What the evaluation was set up with, no figure.",
+        "Legs/0/max_budget": "What the evaluation was set up with, no figure.",
+        "Legs/0/stopped_at": "What the evaluation was set up with, no figure.",
+        "Legs/0/target_id": "What the evaluation was set up with, no figure.",
+        "Legs/0/target_name": "What the evaluation was set up with, no figure.",
+        "Legs/0/target_type": "What the evaluation was set up with, no figure.",
+        "Legs/0/verdicts/group": "What the evaluation was set up with, no figure."
+      }
     },
     {
       "figure": "F20",
@@ -6216,7 +7569,10 @@
       "press": [
         "Estimate impact"
       ],
-      "read": "cards"
+      "read": "cards",
+      "left_out": {
+        "Affected shapes": "How many keys and models are affected is not proven."
+      }
     }
   ],
   "tampering": {
@@ -6253,6 +7609,7 @@
     "F01/api/admin/org org-a april": {
       "2026-04-01 | model_group | @o3-mini": [
         "0.0200003",
+        "0",
         "1",
         "0",
         "0",
@@ -6261,6 +7618,7 @@
       ],
       "2026-04-05 | model_group | @o3-mini": [
         "0.0030007",
+        "0",
         "1",
         "0",
         "0",
@@ -6269,6 +7627,7 @@
       ],
       "2026-04-06 | model_group | @o3-mini": [
         "0.0004011",
+        "0",
         "1",
         "0",
         "0",
@@ -6277,6 +7636,7 @@
       ],
       "2026-04-10 | model_group | @o3-mini": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6285,6 +7645,7 @@
       ],
       "2026-04-11 | model_group | @claude-haiku-4-5": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -6293,6 +7654,7 @@
       ],
       "2026-04-12 | model_group | @claude-haiku-4-5": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -6300,6 +7662,7 @@
         "0"
       ],
       "2026-04-13 | model_group | @o3-mini": [
+        "0",
         "0",
         "1",
         "0",
@@ -6313,10 +7676,12 @@
         "0",
         "0",
         "0",
+        "0",
         "0"
       ],
       "2026-04-15 | model_group | @o3-mini": [
         "0.0900023",
+        "0",
         "1",
         "0",
         "0",
@@ -6327,6 +7692,7 @@
     "F01/api/admin/org org-b april": {
       "2026-04-16 | model_group | @o3-mini": [
         "0.0800019",
+        "0",
         "1",
         "0",
         "0",
@@ -6337,6 +7703,7 @@
     "F01/api/admin/org org-a april by provider": {
       "2026-04-01 | openai": [
         "0.0200003",
+        "0",
         "1",
         "0",
         "0",
@@ -6345,6 +7712,7 @@
       ],
       "2026-04-05 | openai": [
         "0.0030007",
+        "0",
         "1",
         "0",
         "0",
@@ -6353,6 +7721,7 @@
       ],
       "2026-04-06 | openai": [
         "0.0004011",
+        "0",
         "1",
         "0",
         "0",
@@ -6361,6 +7730,7 @@
       ],
       "2026-04-10 | openai": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6369,6 +7739,7 @@
       ],
       "2026-04-11 | anthropic": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -6377,6 +7748,7 @@
       ],
       "2026-04-12 | anthropic": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -6384,6 +7756,7 @@
         "0"
       ],
       "2026-04-13 | openai": [
+        "0",
         "0",
         "1",
         "0",
@@ -6397,10 +7770,12 @@
         "0",
         "0",
         "0",
+        "0",
         "0"
       ],
       "2026-04-15 | openai": [
         "0.0900023",
+        "0",
         "1",
         "0",
         "0",
@@ -6411,6 +7786,7 @@
     "F01/api/admin/org org-b april by provider": {
       "2026-04-16 | openai": [
         "0.0800019",
+        "0",
         "1",
         "0",
         "0",
@@ -6421,6 +7797,7 @@
     "F01/api/dual/team a1 april": {
       "2026-04-01 | model_group | @o3-mini": [
         "0.0200003",
+        "0",
         "1",
         "0",
         "0",
@@ -6429,6 +7806,7 @@
       ],
       "2026-04-05 | model_group | @o3-mini": [
         "0.0030007",
+        "0",
         "1",
         "0",
         "0",
@@ -6437,6 +7815,7 @@
       ],
       "2026-04-06 | model_group | @o3-mini": [
         "0.0004011",
+        "0",
         "1",
         "0",
         "0",
@@ -6445,6 +7824,7 @@
       ],
       "2026-04-10 | model_group | @o3-mini": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6453,6 +7833,7 @@
       ],
       "2026-04-11 | model_group | @claude-haiku-4-5": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -6461,6 +7842,7 @@
       ],
       "2026-04-12 | model_group | @claude-haiku-4-5": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -6468,6 +7850,7 @@
         "0"
       ],
       "2026-04-13 | model_group | @o3-mini": [
+        "0",
         "0",
         "1",
         "0",
@@ -6479,6 +7862,7 @@
     "F01/api/dual/team b1 april": {
       "2026-04-16 | model_group | @o3-mini": [
         "0.0800019",
+        "0",
         "1",
         "0",
         "0",
@@ -6489,6 +7873,7 @@
     "F02/api/admin/team a1 april by user": {
       "2026-04-01 | @member | @o3-mini": [
         "0.0200003",
+        "0",
         "1",
         "0",
         "0",
@@ -6497,6 +7882,7 @@
       ],
       "2026-04-05 | @member | @o3-mini": [
         "0.0030007",
+        "0",
         "1",
         "0",
         "0",
@@ -6505,6 +7891,7 @@
       ],
       "2026-04-06 | @member | @o3-mini": [
         "0.0004011",
+        "0",
         "1",
         "0",
         "0",
@@ -6513,6 +7900,7 @@
       ],
       "2026-04-10 | @member | @o3-mini": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6521,6 +7909,7 @@
       ],
       "2026-04-11 | @member | @claude-haiku-4-5": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -6529,6 +7918,7 @@
       ],
       "2026-04-12 | @member | @claude-haiku-4-5": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -6539,6 +7929,7 @@
     "F02/api/admin/team b1 april by user": {
       "2026-04-16 | @dual | @o3-mini": [
         "0.0800019",
+        "0",
         "1",
         "0",
         "0",
@@ -6549,6 +7940,7 @@
     "F02/api/admin/user member april": {
       "2026-04-01 | model_group | @o3-mini": [
         "0.0200003",
+        "0",
         "1",
         "0",
         "0",
@@ -6557,6 +7949,7 @@
       ],
       "2026-04-05 | model_group | @o3-mini": [
         "0.0030007",
+        "0",
         "1",
         "0",
         "0",
@@ -6565,6 +7958,7 @@
       ],
       "2026-04-06 | model_group | @o3-mini": [
         "0.0004011",
+        "0",
         "1",
         "0",
         "0",
@@ -6573,6 +7967,7 @@
       ],
       "2026-04-10 | model_group | @o3-mini": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6581,6 +7976,7 @@
       ],
       "2026-04-11 | model_group | @claude-haiku-4-5": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -6589,6 +7985,7 @@
       ],
       "2026-04-12 | model_group | @claude-haiku-4-5": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -6599,6 +7996,7 @@
     "F02/api/admin/user leaver april": {
       "2026-04-15 | model_group | @o3-mini": [
         "0.0900023",
+        "0",
         "1",
         "0",
         "0",
@@ -6609,6 +8007,7 @@
     "F02/api/admin/user dual april": {
       "2026-04-16 | model_group | @o3-mini": [
         "0.0800019",
+        "0",
         "1",
         "0",
         "0",
@@ -6619,6 +8018,7 @@
     "F02/api/org_admin/tag t1 april": {
       "2026-04-10 | model_group | @o3-mini": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6629,6 +8029,7 @@
     "F02/api/org_admin/tag t2 april": {
       "2026-04-10 | model_group | @o3-mini": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6639,6 +8040,7 @@
     "F01/api/org_admin/org org-a april": {
       "2026-04-01 | model_group | @o3-mini": [
         "0.0200003",
+        "0",
         "1",
         "0",
         "0",
@@ -6647,6 +8049,7 @@
       ],
       "2026-04-05 | model_group | @o3-mini": [
         "0.0030007",
+        "0",
         "1",
         "0",
         "0",
@@ -6655,6 +8058,7 @@
       ],
       "2026-04-06 | model_group | @o3-mini": [
         "0.0004011",
+        "0",
         "1",
         "0",
         "0",
@@ -6663,6 +8067,7 @@
       ],
       "2026-04-10 | model_group | @o3-mini": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6671,6 +8076,7 @@
       ],
       "2026-04-11 | model_group | @claude-haiku-4-5": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -6679,6 +8085,7 @@
       ],
       "2026-04-12 | model_group | @claude-haiku-4-5": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -6686,6 +8093,7 @@
         "0"
       ],
       "2026-04-13 | model_group | @o3-mini": [
+        "0",
         "0",
         "1",
         "0",
@@ -6699,10 +8107,12 @@
         "0",
         "0",
         "0",
+        "0",
         "0"
       ],
       "2026-04-15 | model_group | @o3-mini": [
         "0.0900023",
+        "0",
         "1",
         "0",
         "0",
@@ -6713,6 +8123,7 @@
     "F01/api/team_admin/team a1 april": {
       "2026-04-01 | model_group | @o3-mini": [
         "0.0200003",
+        "0",
         "1",
         "0",
         "0",
@@ -6721,6 +8132,7 @@
       ],
       "2026-04-05 | model_group | @o3-mini": [
         "0.0030007",
+        "0",
         "1",
         "0",
         "0",
@@ -6729,6 +8141,7 @@
       ],
       "2026-04-06 | model_group | @o3-mini": [
         "0.0004011",
+        "0",
         "1",
         "0",
         "0",
@@ -6737,6 +8150,7 @@
       ],
       "2026-04-10 | model_group | @o3-mini": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6745,6 +8159,7 @@
       ],
       "2026-04-11 | model_group | @claude-haiku-4-5": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -6753,6 +8168,7 @@
       ],
       "2026-04-12 | model_group | @claude-haiku-4-5": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -6760,6 +8176,7 @@
         "0"
       ],
       "2026-04-13 | model_group | @o3-mini": [
+        "0",
         "0",
         "1",
         "0",
@@ -6771,6 +8188,7 @@
     "F02/api/member/user member april": {
       "2026-04-01 | model_group | @o3-mini": [
         "0.0200003",
+        "0",
         "1",
         "0",
         "0",
@@ -6779,6 +8197,7 @@
       ],
       "2026-04-05 | model_group | @o3-mini": [
         "0.0030007",
+        "0",
         "1",
         "0",
         "0",
@@ -6787,6 +8206,7 @@
       ],
       "2026-04-06 | model_group | @o3-mini": [
         "0.0004011",
+        "0",
         "1",
         "0",
         "0",
@@ -6795,6 +8215,7 @@
       ],
       "2026-04-10 | model_group | @o3-mini": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6803,6 +8224,7 @@
       ],
       "2026-04-11 | model_group | @claude-haiku-4-5": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -6811,6 +8233,7 @@
       ],
       "2026-04-12 | model_group | @claude-haiku-4-5": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -6821,6 +8244,7 @@
     "F02/api/team_admin/user member april": {
       "2026-04-01 | model_group | @o3-mini": [
         "0.0200003",
+        "0",
         "1",
         "0",
         "0",
@@ -6829,6 +8253,7 @@
       ],
       "2026-04-05 | model_group | @o3-mini": [
         "0.0030007",
+        "0",
         "1",
         "0",
         "0",
@@ -6837,6 +8262,7 @@
       ],
       "2026-04-06 | model_group | @o3-mini": [
         "0.0004011",
+        "0",
         "1",
         "0",
         "0",
@@ -6845,6 +8271,7 @@
       ],
       "2026-04-10 | model_group | @o3-mini": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6853,6 +8280,7 @@
       ],
       "2026-04-11 | model_group | @claude-haiku-4-5": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -6861,6 +8289,7 @@
       ],
       "2026-04-12 | model_group | @claude-haiku-4-5": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -6871,6 +8300,7 @@
     "F02/api/admin/key k1 april": {
       "2026-04-01 | model_group | @o3-mini": [
         "0.0200003",
+        "0",
         "1",
         "0",
         "0",
@@ -6879,6 +8309,7 @@
       ],
       "2026-04-05 | model_group | @o3-mini": [
         "0.0030007",
+        "0",
         "1",
         "0",
         "0",
@@ -6887,6 +8318,7 @@
       ],
       "2026-04-06 | model_group | @o3-mini": [
         "0.0004011",
+        "0",
         "1",
         "0",
         "0",
@@ -6895,6 +8327,7 @@
       ],
       "2026-04-10 | model_group | @o3-mini": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -6903,6 +8336,7 @@
       ],
       "2026-04-11 | model_group | @claude-haiku-4-5": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -6911,6 +8345,7 @@
       ],
       "2026-04-12 | model_group | @claude-haiku-4-5": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -6918,6 +8353,7 @@
         "0"
       ],
       "2026-04-13 | model_group | @o3-mini": [
+        "0",
         "0",
         "1",
         "0",
@@ -6929,6 +8365,7 @@
     "F01/api/admin/org org-a today": {
       "{live_day} | agent | @agent": [
         "0.003",
+        "0",
         "1",
         "27",
         "31",
@@ -6937,6 +8374,7 @@
       ],
       "{live_day} | mcp_tool | @mcp/echo": [
         "0.0125",
+        "0",
         "1",
         "0",
         "0",
@@ -6945,6 +8383,7 @@
       ],
       "{live_day} | model_group | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -6953,6 +8392,7 @@
       ],
       "{live_day} | model_group | @fig-L02": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -6961,6 +8401,7 @@
       ],
       "{live_day} | model_group | @fig-L03": [
         "0.0147016",
+        "0",
         "1",
         "640",
         "380",
@@ -6969,6 +8410,7 @@
       ],
       "{live_day} | model_group | @fig-L04": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -6977,6 +8419,7 @@
       ],
       "{live_day} | model_group | @fig-L05": [
         "0.0647276",
+        "0",
         "1",
         "512",
         "350",
@@ -6985,6 +8428,7 @@
       ],
       "{live_day} | model_group | @fig-L06": [
         "0.1141868",
+        "0",
         "1",
         "512",
         "350",
@@ -6993,6 +8437,7 @@
       ],
       "{live_day} | model_group | @fig-L09": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7001,6 +8446,7 @@
       ],
       "{live_day} | model_group | @fig-L10": [
         "0.048208",
+        "0",
         "2",
         "1256",
         "4040",
@@ -7009,6 +8455,7 @@
       ],
       "{live_day} | model_group | @fig-L11": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7017,6 +8464,7 @@
       ],
       "{live_day} | model_group | @fig-L11-next": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -7024,6 +8472,7 @@
         "0"
       ],
       "{live_day} | model_group | @fig-L12": [
+        "0",
         "0",
         "1",
         "0",
@@ -7033,6 +8482,7 @@
       ],
       "{live_day} | model_group | @fig-L13": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7041,6 +8491,7 @@
       ],
       "{live_day} | model_group | @fig-L16": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7049,6 +8500,7 @@
       ],
       "{live_day} | model_group | @fig-L17": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7057,6 +8509,7 @@
       ],
       "{live_day} | model_group | @fig-L18": [
         "0.192787",
+        "0",
         "5",
         "4976",
         "16169",
@@ -7065,6 +8518,7 @@
       ],
       "{live_day} | model_group | @fig-L19": [
         "0.000147",
+        "0",
         "1",
         "16",
         "9",
@@ -7073,6 +8527,7 @@
       ],
       "{live_day} | model_group | @fig-L23": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7083,6 +8538,7 @@
     "F01/api/admin/org org-b today": {
       "{live_day} | model_group | @fig-L07": [
         "0.0000143",
+        "0",
         "1",
         "11",
         "0",
@@ -7091,6 +8547,7 @@
       ],
       "{live_day} | model_group | @fig-L08": [
         "0.0003461",
+        "0",
         "1",
         "14",
         "45",
@@ -7099,6 +8556,7 @@
       ],
       "{live_day} | model_group | @o3-mini": [
         "0.01",
+        "0",
         "1",
         "0",
         "0",
@@ -7109,6 +8567,7 @@
     "F01/api/admin/org org-a today by provider": {
       "{live_day} | ": [
         "0.0155",
+        "0",
         "3",
         "27",
         "31",
@@ -7117,6 +8576,7 @@
       ],
       "{live_day} | anthropic": [
         "0.2203528",
+        "0",
         "4",
         "2304",
         "1460",
@@ -7125,6 +8585,7 @@
       ],
       "{live_day} | openai": [
         "0.5450916",
+        "0",
         "23",
         "14424",
         "44838",
@@ -7135,6 +8596,7 @@
     "F01/api/admin/org org-b today by provider": {
       "{live_day} | cohere": [
         "0.0000143",
+        "0",
         "1",
         "11",
         "0",
@@ -7143,6 +8605,7 @@
       ],
       "{live_day} | openai": [
         "0.0103461",
+        "0",
         "2",
         "14",
         "45",
@@ -7153,6 +8616,7 @@
     "F01/api/dual/team a1 today": {
       "{live_day} | agent | @agent": [
         "0.003",
+        "0",
         "1",
         "27",
         "31",
@@ -7161,6 +8625,7 @@
       ],
       "{live_day} | mcp_tool | @mcp/echo": [
         "0.0125",
+        "0",
         "1",
         "0",
         "0",
@@ -7169,6 +8634,7 @@
       ],
       "{live_day} | model_group | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7177,6 +8643,7 @@
       ],
       "{live_day} | model_group | @fig-L02": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7185,6 +8652,7 @@
       ],
       "{live_day} | model_group | @fig-L03": [
         "0.0147016",
+        "0",
         "1",
         "640",
         "380",
@@ -7193,6 +8661,7 @@
       ],
       "{live_day} | model_group | @fig-L09": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7201,6 +8670,7 @@
       ],
       "{live_day} | model_group | @fig-L10": [
         "0.048208",
+        "0",
         "2",
         "1256",
         "4040",
@@ -7209,6 +8679,7 @@
       ],
       "{live_day} | model_group | @fig-L11": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7217,6 +8688,7 @@
       ],
       "{live_day} | model_group | @fig-L11-next": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -7224,6 +8696,7 @@
         "0"
       ],
       "{live_day} | model_group | @fig-L12": [
+        "0",
         "0",
         "1",
         "0",
@@ -7233,6 +8706,7 @@
       ],
       "{live_day} | model_group | @fig-L13": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7241,6 +8715,7 @@
       ],
       "{live_day} | model_group | @fig-L16": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7249,6 +8724,7 @@
       ],
       "{live_day} | model_group | @fig-L17": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7257,6 +8733,7 @@
       ],
       "{live_day} | model_group | @fig-L18": [
         "0.192787",
+        "0",
         "5",
         "4976",
         "16169",
@@ -7265,6 +8742,7 @@
       ],
       "{live_day} | model_group | @fig-L19": [
         "0.000147",
+        "0",
         "1",
         "16",
         "9",
@@ -7273,6 +8751,7 @@
       ],
       "{live_day} | model_group | @fig-L23": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7283,6 +8762,7 @@
     "F01/api/dual/team b1 today": {
       "{live_day} | model_group | @fig-L07": [
         "0.0000143",
+        "0",
         "1",
         "11",
         "0",
@@ -7291,6 +8771,7 @@
       ],
       "{live_day} | model_group | @fig-L08": [
         "0.0003461",
+        "0",
         "1",
         "14",
         "45",
@@ -7299,6 +8780,7 @@
       ],
       "{live_day} | model_group | @o3-mini": [
         "0.01",
+        "0",
         "1",
         "0",
         "0",
@@ -7309,6 +8791,7 @@
     "F02/api/admin/team a1 today by user": {
       "{live_day} | @member | @agent": [
         "0.003",
+        "0",
         "1",
         "27",
         "31",
@@ -7317,6 +8800,7 @@
       ],
       "{live_day} | @member | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7325,6 +8809,7 @@
       ],
       "{live_day} | @member | @fig-L02": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7333,6 +8818,7 @@
       ],
       "{live_day} | @member | @fig-L03": [
         "0.0147016",
+        "0",
         "1",
         "640",
         "380",
@@ -7341,6 +8827,7 @@
       ],
       "{live_day} | @member | @fig-L09": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7349,6 +8836,7 @@
       ],
       "{live_day} | @member | @fig-L10": [
         "0.048208",
+        "0",
         "2",
         "1256",
         "4040",
@@ -7357,6 +8845,7 @@
       ],
       "{live_day} | @member | @fig-L11": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7365,6 +8854,7 @@
       ],
       "{live_day} | @member | @fig-L11-next": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -7372,6 +8862,7 @@
         "0"
       ],
       "{live_day} | @member | @fig-L12": [
+        "0",
         "0",
         "1",
         "0",
@@ -7381,6 +8872,7 @@
       ],
       "{live_day} | @member | @fig-L13": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7389,6 +8881,7 @@
       ],
       "{live_day} | @member | @fig-L16": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7397,6 +8890,7 @@
       ],
       "{live_day} | @member | @fig-L17": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7405,6 +8899,7 @@
       ],
       "{live_day} | @member | @fig-L18": [
         "0.192787",
+        "0",
         "5",
         "4976",
         "16169",
@@ -7413,6 +8908,7 @@
       ],
       "{live_day} | @member | @fig-L19": [
         "0.000147",
+        "0",
         "1",
         "16",
         "9",
@@ -7421,6 +8917,7 @@
       ],
       "{live_day} | @member | @fig-L23": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7429,6 +8926,7 @@
       ],
       "{live_day} | @member | @mcp/echo": [
         "0.0125",
+        "0",
         "1",
         "0",
         "0",
@@ -7439,6 +8937,7 @@
     "F02/api/admin/team b1 today by user": {
       "{live_day} | @dual | @fig-L07": [
         "0.0000143",
+        "0",
         "1",
         "11",
         "0",
@@ -7447,6 +8946,7 @@
       ],
       "{live_day} | @dual | @fig-L08": [
         "0.0003461",
+        "0",
         "1",
         "14",
         "45",
@@ -7455,6 +8955,7 @@
       ],
       "{live_day} | @dual | @o3-mini": [
         "0.01",
+        "0",
         "1",
         "0",
         "0",
@@ -7465,6 +8966,7 @@
     "F02/api/admin/user member today": {
       "{live_day} | agent | @agent": [
         "0.003",
+        "0",
         "1",
         "27",
         "31",
@@ -7473,6 +8975,7 @@
       ],
       "{live_day} | mcp_tool | @mcp/echo": [
         "0.0125",
+        "0",
         "1",
         "0",
         "0",
@@ -7481,6 +8984,7 @@
       ],
       "{live_day} | model_group | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7489,6 +8993,7 @@
       ],
       "{live_day} | model_group | @fig-L02": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7497,6 +9002,7 @@
       ],
       "{live_day} | model_group | @fig-L03": [
         "0.0147016",
+        "0",
         "1",
         "640",
         "380",
@@ -7505,6 +9011,7 @@
       ],
       "{live_day} | model_group | @fig-L09": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7513,6 +9020,7 @@
       ],
       "{live_day} | model_group | @fig-L10": [
         "0.048208",
+        "0",
         "2",
         "1256",
         "4040",
@@ -7521,6 +9029,7 @@
       ],
       "{live_day} | model_group | @fig-L11": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7529,6 +9038,7 @@
       ],
       "{live_day} | model_group | @fig-L11-next": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -7536,6 +9046,7 @@
         "0"
       ],
       "{live_day} | model_group | @fig-L12": [
+        "0",
         "0",
         "1",
         "0",
@@ -7545,6 +9056,7 @@
       ],
       "{live_day} | model_group | @fig-L13": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7553,6 +9065,7 @@
       ],
       "{live_day} | model_group | @fig-L16": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7561,6 +9074,7 @@
       ],
       "{live_day} | model_group | @fig-L17": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7569,6 +9083,7 @@
       ],
       "{live_day} | model_group | @fig-L18": [
         "0.192787",
+        "0",
         "5",
         "4976",
         "16169",
@@ -7577,6 +9092,7 @@
       ],
       "{live_day} | model_group | @fig-L19": [
         "0.000147",
+        "0",
         "1",
         "16",
         "9",
@@ -7585,6 +9101,7 @@
       ],
       "{live_day} | model_group | @fig-L23": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7595,6 +9112,7 @@
     "F02/api/admin/user leaver today": {
       "{live_day} | model_group | @fig-L04": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -7603,6 +9121,7 @@
       ],
       "{live_day} | model_group | @fig-L05": [
         "0.0647276",
+        "0",
         "1",
         "512",
         "350",
@@ -7611,6 +9130,7 @@
       ],
       "{live_day} | model_group | @fig-L06": [
         "0.1141868",
+        "0",
         "1",
         "512",
         "350",
@@ -7621,6 +9141,7 @@
     "F02/api/admin/user dual today": {
       "{live_day} | model_group | @fig-L07": [
         "0.0000143",
+        "0",
         "1",
         "11",
         "0",
@@ -7629,6 +9150,7 @@
       ],
       "{live_day} | model_group | @fig-L08": [
         "0.0003461",
+        "0",
         "1",
         "14",
         "45",
@@ -7637,6 +9159,7 @@
       ],
       "{live_day} | model_group | @o3-mini": [
         "0.01",
+        "0",
         "1",
         "0",
         "0",
@@ -7647,6 +9170,7 @@
     "F02/api/org_admin/tag t1 today": {
       "{live_day} | model_group | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7657,6 +9181,7 @@
     "F02/api/org_admin/tag t2 today": {
       "{live_day} | model_group | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7667,6 +9192,7 @@
     "F01/api/org_admin/org org-a today": {
       "{live_day} | agent | @agent": [
         "0.003",
+        "0",
         "1",
         "27",
         "31",
@@ -7675,6 +9201,7 @@
       ],
       "{live_day} | mcp_tool | @mcp/echo": [
         "0.0125",
+        "0",
         "1",
         "0",
         "0",
@@ -7683,6 +9210,7 @@
       ],
       "{live_day} | model_group | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7691,6 +9219,7 @@
       ],
       "{live_day} | model_group | @fig-L02": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7699,6 +9228,7 @@
       ],
       "{live_day} | model_group | @fig-L03": [
         "0.0147016",
+        "0",
         "1",
         "640",
         "380",
@@ -7707,6 +9237,7 @@
       ],
       "{live_day} | model_group | @fig-L04": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -7715,6 +9246,7 @@
       ],
       "{live_day} | model_group | @fig-L05": [
         "0.0647276",
+        "0",
         "1",
         "512",
         "350",
@@ -7723,6 +9255,7 @@
       ],
       "{live_day} | model_group | @fig-L06": [
         "0.1141868",
+        "0",
         "1",
         "512",
         "350",
@@ -7731,6 +9264,7 @@
       ],
       "{live_day} | model_group | @fig-L09": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7739,6 +9273,7 @@
       ],
       "{live_day} | model_group | @fig-L10": [
         "0.048208",
+        "0",
         "2",
         "1256",
         "4040",
@@ -7747,6 +9282,7 @@
       ],
       "{live_day} | model_group | @fig-L11": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7755,6 +9291,7 @@
       ],
       "{live_day} | model_group | @fig-L11-next": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -7762,6 +9299,7 @@
         "0"
       ],
       "{live_day} | model_group | @fig-L12": [
+        "0",
         "0",
         "1",
         "0",
@@ -7771,6 +9309,7 @@
       ],
       "{live_day} | model_group | @fig-L13": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7779,6 +9318,7 @@
       ],
       "{live_day} | model_group | @fig-L16": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7787,6 +9327,7 @@
       ],
       "{live_day} | model_group | @fig-L17": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7795,6 +9336,7 @@
       ],
       "{live_day} | model_group | @fig-L18": [
         "0.192787",
+        "0",
         "5",
         "4976",
         "16169",
@@ -7803,6 +9345,7 @@
       ],
       "{live_day} | model_group | @fig-L19": [
         "0.000147",
+        "0",
         "1",
         "16",
         "9",
@@ -7811,6 +9354,7 @@
       ],
       "{live_day} | model_group | @fig-L23": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7821,6 +9365,7 @@
     "F01/api/team_admin/team a1 today": {
       "{live_day} | agent | @agent": [
         "0.003",
+        "0",
         "1",
         "27",
         "31",
@@ -7829,6 +9374,7 @@
       ],
       "{live_day} | mcp_tool | @mcp/echo": [
         "0.0125",
+        "0",
         "1",
         "0",
         "0",
@@ -7837,6 +9383,7 @@
       ],
       "{live_day} | model_group | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7845,6 +9392,7 @@
       ],
       "{live_day} | model_group | @fig-L02": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7853,6 +9401,7 @@
       ],
       "{live_day} | model_group | @fig-L03": [
         "0.0147016",
+        "0",
         "1",
         "640",
         "380",
@@ -7861,6 +9410,7 @@
       ],
       "{live_day} | model_group | @fig-L09": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7869,6 +9419,7 @@
       ],
       "{live_day} | model_group | @fig-L10": [
         "0.048208",
+        "0",
         "2",
         "1256",
         "4040",
@@ -7877,6 +9428,7 @@
       ],
       "{live_day} | model_group | @fig-L11": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7885,6 +9437,7 @@
       ],
       "{live_day} | model_group | @fig-L11-next": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -7892,6 +9445,7 @@
         "0"
       ],
       "{live_day} | model_group | @fig-L12": [
+        "0",
         "0",
         "1",
         "0",
@@ -7901,6 +9455,7 @@
       ],
       "{live_day} | model_group | @fig-L13": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7909,6 +9464,7 @@
       ],
       "{live_day} | model_group | @fig-L16": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7917,6 +9473,7 @@
       ],
       "{live_day} | model_group | @fig-L17": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -7925,6 +9482,7 @@
       ],
       "{live_day} | model_group | @fig-L18": [
         "0.192787",
+        "0",
         "5",
         "4976",
         "16169",
@@ -7933,6 +9491,7 @@
       ],
       "{live_day} | model_group | @fig-L19": [
         "0.000147",
+        "0",
         "1",
         "16",
         "9",
@@ -7941,6 +9500,7 @@
       ],
       "{live_day} | model_group | @fig-L23": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7951,6 +9511,7 @@
     "F02/api/member/user member today": {
       "{live_day} | agent | @agent": [
         "0.003",
+        "0",
         "1",
         "27",
         "31",
@@ -7959,6 +9520,7 @@
       ],
       "{live_day} | mcp_tool | @mcp/echo": [
         "0.0125",
+        "0",
         "1",
         "0",
         "0",
@@ -7967,6 +9529,7 @@
       ],
       "{live_day} | model_group | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7975,6 +9538,7 @@
       ],
       "{live_day} | model_group | @fig-L02": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -7983,6 +9547,7 @@
       ],
       "{live_day} | model_group | @fig-L03": [
         "0.0147016",
+        "0",
         "1",
         "640",
         "380",
@@ -7991,6 +9556,7 @@
       ],
       "{live_day} | model_group | @fig-L09": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -7999,6 +9565,7 @@
       ],
       "{live_day} | model_group | @fig-L10": [
         "0.048208",
+        "0",
         "2",
         "1256",
         "4040",
@@ -8007,6 +9574,7 @@
       ],
       "{live_day} | model_group | @fig-L11": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -8015,6 +9583,7 @@
       ],
       "{live_day} | model_group | @fig-L11-next": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -8022,6 +9591,7 @@
         "0"
       ],
       "{live_day} | model_group | @fig-L12": [
+        "0",
         "0",
         "1",
         "0",
@@ -8031,6 +9601,7 @@
       ],
       "{live_day} | model_group | @fig-L13": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -8039,6 +9610,7 @@
       ],
       "{live_day} | model_group | @fig-L16": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -8047,6 +9619,7 @@
       ],
       "{live_day} | model_group | @fig-L17": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -8055,6 +9628,7 @@
       ],
       "{live_day} | model_group | @fig-L18": [
         "0.192787",
+        "0",
         "5",
         "4976",
         "16169",
@@ -8063,6 +9637,7 @@
       ],
       "{live_day} | model_group | @fig-L19": [
         "0.000147",
+        "0",
         "1",
         "16",
         "9",
@@ -8071,6 +9646,7 @@
       ],
       "{live_day} | model_group | @fig-L23": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -8081,6 +9657,7 @@
     "F02/api/team_admin/user member today": {
       "{live_day} | agent | @agent": [
         "0.003",
+        "0",
         "1",
         "27",
         "31",
@@ -8089,6 +9666,7 @@
       ],
       "{live_day} | mcp_tool | @mcp/echo": [
         "0.0125",
+        "0",
         "1",
         "0",
         "0",
@@ -8097,6 +9675,7 @@
       ],
       "{live_day} | model_group | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -8105,6 +9684,7 @@
       ],
       "{live_day} | model_group | @fig-L02": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -8113,6 +9693,7 @@
       ],
       "{live_day} | model_group | @fig-L03": [
         "0.0147016",
+        "0",
         "1",
         "640",
         "380",
@@ -8121,6 +9702,7 @@
       ],
       "{live_day} | model_group | @fig-L09": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -8129,6 +9711,7 @@
       ],
       "{live_day} | model_group | @fig-L10": [
         "0.048208",
+        "0",
         "2",
         "1256",
         "4040",
@@ -8137,6 +9720,7 @@
       ],
       "{live_day} | model_group | @fig-L11": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -8145,6 +9729,7 @@
       ],
       "{live_day} | model_group | @fig-L11-next": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -8152,6 +9737,7 @@
         "0"
       ],
       "{live_day} | model_group | @fig-L12": [
+        "0",
         "0",
         "1",
         "0",
@@ -8161,6 +9747,7 @@
       ],
       "{live_day} | model_group | @fig-L13": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -8169,6 +9756,7 @@
       ],
       "{live_day} | model_group | @fig-L16": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -8177,6 +9765,7 @@
       ],
       "{live_day} | model_group | @fig-L17": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -8185,6 +9774,7 @@
       ],
       "{live_day} | model_group | @fig-L18": [
         "0.192787",
+        "0",
         "5",
         "4976",
         "16169",
@@ -8193,6 +9783,7 @@
       ],
       "{live_day} | model_group | @fig-L19": [
         "0.000147",
+        "0",
         "1",
         "16",
         "9",
@@ -8201,6 +9792,7 @@
       ],
       "{live_day} | model_group | @fig-L23": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -8211,6 +9803,7 @@
     "F02/api/admin/key k1 today": {
       "{live_day} | agent | @agent": [
         "0.003",
+        "0",
         "1",
         "27",
         "31",
@@ -8219,6 +9812,7 @@
       ],
       "{live_day} | mcp_tool | @mcp/echo": [
         "0.0125",
+        "0",
         "1",
         "0",
         "0",
@@ -8227,6 +9821,7 @@
       ],
       "{live_day} | model_group | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -8235,6 +9830,7 @@
       ],
       "{live_day} | model_group | @fig-L03": [
         "0.0147016",
+        "0",
         "1",
         "640",
         "380",
@@ -8243,6 +9839,7 @@
       ],
       "{live_day} | model_group | @fig-L09": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -8251,6 +9848,7 @@
       ],
       "{live_day} | model_group | @fig-L10": [
         "0.048208",
+        "0",
         "2",
         "1256",
         "4040",
@@ -8259,6 +9857,7 @@
       ],
       "{live_day} | model_group | @fig-L11": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -8267,6 +9866,7 @@
       ],
       "{live_day} | model_group | @fig-L11-next": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -8274,6 +9874,7 @@
         "0"
       ],
       "{live_day} | model_group | @fig-L12": [
+        "0",
         "0",
         "1",
         "0",
@@ -8283,6 +9884,7 @@
       ],
       "{live_day} | model_group | @fig-L13": [
         "0.04816",
+        "0",
         "2",
         "1240",
         "4040",
@@ -8291,6 +9893,7 @@
       ],
       "{live_day} | model_group | @fig-L17": [
         "0.000144",
+        "0",
         "3",
         "48",
         "0",
@@ -8299,6 +9902,7 @@
       ],
       "{live_day} | model_group | @fig-L18": [
         "0.192787",
+        "0",
         "5",
         "4976",
         "16169",
@@ -8307,6 +9911,7 @@
       ],
       "{live_day} | model_group | @fig-L19": [
         "0.000147",
+        "0",
         "1",
         "16",
         "9",
@@ -8315,6 +9920,7 @@
       ],
       "{live_day} | model_group | @fig-L23": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -8325,6 +9931,7 @@
     "F02/api/admin/key k2 today": {
       "{live_day} | model_group | @fig-L04": [
         "0.0207192",
+        "0",
         "1",
         "640",
         "380",
@@ -8335,6 +9942,7 @@
     "F02/api/admin/key k2w today": {
       "{live_day} | model_group | @fig-L05": [
         "0.0647276",
+        "0",
         "1",
         "512",
         "350",
@@ -8343,6 +9951,7 @@
       ],
       "{live_day} | model_group | @fig-L06": [
         "0.1141868",
+        "0",
         "1",
         "512",
         "350",
@@ -8353,6 +9962,7 @@
     "F02/api/admin/key kp today": {
       "{live_day} | model_group | @fig-L02": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -8363,6 +9973,7 @@
     "F02/api/admin/key kr today": {
       "{live_day} | model_group | @fig-L16": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -8373,6 +9984,7 @@
     "F02/api/admin/key k3 today": {
       "{live_day} | model_group | @fig-L07": [
         "0.0000143",
+        "0",
         "1",
         "11",
         "0",
@@ -8381,6 +9993,7 @@
       ],
       "{live_day} | model_group | @fig-L08": [
         "0.0003461",
+        "0",
         "1",
         "14",
         "45",
@@ -8389,6 +10002,7 @@
       ],
       "{live_day} | model_group | @o3-mini": [
         "0.01",
+        "0",
         "1",
         "0",
         "0",
@@ -8399,6 +10013,7 @@
     "F02/api/admin/bulk": {
       "2026-05-01 | @embed-english-v3.0": [
         "0.0001",
+        "0",
         "1",
         "0",
         "0",
@@ -8407,6 +10022,7 @@
       ],
       "2026-05-02 | @embed-english-v3.0": [
         "0.0002",
+        "0",
         "1",
         "0",
         "0",
@@ -8415,6 +10031,7 @@
       ],
       "2026-05-03 | @embed-english-v3.0": [
         "0.0003",
+        "0",
         "1",
         "0",
         "0",
@@ -8423,6 +10040,7 @@
       ],
       "2026-05-04 | @embed-english-v3.0": [
         "0.0004",
+        "0",
         "1",
         "0",
         "0",
@@ -8431,6 +10049,7 @@
       ],
       "2026-05-05 | @embed-english-v3.0": [
         "0.0005",
+        "0",
         "1",
         "0",
         "0",
@@ -8439,6 +10058,7 @@
       ],
       "2026-05-06 | @embed-english-v3.0": [
         "0.0006",
+        "0",
         "1",
         "0",
         "0",
@@ -8447,6 +10067,7 @@
       ],
       "2026-05-07 | @embed-english-v3.0": [
         "0.0007",
+        "0",
         "1",
         "0",
         "0",
@@ -8455,6 +10076,7 @@
       ],
       "2026-05-08 | @embed-english-v3.0": [
         "0.0008",
+        "0",
         "1",
         "0",
         "0",
@@ -8463,6 +10085,7 @@
       ],
       "2026-05-09 | @embed-english-v3.0": [
         "0.0009",
+        "0",
         "1",
         "0",
         "0",
@@ -8471,6 +10094,7 @@
       ],
       "2026-05-10 | @embed-english-v3.0": [
         "0.001",
+        "0",
         "1",
         "0",
         "0",
@@ -8479,6 +10103,7 @@
       ],
       "2026-05-11 | @embed-english-v3.0": [
         "0.0011",
+        "0",
         "1",
         "0",
         "0",
@@ -8487,6 +10112,7 @@
       ],
       "2026-05-12 | @embed-english-v3.0": [
         "0.0012",
+        "0",
         "1",
         "0",
         "0",
@@ -8495,6 +10121,7 @@
       ],
       "2026-05-13 | @embed-english-v3.0": [
         "0.0013",
+        "0",
         "1",
         "0",
         "0",
@@ -8503,6 +10130,7 @@
       ],
       "2026-05-14 | @embed-english-v3.0": [
         "0.0014",
+        "0",
         "1",
         "0",
         "0",
@@ -8511,6 +10139,7 @@
       ],
       "2026-05-15 | @embed-english-v3.0": [
         "0.0015",
+        "0",
         "1",
         "0",
         "0",
@@ -8519,6 +10148,7 @@
       ],
       "2026-05-16 | @embed-english-v3.0": [
         "0.0016",
+        "0",
         "1",
         "0",
         "0",
@@ -8527,6 +10157,7 @@
       ],
       "2026-05-17 | @embed-english-v3.0": [
         "0.0017",
+        "0",
         "1",
         "0",
         "0",
@@ -8535,6 +10166,7 @@
       ],
       "2026-05-18 | @embed-english-v3.0": [
         "0.0018",
+        "0",
         "1",
         "0",
         "0",
@@ -8543,6 +10175,7 @@
       ],
       "2026-05-19 | @embed-english-v3.0": [
         "0.0019",
+        "0",
         "1",
         "0",
         "0",
@@ -8551,6 +10184,7 @@
       ],
       "2026-05-20 | @embed-english-v3.0": [
         "0.002",
+        "0",
         "1",
         "0",
         "0",
@@ -8559,6 +10193,7 @@
       ],
       "2026-05-21 | @embed-english-v3.0": [
         "0.0021",
+        "0",
         "1",
         "0",
         "0",
@@ -8567,6 +10202,7 @@
       ],
       "2026-05-22 | @embed-english-v3.0": [
         "0.0022",
+        "0",
         "1",
         "0",
         "0",
@@ -8575,6 +10211,7 @@
       ],
       "2026-05-23 | @embed-english-v3.0": [
         "0.0023",
+        "0",
         "1",
         "0",
         "0",
@@ -8583,6 +10220,7 @@
       ],
       "2026-05-24 | @embed-english-v3.0": [
         "0.0024",
+        "0",
         "1",
         "0",
         "0",
@@ -8591,6 +10229,7 @@
       ],
       "2026-05-25 | @embed-english-v3.0": [
         "0.0025",
+        "0",
         "1",
         "0",
         "0",
@@ -8599,6 +10238,7 @@
       ],
       "2026-05-26 | @embed-english-v3.0": [
         "0.0026",
+        "0",
         "1",
         "0",
         "0",
@@ -8607,6 +10247,7 @@
       ],
       "2026-05-27 | @embed-english-v3.0": [
         "0.0027",
+        "0",
         "1",
         "0",
         "0",
@@ -8615,6 +10256,7 @@
       ],
       "2026-05-28 | @embed-english-v3.0": [
         "0.0028",
+        "0",
         "1",
         "0",
         "0",
@@ -8623,6 +10265,7 @@
       ],
       "2026-05-29 | @embed-english-v3.0": [
         "0.0029",
+        "0",
         "1",
         "0",
         "0",
@@ -8631,6 +10274,7 @@
       ],
       "2026-05-30 | @embed-english-v3.0": [
         "0.003",
+        "0",
         "1",
         "0",
         "0",
@@ -8639,6 +10283,7 @@
       ],
       "2026-05-31 | @embed-english-v3.0": [
         "0.0031",
+        "0",
         "1",
         "0",
         "0",
@@ -8647,6 +10292,7 @@
       ],
       "2026-06-01 | @embed-english-v3.0": [
         "0.0032",
+        "0",
         "1",
         "0",
         "0",
@@ -8655,6 +10301,7 @@
       ],
       "2026-06-02 | @embed-english-v3.0": [
         "0.0033",
+        "0",
         "1",
         "0",
         "0",
@@ -8663,6 +10310,7 @@
       ],
       "2026-06-03 | @embed-english-v3.0": [
         "0.0034",
+        "0",
         "1",
         "0",
         "0",
@@ -8671,6 +10319,7 @@
       ],
       "2026-06-04 | @embed-english-v3.0": [
         "0.0035",
+        "0",
         "1",
         "0",
         "0",
@@ -8679,6 +10328,7 @@
       ],
       "2026-06-05 | @embed-english-v3.0": [
         "0.0036",
+        "0",
         "1",
         "0",
         "0",
@@ -8687,6 +10337,7 @@
       ],
       "2026-06-06 | @embed-english-v3.0": [
         "0.0037",
+        "0",
         "1",
         "0",
         "0",
@@ -8695,6 +10346,7 @@
       ],
       "2026-06-07 | @embed-english-v3.0": [
         "0.0038",
+        "0",
         "1",
         "0",
         "0",
@@ -8703,6 +10355,7 @@
       ],
       "2026-06-08 | @embed-english-v3.0": [
         "0.0039",
+        "0",
         "1",
         "0",
         "0",
@@ -8711,6 +10364,7 @@
       ],
       "2026-06-09 | @embed-english-v3.0": [
         "0.004",
+        "0",
         "1",
         "0",
         "0",
@@ -8719,6 +10373,7 @@
       ],
       "2026-06-10 | @embed-english-v3.0": [
         "0.0041",
+        "0",
         "1",
         "0",
         "0",
@@ -8727,6 +10382,7 @@
       ],
       "2026-06-11 | @embed-english-v3.0": [
         "0.0042",
+        "0",
         "1",
         "0",
         "0",
@@ -8735,6 +10391,7 @@
       ],
       "2026-06-12 | @embed-english-v3.0": [
         "0.0043",
+        "0",
         "1",
         "0",
         "0",
@@ -8743,6 +10400,7 @@
       ],
       "2026-06-13 | @embed-english-v3.0": [
         "0.0044",
+        "0",
         "1",
         "0",
         "0",
@@ -8751,6 +10409,7 @@
       ],
       "2026-06-14 | @embed-english-v3.0": [
         "0.0045",
+        "0",
         "1",
         "0",
         "0",
@@ -8759,6 +10418,7 @@
       ],
       "2026-06-15 | @embed-english-v3.0": [
         "0.0046",
+        "0",
         "1",
         "0",
         "0",
@@ -8767,6 +10427,7 @@
       ],
       "2026-06-16 | @embed-english-v3.0": [
         "0.0047",
+        "0",
         "1",
         "0",
         "0",
@@ -8775,6 +10436,7 @@
       ],
       "2026-06-17 | @embed-english-v3.0": [
         "0.0048",
+        "0",
         "1",
         "0",
         "0",
@@ -8783,6 +10445,7 @@
       ],
       "2026-06-18 | @embed-english-v3.0": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -8791,6 +10454,7 @@
       ],
       "2026-06-19 | @embed-english-v3.0": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -8799,6 +10463,7 @@
       ],
       "2026-06-20 | @embed-english-v3.0": [
         "0.0051",
+        "0",
         "1",
         "0",
         "0",
@@ -8807,6 +10472,7 @@
       ],
       "2026-06-21 | @embed-english-v3.0": [
         "0.0052",
+        "0",
         "1",
         "0",
         "0",
@@ -8815,6 +10481,7 @@
       ],
       "2026-06-22 | @embed-english-v3.0": [
         "0.0053",
+        "0",
         "1",
         "0",
         "0",
@@ -8823,6 +10490,7 @@
       ],
       "2026-06-23 | @embed-english-v3.0": [
         "0.0054",
+        "0",
         "1",
         "0",
         "0",
@@ -8831,6 +10499,7 @@
       ],
       "2026-06-24 | @embed-english-v3.0": [
         "0.0055",
+        "0",
         "1",
         "0",
         "0",
@@ -8839,6 +10508,7 @@
       ],
       "2026-06-25 | @embed-english-v3.0": [
         "0.0056",
+        "0",
         "1",
         "0",
         "0",
@@ -8847,6 +10517,7 @@
       ],
       "2026-06-26 | @embed-english-v3.0": [
         "0.0057",
+        "0",
         "1",
         "0",
         "0",
@@ -8855,6 +10526,7 @@
       ],
       "2026-06-27 | @embed-english-v3.0": [
         "0.0058",
+        "0",
         "1",
         "0",
         "0",
@@ -8863,6 +10535,7 @@
       ],
       "2026-06-28 | @embed-english-v3.0": [
         "0.0059",
+        "0",
         "1",
         "0",
         "0",
@@ -8871,6 +10544,7 @@
       ],
       "2026-06-29 | @embed-english-v3.0": [
         "0.006",
+        "0",
         "1",
         "0",
         "0",
@@ -8879,6 +10553,7 @@
       ],
       "2026-06-30 | @embed-english-v3.0": [
         "0.0061",
+        "0",
         "1",
         "0",
         "0",
@@ -8887,6 +10562,7 @@
       ],
       "2026-07-01 | @embed-english-v3.0": [
         "0.0062",
+        "0",
         "1",
         "0",
         "0",
@@ -8895,6 +10571,7 @@
       ],
       "2026-07-02 | @embed-english-v3.0": [
         "0.0063",
+        "0",
         "1",
         "0",
         "0",
@@ -8903,6 +10580,7 @@
       ],
       "2026-07-03 | @embed-english-v3.0": [
         "0.0064",
+        "0",
         "1",
         "0",
         "0",
@@ -8911,6 +10589,7 @@
       ],
       "2026-07-04 | @embed-english-v3.0": [
         "0.0065",
+        "0",
         "1",
         "0",
         "0",
@@ -8919,6 +10598,7 @@
       ],
       "2026-07-05 | @embed-english-v3.0": [
         "0.0066",
+        "0",
         "1",
         "0",
         "0",
@@ -8927,6 +10607,7 @@
       ],
       "2026-07-06 | @embed-english-v3.0": [
         "0.0067",
+        "0",
         "1",
         "0",
         "0",
@@ -8935,6 +10616,7 @@
       ],
       "2026-07-07 | @embed-english-v3.0": [
         "0.0068",
+        "0",
         "1",
         "0",
         "0",
@@ -8943,6 +10625,7 @@
       ],
       "2026-07-08 | @embed-english-v3.0": [
         "0.0069",
+        "0",
         "1",
         "0",
         "0",
@@ -8951,6 +10634,7 @@
       ],
       "2026-07-09 | @embed-english-v3.0": [
         "0.007",
+        "0",
         "1",
         "0",
         "0",
@@ -8959,6 +10643,7 @@
       ],
       "2026-07-10 | @embed-english-v3.0": [
         "0.0071",
+        "0",
         "1",
         "0",
         "0",
@@ -8967,6 +10652,7 @@
       ],
       "2026-07-11 | @embed-english-v3.0": [
         "0.0072",
+        "0",
         "1",
         "0",
         "0",
@@ -8975,6 +10661,7 @@
       ],
       "2026-07-12 | @embed-english-v3.0": [
         "0.0073",
+        "0",
         "1",
         "0",
         "0",
@@ -8983,6 +10670,7 @@
       ],
       "2026-07-13 | @embed-english-v3.0": [
         "0.0074",
+        "0",
         "1",
         "0",
         "0",
@@ -8991,6 +10679,7 @@
       ],
       "2026-07-14 | @embed-english-v3.0": [
         "0.0075",
+        "0",
         "1",
         "0",
         "0",
@@ -8999,6 +10688,7 @@
       ],
       "2026-07-15 | @embed-english-v3.0": [
         "0.0076",
+        "0",
         "1",
         "0",
         "0",
@@ -9007,6 +10697,7 @@
       ],
       "2026-07-16 | @embed-english-v3.0": [
         "0.0077",
+        "0",
         "1",
         "0",
         "0",
@@ -9015,6 +10706,7 @@
       ],
       "2026-07-17 | @embed-english-v3.0": [
         "0.0078",
+        "0",
         "1",
         "0",
         "0",
@@ -9023,6 +10715,7 @@
       ],
       "2026-07-18 | @embed-english-v3.0": [
         "0.0079",
+        "0",
         "1",
         "0",
         "0",
@@ -9031,6 +10724,7 @@
       ],
       "2026-07-19 | @embed-english-v3.0": [
         "0.008",
+        "0",
         "1",
         "0",
         "0",
@@ -9039,6 +10733,7 @@
       ],
       "2026-07-20 | @embed-english-v3.0": [
         "0.0081",
+        "0",
         "1",
         "0",
         "0",
@@ -9047,6 +10742,7 @@
       ],
       "2026-07-21 | @embed-english-v3.0": [
         "0.0082",
+        "0",
         "1",
         "0",
         "0",
@@ -9055,6 +10751,7 @@
       ],
       "2026-07-22 | @embed-english-v3.0": [
         "0.0083",
+        "0",
         "1",
         "0",
         "0",
@@ -9063,6 +10760,7 @@
       ],
       "2026-07-23 | @embed-english-v3.0": [
         "0.0084",
+        "0",
         "1",
         "0",
         "0",
@@ -9071,6 +10769,7 @@
       ],
       "2026-07-24 | @embed-english-v3.0": [
         "0.0085",
+        "0",
         "1",
         "0",
         "0",
@@ -9079,6 +10778,7 @@
       ],
       "2026-07-25 | @embed-english-v3.0": [
         "0.0086",
+        "0",
         "1",
         "0",
         "0",
@@ -9087,6 +10787,7 @@
       ],
       "2026-07-26 | @embed-english-v3.0": [
         "0.0087",
+        "0",
         "1",
         "0",
         "0",
@@ -9095,6 +10796,7 @@
       ],
       "2026-07-27 | @embed-english-v3.0": [
         "0.0088",
+        "0",
         "1",
         "0",
         "0",
@@ -9103,6 +10805,7 @@
       ],
       "2026-07-28 | @embed-english-v3.0": [
         "0.0089",
+        "0",
         "1",
         "0",
         "0",
@@ -9111,6 +10814,7 @@
       ],
       "2026-07-29 | @embed-english-v3.0": [
         "0.009",
+        "0",
         "1",
         "0",
         "0",
@@ -9119,6 +10823,7 @@
       ],
       "2026-07-30 | @embed-english-v3.0": [
         "0.0091",
+        "0",
         "1",
         "0",
         "0",
@@ -9127,6 +10832,7 @@
       ],
       "2026-07-31 | @embed-english-v3.0": [
         "0.0092",
+        "0",
         "1",
         "0",
         "0",
@@ -9135,6 +10841,7 @@
       ],
       "2026-08-01 | @embed-english-v3.0": [
         "0.0093",
+        "0",
         "1",
         "0",
         "0",
@@ -9143,6 +10850,7 @@
       ],
       "2026-08-02 | @embed-english-v3.0": [
         "0.0094",
+        "0",
         "1",
         "0",
         "0",
@@ -9151,6 +10859,7 @@
       ],
       "2026-08-03 | @embed-english-v3.0": [
         "0.0095",
+        "0",
         "1",
         "0",
         "0",
@@ -9159,6 +10868,7 @@
       ],
       "2026-08-04 | @embed-english-v3.0": [
         "0.0096",
+        "0",
         "1",
         "0",
         "0",
@@ -9167,6 +10877,7 @@
       ],
       "2026-08-05 | @embed-english-v3.0": [
         "0.0097",
+        "0",
         "1",
         "0",
         "0",
@@ -9175,6 +10886,7 @@
       ],
       "2026-08-06 | @embed-english-v3.0": [
         "0.0098",
+        "0",
         "1",
         "0",
         "0",
@@ -9183,6 +10895,7 @@
       ],
       "2026-08-07 | @embed-english-v3.0": [
         "0.0099",
+        "0",
         "1",
         "0",
         "0",
@@ -9191,6 +10904,7 @@
       ],
       "2026-08-08 | @embed-english-v3.0": [
         "0.01",
+        "0",
         "1",
         "0",
         "0",
@@ -9199,6 +10913,7 @@
       ],
       "2026-08-09 | @embed-english-v3.0": [
         "0.0101",
+        "0",
         "1",
         "0",
         "0",
@@ -9207,6 +10922,7 @@
       ],
       "2026-08-10 | @embed-english-v3.0": [
         "0.0102",
+        "0",
         "1",
         "0",
         "0",
@@ -9215,6 +10931,7 @@
       ],
       "2026-08-11 | @embed-english-v3.0": [
         "0.0103",
+        "0",
         "1",
         "0",
         "0",
@@ -9223,6 +10940,7 @@
       ],
       "2026-08-12 | @embed-english-v3.0": [
         "0.0104",
+        "0",
         "1",
         "0",
         "0",
@@ -9231,6 +10949,7 @@
       ],
       "2026-08-13 | @embed-english-v3.0": [
         "0.0105",
+        "0",
         "1",
         "0",
         "0",
@@ -9239,6 +10958,7 @@
       ],
       "2026-08-14 | @embed-english-v3.0": [
         "0.0106",
+        "0",
         "1",
         "0",
         "0",
@@ -9247,6 +10967,7 @@
       ],
       "2026-08-15 | @embed-english-v3.0": [
         "0.0107",
+        "0",
         "1",
         "0",
         "0",
@@ -9255,6 +10976,7 @@
       ],
       "2026-08-16 | @embed-english-v3.0": [
         "0.0108",
+        "0",
         "1",
         "0",
         "0",
@@ -9263,6 +10985,7 @@
       ],
       "2026-08-17 | @embed-english-v3.0": [
         "0.0109",
+        "0",
         "1",
         "0",
         "0",
@@ -9271,6 +10994,7 @@
       ],
       "2026-08-18 | @embed-english-v3.0": [
         "0.011",
+        "0",
         "1",
         "0",
         "0",
@@ -9279,6 +11003,7 @@
       ],
       "2026-08-19 | @embed-english-v3.0": [
         "0.0111",
+        "0",
         "1",
         "0",
         "0",
@@ -9287,6 +11012,7 @@
       ],
       "2026-08-20 | @embed-english-v3.0": [
         "0.0112",
+        "0",
         "1",
         "0",
         "0",
@@ -9295,6 +11021,7 @@
       ],
       "2026-08-21 | @embed-english-v3.0": [
         "0.0113",
+        "0",
         "1",
         "0",
         "0",
@@ -9303,6 +11030,7 @@
       ],
       "2026-08-22 | @embed-english-v3.0": [
         "0.0114",
+        "0",
         "1",
         "0",
         "0",
@@ -9311,6 +11039,7 @@
       ],
       "2026-08-23 | @embed-english-v3.0": [
         "0.0115",
+        "0",
         "1",
         "0",
         "0",
@@ -9319,6 +11048,7 @@
       ],
       "2026-08-24 | @embed-english-v3.0": [
         "0.0116",
+        "0",
         "1",
         "0",
         "0",
@@ -9327,6 +11057,7 @@
       ],
       "2026-08-25 | @embed-english-v3.0": [
         "0.0117",
+        "0",
         "1",
         "0",
         "0",
@@ -9335,6 +11066,7 @@
       ],
       "2026-08-26 | @embed-english-v3.0": [
         "0.0118",
+        "0",
         "1",
         "0",
         "0",
@@ -9343,6 +11075,7 @@
       ],
       "2026-08-27 | @embed-english-v3.0": [
         "0.0119",
+        "0",
         "1",
         "0",
         "0",
@@ -9351,6 +11084,7 @@
       ],
       "2026-08-28 | @embed-english-v3.0": [
         "0.012",
+        "0",
         "1",
         "0",
         "0",
@@ -9359,6 +11093,7 @@
       ],
       "2026-08-29 | @embed-english-v3.0": [
         "0.0121",
+        "0",
         "1",
         "0",
         "0",
@@ -9367,6 +11102,7 @@
       ],
       "2026-08-30 | @embed-english-v3.0": [
         "0.0122",
+        "0",
         "1",
         "0",
         "0",
@@ -9375,6 +11111,7 @@
       ],
       "2026-08-31 | @embed-english-v3.0": [
         "0.0123",
+        "0",
         "1",
         "0",
         "0",
@@ -9383,6 +11120,7 @@
       ],
       "2026-09-01 | @embed-english-v3.0": [
         "0.0124",
+        "0",
         "1",
         "0",
         "0",
@@ -9391,6 +11129,7 @@
       ],
       "2026-09-02 | @embed-english-v3.0": [
         "0.0125",
+        "0",
         "1",
         "0",
         "0",
@@ -9399,6 +11138,7 @@
       ],
       "2026-09-03 | @embed-english-v3.0": [
         "0.0126",
+        "0",
         "1",
         "0",
         "0",
@@ -9407,6 +11147,7 @@
       ],
       "2026-09-04 | @embed-english-v3.0": [
         "0.0127",
+        "0",
         "1",
         "0",
         "0",
@@ -9415,6 +11156,7 @@
       ],
       "2026-09-05 | @embed-english-v3.0": [
         "0.0128",
+        "0",
         "1",
         "0",
         "0",
@@ -9423,6 +11165,7 @@
       ],
       "2026-09-06 | @embed-english-v3.0": [
         "0.0129",
+        "0",
         "1",
         "0",
         "0",
@@ -9431,6 +11174,7 @@
       ],
       "2026-09-07 | @embed-english-v3.0": [
         "0.013",
+        "0",
         "1",
         "0",
         "0",
@@ -9439,6 +11183,7 @@
       ],
       "2026-09-08 | @embed-english-v3.0": [
         "0.0131",
+        "0",
         "1",
         "0",
         "0",
@@ -9447,6 +11192,7 @@
       ],
       "2026-09-09 | @embed-english-v3.0": [
         "0.0132",
+        "0",
         "1",
         "0",
         "0",
@@ -9455,6 +11201,7 @@
       ],
       "2026-09-10 | @embed-english-v3.0": [
         "0.0133",
+        "0",
         "1",
         "0",
         "0",
@@ -9463,6 +11210,7 @@
       ],
       "2026-09-11 | @embed-english-v3.0": [
         "0.0134",
+        "0",
         "1",
         "0",
         "0",
@@ -9471,6 +11219,7 @@
       ],
       "2026-09-12 | @embed-english-v3.0": [
         "0.0135",
+        "0",
         "1",
         "0",
         "0",
@@ -9479,6 +11228,7 @@
       ],
       "2026-09-13 | @embed-english-v3.0": [
         "0.0136",
+        "0",
         "1",
         "0",
         "0",
@@ -9487,6 +11237,7 @@
       ],
       "2026-09-14 | @embed-english-v3.0": [
         "0.0137",
+        "0",
         "1",
         "0",
         "0",
@@ -9495,6 +11246,7 @@
       ],
       "2026-09-15 | @embed-english-v3.0": [
         "0.0138",
+        "0",
         "1",
         "0",
         "0",
@@ -9503,6 +11255,7 @@
       ],
       "2026-09-16 | @embed-english-v3.0": [
         "0.0139",
+        "0",
         "1",
         "0",
         "0",
@@ -9511,6 +11264,7 @@
       ],
       "2026-09-17 | @embed-english-v3.0": [
         "0.014",
+        "0",
         "1",
         "0",
         "0",
@@ -9519,6 +11273,7 @@
       ],
       "2026-09-18 | @embed-english-v3.0": [
         "0.0141",
+        "0",
         "1",
         "0",
         "0",
@@ -9527,6 +11282,7 @@
       ],
       "2026-09-19 | @embed-english-v3.0": [
         "0.0142",
+        "0",
         "1",
         "0",
         "0",
@@ -9535,6 +11291,7 @@
       ],
       "2026-09-20 | @embed-english-v3.0": [
         "0.0143",
+        "0",
         "1",
         "0",
         "0",
@@ -9543,6 +11300,7 @@
       ],
       "2026-09-21 | @embed-english-v3.0": [
         "0.0144",
+        "0",
         "1",
         "0",
         "0",
@@ -9551,6 +11309,7 @@
       ],
       "2026-09-22 | @embed-english-v3.0": [
         "0.0145",
+        "0",
         "1",
         "0",
         "0",
@@ -9559,6 +11318,7 @@
       ],
       "2026-09-23 | @embed-english-v3.0": [
         "0.0146",
+        "0",
         "1",
         "0",
         "0",
@@ -9567,6 +11327,7 @@
       ],
       "2026-09-24 | @embed-english-v3.0": [
         "0.0147",
+        "0",
         "1",
         "0",
         "0",
@@ -9575,6 +11336,7 @@
       ],
       "2026-09-25 | @embed-english-v3.0": [
         "0.0148",
+        "0",
         "1",
         "0",
         "0",
@@ -9583,6 +11345,7 @@
       ],
       "2026-09-26 | @embed-english-v3.0": [
         "0.0149",
+        "0",
         "1",
         "0",
         "0",
@@ -9591,6 +11354,7 @@
       ],
       "2026-09-27 | @embed-english-v3.0": [
         "0.015",
+        "0",
         "1",
         "0",
         "0",
@@ -9599,6 +11363,7 @@
       ],
       "2026-09-28 | @embed-english-v3.0": [
         "0.0151",
+        "0",
         "1",
         "0",
         "0",
@@ -9607,6 +11372,7 @@
       ],
       "2026-09-29 | @embed-english-v3.0": [
         "0.0152",
+        "0",
         "1",
         "0",
         "0",
@@ -9615,6 +11381,7 @@
       ],
       "2026-09-30 | @embed-english-v3.0": [
         "0.0153",
+        "0",
         "1",
         "0",
         "0",
@@ -9623,6 +11390,7 @@
       ],
       "2026-10-01 | @embed-english-v3.0": [
         "0.0154",
+        "0",
         "1",
         "0",
         "0",
@@ -9631,6 +11399,7 @@
       ],
       "2026-10-02 | @embed-english-v3.0": [
         "0.0155",
+        "0",
         "1",
         "0",
         "0",
@@ -9639,6 +11408,7 @@
       ],
       "2026-10-03 | @embed-english-v3.0": [
         "0.0156",
+        "0",
         "1",
         "0",
         "0",
@@ -9647,6 +11417,7 @@
       ],
       "2026-10-04 | @embed-english-v3.0": [
         "0.0157",
+        "0",
         "1",
         "0",
         "0",
@@ -9655,6 +11426,7 @@
       ],
       "2026-10-05 | @embed-english-v3.0": [
         "0.0158",
+        "0",
         "1",
         "0",
         "0",
@@ -9663,6 +11435,7 @@
       ],
       "2026-10-06 | @embed-english-v3.0": [
         "0.0159",
+        "0",
         "1",
         "0",
         "0",
@@ -9671,6 +11444,7 @@
       ],
       "2026-10-07 | @embed-english-v3.0": [
         "0.016",
+        "0",
         "1",
         "0",
         "0",
@@ -9679,6 +11453,7 @@
       ],
       "2026-10-08 | @embed-english-v3.0": [
         "0.0161",
+        "0",
         "1",
         "0",
         "0",
@@ -9687,6 +11462,7 @@
       ],
       "2026-10-09 | @embed-english-v3.0": [
         "0.0162",
+        "0",
         "1",
         "0",
         "0",
@@ -9695,6 +11471,7 @@
       ],
       "2026-10-10 | @embed-english-v3.0": [
         "0.0163",
+        "0",
         "1",
         "0",
         "0",
@@ -9703,6 +11480,7 @@
       ],
       "2026-10-11 | @embed-english-v3.0": [
         "0.0164",
+        "0",
         "1",
         "0",
         "0",
@@ -9711,6 +11489,7 @@
       ],
       "2026-10-12 | @embed-english-v3.0": [
         "0.0165",
+        "0",
         "1",
         "0",
         "0",
@@ -9719,6 +11498,7 @@
       ],
       "2026-10-13 | @embed-english-v3.0": [
         "0.0166",
+        "0",
         "1",
         "0",
         "0",
@@ -9727,6 +11507,7 @@
       ],
       "2026-10-14 | @embed-english-v3.0": [
         "0.0167",
+        "0",
         "1",
         "0",
         "0",
@@ -9735,6 +11516,7 @@
       ],
       "2026-10-15 | @embed-english-v3.0": [
         "0.0168",
+        "0",
         "1",
         "0",
         "0",
@@ -9743,6 +11525,7 @@
       ],
       "2026-10-16 | @embed-english-v3.0": [
         "0.0169",
+        "0",
         "1",
         "0",
         "0",
@@ -9751,6 +11534,7 @@
       ],
       "2026-10-17 | @embed-english-v3.0": [
         "0.017",
+        "0",
         "1",
         "0",
         "0",
@@ -9759,6 +11543,7 @@
       ],
       "2026-10-18 | @embed-english-v3.0": [
         "0.0171",
+        "0",
         "1",
         "0",
         "0",
@@ -9767,6 +11552,7 @@
       ],
       "2026-10-19 | @embed-english-v3.0": [
         "0.0172",
+        "0",
         "1",
         "0",
         "0",
@@ -9775,6 +11561,7 @@
       ],
       "2026-10-20 | @embed-english-v3.0": [
         "0.0173",
+        "0",
         "1",
         "0",
         "0",
@@ -9783,6 +11570,7 @@
       ],
       "2026-10-21 | @embed-english-v3.0": [
         "0.0174",
+        "0",
         "1",
         "0",
         "0",
@@ -9791,6 +11579,7 @@
       ],
       "2026-10-22 | @embed-english-v3.0": [
         "0.0175",
+        "0",
         "1",
         "0",
         "0",
@@ -9799,6 +11588,7 @@
       ],
       "2026-10-23 | @embed-english-v3.0": [
         "0.0176",
+        "0",
         "1",
         "0",
         "0",
@@ -9807,6 +11597,7 @@
       ],
       "2026-10-24 | @embed-english-v3.0": [
         "0.0177",
+        "0",
         "1",
         "0",
         "0",
@@ -9815,6 +11606,7 @@
       ],
       "2026-10-25 | @embed-english-v3.0": [
         "0.0178",
+        "0",
         "1",
         "0",
         "0",
@@ -9823,6 +11615,7 @@
       ],
       "2026-10-26 | @embed-english-v3.0": [
         "0.0179",
+        "0",
         "1",
         "0",
         "0",
@@ -9831,6 +11624,7 @@
       ],
       "2026-10-27 | @embed-english-v3.0": [
         "0.018",
+        "0",
         "1",
         "0",
         "0",
@@ -9839,6 +11633,7 @@
       ],
       "2026-10-28 | @embed-english-v3.0": [
         "0.0181",
+        "0",
         "1",
         "0",
         "0",
@@ -9847,6 +11642,7 @@
       ],
       "2026-10-29 | @embed-english-v3.0": [
         "0.0182",
+        "0",
         "1",
         "0",
         "0",
@@ -9855,6 +11651,7 @@
       ],
       "2026-10-30 | @embed-english-v3.0": [
         "0.0183",
+        "0",
         "1",
         "0",
         "0",
@@ -9863,6 +11660,7 @@
       ],
       "2026-10-31 | @embed-english-v3.0": [
         "0.0184",
+        "0",
         "1",
         "0",
         "0",
@@ -9871,6 +11669,7 @@
       ],
       "2026-11-01 | @embed-english-v3.0": [
         "0.0185",
+        "0",
         "1",
         "0",
         "0",
@@ -9879,6 +11678,7 @@
       ],
       "2026-11-02 | @embed-english-v3.0": [
         "0.0186",
+        "0",
         "1",
         "0",
         "0",
@@ -9887,6 +11687,7 @@
       ],
       "2026-11-03 | @embed-english-v3.0": [
         "0.0187",
+        "0",
         "1",
         "0",
         "0",
@@ -9895,6 +11696,7 @@
       ],
       "2026-11-04 | @embed-english-v3.0": [
         "0.0188",
+        "0",
         "1",
         "0",
         "0",
@@ -9903,6 +11705,7 @@
       ],
       "2026-11-05 | @embed-english-v3.0": [
         "0.0189",
+        "0",
         "1",
         "0",
         "0",
@@ -9911,6 +11714,7 @@
       ],
       "2026-11-06 | @embed-english-v3.0": [
         "0.019",
+        "0",
         "1",
         "0",
         "0",
@@ -9919,6 +11723,7 @@
       ],
       "2026-11-07 | @embed-english-v3.0": [
         "0.0191",
+        "0",
         "1",
         "0",
         "0",
@@ -9927,6 +11732,7 @@
       ],
       "2026-11-08 | @embed-english-v3.0": [
         "0.0192",
+        "0",
         "1",
         "0",
         "0",
@@ -9935,6 +11741,7 @@
       ],
       "2026-11-09 | @embed-english-v3.0": [
         "0.0193",
+        "0",
         "1",
         "0",
         "0",
@@ -9943,6 +11750,7 @@
       ],
       "2026-11-10 | @embed-english-v3.0": [
         "0.0194",
+        "0",
         "1",
         "0",
         "0",
@@ -9951,6 +11759,7 @@
       ],
       "2026-11-11 | @embed-english-v3.0": [
         "0.0195",
+        "0",
         "1",
         "0",
         "0",
@@ -9959,6 +11768,7 @@
       ],
       "2026-11-12 | @embed-english-v3.0": [
         "0.0196",
+        "0",
         "1",
         "0",
         "0",
@@ -9967,6 +11777,7 @@
       ],
       "2026-11-13 | @embed-english-v3.0": [
         "0.0197",
+        "0",
         "1",
         "0",
         "0",
@@ -9975,6 +11786,7 @@
       ],
       "2026-11-14 | @embed-english-v3.0": [
         "0.0198",
+        "0",
         "1",
         "0",
         "0",
@@ -9983,6 +11795,7 @@
       ],
       "2026-11-15 | @embed-english-v3.0": [
         "0.0199",
+        "0",
         "1",
         "0",
         "0",
@@ -9991,6 +11804,7 @@
       ],
       "2026-11-16 | @embed-english-v3.0": [
         "0.02",
+        "0",
         "1",
         "0",
         "0",
@@ -9999,6 +11813,7 @@
       ],
       "2026-11-17 | @embed-english-v3.0": [
         "0.0201",
+        "0",
         "1",
         "0",
         "0",
@@ -10007,6 +11822,7 @@
       ],
       "2026-11-18 | @embed-english-v3.0": [
         "0.0202",
+        "0",
         "1",
         "0",
         "0",
@@ -10015,6 +11831,7 @@
       ],
       "2026-11-19 | @embed-english-v3.0": [
         "0.0203",
+        "0",
         "1",
         "0",
         "0",
@@ -10023,6 +11840,7 @@
       ],
       "2026-11-20 | @embed-english-v3.0": [
         "0.0204",
+        "0",
         "1",
         "0",
         "0",
@@ -10031,6 +11849,7 @@
       ],
       "2026-11-21 | @embed-english-v3.0": [
         "0.0205",
+        "0",
         "1",
         "0",
         "0",
@@ -10039,6 +11858,7 @@
       ],
       "2026-11-22 | @embed-english-v3.0": [
         "0.0206",
+        "0",
         "1",
         "0",
         "0",
@@ -10047,6 +11867,7 @@
       ],
       "2026-11-23 | @embed-english-v3.0": [
         "0.0207",
+        "0",
         "1",
         "0",
         "0",
@@ -10055,6 +11876,7 @@
       ],
       "2026-11-24 | @embed-english-v3.0": [
         "0.0208",
+        "0",
         "1",
         "0",
         "0",
@@ -10063,6 +11885,7 @@
       ],
       "2026-11-25 | @embed-english-v3.0": [
         "0.0209",
+        "0",
         "1",
         "0",
         "0",
@@ -10071,7 +11894,57 @@
       ],
       "2026-11-26 | @embed-english-v3.0": [
         "0.021",
+        "0",
         "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/team a1 march": {
+      "2026-03-10 | model_group | @o3-mini": [
+        "0",
+        "0.5",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-03-31 | model_group | @o3-mini": [
+        "0.1000001",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F02/api/admin/team a1 by month": {
+      "2026-03-01 | model_group | @o3-mini": [
+        "0.1000001",
+        "0.5",
+        "2",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-01 | model_group | @claude-haiku-4-5": [
+        "0.0099",
+        "0",
+        "2",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "2026-04-01 | model_group | @o3-mini": [
+        "1234.5284021",
+        "0",
+        "5",
         "0",
         "0",
         "0",
@@ -10081,6 +11954,7 @@
     "F02/api/admin/project p1 today": {
       "{live_day} | model_group | @fig-L02": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -10091,6 +11965,7 @@
     "F02/api/admin/end_user end today": {
       "{live_day} | model_group | @fig-L01": [
         "0.04816",
+        "0",
         "1",
         "1240",
         "4040",
@@ -10101,6 +11976,7 @@
     "F02/api/admin/agent agent today": {
       "{live_day} | agent | @agent": [
         "0.003",
+        "0",
         "1",
         "27",
         "31",
@@ -10308,6 +12184,184 @@
         "4040"
       ],
       "@o3-mini | openai": [
+        "0",
+        "0",
+        "0",
+        "0.01",
+        "0",
+        "0"
+      ]
+    },
+    "F06/api/admin/this week": {
+      "{live_week} |  | ": [
+        "6",
+        "2",
+        "4",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L01 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L02 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L03 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "{live_week} | @fig-L04 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "{live_week} | @fig-L05 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0647276",
+        "512",
+        "350"
+      ],
+      "{live_week} | @fig-L06 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.1141868",
+        "512",
+        "350"
+      ],
+      "{live_week} | @fig-L07 | cohere": [
+        "1",
+        "1",
+        "0",
+        "0.0000143",
+        "11",
+        "0"
+      ],
+      "{live_week} | @fig-L08 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0003461",
+        "14",
+        "45"
+      ],
+      "{live_week} | @fig-L09 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L10 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "{live_week} | @fig-L11 | openai": [
+        "0",
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "{live_week} | @fig-L11-next | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "{live_week} | @fig-L12 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L13 | openai": [
+        "2",
+        "2",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L16 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L17 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "{live_week} | @fig-L18 | openai": [
+        "5",
+        "4",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "{live_week} | @fig-L19 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "{live_week} | @fig-L20 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L23 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @o3-mini | openai": [
         "0",
         "0",
         "0",
@@ -11049,6 +13103,160 @@
         "4040"
       ]
     },
+    "F06/api/org_admin/this week": {
+      "{live_week} |  | ": [
+        "5",
+        "2",
+        "3",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L01 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L02 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L03 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "{live_week} | @fig-L04 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "{live_week} | @fig-L05 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0647276",
+        "512",
+        "350"
+      ],
+      "{live_week} | @fig-L06 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.1141868",
+        "512",
+        "350"
+      ],
+      "{live_week} | @fig-L09 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L10 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "{live_week} | @fig-L11 | openai": [
+        "0",
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "{live_week} | @fig-L11-next | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "{live_week} | @fig-L12 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L13 | openai": [
+        "2",
+        "2",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L16 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L17 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "{live_week} | @fig-L18 | openai": [
+        "5",
+        "4",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "{live_week} | @fig-L19 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "{live_week} | @fig-L20 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L23 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ]
+    },
     "F06/api/org_admin/april": {
       "2026-04-01 | @o3-mini | openai": [
         "0.0200003"
@@ -11696,6 +13904,136 @@
         "4040"
       ]
     },
+    "F06/api/team_admin/this week": {
+      "{live_week} |  | ": [
+        "5",
+        "2",
+        "3",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L01 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L02 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L03 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "{live_week} | @fig-L09 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L10 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "{live_week} | @fig-L11 | openai": [
+        "0",
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "{live_week} | @fig-L11-next | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "{live_week} | @fig-L12 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L13 | openai": [
+        "2",
+        "2",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L16 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L17 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "{live_week} | @fig-L18 | openai": [
+        "5",
+        "4",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "{live_week} | @fig-L19 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "{live_week} | @fig-L20 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L23 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ]
+    },
     "F06/api/team_admin/april": {
       "2026-04-01 | @o3-mini | openai": [
         "0.0200003"
@@ -12334,6 +14672,184 @@
         "0"
       ]
     },
+    "F06/api/dual/this week": {
+      "{live_week} |  | ": [
+        "5",
+        "2",
+        "3",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L01 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L02 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L03 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "{live_week} | @fig-L04 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "{live_week} | @fig-L05 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0647276",
+        "512",
+        "350"
+      ],
+      "{live_week} | @fig-L06 | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.1141868",
+        "512",
+        "350"
+      ],
+      "{live_week} | @fig-L07 | cohere": [
+        "1",
+        "1",
+        "0",
+        "0.0000143",
+        "11",
+        "0"
+      ],
+      "{live_week} | @fig-L08 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.0003461",
+        "14",
+        "45"
+      ],
+      "{live_week} | @fig-L09 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L10 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "{live_week} | @fig-L11 | openai": [
+        "0",
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "{live_week} | @fig-L11-next | anthropic": [
+        "1",
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "{live_week} | @fig-L12 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L13 | openai": [
+        "2",
+        "2",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L16 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @fig-L17 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "{live_week} | @fig-L18 | openai": [
+        "5",
+        "4",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "{live_week} | @fig-L19 | openai": [
+        "1",
+        "0",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "{live_week} | @fig-L20 | openai": [
+        "1",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "{live_week} | @fig-L23 | openai": [
+        "1",
+        "1",
+        "0",
+        "0.04816",
+        "1240",
+        "4040"
+      ],
+      "{live_week} | @o3-mini | openai": [
+        "0",
+        "0",
+        "0",
+        "0.01",
+        "0",
+        "0"
+      ]
+    },
     "F06/api/dual/april": {
       "2026-04-01 | @o3-mini | openai": [
         "0.0200003"
@@ -12885,154 +15401,648 @@
         "false"
       ]
     },
-    "F16/api/admin/cost of @L01/1": {
+    "F16/api/admin/details of @L01/1": {
       "": [
-        "0.04816"
+        "0.04816",
+        "1240",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480"
       ]
     },
-    "F16/api/admin/cost of @L02/1": {
-      "": [
-        "0.04816"
+    "F16/api/admin/ledger of @L01/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.04816",
+        "settled"
       ]
     },
-    "F16/api/admin/cost of @L03/1": {
+    "F16/api/admin/details of @L02/1": {
       "": [
-        "0.0147016"
+        "0.04816",
+        "1240",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480"
       ]
     },
-    "F16/api/admin/cost of @L04/1": {
-      "": [
-        "0.0207192"
+    "F16/api/admin/ledger of @L02/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.04816",
+        "settled"
       ]
     },
-    "F16/api/admin/cost of @L05/1": {
+    "F16/api/admin/details of @L03/1": {
       "": [
-        "0.0647276"
-      ]
-    },
-    "F16/api/admin/cost of @L06/1": {
-      "": [
-        "0.1141868"
-      ]
-    },
-    "F16/api/admin/cost of @L07/1": {
-      "": [
-        "0.0000143"
-      ]
-    },
-    "F16/api/admin/cost of @L08/1": {
-      "": [
-        "0.0003461"
-      ]
-    },
-    "F16/api/admin/cost of @L09/1": {
-      "": [
-        "0.04816"
-      ]
-    },
-    "F16/api/admin/cost of @L10/1": {
-      "": [
-        "0.048208"
-      ]
-    },
-    "F16/api/admin/cost of @L11/1": {
-      "": [
-        "0.0208632"
-      ]
-    },
-    "F16/api/admin/cost of @L12/1": {
-      "": [
+        "0.0147016",
+        "640",
+        "0",
+        "12288",
+        "0",
+        "0",
+        "380",
         "0"
       ]
     },
-    "F16/api/admin/cost of @L13/1": {
-      "": [
-        "0.04816"
+    "F16/api/admin/ledger of @L03/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.0147016",
+        "settled"
       ]
     },
-    "F16/api/admin/cost of @L13/2": {
+    "F16/api/admin/details of @L04/1": {
       "": [
+        "0.0207192",
+        "640",
+        "0",
+        "12288",
+        "0",
+        "0",
+        "380",
         "0"
       ]
     },
-    "F16/api/admin/cost of @L14/1": {
-      "": [
-        ""
+    "F16/api/admin/ledger of @L04/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.0207192",
+        "settled"
       ]
     },
-    "F16/api/admin/cost of @L15/1": {
+    "F16/api/admin/details of @L05/1": {
       "": [
-        ""
-      ]
-    },
-    "F16/api/admin/cost of @L16/1": {
-      "": [
-        "0.04816"
-      ]
-    },
-    "F16/api/admin/cost of @L16/2": {
-      "": [
-        ""
-      ]
-    },
-    "F16/api/admin/cost of @L17/1": {
-      "": [
-        "0.000144"
-      ]
-    },
-    "F16/api/admin/cost of @L18/1": {
-      "": [
-        "0.04816"
-      ]
-    },
-    "F16/api/admin/cost of @L18/2": {
-      "": [
-        "0.04816"
-      ]
-    },
-    "F16/api/admin/cost of @L18/3": {
-      "": [
-        "0.04816"
-      ]
-    },
-    "F16/api/admin/cost of @L18/4": {
-      "": [
-        "0.04816"
-      ]
-    },
-    "F16/api/admin/cost of @L18/5": {
-      "": [
-        "0.000147"
-      ]
-    },
-    "F16/api/admin/cost of @L19/1": {
-      "": [
-        "0.000147"
-      ]
-    },
-    "F16/api/admin/cost of @L20/1": {
-      "": [
+        "0.0647276",
+        "512",
+        "0",
+        "0",
+        "9216",
+        "0",
+        "350",
         "0"
       ]
     },
-    "F16/api/admin/cost of @L22/1": {
-      "": [
-        "0.0125"
+    "F16/api/admin/ledger of @L05/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.0647276",
+        "settled"
       ]
     },
-    "F16/api/admin/cost of @L23/1": {
+    "F16/api/admin/details of @L06/1": {
       "": [
-        "0.04816"
+        "0.1141868",
+        "512",
+        "0",
+        "0",
+        "2048",
+        "7168",
+        "350",
+        "0"
       ]
     },
-    "F16/api/admin/cost of @L23/2": {
+    "F16/api/admin/ledger of @L06/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.1141868",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L07/1": {
       "": [
+        "0.0000143",
+        "11",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F16/api/admin/ledger of @L07/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.0000143",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L08/1": {
+      "": [
+        "0.0003461",
+        "0",
+        "14",
+        "0",
+        "0",
+        "0",
+        "45",
+        "0"
+      ]
+    },
+    "F16/api/admin/ledger of @L08/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.0003461",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L09/1": {
+      "": [
+        "0.04816",
+        "1240",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480"
+      ]
+    },
+    "F16/api/admin/ledger of @L09/1": {
+      "operation": [
+        "",
+        "settled",
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0",
+        "settled",
+        "0.04816",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L10/1": {
+      "": [
+        "0.048208",
+        "1256",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480"
+      ]
+    },
+    "F16/api/admin/ledger of @L10/1": {
+      "operation": [
+        "",
+        "settled",
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.000048",
+        "settled",
+        "0.04816",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L11/1": {
+      "": [
+        "0.0208632",
+        "688",
+        "0",
+        "12288",
+        "0",
+        "0",
+        "380",
+        "0"
+      ]
+    },
+    "F16/api/admin/ledger of @L11/1": {
+      "operation": [
+        "",
+        "settled",
+        "",
+        "settled",
+        "",
+        "settled",
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.000048",
+        "settled",
+        "0.000048",
+        "settled",
+        "0.000048",
+        "settled",
+        "0.0207192",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L12/1": {
+      "": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F16/api/admin/ledger of @L12/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L13/1": {
+      "": [
+        "0.04816",
+        "1240",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480"
+      ]
+    },
+    "F16/api/admin/ledger of @L13/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.04816",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L13/2": {
+      "": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F16/api/admin/ledger of @L13/2": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L14/1": {
+      "": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
         ""
       ]
     },
-    "F16/api/admin/cost of @L24/1": {
+    "F16/api/admin/details of @L15/1": {
       "": [
-        "0.003"
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ]
+    },
+    "F16/api/admin/details of @L16/1": {
+      "": [
+        "0.04816",
+        "1240",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480"
+      ]
+    },
+    "F16/api/admin/ledger of @L16/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.04816",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L16/2": {
+      "": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ]
+    },
+    "F16/api/admin/details of @L17/1": {
+      "": [
+        "0.000144",
+        "48",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F16/api/admin/ledger of @L17/1": {
+      "operation": [
+        "",
+        "settled",
+        "",
+        "settled",
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.000048",
+        "settled",
+        "0.000048",
+        "settled",
+        "0.000048",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L18/1": {
+      "": [
+        "0.04816",
+        "1240",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480"
+      ]
+    },
+    "F16/api/admin/ledger of @L18/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.04816",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L18/2": {
+      "": [
+        "0.04816",
+        "1240",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480"
+      ]
+    },
+    "F16/api/admin/ledger of @L18/2": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.04816",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L18/3": {
+      "": [
+        "0.04816",
+        "1240",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480"
+      ]
+    },
+    "F16/api/admin/ledger of @L18/3": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.04816",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L18/4": {
+      "": [
+        "0.04816",
+        "1240",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480"
+      ]
+    },
+    "F16/api/admin/ledger of @L18/4": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.04816",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L18/5": {
+      "": [
+        "0.000147",
+        "16",
+        "0",
+        "0",
+        "0",
+        "0",
+        "9",
+        "0"
+      ]
+    },
+    "F16/api/admin/ledger of @L18/5": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.000147",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L19/1": {
+      "": [
+        "0.000147",
+        "16",
+        "0",
+        "0",
+        "0",
+        "0",
+        "9",
+        "0"
+      ]
+    },
+    "F16/api/admin/ledger of @L19/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.000147",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L20/1": {
+      "": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F16/api/admin/ledger of @L20/1": {
+      "operation": [
+        "",
+        "uncertain"
+      ]
+    },
+    "F16/api/admin/details of @L22/1": {
+      "": [
+        "0.0125",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ]
+    },
+    "F16/api/admin/ledger of @L22/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.0125",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L23/1": {
+      "": [
+        "0.04816",
+        "1240",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480"
+      ]
+    },
+    "F16/api/admin/ledger of @L23/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.04816",
+        "settled"
+      ]
+    },
+    "F16/api/admin/details of @L23/2": {
+      "": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ]
+    },
+    "F16/api/admin/details of @L24/1": {
+      "": [
+        "0.003",
+        "27",
+        "0",
+        "0",
+        "0",
+        "0",
+        "31",
+        "0"
+      ]
+    },
+    "F16/api/admin/ledger of @L24/1": {
+      "operation": [
+        "",
+        "settled"
+      ],
+      "spend_event": [
+        "0.003",
+        "settled"
       ]
     },
     "F07/api/admin/april": {
@@ -13159,8 +16169,60 @@
         "50",
         "25",
         "25",
-        "0.12",
-        "0.08"
+        "0.125",
+        "0.083",
+        "3"
+      ]
+    },
+    "F19/api/admin/evaluation by model": {
+      "o3-mini": [
+        "4",
+        "50",
+        "25",
+        "25",
+        "0.125",
+        "0.083",
+        "1",
+        "0",
+        "3"
+      ]
+    },
+    "F19/api/admin/evaluation by router": {
+      "@router": [
+        "4",
+        "50",
+        "25",
+        "25",
+        "0.125",
+        "0.083",
+        "1",
+        "0",
+        "3"
+      ]
+    },
+    "F19/api/admin/evaluation by tier": {
+      "UNCLASSIFIED": [
+        "4",
+        "50",
+        "25",
+        "25",
+        "0.125",
+        "0.083",
+        "1",
+        "0",
+        "3"
+      ]
+    },
+    "F19/api/admin/evaluation as a whole": {
+      "": [
+        "4",
+        "3",
+        "0",
+        "0.04",
+        "25",
+        "50",
+        "0.125",
+        "0.083"
       ]
     },
     "F16/api/admin/of a session": {
@@ -13198,7 +16260,7 @@
       "key | @kp | month": [
         "0.04816",
         "0",
-        "0",
+        "1.5",
         "30"
       ]
     },
@@ -13206,13 +16268,14 @@
       "key | @kp | month": [
         "0.04816",
         "0",
-        "0",
+        "1.5",
         "30"
       ]
     },
     "F05/api/org_admin/april": {
       "@a1 | 2026-04-01 | model_group | @o3-mini | openai": [
         "0.0200003",
+        "0",
         "1",
         "0",
         "0",
@@ -13221,6 +16284,7 @@
       ],
       "@a1 | 2026-04-05 | model_group | @o3-mini | openai": [
         "0.0030007",
+        "0",
         "1",
         "0",
         "0",
@@ -13229,6 +16293,7 @@
       ],
       "@a1 | 2026-04-06 | model_group | @o3-mini | openai": [
         "0.0004011",
+        "0",
         "1",
         "0",
         "0",
@@ -13237,6 +16302,7 @@
       ],
       "@a1 | 2026-04-10 | model_group | @o3-mini | openai": [
         "1234.505",
+        "0",
         "1",
         "0",
         "0",
@@ -13245,6 +16311,7 @@
       ],
       "@a1 | 2026-04-11 | model_group | @claude-haiku-4-5 | anthropic": [
         "0.005",
+        "0",
         "1",
         "0",
         "0",
@@ -13253,6 +16320,7 @@
       ],
       "@a1 | 2026-04-12 | model_group | @claude-haiku-4-5 | anthropic": [
         "0.0049",
+        "0",
         "1",
         "0",
         "0",
@@ -13260,6 +16328,7 @@
         "0"
       ],
       "@a1 | 2026-04-13 | model_group | @o3-mini | openai": [
+        "0",
         "0",
         "1",
         "0",
@@ -13273,10 +16342,32 @@
         "0",
         "0",
         "0",
+        "0",
         "0"
       ],
       "@a2 | 2026-04-15 | model_group | @o3-mini | openai": [
         "0.0900023",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "F05/api/org_admin/march": {
+      "@a1 | 2026-03-10 | model_group | @o3-mini | openai": [
+        "0",
+        "0.5",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-03-31 | model_group | @o3-mini | openai": [
+        "0.1000001",
+        "0",
         "1",
         "0",
         "0",
@@ -13371,6 +16462,18 @@
         "$1,234.54",
         "100%",
         "7"
+      ]
+    },
+    "F01/page/org_admin/members april of a team someone left": {
+      "Not tied to a current member": [
+        "$0.15",
+        "100%",
+        "1"
+      ],
+      "figures-team-a2": [
+        "$0.15",
+        "100%",
+        "1"
       ]
     },
     "F01/page/team_admin/days april": {
@@ -14088,230 +17191,362 @@
         "figures-team-b1"
       ]
     },
+    "F02/page/member/my usage march": {
+      "2026-03-10 | @o3-mini": [
+        "Model group",
+        "",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0.5",
+        "0",
+        "0",
+        ""
+      ],
+      "2026-03-31 | @o3-mini": [
+        "Model group",
+        "",
+        "0.1000001",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        ""
+      ]
+    },
     "F02/page/member/my usage april": {
       "2026-04-01 | @o3-mini": [
+        "Model group",
+        "",
         "0.0200003",
         "1",
         "0",
         "0",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "2026-04-05 | @o3-mini": [
+        "Model group",
+        "",
         "0.0030007",
         "1",
         "0",
         "0",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "2026-04-06 | @o3-mini": [
+        "Model group",
+        "",
         "0.0004011",
         "1",
         "0",
         "0",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "2026-04-10 | @o3-mini": [
+        "Model group",
+        "",
         "1234.505",
         "1",
         "0",
         "0",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "2026-04-11 | @claude-haiku-4-5": [
+        "Model group",
+        "",
         "0.005",
         "1",
         "0",
         "0",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "2026-04-12 | @claude-haiku-4-5": [
+        "Model group",
+        "",
         "0.0049",
         "1",
         "0",
         "0",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ]
     },
     "F02/page/member/my usage today": {
       "{live_day} | @agent": [
+        "Agent",
+        "",
         "0.003",
         "1",
         "27",
         "31",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L01": [
+        "Model group",
+        "",
         "0.048160",
         "1",
         "1240",
         "4040",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L02": [
+        "Model group",
+        "",
         "0.048160",
         "1",
         "1240",
         "4040",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L03": [
+        "Model group",
+        "",
         "0.0147016",
         "1",
         "640",
         "380",
+        "0",
         "12288",
-        "0"
+        "0",
+        ""
       ],
       "{live_day} | @fig-L09": [
+        "Model group",
+        "",
         "0.048160",
         "2",
         "1240",
         "4040",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L10": [
+        "Model group",
+        "",
         "0.048208",
         "2",
         "1256",
         "4040",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L11": [
+        "Model group",
+        "",
         "0.000144",
         "3",
         "48",
         "0",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L11-next": [
+        "Model group",
+        "",
         "0.0207192",
         "1",
         "640",
         "380",
+        "0",
         "12288",
-        "0"
+        "0",
+        ""
       ],
       "{live_day} | @fig-L12": [
+        "Model group",
+        "",
         "0",
         "1",
         "0",
         "0",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L13": [
+        "Model group",
+        "",
         "0.048160",
         "2",
         "1240",
         "4040",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L16": [
+        "Model group",
+        "",
         "0.048160",
         "1",
         "1240",
         "4040",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L17": [
+        "Model group",
+        "",
         "0.000144",
         "3",
         "48",
         "0",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L18": [
+        "Model group",
+        "",
         "0.192787",
         "5",
         "4976",
         "16169",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L19": [
+        "Model group",
+        "",
         "0.000147",
         "1",
         "16",
         "9",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @fig-L23": [
+        "Model group",
+        "",
         "0.048160",
         "1",
         "1240",
         "4040",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ],
       "{live_day} | @mcp/echo": [
+        "MCP tool",
+        "",
         "0.0125",
         "1",
         "0",
         "0",
         "0",
-        "0"
+        "0",
+        "0",
+        ""
       ]
     },
     "F02/page/team_admin/by member april": {
       "2026-04-01 | @o3-mini | @member": [
+        "Model group",
+        "",
         "0.0200003",
         "1",
+        "0",
         "0",
         "0",
         "0",
         "0"
       ],
       "2026-04-05 | @o3-mini | @member": [
+        "Model group",
+        "",
         "0.0030007",
         "1",
+        "0",
         "0",
         "0",
         "0",
         "0"
       ],
       "2026-04-06 | @o3-mini | @member": [
+        "Model group",
+        "",
         "0.0004011",
         "1",
+        "0",
         "0",
         "0",
         "0",
         "0"
       ],
       "2026-04-10 | @o3-mini | @member": [
+        "Model group",
+        "",
         "1234.505",
         "1",
+        "0",
         "0",
         "0",
         "0",
         "0"
       ],
       "2026-04-11 | @claude-haiku-4-5 | @member": [
+        "Model group",
+        "",
         "0.005",
         "1",
+        "0",
         "0",
         "0",
         "0",
         "0"
       ],
       "2026-04-12 | @claude-haiku-4-5 | @member": [
+        "Model group",
+        "",
         "0.0049",
         "1",
+        "0",
         "0",
         "0",
         "0",
@@ -14320,42 +17555,56 @@
     },
     "F02/page/admin/one team april": {
       "2026-04-01 | @o3-mini": [
+        "Model group",
+        "",
         "0.0200003",
         "1",
         "0",
         "0"
       ],
       "2026-04-05 | @o3-mini": [
+        "Model group",
+        "",
         "0.0030007",
         "1",
         "0",
         "0"
       ],
       "2026-04-06 | @o3-mini": [
+        "Model group",
+        "",
         "0.0004011",
         "1",
         "0",
         "0"
       ],
       "2026-04-10 | @o3-mini": [
+        "Model group",
+        "",
         "1234.505",
         "1",
         "0",
         "0"
       ],
       "2026-04-11 | @claude-haiku-4-5": [
+        "Model group",
+        "",
         "0.005",
         "1",
         "0",
         "0"
       ],
       "2026-04-12 | @claude-haiku-4-5": [
+        "Model group",
+        "",
         "0.0049",
         "1",
         "0",
         "0"
       ],
       "2026-04-13 | @o3-mini": [
+        "Model group",
+        "",
         "0",
         "1",
         "0",
@@ -14364,10 +17613,16 @@
     },
     "F02/page/admin/agent": {
       "{live_day} | @agent": [
+        "Agent",
+        "",
         "0.003",
         "1",
         "27",
-        "31"
+        "31",
+        "0",
+        "0",
+        "0",
+        ""
       ]
     },
     "F03/page/admin/keys": {
@@ -14404,52 +17659,109 @@
       "Month": [
         "30",
         "0.048160",
-        "0"
+        "0",
+        "1.5",
+        "{live_month}"
       ]
     },
     "F04/page/member/remaining": {
       "API key | Month": [
         "30",
         "0.048160",
-        "0"
+        "0",
+        ""
       ]
     },
     "F05/page/org_admin/file up to april 15": {
-      "@a1 | 2026-04-01 | @o3-mini": [
+      "@a1 | 2026-04-01 | model_group | @o3-mini | openai": [
+        "@org-a",
         "0.0200003",
-        "1"
-      ],
-      "@a1 | 2026-04-05 | @o3-mini": [
-        "0.0030007",
-        "1"
-      ],
-      "@a1 | 2026-04-06 | @o3-mini": [
-        "0.0004011",
-        "1"
-      ],
-      "@a1 | 2026-04-10 | @o3-mini": [
-        "1234.505",
-        "1"
-      ],
-      "@a1 | 2026-04-11 | @claude-haiku-4-5": [
-        "0.005",
-        "1"
-      ],
-      "@a1 | 2026-04-12 | @claude-haiku-4-5": [
-        "0.0049",
-        "1"
-      ],
-      "@a1 | 2026-04-13 | @o3-mini": [
         "0",
-        "1"
-      ],
-      "@a2 | 2026-04-14 | @o3-mini": [
-        "0.0600013",
+        "1",
+        "0",
+        "0",
+        "0",
         "0"
       ],
-      "@a2 | 2026-04-15 | @o3-mini": [
+      "@a1 | 2026-04-05 | model_group | @o3-mini | openai": [
+        "@org-a",
+        "0.0030007",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-04-06 | model_group | @o3-mini | openai": [
+        "@org-a",
+        "0.0004011",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-04-10 | model_group | @o3-mini | openai": [
+        "@org-a",
+        "1234.505",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-04-11 | model_group | @claude-haiku-4-5 | anthropic": [
+        "@org-a",
+        "0.005",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-04-12 | model_group | @claude-haiku-4-5 | anthropic": [
+        "@org-a",
+        "0.0049",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a1 | 2026-04-13 | model_group | @o3-mini | openai": [
+        "@org-a",
+        "0",
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a2 | 2026-04-14 | model_group | @o3-mini | ": [
+        "@org-a",
+        "0.0600013",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "@a2 | 2026-04-15 | model_group | @o3-mini | openai": [
+        "@org-a",
         "0.0900023",
-        "1"
+        "0",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0"
       ]
     },
     "F06/page/admin/share": {
@@ -14601,6 +17913,162 @@
         "0"
       ],
       "fig-L23 | {live_day} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ]
+    },
+    "F06/page/admin/share by week": {
+      " | {live_week} | ": [
+        "6",
+        "4",
+        "0",
+        "0",
+        "0"
+      ],
+      "@o3-mini | {live_week} | OpenAI": [
+        "0",
+        "0",
+        "0.01",
+        "0",
+        "0"
+      ],
+      "fig-L01 | {live_week} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L02 | {live_week} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L03 | {live_week} | OpenAI": [
+        "1",
+        "0",
+        "0.0147016",
+        "640",
+        "380"
+      ],
+      "fig-L04 | {live_week} | Anthropic": [
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "fig-L05 | {live_week} | Anthropic": [
+        "1",
+        "0",
+        "0.0647276",
+        "512",
+        "350"
+      ],
+      "fig-L06 | {live_week} | Anthropic": [
+        "1",
+        "0",
+        "0.1141868",
+        "512",
+        "350"
+      ],
+      "fig-L07 | {live_week} | cohere": [
+        "1",
+        "0",
+        "0.0000143",
+        "11",
+        "0"
+      ],
+      "fig-L08 | {live_week} | OpenAI": [
+        "1",
+        "0",
+        "0.0003461",
+        "14",
+        "45"
+      ],
+      "fig-L09 | {live_week} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L10 | {live_week} | OpenAI": [
+        "1",
+        "0",
+        "0.048208",
+        "1256",
+        "4040"
+      ],
+      "fig-L11 | {live_week} | OpenAI": [
+        "0",
+        "0",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "fig-L11-next | {live_week} | Anthropic": [
+        "1",
+        "0",
+        "0.0207192",
+        "640",
+        "380"
+      ],
+      "fig-L12 | {live_week} | OpenAI": [
+        "1",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "fig-L13 | {live_week} | OpenAI": [
+        "2",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L16 | {live_week} | OpenAI": [
+        "1",
+        "0",
+        "0.048160",
+        "1240",
+        "4040"
+      ],
+      "fig-L17 | {live_week} | OpenAI": [
+        "1",
+        "1",
+        "0.000144",
+        "48",
+        "0"
+      ],
+      "fig-L18 | {live_week} | OpenAI": [
+        "5",
+        "1",
+        "0.192787",
+        "4976",
+        "16169"
+      ],
+      "fig-L19 | {live_week} | OpenAI": [
+        "1",
+        "1",
+        "0.000147",
+        "16",
+        "9"
+      ],
+      "fig-L20 | {live_week} | OpenAI": [
+        "1",
+        "1",
+        "0",
+        "0",
+        "0"
+      ],
+      "fig-L23 | {live_week} | OpenAI": [
         "1",
         "0",
         "0.048160",
@@ -14946,12 +18414,16 @@
         "1",
         "1240",
         "4040",
+        "0",
+        "0",
         "0.048160"
       ],
       "{live_day} | fig-t2": [
         "1",
         "1240",
         "4040",
+        "0",
+        "0",
         "0.048160"
       ]
     },
@@ -15690,11 +19162,6 @@
         "200"
       ]
     },
-    "F16/page/admin/opening every page": {
-      "": [
-        "0"
-      ]
-    },
     "F16/page/admin/recent": {
       "@L18/2": [
         "Success",
@@ -15759,36 +19226,116 @@
     },
     "F16/page/admin/cost of L10/1": {
       "": [
-        "$0.048208"
+        "chat",
+        "fig-L10",
+        "200",
+        "fig-k1",
+        "$0.048208",
+        "@L10/1"
       ]
     },
     "F16/page/admin/cost of L13/2": {
       "": [
-        "$0.00"
+        "chat",
+        "fig-L13",
+        "200",
+        "fig-k1",
+        "$0.00",
+        "@L13/2"
       ]
     },
     "F16/page/admin/cost of L15/1": {
       "": [
-        "—"
+        "chat",
+        "fig-L15",
+        "402",
+        "fig-kb",
+        "—",
+        "@L15/1"
       ]
     },
     "F16/page/admin/cost of L20/1": {
       "": [
-        "$0.00"
+        "chat",
+        "fig-L20",
+        "502",
+        "fig-k1",
+        "$0.00",
+        "@L20/1"
       ]
     },
     "F16/page/admin/cost of L22/1": {
       "": [
-        "$0.0125"
+        "mcp",
+        "—",
+        "200",
+        "fig-k1",
+        "$0.0125",
+        "@L22/1"
       ]
     },
     "F16/page/admin/cost of L24/1": {
       "": [
-        "$0.003"
+        "a2a",
+        "—",
+        "200",
+        "fig-k1",
+        "$0.003",
+        "@L24/1"
+      ]
+    },
+    "F16/page/admin/all of L10/1": {
+      "": [
+        "@L10/1",
+        "200",
+        "Success",
+        "None",
+        "None",
+        "2",
+        "No",
+        "No",
+        "No",
+        "OpenAI",
+        "fig-L10",
+        "0.048208",
+        "1",
+        "No",
+        "1256",
+        "0",
+        "0",
+        "0",
+        "0",
+        "560",
+        "3480",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "operation",
+        "settled",
+        "null",
+        "operation",
+        "settled",
+        "null",
+        "spend_event",
+        "settled",
+        "0.000048",
+        "spend_event",
+        "settled",
+        "0.048160"
       ]
     },
     "F17/page/admin/estimate": {
       "": [
+        "None",
+        "None",
+        "text",
+        "text",
+        "reasoning_token",
         "0.048160",
         "1240",
         "0.000003",
@@ -15809,6 +19356,8 @@
     },
     "F19/page/admin/router": {
       "fig-router": [
+        "adaptive",
+        "No",
         "180",
         "600",
         "0.20",
@@ -15823,15 +19372,67 @@
     },
     "F19/page/admin/evaluation": {
       "": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
         "1",
         "1",
         "2",
+        "0",
         "0.04",
         "0.08",
+        "4",
         "50",
         "25",
         "25",
-        "0.12"
+        "0.125",
+        "0.083",
+        "1",
+        "0",
+        "3",
+        "o3-mini",
+        "4",
+        "50",
+        "25",
+        "25",
+        "0.125",
+        "0.083",
+        "1",
+        "0",
+        "3",
+        "@router",
+        "4",
+        "50",
+        "25",
+        "25",
+        "0.125",
+        "0.083",
+        "1",
+        "0",
+        "3",
+        "UNCLASSIFIED",
+        "4",
+        "50",
+        "25",
+        "25",
+        "0.125",
+        "0.083",
+        "1",
+        "0",
+        "3",
+        "4",
+        "3",
+        "0",
+        "0.04",
+        "25",
+        "50",
+        "0.125",
+        "0.083"
       ]
     },
     "F20/page/admin/impact": {

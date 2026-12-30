@@ -26,6 +26,8 @@ interface View {
   choose?: [string, string][];
   /** The buttons that are pressed after that. */
   press?: string[];
+  /** What is folded away and is opened and read alone, by what stands on it. */
+  unfold?: string;
   /** The group or region they are in, by its name. */
   within?: string;
   /** What is read there: the pairs of its lists of terms, its first table, what `control`
@@ -164,6 +166,10 @@ async function readView(page: Page, view: View): Promise<Cell[]> {
   const sends = await Promise.all((view.press ?? []).map((name) => send(name).count()));
   for (const [label, value] of view.choose ?? []) await choose(place, label, value, sends.some((forms) => forms > 0));
   for (const name of view.press ?? []) await place.getByRole('button', { name, exact: true }).click();
+  if (view.unfold !== undefined) {
+    place = place.locator('details').filter({ has: page.locator('summary', { hasText: view.unfold }) });
+    await place.locator('summary').click();
+  }
   await settled(page);
   switch (view.read) {
     case 'cards':
@@ -226,12 +232,12 @@ async function walk(page: Page): Promise<Record<string, string[]>> {
   return routes;
 }
 
-/** Signs `caller` in, in a browser of their own whose clock stands still. */
-async function pageOf(browser: Browser, caller: string, timezone: string | undefined): Promise<Page> {
+/** Signs `caller` in, in a browser of their own whose clock stands still. The first page of a member is
+ * the chat, which makes a key for itself and asks for the models with it: a request nobody sent, in the
+ * middle of the ones that are counted. It gets none unless it `chats`. */
+async function pageOf(browser: Browser, caller: string, timezone: string | undefined, chats = false): Promise<Page> {
   const context = await browser.newContext({ locale: 'en-US', timezoneId: timezone ?? 'UTC' });
-  // The first page of a member is the chat, which makes a key for itself and asks for the models with
-  // it: a request nobody sent, in the middle of the ones that are counted.
-  await context.route('**/admin/v1/me/playground-keys', (route) => route.abort());
+  if (!chats) await context.route('**/admin/v1/me/playground-keys', (route) => route.abort());
   const page = await context.newPage();
   page.setDefaultTimeout(PATIENCE_MS);
   watch(page);
@@ -268,6 +274,8 @@ test('every_figure_is_read_off_its_page', async ({ browser }) => {
     if (view === undefined) throw new Error(`there is no place ${tamper.place}`);
     read.tampered[tamper.change] = await readTampered(await pageFor(view), view, tamper);
   }
+  // Nothing is counted any more: what the chat asks for is left in the log, as with everyone.
+  await settled(await pageOf(browser, 'member', undefined, true));
   read.routes = await walk(await pageFor({ caller: 'admin' }));
   writeFileSync(out, JSON.stringify(read, null, 2));
   expect(failing).toEqual([]);
