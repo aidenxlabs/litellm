@@ -204,6 +204,7 @@ describe('page registry', () => {
           'upstream_error gateway_error unavailable blocked_by_guardrail aborted_by_plugin',
       ],
     },
+    'guardrails.instance_crud': { target_kind: ['guardrail integration'] },
     'cost-optimization.shadow_eval': { direction: ['forward reverse'] },
     'tool-policies.registry_and_default_policy': { policy: ['allow deny require_approval'] },
     'tool-policies.per_key_team_overrides': { policy: ['allow deny require_approval'] },
