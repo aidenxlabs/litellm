@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT applied_revisions FROM instance_heartbeats ORDER BY started_at DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "applied_revisions",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "instance_heartbeats",
+            "name": "applied_revisions"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "094646d3f2f1d3c4846b4e53fe939eadbd6782984179e17d1ae167e6010dc7ba"
+}

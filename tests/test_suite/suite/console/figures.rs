@@ -5,16 +5,35 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
+use std::time::{Duration, Instant};
 
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use litellm_infra_postgres::ids::from_uuid;
+use litellm_infra_postgres::revision::read_all;
+use litellm_ports::config::RevisionVector;
+use litellm_test_suite::console::console_dir;
+use litellm_test_suite::mcp_client::{McpTestClient, PROTOCOL_VERSION_HEADER, rpc_body};
+use litellm_test_suite::mcp_fixture::{FakeMcpConfig, FakeMcpUpstream};
+use litellm_test_suite::recording_server::{RecordingServer, Reply};
+use litellm_test_suite::server::{ServerProcess, free_port};
+use litellm_test_suite::stalled_sse_peer::StalledSsePeer;
+use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{Connection, PgConnection};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use ulid::Ulid;
 use uuid::Uuid;
 
 use super::fixture_json;
+use super::gateway_seed::{FigureSeed, seed_figures};
+use crate::server::p3_wiring::{post_request, send, test_key};
+use crate::server::p6_wiring::{http, with_master_key};
+use crate::server::{Fixture, STARTUP, set};
 
 /// The layer whose values are what a reader sees, compared letter by letter.
 const PAGE: &str = "page";
@@ -274,6 +293,9 @@ struct Charge {
 struct KeyOwner {
     team: String,
     user: String,
+    project: Option<String>,
+    #[serde(default)]
+    limit_policy: Option<Value>,
 }
 
 /// One entry of the live traffic: one or more requests of one key.
@@ -287,6 +309,15 @@ struct Live {
     settled: Vec<Vec<String>>,
     /// What the log says each request cost; none where it has no amount.
     log_cost: Vec<Option<Decimal>>,
+    /// The request of each status, by its name in `requests`.
+    requests: Vec<String>,
+    /// The deployments that answer, in the order they are asked.
+    served_by: Vec<Served>,
+    /// How often each of them is asked.
+    received: Vec<usize>,
+    /// Whether the gateway keeps the answers.
+    #[serde(default)]
+    cached: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -348,10 +379,16 @@ struct Sheet {
     charges: BTreeMap<String, Charge>,
     teams: BTreeMap<String, String>,
     keys: BTreeMap<String, KeyOwner>,
+    /// The monthly budget of a team or an organization.
+    budgets: BTreeMap<String, Decimal>,
+    requests: BTreeMap<String, Ask>,
+    replies: BTreeMap<String, Answer>,
     live: Vec<Live>,
     history: Vec<Past>,
     bulk: Bulk,
     relative: Vec<Relative>,
+    /// An account that is paid by the month.
+    subscription: Value,
     totals: Totals,
 }
 
@@ -814,4 +851,712 @@ fn the_proof_lists_every_function_figure_and_route() {
         .cloned()
         .collect();
     assert_eq!(named, figures, "every figure has a route");
+}
+/// What a client sends; `$group` in a body stands for the model group of the entry.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Ask {
+    Json {
+        path: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+        body: Value,
+    },
+    Form {
+        path: String,
+        fields: BTreeMap<String, Value>,
+        file: Upload,
+    },
+    /// A call of the tool `name` of the MCP server.
+    Tool { name: String, arguments: Value },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Upload {
+    name: String,
+    #[serde(rename = "type")]
+    content_type: String,
+    text: String,
+}
+
+/// What a stand-in answers; `$<name>` in a body stands for the usage in
+/// `fixtures/usage/<name>.json`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Answer {
+    Json {
+        status: u16,
+        #[serde(default)]
+        delay_ms: u64,
+        body: Value,
+    },
+    /// 200 with a body that is no JSON.
+    Text(String),
+    /// A stream of these events, closed after the last.
+    Events(Vec<Value>),
+    /// A stream that stays open after this event and says nothing more.
+    StallsAfter(Value),
+}
+
+/// One deployment an entry is answered by.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Served {
+    provider: String,
+    model: String,
+    /// One for each time it is asked; the last answers every time after.
+    replies: Vec<String>,
+}
+
+/// `value` with what its placeholders stand for.
+fn filled(value: &Value, group: &str) -> Value {
+    match value {
+        Value::String(text) => match text.strip_prefix('$') {
+            Some("group") => json!(group),
+            Some(name) => fixture_json(&format!("../usage/{name}.json"))["usage"].clone(),
+            None => value.clone(),
+        },
+        Value::Array(items) => items.iter().map(|item| filled(item, group)).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, field)| (name.clone(), filled(field, group)))
+            .collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+    }
+}
+
+/// A text as it is, anything else as JSON.
+fn as_text(value: Value) -> String {
+    match value {
+        Value::String(text) => text,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+            value.to_string()
+        }
+    }
+}
+
+fn reply(answer: &Answer) -> Reply {
+    match answer {
+        Answer::Json {
+            status,
+            delay_ms,
+            body,
+        } => Reply::json(*status, &filled(body, "")).with_delay(Duration::from_millis(*delay_ms)),
+        Answer::Text(text) => Reply::bytes("application/json", text.as_bytes()),
+        Answer::Events(events) => {
+            let data: Vec<String> = events
+                .iter()
+                .map(|event| as_text(filled(event, "")))
+                .collect();
+            Reply::sse(&data.iter().map(String::as_str).collect::<Vec<_>>())
+        }
+        Answer::StallsAfter(_) => panic!("a stream that stalls is all its stand-in answers"),
+    }
+}
+
+/// What answers in the place of a provider or an agent.
+enum Upstream {
+    Recording(RecordingServer),
+    Stalled(StalledSsePeer),
+}
+
+impl Upstream {
+    async fn start(sheet: &Sheet, replies: &[String]) -> Upstream {
+        if let [only] = replies
+            && let Answer::StallsAfter(event) = &sheet.replies[only]
+        {
+            let peer = StalledSsePeer::start(&event.to_string()).await.unwrap();
+            return Upstream::Stalled(peer);
+        }
+        let server = RecordingServer::start().await.unwrap();
+        for name in replies {
+            server.queue(reply(&sheet.replies[name]));
+        }
+        Upstream::Recording(server)
+    }
+
+    fn base_url(&self) -> String {
+        let root = match self {
+            Upstream::Recording(server) => server.base_url(),
+            Upstream::Stalled(peer) => peer.base_url(),
+        };
+        format!("{}/v1", root.trim_end_matches('/'))
+    }
+
+    fn requests(&self) -> usize {
+        match self {
+            Upstream::Recording(server) => server.requests().len(),
+            Upstream::Stalled(peer) => peer.requests(),
+        }
+    }
+}
+
+/// One gateway on a database of its own, with everything the entries of `live` need.
+struct World {
+    fx: Fixture,
+    server: ServerProcess,
+    /// Everyone who reads the console, signed in; `@admin` runs the platform.
+    readers: BTreeMap<String, Session>,
+    sheet: Sheet,
+    live: Vec<Live>,
+    names: Names,
+    /// The secrets of the keys, made by the gateway in this run.
+    secrets: BTreeMap<String, SecretValue>,
+    /// The stand-ins of each entry in the order they are asked.
+    upstreams: BTreeMap<String, Vec<Upstream>>,
+    tools: FakeMcpUpstream,
+    agent: Upstream,
+}
+
+/// What the clients of one entry got.
+#[derive(Debug)]
+struct Sent {
+    id: String,
+    statuses: Vec<u16>,
+    request_ids: Vec<Ulid>,
+}
+
+impl Sent {}
+
+impl Names {}
+
+/// A browser that is signed in, as far as the API can tell.
+#[derive(Debug, Clone)]
+struct Session {
+    cookie: String,
+    csrf: String,
+}
+
+/// Signs in with the `email` and the `password` of `who`.
+async fn signed_in(server: &ServerProcess, who: &Value) -> Session {
+    let body = json!({"email": who["email"], "password": who["password"]}).to_string();
+    let login = post_request("/auth/v1/local/login", None, &[], &body);
+    let reply = send(server.port(), &login).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let cookies: Vec<&str> = reply
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+        .filter_map(|(_, cookie)| cookie.split(';').next())
+        .collect();
+    let csrf = cookies
+        .iter()
+        .find_map(|cookie| cookie.strip_prefix("litellm_csrf="));
+    Session {
+        csrf: csrf.unwrap().to_owned(),
+        cookie: cookies.join("; "),
+    }
+}
+
+/// The settings of the gateway. Its own address is among them: without one it serves no agents.
+fn configured(fx: &Fixture) -> toml::Table {
+    let mut config = with_master_key(fx);
+    let own = format!("127.0.0.1:{}", free_port().unwrap());
+    let text = |text: &str| toml::Value::String(text.to_owned());
+    let dist = console_dir().join("dist");
+    let loopback = toml::Value::Array(vec![text("127.0.0.0/8")]);
+    let tools = toml::Value::Array(vec![text("127.0.0.1")]);
+    // One run reads and writes more than a caller may in a minute, and the imported months stay
+    // however long ago they are.
+    for (path, value) in [
+        ("server.listen", text(&own)),
+        ("server.public_base_url", text(&format!("http://{own}"))),
+        ("heartbeat.interval", text("1s")),
+        ("console.dist_dir", text(&dist.display().to_string())),
+        ("request_log.policy_refresh", text("1s")),
+        ("request_log.rollup_interval", text("1s")),
+        ("admin.rate_limit.read_per_min", 100_000.into()),
+        ("admin.rate_limit.write_per_min", 100_000.into()),
+        ("http.egress.allow_private_cidrs", loopback),
+        ("mcp.allowed_hosts", tools),
+        ("billing.retention.spend_events", text("1200 months")),
+    ] {
+        set(&mut config, path, value);
+    }
+    config
+}
+
+async fn open_world(test: &str, live: Vec<Live>) -> World {
+    let fx = Fixture::new(test);
+    let config = configured(&fx);
+    let server = fx.spawn(test, &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    let FigureSeed { json, names } = seed_figures(&fx, &server).await;
+    let mut readers = BTreeMap::new();
+    for reader in ["admin", "org_admin", "team_admin", "dual", "member"] {
+        let session = signed_in(&server, &json[reader]).await;
+        readers.insert(format!("@{reader}"), session);
+    }
+    let sheet = sheet();
+    let agent = Upstream::start(&sheet, &["agent".to_owned()]).await;
+    let tools = FakeMcpUpstream::start(FakeMcpConfig::default());
+    let mut world = World {
+        fx,
+        server,
+        readers,
+        sheet,
+        live,
+        names: Names(names),
+        secrets: BTreeMap::new(),
+        upstreams: BTreeMap::new(),
+        tools: tools.await.unwrap(),
+        agent,
+    };
+    world.set_prices_and_budgets().await;
+    world.name_memberships().await;
+    world.make_keys().await;
+    world.make_tool_agent_and_guardrail().await;
+    world.make_groups().await;
+    world.wait_until_applied().await;
+    world
+}
+
+/// The field of a price the fixture calls `what`.
+fn price_field(what: &str) -> &'static str {
+    match what {
+        "input" => "input_cost_per_token",
+        "cache_read" => "cache_read_input_token_cost",
+        "cache_write_5m" => "cache_creation_input_token_cost",
+        "cache_write_1h" => "cache_creation_input_token_cost_above_1hr",
+        "output" => "output_cost_per_token",
+        "audio_in" => "input_cost_per_audio_token",
+        "second" => "input_cost_per_second",
+        other => panic!("no price is called {other}"),
+    }
+}
+
+impl World {
+    fn id(&self, name: &str) -> String {
+        self.names.id(name).to_string()
+    }
+
+    /// One call of the management API by `reader`.
+    async fn call(
+        &self,
+        reader: &str,
+        method: &str,
+        path: &str,
+        version: Option<&str>,
+        body: &Value,
+    ) -> (u16, String) {
+        let once = Ulid::new().to_string();
+        let session = &self.readers[reader];
+        let mut headers = vec![
+            ("Cookie", session.cookie.as_str()),
+            ("X-CSRF-Token", session.csrf.as_str()),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", once.as_str()),
+        ];
+        headers.extend(version.map(|version| ("If-Match", version)));
+        let body = match body {
+            Value::Null => String::new(),
+            body => body.to_string(),
+        };
+        http(&self.server, method, path, &headers, &body).await
+    }
+
+    /// One call by the administrator of the platform; it has to succeed.
+    async fn manage(&self, method: &str, path: &str, version: Option<&str>, body: &Value) -> Value {
+        let (status, answer) = self.call("@admin", method, path, version, body).await;
+        let done = (200..300).contains(&status);
+        assert!(done, "{method} {path}: {status} {answer}");
+        serde_json::from_str(&answer).unwrap_or(Value::Null)
+    }
+
+    /// Makes an object and remembers it as `name`.
+    async fn make(&mut self, name: &str, path: &str, body: &Value) -> String {
+        let made = self.manage("POST", path, None, body).await;
+        let id = made["id"].as_str().unwrap().to_owned();
+        self.names.0.insert(name.to_owned(), id.parse().unwrap());
+        id
+    }
+
+    /// Changes an object that counts its versions, or the `part` of it.
+    async fn revise(&self, method: &str, object: &str, part: &str, body: &Value) {
+        let read = self.manage("GET", object, None, &Value::Null).await;
+        let version = format!("\"{}\"", read["version"]);
+        let path = format!("{object}{part}");
+        self.manage(method, &path, Some(&version), body).await;
+    }
+
+    /// Knows the membership of a user in a team as `<team>/<user>`.
+    async fn name_memberships(&mut self) {
+        let mut conn = PgConnection::connect(&self.fx.db.url()).await.unwrap();
+        let rows = sqlx::query!(
+            r#"SELECT id, team_id AS "team!", user_id FROM memberships WHERE team_id IS NOT NULL"#
+        )
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+        for row in rows {
+            let of = format!("{}/{}", row.team, row.user_id);
+            let name = self.names.symbolic(&of);
+            self.names.0.insert(name, from_uuid(row.id));
+        }
+    }
+
+    async fn set_prices_and_budgets(&self) {
+        for (model, prices) in &self.sheet.prices {
+            let price: BTreeMap<&str, serde_json::Number> = prices
+                .iter()
+                .map(|(what, price)| (price_field(what), price.to_string().parse().unwrap()))
+                .collect();
+            let body = json!({"key": model, "price": price});
+            let path = "/admin/v1/price-overrides";
+            self.manage("POST", path, None, &body).await;
+        }
+        for (name, hard_limit) in &self.sheet.budgets {
+            let kind = match self.sheet.teams.contains_key(name) {
+                true => "teams",
+                false => "organizations",
+            };
+            let budget = json!({"hard_limit": hard_limit, "soft_limit": null, "period": "month"});
+            let object = format!("/admin/v1/{kind}/{}", self.id(name));
+            let body = json!({"policy": {"budget": budget}});
+            self.revise("PUT", &object, "/limit-policy", &body).await;
+        }
+    }
+
+    async fn make_keys(&mut self) {
+        let body = json!({"name": "fig-p1", "team_id": self.id("@a1")});
+        self.make("@p1", "/admin/v1/projects", &body).await;
+        for tag in ["t1", "t2"] {
+            let body = json!({"name": format!("fig-{tag}"), "org_id": self.id("@org-a")});
+            self.make(&format!("@{tag}"), "/admin/v1/tags", &body).await;
+        }
+        let body = |(name, of): (&String, &KeyOwner)| {
+            let body = json!({
+                "name": format!("fig-{}", name.trim_start_matches('@')),
+                "team_id": self.id(&of.team),
+                "owner": {"user_id": self.id(&of.user)},
+                "project_id": of.project.as_deref().map(|project| self.id(project)),
+                "limit_policy": of.limit_policy,
+                "scopes": ["inference", "mcp"],
+            });
+            (name.clone(), body)
+        };
+        let keys: Vec<(String, Value)> = self.sheet.keys.iter().map(body).collect();
+        for (name, body) in keys {
+            let made = self.manage("POST", "/admin/v1/keys", None, &body).await;
+            let id = made["key_id"].as_str().unwrap().parse().unwrap();
+            let secret = SecretValue::new(made["secret"].as_str().unwrap());
+            self.names.0.insert(name.clone(), id);
+            self.secrets.insert(name, secret);
+        }
+    }
+
+    /// What a stand-in on this machine answers for belongs to the platform: an organization may not
+    /// point its own objects at an internal address.
+    async fn make_tool_agent_and_guardrail(&mut self) {
+        let org = self.id("@org-a");
+        let body = json!({
+            "owner_org": null, "name": "fig_tools", "transport": "http",
+            "url": self.tools.url().unwrap(), "auth": {"kind": "none"},
+            "default_cost_per_query": "0", "visibility": "all_keys",
+        });
+        let server = self.make("@mcp", "/admin/v1/mcp-servers", &body).await;
+        let price = self.sheet.units["@mcp/echo"];
+        let body = json!({"server_id": server, "tool": "echo", "unit_price": price});
+        let path = "/admin/v1/mcp-tool-prices";
+        self.manage("PUT", path, None, &body).await;
+        let url = self.agent.base_url();
+        let body = json!({
+            "owner_org_id": null, "name": "fig-agent", "backend_kind": "a2a", "backend_url": url,
+            "card": {"name": "fig-agent", "url": url, "protocolVersion": "0.3"},
+            "card_version": "0.3", "price": {"cost_per_query": self.sheet.units["@agent"]},
+        });
+        let agent = self.make("@agent", "/admin/v1/agents", &body).await;
+        let path = format!("/admin/v1/agents/{agent}/grants");
+        let body = json!({"kind": "org", "id": org});
+        self.manage("POST", &path, None, &body).await;
+        let body = json!({
+            "owner_org": org, "name": "fig-guardrail", "driver": "block_code_execution",
+            "modes": ["pre_call"], "params": {},
+        });
+        self.make("@guardrail", "/admin/v1/guardrails", &body).await;
+        let body = self.sheet.subscription.clone();
+        self.make("@subscription", "/admin/v1/subscription-accounts", &body)
+            .await;
+        let team = format!("/admin/v1/teams/{}", self.id("@a1"));
+        // A request may name the guardrails and the tags its team allows, and no others.
+        let body = json!({
+            "allow_request_modification": true, "allowed_tags": ["fig-t1", "fig-t2"],
+        });
+        self.revise("PATCH", &team, "", &body).await;
+    }
+
+    /// For each entry a model group and a stand-in of its own: a deployment that failed is left
+    /// alone for a while, which must not reach the next entry.
+    async fn make_groups(&mut self) {
+        let live = std::mem::take(&mut self.live);
+        for entry in &live {
+            let Some(key) = &entry.key else { continue };
+            let org = self.sheet.teams[&self.sheet.keys[key].team].clone();
+            let mut groups = Vec::new();
+            for (served, asked) in entry.served_by.iter().zip(&entry.received) {
+                // A request is not tried again on a deployment that has just failed it.
+                let tries = asked.div_ceil(entry.requests.len());
+                let name = match groups.len() {
+                    0 => group_of(entry),
+                    _ => format!("{}-next", group_of(entry)),
+                };
+                let (group, upstream) = self.make_group(&name, served, tries).await;
+                let body = json!({
+                    "grantee_kind": "org", "grantee_id": self.id(&org), "model_group_id": group,
+                });
+                self.manage("POST", "/admin/v1/grants", None, &body).await;
+                groups.push(group);
+                let asked = self.upstreams.entry(entry.id.clone()).or_default();
+                asked.push(upstream);
+            }
+            let Some(first) = groups.first() else {
+                continue;
+            };
+            let object = format!("/admin/v1/model-groups/{first}");
+            if let [_, next] = groups.as_slice() {
+                let body = json!({"general": [next]});
+                self.revise("PUT", &object, "/fallbacks", &body).await;
+            }
+            if entry.cached {
+                let body = json!({"enabled": true, "ttl_s": 600});
+                self.revise("PUT", &object, "/cache-policy", &body).await;
+            }
+        }
+        self.live = live;
+    }
+
+    async fn make_group(
+        &mut self,
+        name: &str,
+        served: &Served,
+        tries: usize,
+    ) -> (String, Upstream) {
+        let upstream = Upstream::start(&self.sheet, &served.replies).await;
+        let body = json!({
+            "owner_org_id": null, "name": name, "kind": "api_key",
+            "payload": {"api_key": Ulid::new().to_string()},
+        });
+        let path = "/admin/v1/credentials";
+        let credential = self.manage("POST", path, None, &body).await;
+        let body = json!({"owner_org_id": null, "name": name});
+        let path = "/admin/v1/model-groups";
+        let group = self.make(&format!("@{name}"), path, &body).await;
+        let body = json!({
+            "group_id": group, "provider": served.provider, "upstream_model": served.model,
+            "endpoint": {"kind": "url", "base_url": upstream.base_url()},
+            "credential_id": credential["id"],
+            // Where a request goes whose own tags no deployment has.
+            "tags": ["default"],
+        });
+        for _ in 0..tries.max(1) {
+            let path = "/admin/v1/deployments";
+            self.manage("POST", path, None, &body).await;
+        }
+        (group, upstream)
+    }
+
+    /// Waits until the gateway goes by everything that has been changed so far. It is not asked
+    /// for its models: that would be one more request in its log each time.
+    async fn wait_until_applied(&self) {
+        let mut conn = PgConnection::connect(&self.fx.db.url()).await.unwrap();
+        let until = Instant::now() + STARTUP;
+        loop {
+            let changed = read_all(&mut conn).await.unwrap();
+            let applied = sqlx::query_scalar!(
+                "SELECT applied_revisions FROM instance_heartbeats ORDER BY started_at DESC LIMIT 1"
+            )
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+            if serde_json::from_value::<RevisionVector>(applied).unwrap() == changed {
+                return;
+            }
+            assert!(Instant::now() < until, "{changed:?} is not applied");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Sends one request of `entry` and gives the status and the id it was answered with.
+    async fn ask(&self, entry: &Live, ask: &Ask) -> (u16, String) {
+        let unknown = test_key();
+        let key = match &entry.key {
+            Some(key) => self.secrets[key].expose(),
+            None => unknown.as_str(),
+        };
+        let raw = match ask {
+            Ask::Json {
+                path,
+                headers,
+                body,
+            } => {
+                let headers: Vec<(&str, &str)> = headers
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str()))
+                    .collect();
+                let body = filled(body, &group_of(entry)).to_string();
+                post_request(path, Some(key), &headers, &body)
+            }
+            Ask::Form { path, fields, file } => {
+                let body = form(fields, file, &group_of(entry));
+                let kind = format!("multipart/form-data; boundary={BOUNDARY}");
+                post_request(path, Some(key), &[], &body).replacen("application/json", &kind, 1)
+            }
+            Ask::Tool { name, arguments } => return self.call_tool(key, name, arguments).await,
+        };
+        let stand_ins = self.upstreams.get(&entry.id);
+        let stalls = stand_ins.is_some_and(|all| matches!(all.as_slice(), [Upstream::Stalled(_)]));
+        if stalls {
+            return leave_after_text(self.server.port(), &raw).await;
+        }
+        let reply = send(self.server.port(), &raw).await;
+        let id = reply.header(REQUEST_ID).unwrap_or_default();
+        (reply.status, bare(id))
+    }
+
+    async fn call_tool(&self, key: &str, name: &str, arguments: &Value) -> (u16, String) {
+        let client = McpTestClient::new(&self.server.base_url())
+            .unwrap()
+            .with_token(key);
+        let params = json!({"name": format!("fig_tools-{name}"), "arguments": arguments});
+        let headers = [(PROTOCOL_VERSION_HEADER, "2025-11-25")];
+        let body = rpc_body(1, "tools/call", params);
+        let reply = client
+            .send("POST", "/mcp", &headers, Some(&body))
+            .await
+            .unwrap();
+        assert_eq!(
+            reply.result()["isError"].as_bool(),
+            Some(false),
+            "{reply:?}"
+        );
+        (reply.status, self.request_of_the_tool().await)
+    }
+
+    /// The answer to a tool call does not name its request: the ledger does, where it is the only
+    /// one of a tool.
+    async fn request_of_the_tool(&self) -> String {
+        let mut conn = PgConnection::connect(&self.fx.db.url()).await.unwrap();
+        let until = Instant::now() + STARTUP;
+        loop {
+            let request = sqlx::query_scalar!(
+                "SELECT request_id FROM spend_events WHERE resource_kind = 'mcp_tool'"
+            );
+            if let Some(request) = request.fetch_optional(&mut conn).await.unwrap() {
+                return from_uuid(request).to_string();
+            }
+            assert!(
+                Instant::now() < until,
+                "the call of the tool is not settled"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+const REQUEST_ID: &str = "x-request-id";
+
+/// A request id as the answers write it, without the letters before its number.
+fn bare(id: &str) -> String {
+    id.trim_start_matches("req_").to_owned()
+}
+const BOUNDARY: &str = "figures";
+
+/// The model a client of `entry` asks for.
+fn group_of(entry: &Live) -> String {
+    format!("fig-{}", entry.id)
+}
+
+fn form(fields: &BTreeMap<String, Value>, file: &Upload, group: &str) -> String {
+    let mut body = String::new();
+    for (name, value) in fields {
+        let value = as_text(filled(value, group));
+        body.push_str(&format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ));
+    }
+    let Upload {
+        name,
+        content_type,
+        text,
+    } = file;
+    body.push_str(&format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: {content_type}\r\n\r\n{text}\r\n--{BOUNDARY}--\r\n"
+    ));
+    body
+}
+
+/// Sends `raw` and hangs up as soon as the text of the stalled stream has come.
+async fn leave_after_text(port: u16, raw: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream.write_all(raw.as_bytes()).await.unwrap();
+    let mut seen = Vec::new();
+    let read = async {
+        while !String::from_utf8_lossy(&seen).contains("how are you today?") {
+            assert_ne!(stream.read_buf(&mut seen).await.unwrap(), 0, "closed early");
+        }
+    };
+    tokio::time::timeout(STARTUP, read).await.unwrap();
+    let text = String::from_utf8_lossy(&seen).into_owned();
+    let (head, _) = text.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    let id = head
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .find(|(name, _)| name.eq_ignore_ascii_case(REQUEST_ID))
+        .map(|(_, id)| bare(id));
+    (status, id.unwrap_or_default())
+}
+
+/// Sends the entries `ids` one after another, each request once the one before is answered.
+async fn send_live(world: &World, ids: &[&str]) -> Vec<Sent> {
+    let mut all = Vec::new();
+    for id in ids {
+        let entry = world.live.iter().find(|entry| entry.id == *id).unwrap();
+        let mut sent = Sent {
+            id: entry.id.clone(),
+            statuses: Vec::new(),
+            request_ids: Vec::new(),
+        };
+        for name in &entry.requests {
+            let (status, request) = world.ask(entry, &world.sheet.requests[name]).await;
+            sent.statuses.push(status);
+            let request = request.parse();
+            sent.request_ids.push(
+                request.unwrap_or_else(|_| panic!("{} {name}: {status}, no request id", entry.id)),
+            );
+        }
+        all.push(sent);
+    }
+    all
+}
+/// The status of every request and how often each stand-in was asked, by entry.
+fn answers(world: &World, sent: &[Sent]) -> BTreeMap<String, (Vec<u16>, Vec<usize>)> {
+    let asked = |id: &str| {
+        let stand_ins = world.upstreams.get(id).into_iter().flatten();
+        stand_ins.map(Upstream::requests).collect()
+    };
+    sent.iter()
+        .map(|sent| (sent.id.clone(), (sent.statuses.clone(), asked(&sent.id))))
+        .collect()
+}
+
+fn answers_due(live: &[Live]) -> BTreeMap<String, (Vec<u16>, Vec<usize>)> {
+    live.iter()
+        .map(|entry| {
+            let due = (entry.statuses.clone(), entry.received.clone());
+            (entry.id.clone(), due)
+        })
+        .collect()
+}
+
+/// The proof itself: priced traffic through a real gateway.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_figure_matches_or_is_registered() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let test = litellm_test_suite::test_id!();
+    let world = open_world(&test, sheet().live).await;
+    let ids: Vec<&str> = world.live.iter().map(|entry| entry.id.as_str()).collect();
+    let sent = send_live(&world, &ids).await;
+    assert_eq!(answers(&world, &sent), answers_due(&world.live));
 }

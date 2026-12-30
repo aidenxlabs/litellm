@@ -145,10 +145,539 @@
       "_source": "the most a call can cost: the input as in E and the 100000 tokens the model may answer with"
     }
   },
+  "requests": {
+    "chat": {
+      "json": {
+        "path": "/v1/chat/completions",
+        "body": {
+          "model": "$group",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello, how are you today?"
+            }
+          ]
+        }
+      }
+    },
+    "chat_tagged": {
+      "json": {
+        "path": "/v1/chat/completions",
+        "headers": {
+          "user-agent": "claude-cli/2.0.1 (external, cli)"
+        },
+        "body": {
+          "model": "$group",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello, how are you today?"
+            }
+          ],
+          "user": "fig-end-user",
+          "litellm": {
+            "tags": [
+              "fig-t1",
+              "fig-t2"
+            ],
+            "session_id": "fig-talk"
+          }
+        }
+      }
+    },
+    "chat_again": {
+      "json": {
+        "path": "/v1/chat/completions",
+        "body": {
+          "model": "$group",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello, how are you today?"
+            }
+          ],
+          "litellm": {
+            "session_id": "fig-talk"
+          }
+        }
+      }
+    },
+    "chat_stream": {
+      "json": {
+        "path": "/v1/chat/completions",
+        "body": {
+          "model": "$group",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello, how are you today?"
+            }
+          ],
+          "stream": true
+        }
+      }
+    },
+    "chat_checked": {
+      "json": {
+        "path": "/v1/chat/completions",
+        "body": {
+          "model": "$group",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello, how are you today?"
+            }
+          ],
+          "guardrails": [
+            "fig-guardrail"
+          ]
+        }
+      }
+    },
+    "chat_checked_code": {
+      "json": {
+        "path": "/v1/chat/completions",
+        "body": {
+          "model": "$group",
+          "messages": [
+            {
+              "role": "user",
+              "content": "```python\nprint(1)\n```"
+            }
+          ],
+          "guardrails": [
+            "fig-guardrail"
+          ]
+        }
+      }
+    },
+    "responses": {
+      "json": {
+        "path": "/v1/responses",
+        "body": {
+          "model": "$group",
+          "input": "Hello, how are you today?"
+        }
+      }
+    },
+    "messages": {
+      "json": {
+        "path": "/v1/messages",
+        "body": {
+          "model": "$group",
+          "max_tokens": 1024,
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello, how are you today?"
+            }
+          ]
+        }
+      }
+    },
+    "embeddings": {
+      "json": {
+        "path": "/v1/embeddings",
+        "body": {
+          "model": "$group",
+          "input": "Hello, how are you today?"
+        }
+      }
+    },
+    "transcription": {
+      "form": {
+        "path": "/v1/audio/transcriptions",
+        "fields": {
+          "model": "$group"
+        },
+        "file": {
+          "name": "speech.wav",
+          "type": "audio/wav",
+          "text": "RIFF$\u0000\u0000\u0000WAVEfmt "
+        }
+      }
+    },
+    "tool": {
+      "tool": {
+        "name": "echo",
+        "arguments": {
+          "text": "Hello, how are you today?"
+        }
+      }
+    },
+    "agent": {
+      "json": {
+        "path": "/a2a/fig-agent",
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "message/send",
+          "params": {
+            "message": {
+              "role": "user",
+              "messageId": "m1",
+              "parts": [
+                {
+                  "kind": "text",
+                  "text": "Hello, how are you today?"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "replies": {
+    "chat": {
+      "json": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-fig",
+          "object": "chat.completion",
+          "created": 1,
+          "model": "o3-mini",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "ok"
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": "$openai_chat_reasoning"
+        }
+      }
+    },
+    "chat_slow": {
+      "json": {
+        "status": 200,
+        "delay_ms": 300,
+        "body": {
+          "id": "chatcmpl-fig",
+          "object": "chat.completion",
+          "created": 1,
+          "model": "o3-mini",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "ok"
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": "$openai_chat_reasoning"
+        }
+      }
+    },
+    "chat_stream": {
+      "events": [
+        {
+          "id": "chatcmpl-fig",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "o3-mini",
+          "choices": [
+            {
+              "index": 0,
+              "delta": {
+                "role": "assistant",
+                "content": "ok"
+              },
+              "finish_reason": null
+            }
+          ]
+        },
+        {
+          "id": "chatcmpl-fig",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "o3-mini",
+          "choices": [
+            {
+              "index": 0,
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "id": "chatcmpl-fig",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "o3-mini",
+          "choices": [],
+          "usage": "$openai_chat_reasoning"
+        },
+        "[DONE]"
+      ]
+    },
+    "stream_that_fails": {
+      "events": [
+        {
+          "id": "chatcmpl-fig",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "o3-mini",
+          "choices": [
+            {
+              "index": 0,
+              "delta": {
+                "role": "assistant",
+                "content": "Hello, how are you today?"
+              },
+              "finish_reason": null
+            }
+          ]
+        },
+        {
+          "error": {
+            "message": "boom",
+            "type": "server_error"
+          }
+        }
+      ]
+    },
+    "stream_that_stops": {
+      "events": [
+        {
+          "id": "chatcmpl-fig",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "o3-mini",
+          "choices": [
+            {
+              "index": 0,
+              "delta": {
+                "role": "assistant",
+                "content": "Hello, how are you today?"
+              },
+              "finish_reason": null
+            }
+          ]
+        }
+      ]
+    },
+    "stream_that_stalls": {
+      "stalls_after": {
+        "id": "chatcmpl-fig",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "o3-mini",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant",
+              "content": "Hello, how are you today?"
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    "responses": {
+      "json": {
+        "status": 200,
+        "body": {
+          "id": "resp_fig",
+          "object": "response",
+          "created_at": 1,
+          "status": "completed",
+          "model": "o3-mini",
+          "output": [
+            {
+              "type": "message",
+              "id": "msg_fig",
+              "role": "assistant",
+              "status": "completed",
+              "content": [
+                {
+                  "type": "output_text",
+                  "text": "ok",
+                  "annotations": []
+                }
+              ]
+            }
+          ],
+          "usage": "$openai_responses_cached"
+        }
+      }
+    },
+    "messages_read": {
+      "json": {
+        "status": 200,
+        "body": {
+          "id": "msg_fig",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-haiku-4-5",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": "$anthropic_cache_read"
+        }
+      }
+    },
+    "messages_5m": {
+      "json": {
+        "status": 200,
+        "body": {
+          "id": "msg_fig",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-haiku-4-5",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": "$anthropic_cache_write_5m"
+        }
+      }
+    },
+    "messages_1h": {
+      "json": {
+        "status": 200,
+        "body": {
+          "id": "msg_fig",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-haiku-4-5",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": "$anthropic_cache_write_1h"
+        }
+      }
+    },
+    "embed": {
+      "json": {
+        "status": 200,
+        "body": {
+          "id": "emb-fig",
+          "embeddings": {
+            "float": [
+              [
+                0.25,
+                0.5
+              ]
+            ]
+          },
+          "texts": [
+            "Hello, how are you today?"
+          ],
+          "meta": {
+            "api_version": {
+              "version": "2"
+            },
+            "billed_units": "$cohere_embed_billed_units"
+          }
+        }
+      }
+    },
+    "transcript": {
+      "json": {
+        "status": 200,
+        "body": {
+          "text": "Hello, how are you today?",
+          "usage": {
+            "type": "tokens",
+            "input_tokens": 14,
+            "input_token_details": {
+              "text_tokens": 0,
+              "audio_tokens": 14
+            },
+            "output_tokens": 45,
+            "total_tokens": 59
+          }
+        }
+      }
+    },
+    "too_many": {
+      "json": {
+        "status": 429,
+        "body": {
+          "error": {
+            "message": "slow down",
+            "type": "rate_limit_error",
+            "code": "rate_limit_exceeded"
+          }
+        }
+      }
+    },
+    "broken": {
+      "json": {
+        "status": 500,
+        "body": {
+          "error": {
+            "message": "boom",
+            "type": "server_error"
+          }
+        }
+      }
+    },
+    "refused": {
+      "json": {
+        "status": 400,
+        "body": {
+          "error": {
+            "message": "no such thing",
+            "type": "invalid_request_error"
+          }
+        }
+      }
+    },
+    "unreadable": {
+      "text": "this is no answer"
+    },
+    "agent": {
+      "json": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "kind": "message",
+            "role": "agent",
+            "messageId": "a1",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "ok"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
   "teams": {
     "@a1": "@org-a",
     "@a2": "@org-a",
     "@b1": "@org-b"
+  },
+  "budgets": {
+    "@org-a": "5000",
+    "@a1": "2000",
+    "@b1": "100"
   },
   "keys": {
     "@k1": {
@@ -1110,6 +1639,14 @@
       "amount": "0.32"
     }
   ],
+  "subscription": {
+    "name": "fig-subscription",
+    "provider": "chatgpt",
+    "account_id": "fig-account",
+    "monthly_fee": "20.00",
+    "currency": "EUR",
+    "billing_period_start": "2026-01-31"
+  },
   "totals": {
     "live": {
       "@k1": {
