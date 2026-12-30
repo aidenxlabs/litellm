@@ -1236,7 +1236,21 @@
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "changed": {
+            "expected": {
+              "place": "F06/store",
+              "row": [
+                "2026-04-01"
+              ],
+              "column": "spend",
+              "value": "0.05"
+            },
+            "actual": "0"
+          }
+        }
+      ]
     },
     "F07": {
       "status": "unproven",
@@ -1272,7 +1286,21 @@
       "status": "unproven",
       "tests": [],
       "limits": "not run yet",
-      "defect": []
+      "defect": [
+        {
+          "changed": {
+            "expected": {
+              "place": "F12/store",
+              "row": [
+                "claude_code"
+              ],
+              "column": "mau",
+              "value": "2"
+            },
+            "actual": "1"
+          }
+        }
+      ]
     },
     "F13": {
       "status": "unproven",

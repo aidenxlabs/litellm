@@ -5,11 +5,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use litellm_domain::admin::VisibleScope;
 use litellm_domain::cost::apply::CostBreakdown;
 use litellm_domain::cost::bound::UpperBound;
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
@@ -17,12 +19,18 @@ use litellm_domain::ids::{
     ApiKeyId, CatalogVersionId, MembershipId, ModelGroupId, OrgId, RequestId, TagId, TeamId, UserId,
 };
 use litellm_domain::money::Money;
+use litellm_domain::request_log::{Outcome, RequestLogRecord};
 use litellm_domain::resource::ResourceRef;
+use litellm_domain::usage::Usage;
 use litellm_domain::usage::detail::UsageDetail;
 use litellm_infra_postgres::ids::from_uuid;
+use litellm_infra_postgres::request_log::PgAnalytics;
 use litellm_infra_postgres::revision::read_all;
-use litellm_ports::billing_import::{ImportedOperation, ImportedTag};
+use litellm_ports::billing_import::{
+    BillingImportRepo, ImportOutcome, ImportedOperation, ImportedTag,
+};
 use litellm_ports::config::RevisionVector;
+use litellm_ports::request_log::{AnalyticsQuery, DayWindow, RequestGrouping, RequestLogSink};
 use litellm_test_suite::console::console_dir;
 use litellm_test_suite::dist_dir;
 use litellm_test_suite::mcp_client::{McpTestClient, PROTOCOL_VERSION_HEADER, rpc_body};
@@ -41,8 +49,10 @@ use ulid::Ulid;
 use uuid::Uuid;
 
 use super::fixture_json;
-use super::gateway_seed::{FigureSeed, seed_figures};
+use super::gateway_seed::{FigureSeed, audit, seed_figures};
 use crate::app::admin::billing_import::contract_record;
+use crate::infra_postgres::billing::Ledger;
+use crate::infra_postgres::request_log_writer::{Mask, Writer, fast, record, start_writer};
 use crate::server::p3_wiring::{post_request, send, test_key};
 use crate::server::p6_wiring::{ADMIN_EMAIL, http, with_master_key};
 use crate::server::{Fixture, STARTUP, set};
@@ -3023,4 +3033,189 @@ impl Break {
         };
         done.unwrap().rows_affected()
     }
+}
+/// A database without a gateway: a ledger to import into and the writer of the log.
+struct Store {
+    ledger: Ledger,
+    writer: Writer,
+}
+
+impl Store {
+    async fn open(case: &str) -> Store {
+        let ledger = Ledger::open(case, 2).await;
+        let writer = start_writer(&ledger.pool, Arc::new(Mask), 64, fast());
+        Store { ledger, writer }
+    }
+
+    /// The record of a call of the ledger's team at `at`, by `user`.
+    fn call(&self, at: &str, user: Ulid) -> RequestLogRecord {
+        let started_at: jiff::Timestamp = at.parse().unwrap();
+        RequestLogRecord {
+            started_at,
+            ended_at: started_at + jiff::SignedDuration::from_secs(1),
+            org_id: Some(OrgId::new(self.ledger.tenant.org)),
+            team_id: Some(TeamId::new(self.ledger.tenant.team)),
+            user_id: Some(UserId::new(user)),
+            served_group_id: Some(self.ledger.group),
+            ..record(Outcome::Success, 200)
+        }
+    }
+
+    /// Writes `records` and everything that is counted of them; the analytics over the database.
+    async fn log(self, records: Vec<RequestLogRecord>) -> (Ledger, PgAnalytics) {
+        for record in records {
+            self.writer.sink.try_record(record, None);
+        }
+        self.writer.stop.cancel();
+        self.writer.task.await.unwrap();
+        let analytics = PgAnalytics::new(&self.ledger.pools, Duration::from_secs(5));
+        (self.ledger, analytics)
+    }
+}
+
+/// The days from `first` up to `last`, which belongs to them.
+fn days(first: &str, last: &str) -> DayWindow {
+    let last: Date = last.parse().unwrap();
+    DayWindow {
+        from: first.parse().unwrap(),
+        to: last.tomorrow().unwrap(),
+    }
+}
+
+/// What the proof says is wrong with the figure `name` in a database without a gateway.
+fn registered_in_store(name: &str) -> Vec<Difference> {
+    let known = proof().figures[name].defect.clone();
+    let in_store = known.into_iter();
+    in_store
+        .filter(|difference| layer_of(difference.place()) == STORE)
+        .collect()
+}
+
+/// The first and the last instant of a day and of a month each belong to it alone.
+#[tokio::test]
+async fn log_rollups_put_each_record_on_its_own_day() {
+    let store = Store::open("figures_log_days").await;
+    let user = store.ledger.tenant.user;
+    let records = [
+        "2026-04-01T23:59:59.999999Z",
+        "2026-04-02T00:00:00Z",
+        "2026-04-30T23:59:59.999999Z",
+        "2026-05-01T00:00:00Z",
+    ];
+    let records = records.map(|at| store.call(at, user)).to_vec();
+    let (ledger, analytics) = store.log(records).await;
+    let requests = async |first: &str, last: &str| -> Vec<(String, i64)> {
+        let scope = VisibleScope::Platform;
+        let window = days(first, last);
+        let counts = analytics.requests(&scope, window, RequestGrouping::None);
+        let counts = counts.await.unwrap().into_iter();
+        counts.map(|count| (count.day, count.requests)).collect()
+    };
+    let once = |days: &[&str]| -> Vec<(String, i64)> {
+        days.iter().map(|day| ((*day).to_owned(), 1)).collect()
+    };
+    assert_eq!(
+        requests("2026-04-01", "2026-04-30").await,
+        once(&["2026-04-01", "2026-04-02", "2026-04-30"])
+    );
+    assert_eq!(
+        requests("2026-05-01", "2026-05-31").await,
+        once(&["2026-05-01"])
+    );
+    ledger.close().await;
+}
+
+/// A record that stands for ten counts ten times in what is read from the records themselves.
+#[tokio::test]
+async fn sampled_details_are_weighted_back() {
+    let store = Store::open("figures_log_weight").await;
+    let sampled = RequestLogRecord {
+        sample_weight: 10,
+        usage_summary: Some(Usage {
+            cache_read: 100,
+            ..Usage::default()
+        }),
+        ..store.call("2026-04-10T12:00:00Z", store.ledger.tenant.user)
+    };
+    let again = RequestLogRecord {
+        request_id: RequestId::from_ulid(Ulid::new()),
+        ..sampled.clone()
+    };
+    let (ledger, analytics) = store.log(vec![sampled, again]).await;
+    let window = days("2026-04-10", "2026-04-10");
+    let found = analytics.prompt_caching(&VisibleScope::Platform, window);
+    let found = found.await.unwrap();
+    let read: Vec<(&str, i64, i64)> = found
+        .iter()
+        .map(|day| (day.day.as_str(), day.requests, day.cache_read_tokens))
+        .collect();
+    assert_eq!(read, [("2026-04-10", 20, 2000)]);
+    ledger.close().await;
+}
+
+/// A call that arrives before midnight and is let through after it is one call of one day.
+#[tokio::test]
+async fn a_request_across_midnight_is_on_one_day() {
+    let store = Store::open("figures_midnight").await;
+    make_months(&store.ledger.pool).await;
+    let tenant = store.ledger.tenant;
+    let of = (
+        OrgId::new(tenant.org),
+        TeamId::new(tenant.team),
+        store.ledger.group,
+    );
+    let at = "2026-04-02T00:00:00.1Z".parse().unwrap();
+    let (amount, provider) = (Decimal::new(5, 2), Some("openai".to_owned()));
+    let settled = settlement(of, store.ledger.price, at, amount, &provider);
+    let (importer, repo) = (audit(), &store.ledger.repo);
+    let done = repo.import_operation(&importer, &settled).await.unwrap();
+    assert_eq!(done, ImportOutcome::Imported);
+    let logged = store.call("2026-04-01T23:59:59.9Z", tenant.user);
+    let (ledger, analytics) = store.log(vec![logged]).await;
+
+    let of = |day: &str, column: &str, value: &str| Figure::new("F06/store", &[day], column, value);
+    let due = [
+        of("2026-04-01", "requests", "1"),
+        of("2026-04-01", "spend", "0.05"),
+    ];
+    let window = days("2026-04-01", "2026-04-02");
+    let found = analytics.model_insights(&VisibleScope::Platform, window, false);
+    let found: Vec<Figure> = found
+        .await
+        .unwrap()
+        .iter()
+        .flat_map(|row| {
+            [
+                of(&row.period, "requests", &row.requests.to_string()),
+                of(&row.period, "spend", &row.spend.to_string()),
+            ]
+        })
+        .collect();
+    assert_eq!(differences(&due, &found), registered_in_store("F06"));
+    ledger.close().await;
+}
+
+/// Who called in the last thirty days is a user of the month, whatever window the page is on.
+#[tokio::test]
+async fn monthly_users_are_counted_over_thirty_days() {
+    let store = Store::open("figures_monthly_users").await;
+    let (today, before) = (Ulid::new(), Ulid::new());
+    let records = vec![
+        store.call("2026-04-30T12:00:00Z", today),
+        store.call("2026-04-10T12:00:00Z", before),
+    ];
+    let (ledger, analytics) = store.log(records).await;
+    let week = days("2026-04-24", "2026-04-30");
+    let (clients, _) = analytics
+        .user_agents(&VisibleScope::Platform, week)
+        .await
+        .unwrap();
+    let of = |kind: &str, users: i64| Figure::new("F12/store", &[kind], "mau", &users.to_string());
+    let due = [of("claude_code", 2)];
+    let found = clients
+        .iter()
+        .map(|client| of(&client.client_kind, client.mau));
+    let found: Vec<Figure> = found.collect();
+    assert_eq!(differences(&due, &found), registered_in_store("F12"));
+    ledger.close().await;
 }
