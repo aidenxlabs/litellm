@@ -10,6 +10,7 @@ use std::time::SystemTime;
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::ids::OrgId;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::policy::DeploymentParams;
@@ -20,8 +21,8 @@ use litellm_infra_providers_vector::mongodb::MongoDbAdapter;
 use litellm_infra_providers_vector::opensearch::{OpenSearchAdapter, aws_target};
 use litellm_infra_providers_vector::valkey::ValkeyAdapter;
 use litellm_ports::provider::{
-    AwsCredentials, AwsSessionKeys, DeleteOutcome, PARAM_EMBEDDING_MODEL, Provider,
-    ProviderResourceRef, ResolvedCredentials, SigningError, UpstreamError, VectorQuery,
+    AwsCredentials, AwsSessionKeys, CredentialOffer, DeleteOutcome, PARAM_EMBEDDING_MODEL,
+    Provider, ProviderResourceRef, ResolvedCredentials, SigningError, UpstreamError, VectorQuery,
     VectorStoresProvider,
 };
 use litellm_protocol::vector_stores::{SearchRequest, SearchResponse};
@@ -739,7 +740,8 @@ async fn opensearch_without_a_region_or_on_a_serverless_per_account_endpoint_is_
 async fn opensearch_takes_no_api_key_and_refuses_a_header_credential_before_sending() {
     let server = RecordingServer::start().await.unwrap();
     let adapter = OpenSearchAdapter::new(&deps());
-    assert!(!adapter.takes_stored_api_key());
+    let offers = adapter.credentials();
+    assert!(!CredentialOffer::takes(&offers, CredentialKind::ApiKey));
     let t = target("opensearch", &server.base_url(), &[REGION]);
     let error = search(&adapter, &t, STORE, json!({"query": "q"}), &bearer())
         .await

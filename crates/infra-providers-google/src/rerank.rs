@@ -24,7 +24,7 @@ use crate::{
 /// `eu`), `global` when absent. It is not the model's Vertex AI location.
 pub const PARAM_RANKING_LOCATION: &str = "ranking_location";
 const DEFAULT_LOCATION: &str = "global";
-const LOCATIONS: [&str; 3] = ["global", "us", "eu"];
+pub(crate) const LOCATIONS: [&str; 3] = ["global", "us", "eu"];
 const MODEL_PREFIX: &str = "semantic-ranker";
 const MAX_RECORDS: usize = 1000;
 const QUERY_RECORDS: u64 = 100;

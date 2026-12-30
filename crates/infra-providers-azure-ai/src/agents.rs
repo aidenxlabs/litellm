@@ -55,6 +55,7 @@ use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::UsageSource;
 use litellm_infra_cloud_auth::CloudAuthError;
@@ -76,10 +77,10 @@ use litellm_infra_providers_core::send::Sender;
 use litellm_infra_providers_core::transport::PodRoute;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
-    Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
-    FrozenBody, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderOffer, ProviderPorts, ResolvedCredentials, ResponsesProvider, TokenSourceError,
-    UpstreamError, upstream_model_of,
+    Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, CredentialOffer,
+    DeploymentField, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest, Need, Outcome,
+    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    ResolvedCredentials, ResponsesProvider, TokenSourceError, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{Extra, chat, responses};
 use litellm_util::secret::SecretValue;
@@ -642,6 +643,17 @@ fn responses_credentials(
 }
 
 impl Provider for AzureAiAgentsAdapter {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![
+            CredentialOffer::of(CredentialKind::AzureClientSecret),
+            CredentialOffer::access_token(),
+        ]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::text(VERSION_KEY, Need::Optional)]
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
     }

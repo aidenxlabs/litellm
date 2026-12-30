@@ -6,6 +6,7 @@ use std::fmt;
 
 use crate::error::ErrorRule;
 use globset::GlobMatcher;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::policy::DeploymentParams;
 use litellm_domain::usage::UsageSource;
 use litellm_domain::usage::detail::EndpointFamily;
@@ -482,6 +483,10 @@ pub struct AuthSpec {
     /// deployment (design §7.3.5, user ruling 28 of 2026-12-04). Built-in header specs only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal_connection: bool,
+    /// The stored credentials a deployment may use, the usual one first, where that is not a plain
+    /// key alone. Built-in specs only: the gateway sends a cloud token to no vendor it does not know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<CredentialSpec>,
     #[serde(default)]
     pub static_headers: BTreeMap<String, String>,
     /// A protocol whose endpoint takes the key under another header (deepseek `/anthropic`).
@@ -495,6 +500,41 @@ pub struct AuthSpec {
     pub embeddings: Option<ProtocolAuth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_completion: Option<ProtocolAuth>,
+}
+
+/// One of `auth.credentials`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialSpec {
+    #[serde(with = "credential_kind")]
+    pub kind: CredentialKind,
+    /// The stored key is an access token, not the key the vendor's console gives.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub access_token: bool,
+}
+
+/// A credential kind by the name the management API gives it.
+mod credential_kind {
+    use litellm_domain::credential::CredentialKind;
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        kind: &CredentialKind,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(kind.name())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<CredentialKind, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        CredentialKind::ALL
+            .into_iter()
+            .find(|kind| kind.name() == name)
+            .ok_or_else(|| D::Error::custom("not a credential kind"))
+    }
 }
 
 /// The header auth of one protocol; its static headers are sent besides the spec-wide ones.
@@ -1629,6 +1669,10 @@ pub enum SpecError {
         "auth.personal_connection is only for built-in specs with a required header key and no base url override"
     )]
     PersonalConnectionNotAllowed,
+    #[error(
+        "auth.credentials is only for built-in specs with a key that is no personal connection"
+    )]
+    CredentialsNotAllowed,
     // Rule 4: parameters.
     #[error("`{name}` is not a {protocol} parameter")]
     UnknownParam {

@@ -9,7 +9,7 @@ use litellm_app::UlidGen;
 use litellm_app::admin::credentials::{CredentialDraft, CredentialsAdmin};
 use litellm_app::admin::models::{
     DeploymentDraft, DeploymentRow, GroupDraft, GroupRecord, ModelsAdmin, ProviderEntry,
-    ReachabilityProbe,
+    ReachabilityProbe, RegistryDirectory,
 };
 use litellm_app::admin::routing::RoutingAdmin;
 use litellm_app::admin::settings::SettingsAdmin;
@@ -34,6 +34,7 @@ use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_secrets::KeyRing;
 use litellm_ports::admin::ProviderDirectory;
 use litellm_ports::config::{ConfigSnapshotData, SnapshotSource};
+use litellm_ports::provider::{CallerCredential, CredentialOffer, ProviderId};
 use litellm_ports::secrets::{KekId, KekStore};
 use litellm_ports::tenancy::{Actor, NewOrg, NewTeam};
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
@@ -79,6 +80,18 @@ impl ProviderDirectory for Directory {
         deployment.provider == "openai"
     }
 
+    fn credentials(&self, _provider: &str) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::ApiKey)]
+    }
+
+    fn missing_fields(
+        &self,
+        _deployment: &DeploymentRow,
+        _credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     fn providers(&self) -> Vec<ProviderEntry> {
         vec![
             ProviderEntry {
@@ -86,12 +99,18 @@ impl ProviderDirectory for Directory {
                 display_name: "Ollama".to_owned(),
                 base_url: None,
                 aliases: Vec::new(),
+                credentials: vec![CredentialOffer::of(CredentialKind::ApiKey)],
+                deployment_fields: Vec::new(),
+                caller_credential: CallerCredential::Deployment,
             },
             ProviderEntry {
                 id: "openai".to_owned(),
                 display_name: "OpenAI".to_owned(),
                 base_url: Some("https://api.openai.com/v1".to_owned()),
                 aliases: vec!["aiohttp_openai".to_owned()],
+                credentials: vec![CredentialOffer::of(CredentialKind::ApiKey)],
+                deployment_fields: Vec::new(),
+                caller_credential: CallerCredential::Deployment,
             },
         ]
     }
@@ -142,6 +161,20 @@ impl Rig {
     /// `priced` says whether the catalog prices every model on every family but video: it decides
     /// whether a deployment may declare extra endpoints. Only `VIDEO_MODEL` is priced for video.
     pub(super) async fn new(case: &str, priced: bool) -> Rig {
+        Rig::with(case, priced, Arc::new(Directory)).await
+    }
+
+    /// [`Rig::new`] with the adapters the server registers and one alias, for what the adapters
+    /// themselves declare.
+    pub(super) async fn of_the_server(case: &str) -> Rig {
+        let registry = crate::infra_providers::p5_assembly::server_registry();
+        let vertex = ProviderId("vertex_ai".to_owned());
+        let aliases = std::collections::BTreeMap::from([("vertex".to_owned(), vertex)]);
+        let directory = RegistryDirectory::new(Arc::new(registry), aliases);
+        Rig::with(case, false, Arc::new(directory)).await
+    }
+
+    async fn with(case: &str, priced: bool, directory: Arc<dyn ProviderDirectory>) -> Rig {
         let db = TestDb::fresh(case).unwrap();
         let pool = db.pool().await.unwrap();
         let pools = PgPools::connect(&PoolsConfig {
@@ -206,7 +239,7 @@ impl Rig {
             PgModelAdminRepo::new(&pools),
             tenancy(),
             UlidGen,
-            Arc::new(Directory),
+            Arc::clone(&directory),
             Arc::new(
                 move |_owner: Option<OrgId>,
                       _provider: &str,
@@ -232,7 +265,7 @@ impl Rig {
             PgKekStore::new(&pools),
             tenancy(),
             UlidGen,
-            Arc::new(Directory),
+            directory,
         );
         let routing = RoutingAdmin::new(
             PgModelAdminRepo::new(&pools),

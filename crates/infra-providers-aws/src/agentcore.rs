@@ -39,6 +39,7 @@ use http::header::CONTENT_TYPE;
 use http::{HeaderName, HeaderValue, Method};
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::{Usage, UsageSource};
 use litellm_infra_providers_core::adapter::BuildError;
@@ -48,10 +49,10 @@ use litellm_infra_providers_core::agent_chat::{
 };
 use litellm_infra_providers_core::exchange::{malformed, sent_failure};
 use litellm_ports::provider::{
-    Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
-    FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderOffer, ProviderPorts, ResolvedCredentials, UnaryResult, UpstreamError,
-    upstream_model_of,
+    Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, CredentialOffer,
+    DeploymentField, DeploymentView, FamilyPorts, FrozenRequest, Need, Outcome, ParamMatrix,
+    Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials,
+    UnaryResult, UpstreamError, upstream_model_of,
 };
 use litellm_ports::search::SearchProvider;
 use litellm_protocol::a2a::result_text;
@@ -60,8 +61,8 @@ use litellm_util::secret::SecretValue;
 use serde_json::{Map, Value, json};
 
 use crate::decider::{SERVICE, SESSION_HEADER, runtime_checked, session_id};
-use crate::transport::{Attempt, Host, Wire, encode_segment};
-use crate::{BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, PROVEN_ZERO, refused};
+use crate::transport::{Attempt, Host, Wire, encode_segment, lacks_region, missing_region};
+use crate::{BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, PARAM_REGION, PROVEN_ZERO, refused};
 
 pub const PROVIDER_ID: &str = "agentcore";
 const SESSION_PREFIX: &str = "litellm-session-";
@@ -447,6 +448,31 @@ impl AgentCoreAdapter {
 }
 
 impl Provider for AgentCoreAdapter {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![
+            CredentialOffer::of(CredentialKind::Aws),
+            CredentialOffer::access_token(),
+        ]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::text(PARAM_REGION, Need::Conditional)]
+    }
+
+    /// A deployment serves the chat of a runtime or the search of a gateway, which are at two
+    /// endpoint families: the region is missing when it can be told of neither.
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        if credential == Some(CredentialKind::Aws) && lacks_region(Host::AgentCoreGateway, d) {
+            missing_region(Host::AgentCore, d)
+        } else {
+            Vec::new()
+        }
+    }
+
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {
         self.aws.credentials_for(key)
     }

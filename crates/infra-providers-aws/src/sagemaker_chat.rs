@@ -38,23 +38,27 @@ use litellm_domain::cost::bound::{
     BilledUnits, PRICE_MISSING, Unboundable, UpperBound, require_prices,
 };
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::normalize::OpenAiChatUsage;
 use litellm_domain::usage::{Usage, UsageSource};
 use litellm_ports::provider::{
-    Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
-    FrozenBody, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderOffer, ProviderPorts, ResolvedCredentials, UpstreamError, upstream_model_of,
+    Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, CredentialOffer,
+    DeploymentField, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest, Need, Outcome,
+    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    ResolvedCredentials, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::chat;
 use serde_json::{Map, Value, json};
 
 use crate::bound::fail;
 use crate::event_stream::{Accepted, Dialect, Event};
-use crate::transport::{ACCEPT_EVENT_STREAM, ACCEPT_JSON, Attempt, Host, Wire, encode_segment};
+use crate::transport::{
+    ACCEPT_EVENT_STREAM, ACCEPT_JSON, Attempt, Host, Wire, encode_segment, missing_region,
+};
 use crate::{
-    BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, Meta, TOKENIZER, check_params, malformed,
-    refused, sent_failure,
+    BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, Meta, PARAM_REGION, TOKENIZER, check_params,
+    malformed, refused, sent_failure,
 };
 
 pub const CHAT_ID: &str = "sagemaker_chat";
@@ -521,6 +525,25 @@ impl Dialect for PayloadStream {
 }
 
 impl Provider for SagemakerChatAdapter {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::Aws)]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_REGION, Need::Conditional),
+            DeploymentField::text(PARAM_INFERENCE_COMPONENT, Need::Optional),
+        ]
+    }
+
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        _: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        missing_region(Host::SageMaker, d)
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(self.variant.id().to_owned())
     }

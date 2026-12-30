@@ -14,7 +14,8 @@ use litellm_domain::ids::{CredentialId, UserId};
 use litellm_domain::secret_ref::SecretField;
 use litellm_ports::config::{CredentialRow, DeploymentRow};
 use litellm_ports::provider::{
-    CallerCredential, Provider, ProviderId, ProviderRegistry, ResolvedCredentials, TokenSource,
+    CallerCredential, CredentialOffer, Provider, ProviderId, ProviderRegistry, ResolvedCredentials,
+    TokenSource,
 };
 use litellm_util::secret::SecretValue;
 
@@ -116,15 +117,20 @@ impl ProviderCredentials {
             .map(|ports| ports.provider())
     }
 
-    /// A stored api `key` as the provider's adapter sends it. An adapter that takes no stored api
-    /// key refuses it.
+    /// A stored api `key` as the provider's adapter sends it, for a request that is not a
+    /// deployment's. An adapter whose stored credentials are of other kinds refuses it; one that
+    /// declares none, or the settings users connect their own accounts by, still formats it.
     pub fn format(
         &self,
         provider: &str,
         key: &SecretValue,
     ) -> Result<ResolvedCredentials, AppError> {
         let adapter = self.provider(provider).ok_or(NO_ADAPTER)?;
-        if !adapter.takes_stored_api_key() {
+        let offers = adapter.credentials();
+        if adapter.caller_credential() == CallerCredential::Deployment
+            && !offers.is_empty()
+            && !CredentialOffer::takes(&offers, CredentialKind::ApiKey)
+        {
             tracing::error!(
                 provider,
                 "the provider takes no stored api key; configure a credential kind it serves"
@@ -173,20 +179,24 @@ impl ProviderCredentials {
             return Self::without_credential(provider, d).await;
         };
         let row = self.store.row(d, id).ok_or(NO_CREDENTIAL_ROW)?;
+        let offers = provider.credentials();
+        if offers.is_empty() {
+            return Ok(ResolvedCredentials::None);
+        }
+        if !CredentialOffer::takes(&offers, row.kind) {
+            tracing::error!(
+                credential = %row.id,
+                kind = row.kind.name(),
+                provider = %d.provider,
+                "the provider takes no stored credential of this kind"
+            );
+            return Err(KIND_REFUSED);
+        }
         if let Some(source) = self.sources.get(&row.kind) {
             return source.resolve(&row, d).await.map_err(|error| {
                 tracing::error!(credential = %row.id, %error, "a credential source failed");
                 AppError::Internal(error.0)
             });
-        }
-        if !provider.takes_stored_api_key() {
-            tracing::error!(
-                credential = %row.id,
-                kind = row.kind.name(),
-                provider = %d.provider,
-                "the provider takes no stored api key; configure a credential kind it serves"
-            );
-            return Err(KIND_REFUSED);
         }
         let payload = self.store.open(&row).await?;
         let key = self.api_key(&row, payload).await?;

@@ -9,15 +9,17 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::usage::Usage;
 pub use litellm_infra_providers_core::adapter::BuildError;
 use litellm_infra_providers_core::adapter::{CompatAdapter, CompatDeps, build_builtin};
 use litellm_infra_providers_core::quirks::QuirkRegistry;
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CompletionProvider, CostBoundProvider,
-    DeploymentView, EmbeddingsProvider, FamilyPorts, FrozenRequest, ListedModel,
-    ModelListingProvider, Protocol, Provider, ProviderId, ProviderOffer, ProviderPorts,
-    ResolvedCredentials, ResponsesProvider, UpstreamError, upstream_model_of,
+    CredentialOffer, DeploymentField, DeploymentView, EmbeddingsProvider, FamilyPorts,
+    FrozenRequest, ListedModel, ModelListingProvider, Need, Protocol, Provider, ProviderId,
+    ProviderOffer, ProviderPorts, ResolvedCredentials, ResponsesProvider, UpstreamError,
+    upstream_model_of,
 };
 use litellm_protocol::{chat, completions, embeddings, responses};
 use litellm_util::secret::SecretValue;
@@ -43,6 +45,12 @@ pub trait Scheme: Send + Sync + 'static {
         client_version: Option<&str>,
     ) -> Result<Url, UpstreamError>;
 
+    /// [`Provider::credentials`].
+    fn stored_credentials() -> Vec<CredentialOffer>;
+
+    /// [`Provider::deployment_fields`].
+    fn deployment_fields() -> Vec<DeploymentField>;
+
     /// The credentials the compat adapter sends in place of `credentials`, when they differ.
     fn credentials(credentials: &ResolvedCredentials) -> Option<ResolvedCredentials>;
 }
@@ -60,6 +68,18 @@ impl Scheme for OpenAi {
         _client_version: Option<&str>,
     ) -> Result<Url, UpstreamError> {
         Ok(d.base_url.clone())
+    }
+
+    fn stored_credentials() -> Vec<CredentialOffer> {
+        vec![
+            CredentialOffer::of(CredentialKind::ApiKey),
+            CredentialOffer::of(CredentialKind::WorkloadIdentity)
+                .with_choices(&[("provider", &[crate::OPENAI_ID])]),
+        ]
+    }
+
+    fn deployment_fields() -> Vec<DeploymentField> {
+        Vec::new()
     }
 
     fn credentials(_credentials: &ResolvedCredentials) -> Option<ResolvedCredentials> {
@@ -80,6 +100,20 @@ impl Scheme for Azure {
         client_version: Option<&str>,
     ) -> Result<Url, UpstreamError> {
         azure::base_url(d, target, credentials, client_version)
+    }
+
+    fn stored_credentials() -> Vec<CredentialOffer> {
+        vec![
+            CredentialOffer::of(CredentialKind::AzureApiKey),
+            CredentialOffer::of(CredentialKind::AzureClientSecret),
+        ]
+    }
+
+    fn deployment_fields() -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(azure::VERSION_KEY, Need::Optional),
+            DeploymentField::text(azure::RESPONSES_VERSION_KEY, Need::Optional),
+        ]
     }
 
     fn credentials(credentials: &ResolvedCredentials) -> Option<ResolvedCredentials> {
@@ -199,6 +233,14 @@ pub fn tokenizer_for(model: &str) -> Option<&'static str> {
 }
 
 impl<S: Scheme> Provider for Adapter<S> {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        S::stored_credentials()
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        S::deployment_fields()
+    }
+
     fn credentials_for(
         &self,
         key: &litellm_util::secret::SecretValue,

@@ -36,8 +36,11 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use http::Method;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
-use litellm_ports::provider::{DeploymentView, ResolvedCredentials, UpstreamError};
+use litellm_ports::provider::{
+    CredentialOffer, DeploymentField, DeploymentView, Need, ResolvedCredentials, UpstreamError,
+};
 use litellm_protocol::chat;
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
@@ -385,6 +388,18 @@ fn generation(reply: Reply) -> Result<Generation, UpstreamError> {
 }
 
 impl Backend for Oci {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::OciApiKey)]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_COMPARTMENT_ID, Need::Required),
+            DeploymentField::choice(PARAM_SERVING_MODE, &[ON_DEMAND, DEDICATED], Need::Optional),
+            DeploymentField::text(PARAM_ENDPOINT_ID, Need::Optional),
+        ]
+    }
+
     fn id(&self) -> &'static str {
         PROVIDER_ID
     }

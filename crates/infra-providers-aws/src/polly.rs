@@ -16,23 +16,27 @@ use litellm_domain::cost::bound::{
     require_prices, unit_upper_bound,
 };
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::money::Quantity;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::{ServiceUnit, Usage, UsageSource};
 use litellm_infra_providers_core::adapter::BuildError;
 use litellm_ports::media::{MediaBody, bound_inputs};
 use litellm_ports::provider::{
-    AudioProvider, Call, CallResult, Capabilities, CostBoundProvider, DeploymentView, FamilyPorts,
-    FrozenBody, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderOffer, ProviderPorts, UnaryResult, Upload, UpstreamError, upstream_model_of,
+    AudioProvider, Call, CallResult, Capabilities, CostBoundProvider, CredentialOffer,
+    DeploymentField, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest, Need, Outcome,
+    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    UnaryResult, Upload, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::audio;
 use serde_json::{Map, Value, json};
 
 use crate::bound::fail;
 use crate::s3::require_sigv4;
-use crate::transport::{Attempt, Host, Wire};
-use crate::{BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, check_params, malformed, refused};
+use crate::transport::{Attempt, Host, Wire, missing_region};
+use crate::{
+    BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, PARAM_REGION, check_params, malformed, refused,
+};
 
 pub const PROVIDER_ID: &str = "aws_polly";
 /// Statuses SynthesizeSpeech documents as rejections before execution, so not billed (user ruling
@@ -305,6 +309,22 @@ impl PollyAdapter {
 }
 
 impl Provider for PollyAdapter {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::Aws)]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::text(PARAM_REGION, Need::Conditional)]
+    }
+
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        _: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        missing_region(Host::Polly, d)
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
     }

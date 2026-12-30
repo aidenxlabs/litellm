@@ -55,17 +55,19 @@ use litellm_domain::cost::bound::{
     require_prices, unit_upper_bound,
 };
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
+use litellm_domain::router::policy::CAPTURE_PLACEHOLDER;
 use litellm_domain::usage::{ServiceUnit, Usage, UsageSource};
 use litellm_infra_providers_core::form::{Form, MAX_UPLOAD_BYTES, read_parts};
 use litellm_infra_providers_core::services::transcript_usage;
 use litellm_infra_providers_core::spec::ServiceUnits;
 use litellm_ports::media::{MediaBody, bound_inputs};
 use litellm_ports::provider::{
-    AudioProvider, Call, CallResult, Capabilities, CostBoundProvider, DeploymentView, FamilyPorts,
-    FrozenBody, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderPorts, RerankProvider, ResolvedCredentials, UnaryResult, Upload, UpstreamError,
-    upstream_model_of,
+    AudioProvider, Call, CallResult, Capabilities, CostBoundProvider, CredentialOffer,
+    DeploymentField, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest, Need, Outcome,
+    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, RerankProvider,
+    ResolvedCredentials, UnaryResult, Upload, UpstreamError, blank_param, upstream_model_of,
 };
 use litellm_protocol::{Extra, audio, chat, embeddings, rerank};
 use litellm_util::secret::SecretValue;
@@ -214,6 +216,42 @@ async fn exchange(
     };
     let bytes = rest.exchange(attempt, request, MAX_RESPONSE_BYTES).await?;
     json_of(&bytes)
+}
+
+fn stored_credentials() -> Vec<CredentialOffer> {
+    vec![
+        CredentialOffer::of(CredentialKind::IbmIam),
+        CredentialOffer::access_token(),
+    ]
+}
+
+fn deployment_fields() -> Vec<DeploymentField> {
+    vec![
+        DeploymentField::text(PARAM_PROJECT_ID, Need::Conditional),
+        DeploymentField::text(PARAM_SPACE_ID, Need::Conditional),
+        DeploymentField::text(PARAM_API_VERSION, Need::Optional),
+    ]
+}
+
+/// What a call is refused for: a plain model without a project and a space, either of which will do,
+/// so the first is named, and a parameter that is set to nothing, which [`parameter`] refuses. A
+/// `deployment/` model, which one of a wildcard group may be, is called without the first two.
+fn missing_params(d: &DeploymentView<'_>) -> Vec<&'static str> {
+    let model = upstream_model_of(d.row, d.captured_model);
+    let may_be_deployed =
+        model.starts_with(DEPLOYMENT_PREFIX) || model.contains(CAPTURE_PLACEHOLDER);
+    if !may_be_deployed && blank_param(d, PARAM_PROJECT_ID) && blank_param(d, PARAM_SPACE_ID) {
+        return vec![PARAM_PROJECT_ID];
+    }
+    let read: &[&'static str] = if may_be_deployed {
+        &[PARAM_API_VERSION]
+    } else {
+        &[PARAM_PROJECT_ID, PARAM_SPACE_ID, PARAM_API_VERSION]
+    };
+    read.iter()
+        .copied()
+        .filter(|name| d.provider_params.get(*name).is_some_and(String::is_empty))
+        .collect()
 }
 
 fn bearer(key: &SecretValue) -> ResolvedCredentials {
@@ -414,6 +452,22 @@ fn text_generation(reply: GenerationReply) -> Result<Generation, UpstreamError> 
 }
 
 impl Backend for Watsonx {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        stored_credentials()
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        deployment_fields()
+    }
+
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        _: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        missing_params(d)
+    }
+
     fn id(&self) -> &'static str {
         PROVIDER_ID
     }
@@ -513,6 +567,22 @@ impl Backend for Watsonx {
 }
 
 impl Backend for WatsonxText {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        stored_credentials()
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        deployment_fields()
+    }
+
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        _: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        missing_params(d)
+    }
+
     fn id(&self) -> &'static str {
         TEXT_PROVIDER_ID
     }

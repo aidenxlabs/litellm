@@ -35,9 +35,9 @@ use litellm_infra_providers_core::transport::PodRoute;
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::provider::{
     Call, CallResult, CallerCredential, Capabilities, ChatProvider, CostBoundProvider,
-    DeploymentView, FamilyPorts, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet,
-    Provider, ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials, StreamItem,
-    UpstreamError,
+    CredentialOffer, DeploymentField, DeploymentView, FamilyPorts, FrozenRequest, Need, Outcome,
+    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    ResolvedCredentials, StreamItem, UpstreamError,
 };
 use litellm_protocol::a2a::unsent_params;
 use litellm_protocol::chat;
@@ -49,6 +49,9 @@ use url::Url;
 pub const PROVIDER_ID: &str = "microsoft_365_copilot";
 /// The Microsoft Graph beta base the reference calls (`MICROSOFT_GRAPH_BETA_BASE`).
 pub const GRAPH_BETA_BASE: &str = "https://graph.microsoft.com/beta";
+/// Deployment parameter: the MCP server whose delegated Microsoft Graph authorization of the
+/// calling user the server resolves the credentials of a call from.
+pub const PARAM_MCP_SERVER: &str = "mcp_server";
 /// Deployment parameter: the IANA time zone sent as `locationHint.timeZone`.
 pub const PARAM_TIME_ZONE: &str = "time_zone";
 /// The reference's default time zone (`MICROSOFT_365_COPILOT_DEFAULT_TIME_ZONE`).
@@ -419,6 +422,18 @@ fn one_chunk(
 }
 
 impl Provider for Microsoft365CopilotAdapter {
+    /// Every call is made with the caller's own delegated token.
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        Vec::new()
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_MCP_SERVER, Need::Required),
+            DeploymentField::text(PARAM_TIME_ZONE, Need::Optional),
+        ]
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
     }

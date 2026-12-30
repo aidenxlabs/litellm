@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use litellm_app::admin::models::{DeploymentRow, ProviderEntry, RegistryDirectory};
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::ids::{DeploymentId, ModelGroupId};
 use litellm_domain::router::policy::{DeploymentParams, Endpoint};
 use litellm_ports::admin::ProviderDirectory;
-use litellm_ports::provider::{ProviderId, ProviderRegistry};
+use litellm_ports::provider::{CallerCredential, CredentialOffer, ProviderId, ProviderRegistry};
 use ulid::Ulid;
 use url::Url;
 
@@ -98,6 +99,9 @@ fn registry_directory_lists_what_each_adapter_offers() {
             display_name: "Mistral AI".to_owned(),
             base_url: Some("https://api.acme.test/v1".to_owned()),
             aliases: Vec::new(),
+            credentials: vec![CredentialOffer::of(CredentialKind::ApiKey)],
+            deployment_fields: Vec::new(),
+            caller_credential: CallerCredential::Deployment,
         }]
     );
 }

@@ -13,11 +13,13 @@ use litellm_api_http::mcp::public::{IpLimiter, PublicRateLimit};
 use litellm_app::admin::public_catalog::{
     BLOG_POSTS_TTL, PublicCatalog, agent_fields, endpoints, overlay_prices, parse_rss,
 };
+use litellm_domain::credential::CredentialKind;
 use litellm_infra_catalog::public_documents::HttpDocument;
 use litellm_infra_postgres::catalog::PgPublicCostMap;
 use litellm_infra_postgres::settings::PgSettingsRepo;
 use litellm_ports::admin::{ProviderDirectory, ProviderEntry, RemoteDocument, RemoteDocumentError};
 use litellm_ports::config::DeploymentRow;
+use litellm_ports::provider::{CallerCredential, CredentialOffer};
 use serde_json::{Value, json};
 
 use super::admin_identity::AdminRig;
@@ -39,6 +41,18 @@ impl ProviderDirectory for Directory {
         false
     }
 
+    fn credentials(&self, _provider: &str) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::ApiKey)]
+    }
+
+    fn missing_fields(
+        &self,
+        _deployment: &DeploymentRow,
+        _credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     fn providers(&self) -> Vec<ProviderEntry> {
         ["openai", "azure", "anthropic"]
             .into_iter()
@@ -47,6 +61,9 @@ impl ProviderDirectory for Directory {
                 display_name: id.to_owned(),
                 base_url: None,
                 aliases: Vec::new(),
+                credentials: vec![CredentialOffer::of(CredentialKind::ApiKey)],
+                deployment_fields: Vec::new(),
+                caller_credential: CallerCredential::Deployment,
             })
             .collect()
     }

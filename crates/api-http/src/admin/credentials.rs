@@ -9,7 +9,7 @@ use axum::extract::{Path, Request, State};
 use axum::response::Response;
 use axum::routing::get;
 use litellm_app::admin::credentials::{CredentialDraft, CredentialMeta, CredentialsFlows};
-use litellm_domain::credential::{CredentialKind, PayloadField, PayloadInput};
+use litellm_domain::credential::{CredentialKind, PayloadField, PayloadInput, PayloadNeed};
 use litellm_domain::ids::{CredentialId, OrgId};
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
@@ -229,6 +229,9 @@ async fn kinds(_caller: AdminCaller) -> Response {
 fn kind_view(kind: CredentialKind) -> CredentialKindView {
     CredentialKindView {
         kind: kind.name().to_owned(),
+        creatable: kind.creatable(),
+        gateway_only: kind.gateway_only(),
+        general: kind.general(),
         needs_origins: kind.needs_origins(),
         fields: kind.payload_fields().iter().map(field_view).collect(),
     }
@@ -245,7 +248,11 @@ fn field_view(field: &PayloadField) -> CredentialFieldView {
     CredentialFieldView {
         name: field.name.to_owned(),
         input,
-        required: field.required,
+        need: match field.need {
+            PayloadNeed::Required => CredentialFieldNeed::Required,
+            PayloadNeed::OwnIdentity => CredentialFieldNeed::OwnIdentity,
+            PayloadNeed::Optional => CredentialFieldNeed::Optional,
+        },
         secret: field.secret,
         options: options.iter().map(|option| (*option).to_owned()).collect(),
         only_with: field.only_with.map(|(of, option)| CredentialFieldChoice {
@@ -294,6 +301,16 @@ pub enum CredentialFieldInput {
     Choice,
 }
 
+/// Whether a payload the field applies to is refused without it.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialFieldNeed {
+    Required,
+    /// Left out together with the others of its kind, the identity of the gateway's host is used.
+    OwnIdentity,
+    Optional,
+}
+
 /// The option of another field of the payload.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct CredentialFieldChoice {
@@ -306,8 +323,7 @@ pub struct CredentialFieldChoice {
 pub struct CredentialFieldView {
     pub name: String,
     pub input: CredentialFieldInput,
-    /// Whether a payload it applies to is refused without it.
-    pub required: bool,
+    pub need: CredentialFieldNeed,
     pub secret: bool,
     pub options: Vec<String>,
     /// The option the field applies to; a payload with another one is refused with it.
@@ -318,6 +334,12 @@ pub struct CredentialFieldView {
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct CredentialKindView {
     pub kind: String,
+    /// Whether a credential of the kind is created with this API.
+    pub creatable: bool,
+    /// Whether only the gateway itself, and no organization, has credentials of the kind.
+    pub gateway_only: bool,
+    /// Whether something else than a model provider uses a credential of the kind.
+    pub general: bool,
     /// Whether a credential of the kind has to name the origins it may be sent to.
     pub needs_origins: bool,
     pub fields: Vec<CredentialFieldView>,

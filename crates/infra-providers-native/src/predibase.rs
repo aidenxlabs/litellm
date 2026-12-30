@@ -26,7 +26,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use http::Method;
 use litellm_domain::router::UpstreamErrorClass;
-use litellm_ports::provider::{ResolvedCredentials, UpstreamError};
+use litellm_ports::provider::{DeploymentField, Need, ResolvedCredentials, UpstreamError};
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -119,6 +119,10 @@ fn parameters(job: &Job<'_>, cap: u64) -> Result<Value, UpstreamError> {
 }
 
 impl Backend for Predibase {
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::text(PARAM_TENANT_ID, Need::Required)]
+    }
+
     fn id(&self) -> &'static str {
         PROVIDER_ID
     }

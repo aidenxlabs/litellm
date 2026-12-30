@@ -19,8 +19,8 @@ pub const DEFAULT_API_VERSION: &str =
     litellm_domain::passthrough::provider::AZURE_DEFAULT_API_VERSION;
 pub const DEFAULT_RESPONSES_API_VERSION: &str = "preview";
 const API_VERSION_PARAM: &str = litellm_domain::passthrough::provider::AZURE_API_VERSION_QUERY;
-const VERSION_KEY: &str = litellm_domain::passthrough::provider::PARAM_API_VERSION;
-const RESPONSES_VERSION_KEY: &str = "responses_api_version";
+pub(crate) const VERSION_KEY: &str = litellm_domain::passthrough::provider::PARAM_API_VERSION;
+pub(crate) const RESPONSES_VERSION_KEY: &str = "responses_api_version";
 
 /// What a URL addresses: a model deployment (chat, completions, embeddings) or the resource
 /// itself (Responses, model listing).

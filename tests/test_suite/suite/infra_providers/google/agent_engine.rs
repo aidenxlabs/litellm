@@ -5,9 +5,10 @@
 //! (transformation and SSE iterator); doc example, not recorded.
 
 use litellm_domain::cost::bound::PRICE_REQUIRED;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::ids::OrgId;
 use litellm_infra_providers_google::agent_engine::{ALIAS, AgentEngineAdapter, PROVIDER_ID};
-use litellm_ports::provider::TokenSourceError;
+use litellm_ports::provider::{CredentialOffer, TokenSourceError};
 
 use super::super::agent_platforms::prices;
 use super::*;
@@ -261,7 +262,8 @@ fn a_client_key_is_an_access_token_and_a_stored_key_is_not_taken() {
         adapter.credentials_for(&SecretValue::new(TOKEN)),
         Some(ResolvedCredentials::GcpToken(_))
     ));
-    assert!(!adapter.takes_stored_api_key());
+    let offers = adapter.credentials();
+    assert!(!CredentialOffer::takes(&offers, CredentialKind::ApiKey));
     assert_eq!(adapter.id().0, PROVIDER_ID);
     assert_eq!(ALIAS, "vertex_ai/agent_engine");
 }

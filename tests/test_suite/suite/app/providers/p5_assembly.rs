@@ -17,9 +17,9 @@ use litellm_domain::router::policy::{DeploymentParams, Endpoint};
 use litellm_domain::secret_ref::SecretField;
 use litellm_ports::config::{CredentialRow, DeploymentRow};
 use litellm_ports::provider::{
-    CallerCredential, Capabilities, CostBoundProvider, DeploymentView, FrozenRequest, Provider,
-    ProviderId, ProviderPorts, ProviderRegistry, RegistryError, ResolvedCredentials, TokenSource,
-    TokenSourceError,
+    CallerCredential, Capabilities, CostBoundProvider, CredentialOffer, DeploymentField,
+    DeploymentView, FrozenRequest, Need, Provider, ProviderId, ProviderPorts, ProviderRegistry,
+    RegistryError, ResolvedCredentials, TokenSource, TokenSourceError,
 };
 use litellm_ports::secrets::{KekId, SealedRecord};
 use litellm_util::secret::SecretValue;
@@ -31,6 +31,7 @@ const CLIENT_KEY: &str = "client-secret-value";
 
 struct Fake {
     id: &'static str,
+    offers: &'static [CredentialKind],
     host: bool,
     host_polled: Arc<AtomicUsize>,
 }
@@ -49,6 +50,14 @@ impl Provider for Fake {
             name: http::HeaderName::from_static("x-fake"),
             value: SecretValue::new(format!("{}:{}", self.id, key.expose())),
         })
+    }
+
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        self.offers
+            .iter()
+            .copied()
+            .map(CredentialOffer::of)
+            .collect()
     }
 
     fn host_credentials<'a>(
@@ -97,6 +106,7 @@ fn ports(fake: Fake) -> ProviderPorts {
 struct Store {
     rows: Vec<CredentialRow>,
     payload: fn() -> CredentialPayload,
+    opened: Arc<AtomicUsize>,
 }
 
 impl CredentialStore for Store {
@@ -111,7 +121,10 @@ impl CredentialStore for Store {
         &'a self,
         _: &'a CredentialRow,
     ) -> BoxFuture<'a, Result<CredentialPayload, AppError>> {
-        Box::pin(async move { Ok((self.payload)()) })
+        Box::pin(async move {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            Ok((self.payload)())
+        })
     }
 
     fn secret<'a>(
@@ -197,6 +210,7 @@ fn deployment(
 struct Setup {
     creds: ProviderCredentials,
     host_polled: Arc<AtomicUsize>,
+    opened: Arc<AtomicUsize>,
 }
 
 fn setup(
@@ -205,9 +219,23 @@ fn setup(
     payload: fn() -> CredentialPayload,
     sources: TokenSources,
 ) -> Setup {
+    let offers = &[CredentialKind::ApiKey, CredentialKind::Aws];
+    offering(offers, host, rows, payload, sources)
+}
+
+/// [`setup`] with an adapter that declares `offers`.
+fn offering(
+    offers: &'static [CredentialKind],
+    host: bool,
+    rows: Vec<CredentialRow>,
+    payload: fn() -> CredentialPayload,
+    sources: TokenSources,
+) -> Setup {
     let host_polled = Arc::new(AtomicUsize::new(0));
+    let opened = Arc::new(AtomicUsize::new(0));
     let registry = ProviderRegistry::new([ports(Fake {
         id: "fake",
+        offers,
         host,
         host_polled: Arc::clone(&host_polled),
     })])
@@ -215,10 +243,15 @@ fn setup(
     Setup {
         creds: ProviderCredentials::new(
             Arc::new(registry),
-            Arc::new(Store { rows, payload }),
+            Arc::new(Store {
+                rows,
+                payload,
+                opened: Arc::clone(&opened),
+            }),
             sources,
         ),
         host_polled,
+        opened,
     }
 }
 
@@ -372,12 +405,222 @@ async fn a_stored_credential_resolves_through_the_source_of_its_kind() {
     assert!(!format!("{error:?}").contains(STORED_KEY));
 }
 
+/// The source of a kind is asked and a stored key is opened only for a provider that declares it.
+#[tokio::test]
+async fn a_kind_the_provider_does_not_declare_is_refused_before_anything_is_opened() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let sources = || {
+        TokenSources::from([(
+            CredentialKind::Aws,
+            Arc::new(Source {
+                asked: Arc::clone(&asked),
+                outcome: Ok(()),
+            }) as Arc<dyn TokenSource>,
+        )])
+    };
+    let cases: [(&'static [CredentialKind], CredentialKind); 3] = [
+        (&[CredentialKind::ApiKey], CredentialKind::Aws),
+        (&[CredentialKind::Aws], CredentialKind::ApiKey),
+        (
+            &[CredentialKind::GcpServiceAccount],
+            CredentialKind::AzureApiKey,
+        ),
+    ];
+    for (offers, stored) in cases {
+        let row = credential(None, stored);
+        let s = offering(offers, true, vec![row.clone()], api_key, sources());
+        let d = deployment("fake", None, Some(&row));
+        let error = s.creds.resolve(&d, None).await.err().unwrap();
+        assert!(
+            matches!(
+                error,
+                AppError::Internal("the credential kind is not served by this provider")
+            ),
+            "{offers:?} {stored:?}"
+        );
+        assert_eq!(s.opened.load(Ordering::SeqCst), 0, "{offers:?}");
+        assert_eq!(s.host_polled.load(Ordering::SeqCst), 0, "{offers:?}");
+        let client_key = SecretValue::new(CLIENT_KEY);
+        let with_key = s.creds.resolve(&d, Some(&client_key)).await.unwrap();
+        assert_eq!(header_value(&with_key), format!("fake:{CLIENT_KEY}"));
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
+/// An Azure key and a plain one hold the same thing: a deployment set up with the other goes on.
+#[tokio::test]
+async fn an_api_key_and_an_azure_api_key_stand_for_each_other() {
+    let cases: [(&'static [CredentialKind], CredentialKind); 2] = [
+        (&[CredentialKind::AzureApiKey], CredentialKind::ApiKey),
+        (&[CredentialKind::ApiKey], CredentialKind::AzureApiKey),
+    ];
+    for (offers, stored) in cases {
+        let row = credential(None, stored);
+        let s = offering(
+            offers,
+            false,
+            vec![row.clone()],
+            api_key,
+            TokenSources::new(),
+        );
+        let d = deployment("fake", None, Some(&row));
+        let resolved = s.creds.resolve(&d, None).await.unwrap();
+        assert_eq!(header_value(&resolved), format!("fake:{STORED_KEY}"));
+    }
+}
+
+/// A key was always ignored by a provider that needs none, so a deployment that carries one is
+/// still called, with no credential at all.
+#[tokio::test]
+async fn a_provider_that_takes_no_credential_is_called_without_the_one_a_deployment_carries() {
+    let row = credential(None, CredentialKind::ApiKey);
+    let s = offering(&[], true, vec![row.clone()], api_key, TokenSources::new());
+    let d = deployment("fake", None, Some(&row));
+    assert!(matches!(
+        s.creds.resolve(&d, None).await.unwrap(),
+        ResolvedCredentials::None
+    ));
+    assert_eq!(s.opened.load(Ordering::SeqCst), 0);
+    assert_eq!(s.host_polled.load(Ordering::SeqCst), 0);
+
+    let gone = deployment(
+        "fake",
+        None,
+        Some(&credential(None, CredentialKind::ApiKey)),
+    );
+    assert!(matches!(
+        s.creds.resolve(&gone, None).await.err().unwrap(),
+        AppError::Internal("the deployment's credential is not in the configuration")
+    ));
+}
+
+#[test]
+fn a_stored_key_is_formatted_only_for_a_provider_that_takes_one_or_declares_none() {
+    let key = SecretValue::new(STORED_KEY);
+    let format = |offers| {
+        let s = offering(offers, false, Vec::new(), api_key, TokenSources::new());
+        s.creds.format("fake", &key).map(|sent| header_value(&sent))
+    };
+    let sent = format!("fake:{STORED_KEY}");
+    assert_eq!(format(&[CredentialKind::ApiKey]).unwrap(), sent);
+    assert_eq!(format(&[CredentialKind::AzureApiKey]).unwrap(), sent);
+    assert_eq!(format(&[]).unwrap(), sent);
+    assert!(matches!(
+        format(&[CredentialKind::GcpServiceAccount]).unwrap_err(),
+        AppError::Internal("the credential kind is not served by this provider")
+    ));
+}
+
+/// A passthrough endpoint may hold a key of a vendor whose deployments use their callers' own
+/// accounts; declaring only the connection settings does not take that away.
+#[test]
+fn a_stored_key_is_still_formatted_for_a_provider_of_personal_connections() {
+    let s = caller_setup(CallerCredential::PersonalConnection, Vec::new(), true);
+    let sent = s
+        .creds
+        .format("caller_fake", &SecretValue::new(STORED_KEY))
+        .unwrap();
+    assert_eq!(header_value(&sent), format!("Bearer {STORED_KEY}"));
+}
+
+/// Declares what the family adapters beside it do not.
+struct Declares;
+
+impl Provider for Declares {
+    fn id(&self) -> ProviderId {
+        ProviderId("fake".to_owned())
+    }
+
+    fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {
+        litellm_test_suite::stubs::no_capabilities()
+    }
+
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::IbmIam)]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::text("place", Need::Required)]
+    }
+
+    fn missing_fields(
+        &self,
+        _: &DeploymentView<'_>,
+        credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        match credential {
+            Some(_) => vec!["asked_with_a_credential"],
+            None => Vec::new(),
+        }
+    }
+}
+
+impl CostBoundProvider for Declares {
+    fn bound(
+        &self,
+        _: &DeploymentView<'_>,
+        _: &FrozenRequest,
+        _: &PriceVersion,
+    ) -> Result<UpperBound, Unboundable> {
+        Err(Unboundable {
+            unit: "requests",
+            reason: "missing_input",
+        })
+    }
+}
+
+fn plain() -> Fake {
+    Fake {
+        id: "fake",
+        offers: &[CredentialKind::ApiKey],
+        host: false,
+        host_polled: Arc::new(AtomicUsize::new(0)),
+    }
+}
+
+/// Of two adapters joined under one id the first is the provider; what the other declares is only
+/// the default.
+#[test]
+fn a_joined_provider_declares_what_its_base_does() {
+    let base = ProviderPorts {
+        bound: Arc::new(Declares),
+        ..ports(plain())
+    };
+    let joined = base.join(ports(plain()));
+    let row = deployment("fake", None, None);
+    let base_url = Url::parse("https://api.example.com").unwrap();
+    let view = DeploymentView {
+        row: &row,
+        captured_model: None,
+        base_url: &base_url,
+        client_base: false,
+        provider_params: &row.params.provider,
+        flags: None,
+    };
+    let provider = joined.provider();
+    assert_eq!(
+        provider.credentials(),
+        [CredentialOffer::of(CredentialKind::IbmIam)]
+    );
+    assert_eq!(provider.deployment_fields().len(), 1);
+    assert_eq!(
+        provider.missing_fields(&view, Some(CredentialKind::IbmIam)),
+        ["asked_with_a_credential"]
+    );
+    assert!(provider.missing_fields(&view, None).is_empty());
+
+    let other = ports(plain());
+    assert!(other.provider().deployment_fields().is_empty());
+    assert!(other.provider().missing_fields(&view, None).is_empty());
+}
+
 #[test]
 fn a_second_adapter_registers_without_touching_the_resolver() {
     let polled = Arc::new(AtomicUsize::new(0));
     let entry = |id| {
         ports(Fake {
             id,
+            offers: &[CredentialKind::ApiKey],
             host: false,
             host_polled: Arc::clone(&polled),
         })
@@ -390,6 +633,7 @@ fn a_second_adapter_registers_without_touching_the_resolver() {
         Arc::new(Store {
             rows: Vec::new(),
             payload: api_key,
+            opened: Arc::default(),
         }),
         BTreeMap::new(),
     );
@@ -404,6 +648,7 @@ fn registry_rejects_a_duplicate_provider_id() {
     let entry = || {
         ports(Fake {
             id: "same",
+            offers: &[CredentialKind::ApiKey],
             host: false,
             host_polled: Arc::clone(&polled),
         })
@@ -460,6 +705,15 @@ impl Provider for CallerFake {
             name: http::header::AUTHORIZATION,
             value: SecretValue::new(format!("Bearer {}", key.expose())),
         })
+    }
+
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        match self.kind {
+            CallerCredential::PersonalConnection => {
+                vec![CredentialOffer::of(CredentialKind::OauthDevice)]
+            }
+            CallerCredential::DelegatedOauth | CallerCredential::Deployment => Vec::new(),
+        }
     }
 
     fn caller_credential(&self) -> CallerCredential {
@@ -547,6 +801,7 @@ fn caller_setup(kind: CallerCredential, rows: Vec<CredentialRow>, callers: bool)
         Arc::new(Store {
             rows,
             payload: api_key,
+            opened: Arc::default(),
         }),
         TokenSources::new(),
     );

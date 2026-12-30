@@ -31,6 +31,7 @@ use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::UsageSource;
 use litellm_infra_providers_core::agent_chat::{
@@ -39,16 +40,16 @@ use litellm_infra_providers_core::agent_chat::{
 };
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
-    Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
-    FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderOffer, ProviderPorts, ResolvedCredentials, TokenSourceError, UpstreamError,
-    upstream_model_of,
+    Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, CredentialOffer,
+    DeploymentField, DeploymentView, FamilyPorts, FrozenRequest, Need, Outcome, ParamMatrix,
+    Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials,
+    TokenSourceError, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::chat;
 use litellm_util::secret::SecretValue;
 use serde_json::{Map, Value, json};
 
-use crate::vertex::{VertexAdapter, project_location};
+use crate::vertex::{PARAM_LOCATION, PARAM_PROJECT, VertexAdapter, project_location};
 use crate::{Attempt, JSON, MAX_RESPONSE_BYTES, endpoint, error_in_body, malformed, refused};
 
 pub const PROVIDER_ID: &str = "vertex_ai_agent_engine";
@@ -224,6 +225,18 @@ impl AgentEngineAdapter {
 }
 
 impl Provider for AgentEngineAdapter {
+    /// A stored credential is a GCP service account or the host's identity, as on Vertex AI.
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::GcpServiceAccount)]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_PROJECT, Need::Required),
+            DeploymentField::text(PARAM_LOCATION, Need::Required),
+        ]
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
     }
@@ -238,11 +251,6 @@ impl Provider for AgentEngineAdapter {
     /// A client key is a ready access token, as on Vertex AI.
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {
         Some(ResolvedCredentials::GcpToken(key.clone()))
-    }
-
-    /// A stored credential is a GCP service account or the host's identity, as on Vertex AI.
-    fn takes_stored_api_key(&self) -> bool {
-        false
     }
 
     fn host_credentials<'a>(

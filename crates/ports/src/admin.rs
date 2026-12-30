@@ -18,6 +18,7 @@ use litellm_domain::usage::detail::EndpointFamily;
 use litellm_util::secret::SecretValue;
 
 use crate::config::DeploymentRow;
+use crate::provider::{CallerCredential, CredentialOffer, DeploymentField};
 use crate::tenancy::AuditEntry;
 
 /// A stored, non-deleted model group with every setting decoded into its domain type.
@@ -60,6 +61,7 @@ pub struct CredentialMeta {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialBinding {
     pub owner_org: Option<OrgId>,
+    pub kind: CredentialKind,
     pub allowed_provider: Option<String>,
     pub allowed_origins: Vec<String>,
 }
@@ -321,10 +323,15 @@ pub struct ProviderEntry {
     /// The address every customer of the provider calls, when there is one.
     pub base_url: Option<String>,
     pub aliases: Vec<String>,
+    /// The stored credentials its deployments may use, the usual one first.
+    pub credentials: Vec<CredentialOffer>,
+    pub deployment_fields: Vec<DeploymentField>,
+    /// Whose credential its calls are made with.
+    pub caller_credential: CallerCredential,
 }
 
-/// What the management API knows of the adapters: which provider a name stands for, how many
-/// embedding inputs one call takes and whether it serves video jobs.
+/// What the management API knows of the adapters: which provider a name stands for, what its
+/// deployments need, how many embedding inputs one call takes and whether it serves video jobs.
 pub trait ProviderDirectory: Send + Sync {
     /// The provider id `name` is, or is an alias of; `None` for a name no adapter answers to.
     fn canonical(&self, name: &str) -> Option<String>;
@@ -334,6 +341,18 @@ pub trait ProviderDirectory: Send + Sync {
 
     /// Whether the adapter of `deployment` serves video jobs.
     fn serves_video(&self, deployment: &DeploymentRow) -> bool;
+
+    /// The stored credentials a deployment of the provider id `provider` may use; none for one that
+    /// sends none of a deployment, and for an id no adapter has.
+    fn credentials(&self, provider: &str) -> Vec<CredentialOffer>;
+
+    /// The parameters without which every call to `deployment`, with a stored credential of the kind
+    /// `credential`, is refused before it is sent.
+    fn missing_fields(
+        &self,
+        deployment: &DeploymentRow,
+        credential: Option<CredentialKind>,
+    ) -> Vec<&'static str>;
 
     /// Every provider with its aliases, ordered by id.
     fn providers(&self) -> Vec<ProviderEntry>;

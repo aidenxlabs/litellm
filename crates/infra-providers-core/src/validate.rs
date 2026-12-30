@@ -67,6 +67,7 @@ pub fn validate(
     structure(&spec, known, &mut errors);
     let base_url = url(&spec, &mut errors);
     auth(&spec, &mut errors);
+    credentials(&spec, &mut errors);
     params(&spec, &mut errors);
     usage(&spec, &mut errors);
     let error_rules = error_rules(&spec, &mut errors);
@@ -379,6 +380,16 @@ fn secret_like(value: &str) -> bool {
         })
         .sum();
     entropy >= SECRET_MIN_ENTROPY
+}
+
+/// Only a built-in provider that sends a stored credential declares which ones it takes.
+fn credentials(spec: &ProviderSpec, errors: &mut Vec<SpecError>) {
+    let auth = &spec.auth;
+    if !auth.credentials.is_empty()
+        && (spec.trust != Trust::Builtin || auth.kind == AuthKind::None || auth.personal_connection)
+    {
+        errors.push(SpecError::CredentialsNotAllowed);
+    }
 }
 
 /// Rule 3, for the spec-wide auth and each protocol's own.

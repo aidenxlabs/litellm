@@ -29,9 +29,12 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use http::Method;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_infra_http::TrustRoots;
-use litellm_ports::provider::{DeploymentView, ResolvedCredentials, UpstreamError};
+use litellm_ports::provider::{
+    CredentialOffer, DeploymentField, DeploymentView, Need, ResolvedCredentials, UpstreamError,
+};
 use litellm_protocol::chat;
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
@@ -49,6 +52,9 @@ pub const PROVIDER_ID: &str = "gigachat";
 const API_BASE: &str = "https://gigachat.devices.sberbank.ru/api/v1";
 /// Deployment parameter: extra PEM trust roots for the deployment's origin, global deployments only.
 pub const PARAM_CA_PEM: &str = "ca_pem";
+/// The editions of the API a client of the vendor is made for: a person's, a company's on prepaid
+/// packages and a company's on postpayment.
+const SCOPES: [&str; 3] = ["GIGACHAT_API_PERS", "GIGACHAT_API_B2B", "GIGACHAT_API_CORP"];
 const JSON: &str = "application/json";
 const FINISH_REASONS: [&str; 2] = ["stop", "length"];
 const SUPPORTED: [&str; 4] = [
@@ -173,6 +179,18 @@ fn generation(reply: Reply) -> Result<Generation, UpstreamError> {
 }
 
 impl Backend for GigaChat {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![
+            CredentialOffer::of(CredentialKind::OauthClientCredentials)
+                .with_choices(&[("scope", &SCOPES)]),
+            CredentialOffer::access_token(),
+        ]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::long(PARAM_CA_PEM, Need::Optional)]
+    }
+
     fn id(&self) -> &'static str {
         PROVIDER_ID
     }

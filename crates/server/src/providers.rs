@@ -29,15 +29,14 @@ use litellm_infra_http::{HttpClients, TargetScope, TrustRoots, UrlPolicy};
 use litellm_infra_postgres::credentials::PgCredentialRepo;
 use litellm_infra_postgres::spec_attestations::PgSpecAttestationRepo;
 use litellm_infra_providers_agents::AgentDeps;
-use litellm_infra_providers_agents::platforms::DATABRICKS_AGENT_ID;
+use litellm_infra_providers_agents::microsoft_365_copilot::PARAM_MCP_SERVER;
 use litellm_infra_providers_anthropic::{AnthropicDeps, BetaPolicy, SkillsDeps};
-use litellm_infra_providers_aws::{BedrockAdapter, BedrockDeps, SIGNED_PROVIDERS as AWS_SIGNED};
+use litellm_infra_providers_aws::{BedrockAdapter, BedrockDeps};
 use litellm_infra_providers_azure_ai::ad_scope;
 use litellm_infra_providers_compat::adapter::{CompatDeps, UnregisteredQuirk};
 use litellm_infra_providers_compat::appended::AppendedSpecs;
 use litellm_infra_providers_compat::validate::SpecSet;
-use litellm_infra_providers_google::agent_engine;
-use litellm_infra_providers_google::vertex::{self, VertexAdapter};
+use litellm_infra_providers_google::vertex::VertexAdapter;
 use litellm_infra_providers_google::{GoogleDeps, GoogleNativeDeps};
 use litellm_infra_providers_media::riva::RivaDeps;
 use litellm_infra_providers_media::{meta_realtime, soniox_realtime};
@@ -46,7 +45,7 @@ use litellm_infra_providers_native::ollama::OllamaDeps;
 use litellm_infra_providers_native::ragflow;
 use litellm_infra_providers_native::rest::RestDeps;
 use litellm_infra_providers_openai::{BuildError, OpenAiDeps, azure};
-use litellm_infra_providers_vector::{OPENSEARCH_ID, VectorDeps};
+use litellm_infra_providers_vector::VectorDeps;
 use litellm_infra_secrets::{KeyRing, Resolver};
 use litellm_ports::alerting::OpsAlertWriter;
 use litellm_ports::config::{CredentialRow, DeploymentRow};
@@ -63,17 +62,8 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 const AWS_REGION_PARAM: &str = "region";
-const GDC_ID: &str = "gdc";
-const DATABRICKS_ID: &str = "databricks";
-const SAP_ID: &str = "sap";
 const GIGACHAT_ID: &str = litellm_infra_providers_native::gigachat::PROVIDER_ID;
 const GIGACHAT_CA_PARAM: &str = litellm_infra_providers_native::gigachat::PARAM_CA_PEM;
-const SAGEMAKER_ID: &str = litellm_infra_providers_native::sagemaker::PROVIDER_ID;
-const OCI_ID: &str = litellm_infra_providers_native::oci::PROVIDER_ID;
-const WATSONX_IDS: [&str; 2] = [
-    litellm_infra_providers_native::watsonx::PROVIDER_ID,
-    litellm_infra_providers_native::watsonx::TEXT_PROVIDER_ID,
-];
 const DEFAULT_AWS_REGION: &str = "us-east-1";
 
 /// Why the provider registry cannot be assembled.
@@ -456,9 +446,8 @@ impl CredentialStore for StoredCredentials {
     }
 }
 
-/// Bedrock and every other AWS provider (`SIGNED_PROVIDERS` of the AWS crate, sagemaker and the
-/// OpenSearch vector store): every
-/// request is signed with the credential's own AWS identity. An organization's
+/// Bedrock and every other AWS provider: every request is signed with the credential's own AWS
+/// identity. An organization's
 /// credential must carry its own access keys; the host chain is for gateway-wide credentials only.
 struct AwsSource {
     store: Arc<StoredCredentials>,
@@ -472,11 +461,6 @@ impl TokenSource for AwsSource {
         d: &'a DeploymentRow,
     ) -> BoxFuture<'a, Result<ResolvedCredentials, TokenSourceError>> {
         Box::pin(async move {
-            let provider = d.provider.as_str();
-            if !AWS_SIGNED.contains(&provider) && ![SAGEMAKER_ID, OPENSEARCH_ID].contains(&provider)
-            {
-                return Err(refused(row));
-            }
             let CredentialPayload::Aws(payload) = self.store.open(row).await.map_err(failed)?
             else {
                 return Err(refused(row));
@@ -574,12 +558,9 @@ impl TokenSource for OciSource {
     fn resolve<'a>(
         &'a self,
         row: &'a CredentialRow,
-        d: &'a DeploymentRow,
+        _: &'a DeploymentRow,
     ) -> BoxFuture<'a, Result<ResolvedCredentials, TokenSourceError>> {
         Box::pin(async move {
-            if d.provider != OCI_ID {
-                return Err(refused(row));
-            }
             let CredentialPayload::OciApiKey(key) = self.store.open(row).await.map_err(failed)?
             else {
                 return Err(refused(row));
@@ -613,12 +594,9 @@ impl TokenSource for GdchSource {
     fn resolve<'a>(
         &'a self,
         row: &'a CredentialRow,
-        d: &'a DeploymentRow,
+        _: &'a DeploymentRow,
     ) -> BoxFuture<'a, Result<ResolvedCredentials, TokenSourceError>> {
         Box::pin(async move {
-            if d.provider != GDC_ID {
-                return Err(refused(row));
-            }
             let CredentialPayload::GdchServiceAccount(account) =
                 self.store.open(row).await.map_err(failed)?
             else {
@@ -664,9 +642,6 @@ impl TokenSource for ClientCredentialsSource {
         d: &'a DeploymentRow,
     ) -> BoxFuture<'a, Result<ResolvedCredentials, TokenSourceError>> {
         Box::pin(async move {
-            if d.provider != SAP_ID && d.provider != GIGACHAT_ID {
-                return Err(refused(row));
-            }
             let CredentialPayload::OauthClientCredentials(client) =
                 self.store.open(row).await.map_err(failed)?
             else {
@@ -750,12 +725,9 @@ impl TokenSource for IbmIamSource {
     fn resolve<'a>(
         &'a self,
         row: &'a CredentialRow,
-        d: &'a DeploymentRow,
+        _: &'a DeploymentRow,
     ) -> BoxFuture<'a, Result<ResolvedCredentials, TokenSourceError>> {
         Box::pin(async move {
-            if !WATSONX_IDS.contains(&d.provider.as_str()) {
-                return Err(refused(row));
-            }
             let CredentialPayload::IbmIam(account) = self.store.open(row).await.map_err(failed)?
             else {
                 return Err(refused(row));
@@ -898,9 +870,6 @@ impl TokenSource for DatabricksSource {
         d: &'a DeploymentRow,
     ) -> BoxFuture<'a, Result<ResolvedCredentials, TokenSourceError>> {
         Box::pin(async move {
-            if d.provider != DATABRICKS_ID && d.provider != DATABRICKS_AGENT_ID {
-                return Err(refused(row));
-            }
             let CredentialPayload::DatabricksOauth(principal) =
                 self.store.open(row).await.map_err(failed)?
             else {
@@ -930,9 +899,6 @@ impl TokenSource for GcpSource {
         d: &'a DeploymentRow,
     ) -> BoxFuture<'a, Result<ResolvedCredentials, TokenSourceError>> {
         Box::pin(async move {
-            if ![vertex::PROVIDER_ID, agent_engine::PROVIDER_ID].contains(&d.provider.as_str()) {
-                return Err(refused(row));
-            }
             let CredentialPayload::GcpServiceAccount(account) =
                 self.store.open(row).await.map_err(failed)?
             else {
@@ -1190,10 +1156,6 @@ pub(crate) struct ServerCallerTokens {
     pub(crate) delegated: LateDelegated,
 }
 
-/// The deployment parameter (`params.provider`) naming the MCP server whose per-user delegated
-/// OAuth token a call carries.
-pub(crate) const MCP_SERVER_PARAM: &str = "mcp_server";
-
 fn not_connected(provider: &str) -> AppError {
     AppError::InvalidRequest {
         reason: format!("connect your own {provider} account before calling this model"),
@@ -1230,7 +1192,7 @@ impl ServerCallerTokens {
         let server = d
             .params
             .provider
-            .get(MCP_SERVER_PARAM)
+            .get(PARAM_MCP_SERVER)
             .and_then(|id| id.parse::<litellm_domain::ids::McpServerId>().ok())
             .ok_or(AppError::Internal(
                 "the deployment names no mcp server for its delegated token",

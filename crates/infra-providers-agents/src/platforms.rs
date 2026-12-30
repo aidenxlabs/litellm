@@ -21,6 +21,7 @@ use std::sync::Arc;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::UsageSource;
 use litellm_infra_providers_core::agent_chat::{
@@ -33,9 +34,10 @@ use litellm_infra_providers_core::send::Sender;
 use litellm_infra_providers_core::transport::PodRoute;
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::provider::{
-    Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
-    FrozenRequest, Outcome, ParamMatrix, PriceLookup, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderOffer, ProviderPorts, ResolvedCredentials, UpstreamError, upstream_model_of,
+    Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, CredentialOffer,
+    DeploymentView, FamilyPorts, FrozenRequest, Outcome, ParamMatrix, PriceLookup, Protocol,
+    ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials,
+    UpstreamError, upstream_model_of,
 };
 use litellm_protocol::agent_platforms::{
     databricks_reply, databricks_target, langflow_answer_text, langgraph_answer_text,
@@ -338,6 +340,18 @@ fn authorize(
 }
 
 impl Provider for PlatformAdapter {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        match self.platform {
+            Platform::DatabricksAgent => vec![
+                CredentialOffer::of(CredentialKind::DatabricksOauth),
+                CredentialOffer::of(CredentialKind::ApiKey),
+            ],
+            Platform::Langflow | Platform::Langgraph => {
+                vec![CredentialOffer::of(CredentialKind::ApiKey)]
+            }
+        }
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(self.platform.id().to_owned())
     }

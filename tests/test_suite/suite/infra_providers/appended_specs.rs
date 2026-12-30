@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use litellm_infra_providers_compat::appended::AppendedSpecs;
-use litellm_infra_providers_compat::spec::Trust;
-use litellm_infra_providers_compat::validate::SpecSet;
+use litellm_infra_providers_compat::spec::{ProviderSpec, Trust};
+use litellm_infra_providers_compat::validate::{SpecSet, validate_appended};
 use litellm_infra_tokenizer::builtin_names;
 use litellm_ports::provider::ProviderRegistry;
 use litellm_ports::spec_attestation::ServedSpecs;
@@ -265,4 +265,30 @@ fn a_spec_added_after_the_adapters_were_built_has_no_attestation_to_charge() {
         specs.attested("acme_ai").is_none(),
         "an unverified spec has no attestation"
     );
+}
+
+/// A cloud token is sent only to a vendor the gateway knows itself, so an appended spec cannot ask for
+/// one: the file is refused and the reason names the key.
+#[test]
+fn an_appended_spec_that_lists_its_credentials_is_refused() {
+    let listed = spec("acme_ai", &[], "unverified").replace(
+        "format = \"Bearer {key}\"",
+        "format = \"Bearer {key}\"\ncredentials = [{ kind = \"databricks_oauth\" }]",
+    );
+    let refused = validate_appended(
+        ProviderSpec::from_toml(&listed).unwrap(),
+        &builtin().known(),
+        &builtin_names(),
+        &litellm_infra_providers_openai::QUIRKS,
+    )
+    .unwrap_err();
+    let said: Vec<String> = refused.iter().map(ToString::to_string).collect();
+    assert!(
+        said.iter().any(|error| error.contains("auth.credentials")),
+        "{said:?}"
+    );
+
+    let d = dir("appended_specs_credentials");
+    std::fs::write(d.join("a.toml"), listed).unwrap();
+    assert!(load(&d).loaded().get("acme_ai").is_none());
 }

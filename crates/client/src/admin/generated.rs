@@ -1165,22 +1165,82 @@ impl ::std::convert::TryFrom<::std::string::String> for CredentialFieldInput {
         value.parse()
     }
 }
+#[doc = "Whether a payload the field applies to is refused without it."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum CredentialFieldNeed {
+    #[serde(rename = "required")]
+    Required,
+    #[serde(rename = "own_identity")]
+    OwnIdentity,
+    #[serde(rename = "optional")]
+    Optional,
+}
+impl ::std::fmt::Display for CredentialFieldNeed {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Required => f.write_str("required"),
+            Self::OwnIdentity => f.write_str("own_identity"),
+            Self::Optional => f.write_str("optional"),
+        }
+    }
+}
+impl ::std::str::FromStr for CredentialFieldNeed {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "required" => Ok(Self::Required),
+            "own_identity" => Ok(Self::OwnIdentity),
+            "optional" => Ok(Self::Optional),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for CredentialFieldNeed {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CredentialFieldNeed {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "A field of a credential's payload."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct CredentialFieldView {
     pub input: CredentialFieldInput,
     pub name: ::std::string::String,
+    pub need: CredentialFieldNeed,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub only_with: ::std::option::Option<CredentialFieldChoice>,
     pub options: ::std::vec::Vec<::std::string::String>,
-    #[doc = "Whether a payload it applies to is refused without it."]
-    pub required: bool,
     pub secret: bool,
 }
 #[doc = "A kind of credential and the fields of its payload."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct CredentialKindView {
+    #[doc = "Whether a credential of the kind is created with this API."]
+    pub creatable: bool,
     pub fields: ::std::vec::Vec<CredentialFieldView>,
+    #[doc = "Whether only the gateway itself, and no organization, has credentials of the kind."]
+    pub gateway_only: bool,
+    #[doc = "Whether something else than a model provider uses a credential of the kind."]
+    pub general: bool,
     pub kind: ::std::string::String,
     #[doc = "Whether a credential of the kind has to name the origins it may be sent to."]
     pub needs_origins: bool,
@@ -4533,6 +4593,61 @@ pub struct ProviderBudgetViewPage {
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub next_cursor: ::std::option::Option<::std::string::String>,
 }
+#[doc = "Whose credential the calls to a provider are made with."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ProviderCaller {
+    #[serde(rename = "deployment")]
+    Deployment,
+    #[serde(rename = "personal_connection")]
+    PersonalConnection,
+    #[serde(rename = "delegated_oauth")]
+    DelegatedOauth,
+}
+impl ::std::fmt::Display for ProviderCaller {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Deployment => f.write_str("deployment"),
+            Self::PersonalConnection => f.write_str("personal_connection"),
+            Self::DelegatedOauth => f.write_str("delegated_oauth"),
+        }
+    }
+}
+impl ::std::str::FromStr for ProviderCaller {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "deployment" => Ok(Self::Deployment),
+            "personal_connection" => Ok(Self::PersonalConnection),
+            "delegated_oauth" => Ok(Self::DelegatedOauth),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ProviderCaller {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ProviderCaller {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "`ProviderConnectionPoll`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct ProviderConnectionPoll {
@@ -4562,6 +4677,138 @@ pub struct ProviderConnectionView {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct ProviderConnectionsReply {
     pub items: ::std::vec::Vec<ProviderConnectionView>,
+}
+#[doc = "A kind of stored credential a provider takes."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct ProviderCredentialView {
+    #[doc = "Whether the key of an `api_key` is a token that is sent as it is, not the API key the vendor\nissues."]
+    pub access_token: bool,
+    #[doc = "The options that work with the provider, by the payload field they are of."]
+    pub choices:
+        ::std::collections::HashMap<::std::string::String, ::std::vec::Vec<::std::string::String>>,
+    pub kind: ::std::string::String,
+}
+#[doc = "How a parameter of a deployment is filled in: one line, several lines or one of its options."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ProviderParameterInput {
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "long")]
+    Long,
+    #[serde(rename = "choice")]
+    Choice,
+}
+impl ::std::fmt::Display for ProviderParameterInput {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Text => f.write_str("text"),
+            Self::Long => f.write_str("long"),
+            Self::Choice => f.write_str("choice"),
+        }
+    }
+}
+impl ::std::str::FromStr for ProviderParameterInput {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "text" => Ok(Self::Text),
+            "long" => Ok(Self::Long),
+            "choice" => Ok(Self::Choice),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ProviderParameterInput {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ProviderParameterInput {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "What a deployment lacks without a parameter."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ProviderParameterNeed {
+    #[serde(rename = "required")]
+    Required,
+    #[serde(rename = "conditional")]
+    Conditional,
+    #[serde(rename = "feature")]
+    Feature,
+    #[serde(rename = "optional")]
+    Optional,
+}
+impl ::std::fmt::Display for ProviderParameterNeed {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Required => f.write_str("required"),
+            Self::Conditional => f.write_str("conditional"),
+            Self::Feature => f.write_str("feature"),
+            Self::Optional => f.write_str("optional"),
+        }
+    }
+}
+impl ::std::str::FromStr for ProviderParameterNeed {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "required" => Ok(Self::Required),
+            "conditional" => Ok(Self::Conditional),
+            "feature" => Ok(Self::Feature),
+            "optional" => Ok(Self::Optional),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ProviderParameterNeed {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ProviderParameterNeed {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "A parameter of a deployment of a provider, under its name in `params.provider`."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct ProviderParameterView {
+    pub input: ProviderParameterInput,
+    pub name: ::std::string::String,
+    pub need: ProviderParameterNeed,
+    pub options: ::std::vec::Vec<::std::string::String>,
 }
 #[doc = "`ProviderPatchBody`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
@@ -4593,6 +4840,11 @@ pub struct ProviderView {
     #[doc = "The address every customer of the vendor calls; none when each one has its own."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub base_url: ::std::option::Option<::std::string::String>,
+    pub caller_credential: ProviderCaller,
+    #[doc = "The kinds of stored credential its deployments may use, the usual one first; none when a call\ncarries no credential of a deployment."]
+    pub credentials: ::std::vec::Vec<ProviderCredentialView>,
+    #[doc = "What its adapter reads of `params.provider` of a deployment."]
+    pub deployment_fields: ::std::vec::Vec<ProviderParameterView>,
     #[doc = "The name its vendor goes by."]
     pub display_name: ::std::string::String,
     pub id: ::std::string::String,

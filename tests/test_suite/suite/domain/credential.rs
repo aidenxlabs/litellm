@@ -7,9 +7,9 @@ use litellm_domain::credential::{
     CredentialKind, CredentialPayload, DatabricksOauthPayload, GcpServiceAccountPayload,
     GdchServiceAccountPayload, IbmIamPayload, IdentitySecretPayload, IntegrationSecretPayload,
     OauthClientCredentialsPayload, OauthDevicePayload, OauthPrivateKeyPayload, OciApiKeyPayload,
-    PayloadField, PayloadInput, SamlSpKeypairPayload, TlsClientPayload, WebhookUrlPayload,
-    WorkloadIdentityPayload, WorkloadProvider, check_webhook_origin, credential_aad, parse_payload,
-    validate_allowed_origins, validate_keypair_pem, validate_scope,
+    PayloadField, PayloadInput, PayloadNeed, SamlSpKeypairPayload, TlsClientPayload,
+    WebhookUrlPayload, WorkloadIdentityPayload, WorkloadProvider, check_webhook_origin,
+    credential_aad, parse_payload, validate_allowed_origins, validate_keypair_pem, validate_scope,
 };
 use litellm_domain::ids::{CredentialId, OrgId, UserId};
 use litellm_domain::scope::ConfigScope;
@@ -405,7 +405,12 @@ fn the_fields_named_for_a_kind_are_the_ones_its_payload_is_read_into() {
     for kind in CredentialKind::ALL {
         let named: Vec<&str> = kind.payload_fields().iter().map(|f| f.name).collect();
         let distinct: BTreeSet<String> = named.iter().map(|n| (*n).to_owned()).collect();
-        assert_eq!(distinct, read_fields(kind), "{}", kind.name());
+        let mut read = read_fields(kind);
+        // Only IBM's own endpoint is ever called, so none is asked for; a payload stored with one is still read.
+        if kind == CredentialKind::IbmIam {
+            assert!(read.remove("iam_endpoint"));
+        }
+        assert_eq!(distinct, read, "{}", kind.name());
         assert_eq!(
             distinct.len(),
             named.len(),
@@ -476,16 +481,172 @@ fn a_payload_is_taken_with_its_required_fields_and_refused_without_one_of_them()
         for chosen in options_of(kind) {
             let at = format!("{} {chosen}", kind.name());
             payload_of(kind, chosen, |_| true).unwrap_or_else(|e| panic!("{at}: {e}"));
-            payload_of(kind, chosen, |f| f.required)
+            payload_of(kind, chosen, |f| f.need == PayloadNeed::Required)
                 .unwrap_or_else(|e| panic!("{at}, required only: {e}"));
             for field in kind.payload_fields() {
                 let applies = field.only_with.is_none_or(|(_, option)| option == chosen);
-                if field.required && applies {
-                    let without = payload_of(kind, chosen, |f| f.required && f.name != field.name);
+                if field.need == PayloadNeed::Required && applies {
+                    let without = payload_of(kind, chosen, |f| {
+                        f.need == PayloadNeed::Required && f.name != field.name
+                    });
                     assert!(without.is_err(), "{at} without {}", field.name);
                 }
             }
         }
+    }
+}
+
+/// The credential of an organization is refused for two things of its own, and a form knows both of them
+/// beforehand: the identity of the gateway's host, and a kind that only the gateway has.
+#[test]
+fn what_an_organization_cannot_have_is_what_its_credential_is_refused_for() {
+    for kind in CredentialKind::ALL {
+        let own: Vec<&str> = kind
+            .payload_fields()
+            .iter()
+            .filter(|field| field.need == PayloadNeed::OwnIdentity)
+            .map(|field| field.name)
+            .collect();
+        let expected: &[&str] = match kind {
+            CredentialKind::Aws => &["access_key_id", "secret_access_key"],
+            CredentialKind::GcpServiceAccount => &["service_account_json"],
+            _ => &[],
+        };
+        assert_eq!(own, expected, "{}", kind.name());
+        assert_eq!(
+            kind.gateway_only(),
+            kind == CredentialKind::WorkloadIdentity,
+            "{}",
+            kind.name()
+        );
+        for chosen in options_of(kind) {
+            let of_an_organization = |keep: fn(&PayloadField) -> bool| {
+                validate_scope(&payload_of(kind, chosen, keep).unwrap(), &org(), None)
+            };
+            let filled_in = of_an_organization(|f| f.need != PayloadNeed::Optional);
+            let refused = Err(CredentialError::WorkloadIdentityNotAllowed);
+            assert_eq!(filled_in == refused, kind.gateway_only(), "{}", kind.name());
+            assert_ne!(filled_in, Err(CredentialError::HostIdentityNotAllowed));
+            assert_eq!(
+                of_an_organization(|f| f.need == PayloadNeed::Required)
+                    == Err(CredentialError::HostIdentityNotAllowed),
+                !own.is_empty(),
+                "{}",
+                kind.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn the_kinds_made_here_and_those_for_other_uses_are_told_apart() {
+    let named = |takes: fn(CredentialKind) -> bool| -> Vec<&str> {
+        let kinds = CredentialKind::ALL.into_iter();
+        kinds.filter(|k| takes(*k)).map(|k| k.name()).collect()
+    };
+    assert_eq!(
+        named(|kind| !kind.creatable()),
+        [
+            "oauth_device",
+            "identity_secret",
+            "saml_sp_keypair",
+            "oauth_private_key"
+        ]
+    );
+    assert_eq!(
+        named(CredentialKind::general),
+        [
+            "api_key",
+            "aws",
+            "oauth_client_credentials",
+            "integration_secret",
+            "tls_client",
+            "webhook_url"
+        ]
+    );
+    assert!(named(CredentialKind::general).len() < named(CredentialKind::creatable).len());
+    for kind in CredentialKind::ALL {
+        assert!(!kind.general() || kind.creatable(), "{}", kind.name());
+        for other in CredentialKind::ALL {
+            let keys = [CredentialKind::ApiKey, CredentialKind::AzureApiKey];
+            let same = kind == other || (keys.contains(&kind) && keys.contains(&other));
+            assert_eq!(kind.stands_for(other), same, "{kind:?} for {other:?}");
+        }
+    }
+}
+
+#[test]
+fn the_required_fields_a_payload_leaves_blank_are_named() {
+    let blank = |kind: CredentialKind, payload: &str| kind.blank_fields(payload.as_bytes());
+    for left_out in [
+        "{}",
+        r#"{"api_key":null}"#,
+        r#"{"api_key":""}"#,
+        r#"{"api_key":" \t"}"#,
+        r#"{"api_key":"","iam_endpoint":"https://iam.cloud.ibm.com/identity/token"}"#,
+    ] {
+        assert_eq!(blank(CredentialKind::IbmIam, left_out), ["api_key"]);
+    }
+    for (kind, payload) in MINIMAL {
+        assert_eq!(blank(kind, payload), [""; 0], "{}", kind.name());
+    }
+    assert_eq!(
+        blank(CredentialKind::AzureClientSecret, r#"{"client_id":"c"}"#),
+        ["tenant_id", "client_secret"]
+    );
+    // What the host's identity stands in for may be left out. A blank one is neither.
+    for left_out in [
+        "{}",
+        r#"{"access_key_id":null,"secret_access_key":null,"service_account_json":null}"#,
+    ] {
+        assert_eq!(blank(CredentialKind::Aws, left_out), [""; 0]);
+        assert_eq!(blank(CredentialKind::GcpServiceAccount, left_out), [""; 0]);
+    }
+    assert_eq!(
+        blank(
+            CredentialKind::Aws,
+            r#"{"access_key_id":"","secret_access_key":" "}"#
+        ),
+        ["access_key_id", "secret_access_key"]
+    );
+    assert_eq!(
+        blank(
+            CredentialKind::GcpServiceAccount,
+            r#"{"service_account_json":""}"#
+        ),
+        ["service_account_json"]
+    );
+    assert_eq!(
+        blank(CredentialKind::IntegrationSecret, r#"{"values":{}}"#),
+        ["values"]
+    );
+    // Only what goes with the option that is chosen.
+    let common = ["audience", "token_file"];
+    assert_eq!(
+        blank(
+            CredentialKind::WorkloadIdentity,
+            r#"{"provider":"anthropic"}"#
+        ),
+        [
+            &common[..],
+            &[
+                "federation_rule_id",
+                "organization_id",
+                "service_account_id"
+            ]
+        ]
+        .concat()
+    );
+    assert_eq!(
+        blank(CredentialKind::WorkloadIdentity, r#"{"provider":"openai"}"#),
+        [&common[..], &["identity_provider_id", "service_account_id"]].concat()
+    );
+    // A list may be empty, and what is no object at all is for the parser to refuse.
+    let device = r#"{"client_id":"c","token_endpoint":"https://idp.example/token","scopes":[]}"#;
+    assert_eq!(blank(CredentialKind::OauthDevice, device), [""; 0]);
+    for unread in ["", "[]", "null", "\"sk-1\"", "{"] {
+        assert_eq!(blank(CredentialKind::ApiKey, unread), [""; 0], "{unread}");
+        assert!(parse(CredentialKind::ApiKey, unread).is_err(), "{unread}");
     }
 }
 

@@ -20,6 +20,7 @@ use litellm_domain::admission::priority::{
     CapacityWrite, DeploymentCapacity, GroupAdmission, RequiredCapacity,
 };
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::ids::{
     CredentialId, DeploymentId, EventId, ModelGroupId, OrgId, SubscriptionAccountId,
 };
@@ -38,7 +39,10 @@ pub use litellm_ports::admin::{GroupRecord, ModelInfo, ProbeSummary, ProviderEnt
 use litellm_ports::clock::IdGen;
 pub use litellm_ports::config::DeploymentRow;
 use litellm_ports::platform::{AgentOutbound, NetworkScope, OutboundCall, OutboundFailure};
-use litellm_ports::provider::{DeploymentView, ProviderId, ProviderRegistry};
+pub use litellm_ports::provider::{
+    CallerCredential, CredentialOffer, DeploymentField, Need, ParamInput,
+};
+use litellm_ports::provider::{DeploymentView, ProviderId, ProviderPorts, ProviderRegistry};
 use litellm_ports::tenancy::{Actor, TenancyRepo};
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
@@ -1047,36 +1051,67 @@ where
                 fields.fail(dim.name(), REQUIRED_CAPACITY_UNDECLARED);
             }
         }
-        if let Some(credential) = d.credential_id {
-            self.check_credential(&mut fields, d, credential).await?;
+        let kind = self.check_credential(&mut fields, d).await?;
+        if before.is_none_or(|before| calls_otherwise(before, d)) {
+            self.check_needs(&mut fields, d, kind);
         }
         fields.finish()
     }
 
+    /// What the provider of a deployment needs to be called at all: its required parameters, and a
+    /// credential of a kind it takes if the deployment carries one. A provider that takes none
+    /// leaves the one of a deployment alone.
+    fn check_needs(
+        &self,
+        fields: &mut Fields,
+        d: &DeploymentRow,
+        credential: Option<CredentialKind>,
+    ) {
+        for name in self.providers.missing_fields(d, credential) {
+            fields.fail(
+                &format!("params.provider.{name}"),
+                "the provider cannot be called while this parameter is missing or empty",
+            );
+        }
+        let offers = self.providers.credentials(&d.provider);
+        if let Some(kind) = credential
+            && !offers.is_empty()
+            && !CredentialOffer::takes(&offers, kind)
+        {
+            fields.fail(
+                "credential_id",
+                "the provider takes no credential of this kind",
+            );
+        }
+    }
+
     /// A deployment may use a credential of its own owner only (a private deployment never a
     /// global or another organization's credential), within the provider and origins the
-    /// credential is bound to.
+    /// credential is bound to. Returns the kind of a credential of that owner; nothing is told of
+    /// another's.
     async fn check_credential(
         &self,
         fields: &mut Fields,
         d: &DeploymentRow,
-        credential: CredentialId,
-    ) -> Result<(), AdminFailure> {
+    ) -> Result<Option<CredentialKind>, AdminFailure> {
+        let Some(id) = d.credential_id else {
+            return Ok(None);
+        };
         let Some(binding) = self
             .repo
-            .credential_binding(credential)
+            .credential_binding(id)
             .await
             .map_err(repo_failure)?
         else {
             fields.fail("credential_id", "the credential does not exist");
-            return Ok(());
+            return Ok(None);
         };
         if binding.owner_org != d.owner_org {
             fields.fail(
                 "credential_id",
                 "the credential is not available to this deployment",
             );
-            return Ok(());
+            return Ok(None);
         }
         if let Some(bound) = &binding.allowed_provider {
             let bound = self
@@ -1105,8 +1140,19 @@ where
                 );
             }
         }
-        Ok(())
+        Ok(Some(binding.kind))
     }
+}
+
+/// Whether a change of `before` to `after` reaches how the deployment is called. What the provider
+/// needs is checked only then: a deployment that lacks something it was once saved without can still
+/// be given another weight or limit.
+fn calls_otherwise(before: &DeploymentRow, after: &DeploymentRow) -> bool {
+    before.provider != after.provider
+        || before.endpoint != after.endpoint
+        || before.upstream_model != after.upstream_model
+        || before.credential_id != after.credential_id
+        || before.params != after.params
 }
 
 /// Why a name that is neither a provider nor an alias of one is refused.
@@ -1347,6 +1393,31 @@ impl RegistryDirectory {
     ) -> RegistryDirectory {
         RegistryDirectory { registry, aliases }
     }
+
+    /// What `read` says of the adapter of `deployment`; `None` for a provider no adapter has. A
+    /// service of a cluster has no address of its own to show.
+    fn of<T>(
+        &self,
+        deployment: &DeploymentRow,
+        read: impl FnOnce(&ProviderPorts, &DeploymentView<'_>) -> T,
+    ) -> Option<T> {
+        let ports = self
+            .registry
+            .get(&ProviderId(deployment.provider.clone()))?;
+        let base = match &deployment.endpoint {
+            Endpoint::Url { base_url } => base_url.clone(),
+            Endpoint::K8sService(_) => Url::parse("http://k8s-service.invalid/").ok()?,
+        };
+        let view = DeploymentView {
+            row: deployment,
+            captured_model: None,
+            base_url: &base,
+            client_base: false,
+            provider_params: &deployment.params.provider,
+            flags: None,
+        };
+        Some(read(ports, &view))
+    }
 }
 
 impl ProviderDirectory for RegistryDirectory {
@@ -1362,23 +1433,10 @@ impl ProviderDirectory for RegistryDirectory {
     }
 
     fn adapter_max_batch(&self, deployment: &DeploymentRow) -> Option<u32> {
-        let ports = self
-            .registry
-            .get(&ProviderId(deployment.provider.clone()))?;
-        ports.embeddings.as_ref()?;
-        let base = match &deployment.endpoint {
-            Endpoint::Url { base_url } => base_url.clone(),
-            Endpoint::K8sService(_) => Url::parse("http://k8s-service.invalid/").ok()?,
-        };
-        let view = DeploymentView {
-            row: deployment,
-            captured_model: None,
-            base_url: &base,
-            client_base: false,
-            provider_params: &deployment.params.provider,
-            flags: None,
-        };
-        ports.provider().capabilities(&view).max_batch
+        self.of(deployment, |ports, view| {
+            ports.embeddings.as_ref()?;
+            ports.provider().capabilities(view).max_batch
+        })?
     }
 
     fn serves_video(&self, deployment: &DeploymentRow) -> bool {
@@ -1387,11 +1445,29 @@ impl ProviderDirectory for RegistryDirectory {
             .is_some_and(|ports| ports.families.video.is_some())
     }
 
+    fn credentials(&self, provider: &str) -> Vec<CredentialOffer> {
+        self.registry
+            .get(&ProviderId(provider.to_owned()))
+            .map_or_else(Vec::new, |ports| ports.provider().credentials())
+    }
+
+    fn missing_fields(
+        &self,
+        deployment: &DeploymentRow,
+        credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        self.of(deployment, |ports, view| {
+            ports.provider().missing_fields(view, credential)
+        })
+        .unwrap_or_default()
+    }
+
     fn providers(&self) -> Vec<ProviderEntry> {
         self.registry
             .ids()
             .filter_map(|id| {
-                let offer = self.registry.get(id)?.provider().offer();
+                let provider = self.registry.get(id)?.provider();
+                let offer = provider.offer();
                 Some(ProviderEntry {
                     id: id.0.clone(),
                     display_name: offer.display_name,
@@ -1402,6 +1478,9 @@ impl ProviderDirectory for RegistryDirectory {
                         .filter(|(_, target)| *target == id)
                         .map(|(name, _)| name.clone())
                         .collect(),
+                    credentials: provider.credentials(),
+                    deployment_fields: provider.deployment_fields(),
+                    caller_credential: provider.caller_credential(),
                 })
             })
             .collect()

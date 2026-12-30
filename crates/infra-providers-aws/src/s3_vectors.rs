@@ -14,18 +14,20 @@ use std::time::SystemTime;
 use http::HeaderMap;
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::usage::Usage;
 use litellm_infra_providers_core::search_only_vector_store;
 use litellm_infra_providers_core::send::Sender;
 use litellm_infra_providers_core::vector_search::{
-    aws_signed, capabilities, checked_vector, exchange, hit, json_post, malformed, max_results,
-    misconfigured, named_param, not_a_model_call, only, page, reference_name, search_usage,
-    valid_name, vector_required,
+    PARAM_VECTOR_STORE_ID, aws_signed, capabilities, checked_vector, exchange, hit, json_post,
+    malformed, max_results, misconfigured, named_param, not_a_model_call, only, page,
+    reference_name, search_usage, valid_name, vector_required,
 };
 use litellm_ports::clock::Clock;
 use litellm_ports::provider::{
-    Call, Capabilities, CostBoundProvider, DeploymentView, FrozenRequest, Provider, ProviderId,
-    ProviderOffer, ProviderResourceRef, UnaryResult, UpstreamError, VectorQuery,
+    Call, Capabilities, CostBoundProvider, CredentialOffer, DeploymentField, DeploymentView,
+    FrozenRequest, Need, PARAM_EMBEDDING_MODEL, Provider, ProviderId, ProviderOffer,
+    ProviderResourceRef, UnaryResult, UpstreamError, VectorQuery, blank_param, blank_required,
 };
 use litellm_protocol::vector_stores::{SearchRequest, SearchResponse};
 use serde::Deserialize;
@@ -214,6 +216,37 @@ impl S3VectorsAdapter {
 }
 
 impl Provider for S3VectorsAdapter {
+    /// Every request is signed with an AWS identity.
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::Aws)]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_VECTOR_STORE_ID, Need::Required),
+            DeploymentField::text(PARAM_EMBEDDING_MODEL, Need::Required),
+            DeploymentField::text(PARAM_REGION, Need::Required),
+            DeploymentField::text(PARAM_VECTOR_BUCKET, Need::Conditional),
+        ]
+    }
+
+    /// The bucket is missing when the index the deployment names does not name its own.
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        _: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        let mut missing = blank_required(&self.deployment_fields(), d);
+        let index_alone = d
+            .provider_params
+            .get(PARAM_VECTOR_STORE_ID)
+            .is_some_and(|index| !index.trim().is_empty() && !index.contains(':'));
+        if index_alone && blank_param(d, PARAM_VECTOR_BUCKET) {
+            missing.push(PARAM_VECTOR_BUCKET);
+        }
+        missing
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
     }
@@ -227,11 +260,6 @@ impl Provider for S3VectorsAdapter {
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {
         capabilities()
-    }
-
-    /// Every request is signed with an AWS identity; a stored api key is a configuration error.
-    fn takes_stored_api_key(&self) -> bool {
-        false
     }
 }
 

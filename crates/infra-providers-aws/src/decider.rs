@@ -26,6 +26,7 @@ use litellm_domain::cost::bound::{
     BilledUnits, PRICE_MISSING, Unboundable, UpperBound, price_upper_bound, require_prices,
 };
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::decisions::ir::IrResponse;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::{Usage, UsageSource};
@@ -37,9 +38,10 @@ use litellm_infra_providers_core::decisions::{
 use litellm_ports::decisions::{DecisionsCall, DecisionsCaps, DecisionsProvider};
 use litellm_ports::media::MediaBody;
 use litellm_ports::provider::{
-    Call, Capabilities, CostBoundProvider, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest,
-    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
-    ResolvedCredentials, UnaryResult, UpstreamError, upstream_model_of,
+    Call, Capabilities, CostBoundProvider, CredentialOffer, DeploymentField, DeploymentView,
+    FamilyPorts, FrozenBody, FrozenRequest, Need, ParamMatrix, Protocol, ProtocolSet, Provider,
+    ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials, UnaryResult, UpstreamError,
+    upstream_model_of,
 };
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
@@ -299,6 +301,20 @@ impl DeciderAdapter {
 }
 
 impl Provider for DeciderAdapter {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![
+            CredentialOffer::of(CredentialKind::Aws),
+            CredentialOffer::access_token(),
+        ]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_RUNTIME_ARN, Need::Required),
+            DeploymentField::text(PARAM_REGION, Need::Optional),
+        ]
+    }
+
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {
         self.aws.credentials_for(key)
     }

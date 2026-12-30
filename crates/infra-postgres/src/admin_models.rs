@@ -678,17 +678,25 @@ impl ModelAdminRepo for PgModelAdminRepo {
         id: CredentialId,
     ) -> Result<Option<CredentialBinding>, ModelRepoError> {
         let row = sqlx::query!(
-            "SELECT owner_org, allowed_provider, allowed_origins FROM credentials WHERE id = $1",
+            "SELECT owner_org, credential_kind, allowed_provider, allowed_origins
+               FROM credentials WHERE id = $1",
             to_uuid(id.ulid())
         )
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        Ok(row.map(|r| CredentialBinding {
-            owner_org: r.owner_org.map(org_id),
-            allowed_provider: r.allowed_provider,
-            allowed_origins: r.allowed_origins,
-        }))
+        row.map(|r| {
+            Ok(CredentialBinding {
+                owner_org: r.owner_org.map(org_id),
+                kind: r
+                    .credential_kind
+                    .parse::<CredentialKind>()
+                    .map_err(|e| corrupt("credential_kind", e))?,
+                allowed_provider: r.allowed_provider,
+                allowed_origins: r.allowed_origins,
+            })
+        })
+        .transpose()
     }
 }
 

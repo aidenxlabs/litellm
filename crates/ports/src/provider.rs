@@ -18,6 +18,7 @@ use litellm_domain::catalog::beta_headers::{Placed, Placement};
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::catalog::CatalogEntry;
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::ids::RequestId;
 pub use litellm_domain::jobs::JobTerminal;
 use litellm_domain::router::policy::UnsupportedPolicy;
@@ -239,6 +240,9 @@ fn names_claude(model: &str) -> bool {
 const CLAUDE_HOSTS: [&str; 3] = ["bedrock", "bedrock_converse", "vertex_ai"];
 const ANTHROPIC: &str = "anthropic";
 
+/// Deployment parameter: the publisher of a model that several vendors publish on one host.
+pub const PARAM_PUBLISHER: &str = "publisher";
+
 /// The family whose thinking signatures a deployment accepts, the one derivation of it (§8.3):
 /// Anthropic's own API and Claude on Bedrock or Vertex AI (a `claude` model or an `anthropic`
 /// publisher parameter) are one family, every other deployment is its provider's own.
@@ -246,7 +250,7 @@ pub fn signature_family(d: &DeploymentView<'_>) -> String {
     let model = upstream_model_of(d.row, d.captured_model);
     let publisher_is_anthropic = d
         .provider_params
-        .get("publisher")
+        .get(PARAM_PUBLISHER)
         .is_some_and(|publisher| publisher.eq_ignore_ascii_case(ANTHROPIC));
     let claude_on_shared_host = CLAUDE_HOSTS.contains(&d.row.provider.as_str())
         && (publisher_is_anthropic || names_claude(&model));
@@ -655,6 +659,120 @@ pub struct ProviderOffer {
     pub base_url: Option<String>,
 }
 
+/// The values a vendor takes for fields of a credential payload, by the name of the field.
+pub type PayloadChoices = &'static [(&'static str, &'static [&'static str])];
+
+/// A kind of stored credential that a deployment of a provider may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CredentialOffer {
+    pub kind: CredentialKind,
+    /// The key is sent as an access token as it is: it is not the key the vendor's console gives.
+    pub access_token: bool,
+    /// What a form offers for fields of the payload; one value is not asked for. The gateway itself
+    /// takes any other value too.
+    pub choices: PayloadChoices,
+}
+
+impl CredentialOffer {
+    pub const fn of(kind: CredentialKind) -> CredentialOffer {
+        CredentialOffer {
+            kind,
+            access_token: false,
+            choices: &[],
+        }
+    }
+
+    /// An API key credential that holds an access token.
+    pub const fn access_token() -> CredentialOffer {
+        CredentialOffer {
+            access_token: true,
+            ..CredentialOffer::of(CredentialKind::ApiKey)
+        }
+    }
+
+    pub const fn with_choices(self, choices: PayloadChoices) -> CredentialOffer {
+        CredentialOffer { choices, ..self }
+    }
+
+    /// Whether one of `offers` takes a credential of `kind`.
+    pub fn takes(offers: &[CredentialOffer], kind: CredentialKind) -> bool {
+        offers.iter().any(|offer| offer.kind.stands_for(kind))
+    }
+}
+
+/// How a deployment parameter is filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParamInput {
+    /// One line.
+    Text,
+    /// Several lines: a PEM block.
+    Long,
+    /// One of these.
+    Choice(Vec<String>),
+}
+
+/// What a deployment lacks without a parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// Every call is refused without it.
+    Required,
+    /// Every call is refused without it under a condition that the deployment itself shows.
+    Conditional,
+    /// Only some features are refused without it; whether they are used is not known here.
+    Feature,
+    Optional,
+}
+
+/// One parameter an adapter reads of `params.provider`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeploymentField {
+    pub name: &'static str,
+    pub input: ParamInput,
+    pub need: Need,
+}
+
+impl DeploymentField {
+    pub fn text(name: &'static str, need: Need) -> DeploymentField {
+        DeploymentField {
+            name,
+            input: ParamInput::Text,
+            need,
+        }
+    }
+
+    pub fn long(name: &'static str, need: Need) -> DeploymentField {
+        DeploymentField {
+            name,
+            input: ParamInput::Long,
+            need,
+        }
+    }
+
+    pub fn choice(name: &'static str, options: &[&str], need: Need) -> DeploymentField {
+        DeploymentField {
+            name,
+            input: ParamInput::Choice(options.iter().map(|o| (*o).to_owned()).collect()),
+            need,
+        }
+    }
+}
+
+/// The names of the `fields` that every call needs and `d` leaves out or blank.
+pub fn blank_required(fields: &[DeploymentField], d: &DeploymentView<'_>) -> Vec<&'static str> {
+    fields
+        .iter()
+        .filter(|field| field.need == Need::Required && blank_param(d, field.name))
+        .map(|field| field.name)
+        .collect()
+}
+
+/// Whether `d` leaves the parameter `name` out or blank.
+pub fn blank_param(d: &DeploymentView<'_>, name: &str) -> bool {
+    d.provider_params
+        .get(name)
+        .is_none_or(|value| value.trim().is_empty())
+}
+
 pub trait Provider: Send + Sync {
     fn id(&self) -> ProviderId;
     fn capabilities(&self, d: &DeploymentView<'_>) -> Capabilities;
@@ -684,12 +802,30 @@ pub trait Provider: Send + Sync {
         None
     }
 
-    /// Whether a stored api key credential is a credential of this adapter. `false` for an
-    /// adapter whose stored credentials are cloud identities only (Vertex AI, design §8.13): a
-    /// stored api key is then refused as a configuration error before it is opened, while a
-    /// client key still goes through [`Provider::credentials_for`].
-    fn takes_stored_api_key(&self) -> bool {
-        true
+    /// The stored credentials a deployment of this adapter may use, the usual one first: what a form
+    /// offers, a write is checked against and a call is resolved by. One of another kind is refused
+    /// as a configuration error before it is opened, while a client key still goes through
+    /// [`Provider::credentials_for`]. None for an adapter that sends no credential of a deployment;
+    /// one that a deployment carries all the same is left alone.
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::ApiKey)]
+    }
+
+    /// The parameters of `params.provider` that say where a call goes, on whose behalf and in which
+    /// version. The ones that only tune an answer are not listed.
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        Vec::new()
+    }
+
+    /// The parameters `d` leaves out or empty, with a stored credential of the kind `credential`, so
+    /// that every call to it is refused before anything is sent. What cannot be told from the deployment alone
+    /// is not named: the model of a wildcard group, or whether a request brings its own key.
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        _credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        blank_required(&self.deployment_fields(), d)
     }
 
     /// Whose credential a call is made with. Anything but `Deployment` is served only for a call
@@ -1872,8 +2008,20 @@ impl Provider for JoinedProvider {
         self.base.credentials_for(key)
     }
 
-    fn takes_stored_api_key(&self) -> bool {
-        self.base.takes_stored_api_key()
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        self.base.credentials()
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        self.base.deployment_fields()
+    }
+
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        self.base.missing_fields(d, credential)
     }
 
     fn caller_credential(&self) -> CallerCredential {

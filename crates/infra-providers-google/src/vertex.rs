@@ -16,6 +16,7 @@ use futures_util::future::BoxFuture;
 use http::HeaderValue;
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::passthrough::headers::UpstreamHeaders;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::normalize::AnthropicUsage;
@@ -24,13 +25,15 @@ use litellm_infra_cloud_auth::CloudAuthError;
 use litellm_infra_cloud_auth::gcp::GcpAuth;
 use litellm_infra_providers_core::betas::{self, PARAM_ANTHROPIC_BETA};
 use litellm_infra_providers_core::params::MESSAGES_NESTED_EXTRA;
+use litellm_infra_providers_core::vector_search::PARAM_VECTOR_STORE_ID;
 use litellm_ports::provider::{
     AudioProvider, BatchesProvider, BetaPlacements, Call, CallResult, Capabilities, ChatProvider,
-    CostBoundProvider, CountTokensProvider, DeploymentView, EmbeddingsProvider, FamilyPorts,
-    FilesProvider, FineTuningProvider, FrozenBody, FrozenRequest, GeminiGenerateProvider,
-    ImagesProvider, InteractionsProvider, MessagesProvider, NoBetaPlacements, Outcome, ParamMatrix,
-    Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, RerankProvider,
-    ResolvedCredentials, UpstreamError, VectorStoresProvider, VideoProvider, upstream_model_of,
+    CostBoundProvider, CountTokensProvider, CredentialOffer, DeploymentField, DeploymentView,
+    EmbeddingsProvider, FamilyPorts, FilesProvider, FineTuningProvider, FrozenBody, FrozenRequest,
+    GeminiGenerateProvider, ImagesProvider, InteractionsProvider, MessagesProvider, Need,
+    NoBetaPlacements, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
+    ProviderOffer, ProviderPorts, RerankProvider, ResolvedCredentials, UpstreamError,
+    VectorStoresProvider, VideoProvider, upstream_model_of,
 };
 use litellm_ports::session::{RealtimeProvider, SessionOpen, SocketDialer, UpstreamSession};
 use litellm_protocol::generate_content::{self, Invocation};
@@ -44,8 +47,11 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::embeddings::Flavor;
+use crate::gcs::PARAM_BUCKET;
 use crate::gemini;
 use crate::live::{LiveDial, VERTEX_LIVE_PATH, connect_live, live_url};
+use crate::rerank::{LOCATIONS, PARAM_RANKING_LOCATION};
+use crate::vertex_vector_stores::{PARAM_COLLECTION, PARAM_ENGINE};
 use crate::{
     Attempt, BoundRules, Decoder, EVENT_STREAM, GoogleDeps, JSON, MAX_RESPONSE_BYTES, Sender,
     endpoint, is_path_token, malformed, messages_params, misconfigured, refused, unexpressible,
@@ -828,17 +834,30 @@ impl VertexAdapter {
 }
 
 impl Provider for VertexAdapter {
+    /// A stored credential of Vertex AI is a GCP service account or the host's identity; a stored
+    /// api key is refused (user ruling 2026-12-04). A client key stays a ready access token.
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::GcpServiceAccount)]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_PROJECT, Need::Required),
+            DeploymentField::text(PARAM_LOCATION, Need::Required),
+            DeploymentField::text(PARAM_BUCKET, Need::Feature),
+            DeploymentField::text(PARAM_VECTOR_STORE_ID, Need::Feature),
+            DeploymentField::text(PARAM_PUBLISHER, Need::Optional),
+            DeploymentField::choice(PARAM_RANKING_LOCATION, &LOCATIONS, Need::Optional),
+            DeploymentField::text(PARAM_ENGINE, Need::Optional),
+            DeploymentField::text(PARAM_COLLECTION, Need::Optional),
+        ]
+    }
+
     fn credentials_for(
         &self,
         key: &litellm_util::secret::SecretValue,
     ) -> Option<ResolvedCredentials> {
         Some(ResolvedCredentials::GcpToken(key.clone()))
-    }
-
-    /// A stored credential of Vertex AI is a GCP service account or the host's identity; a stored
-    /// api key is refused (user ruling 2026-12-04). A client key stays a ready access token.
-    fn takes_stored_api_key(&self) -> bool {
-        false
     }
 
     fn host_credentials<'a>(

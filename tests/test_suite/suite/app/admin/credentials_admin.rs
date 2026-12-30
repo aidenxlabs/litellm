@@ -121,7 +121,9 @@ async fn credential_payload_is_never_returned() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(&refused, AdminFailure::Validation { fields } if fields[0].path == "payload"));
+    assert!(
+        matches!(&refused, AdminFailure::Validation { fields } if fields[0].path == "payload.api_key")
+    );
     assert!(!format!("{refused:?}").contains("sk-test-canary-bad"));
 }
 
@@ -470,4 +472,160 @@ async fn deleting_a_group_releases_the_credentials_of_its_deployments() {
         .delete(&rig.admin_a, credential)
         .await
         .unwrap();
+}
+
+fn refused(failure: &AdminFailure) -> Vec<&str> {
+    match failure {
+        AdminFailure::Validation { fields } => fields.iter().map(|f| f.path.as_str()).collect(),
+        other => panic!("not a validation failure: {other:?}"),
+    }
+}
+
+fn platform(
+    name: &str,
+    kind: CredentialKind,
+    provider: Option<&str>,
+    payload: &str,
+) -> CredentialDraft {
+    CredentialDraft {
+        owner_org: None,
+        name: name.to_owned(),
+        kind,
+        payload: SecretValue::new(payload),
+        allowed_provider: provider.map(str::to_owned),
+        allowed_origins: Vec::new(),
+    }
+}
+
+const KEY: &str = r#"{"api_key":"sk-test-canary-0123456789"}"#;
+const AWS_HOST: &str = "{}";
+const ENTRA: &str =
+    r#"{"tenant_id":"t","client_id":"c","client_secret":"sk-test-canary-0123456789"}"#;
+
+/// A credential bound to a provider is of a kind the provider takes, under any of its names; one
+/// bound to none may be of every kind that is created here.
+#[tokio::test]
+async fn a_credential_is_created_only_of_a_kind_its_provider_takes() {
+    let rig = Rig::of_the_server("credentials_kinds").await;
+    for (provider, kind, payload) in [
+        ("vertex_ai", CredentialKind::ApiKey, KEY),
+        ("vertex", CredentialKind::ApiKey, KEY),
+        ("openai", CredentialKind::Aws, AWS_HOST),
+        ("petals", CredentialKind::ApiKey, KEY),
+        ("github_copilot", CredentialKind::ApiKey, KEY),
+        ("microsoft_365_copilot", CredentialKind::ApiKey, KEY),
+    ] {
+        let draft = platform("refused", kind, Some(provider), payload);
+        let failure = rig.credentials.create(&rig.root, draft).await.unwrap_err();
+        assert_eq!(refused(&failure), ["kind"], "{provider}");
+    }
+    for (name, provider, kind, payload) in [
+        ("watsonx", Some("watsonx"), CredentialKind::IbmIam, KEY),
+        ("bedrock", Some("bedrock"), CredentialKind::Aws, AWS_HOST),
+        (
+            "azure",
+            Some("azure"),
+            CredentialKind::AzureClientSecret,
+            ENTRA,
+        ),
+        ("azure-key", Some("azure"), CredentialKind::ApiKey, KEY),
+        ("search", None, CredentialKind::ApiKey, KEY),
+        ("any-ibm", None, CredentialKind::IbmIam, KEY),
+        ("any-aws", None, CredentialKind::Aws, AWS_HOST),
+        ("any-entra", None, CredentialKind::AzureClientSecret, ENTRA),
+    ] {
+        let draft = platform(name, kind, provider, payload);
+        let created = rig.credentials.create(&rig.root, draft).await.unwrap();
+        assert_eq!(created.allowed_provider.as_deref(), provider, "{name}");
+    }
+}
+
+/// What a payload lacks is named, and nothing it holds is repeated.
+#[tokio::test]
+async fn a_required_field_left_out_or_blank_is_named_on_create_and_on_replace() {
+    let rig = Rig::of_the_server("credentials_blank").await;
+    let ibm = CredentialKind::IbmIam;
+    for payload in [
+        "{}",
+        r#"{"api_key":""}"#,
+        r#"{"api_key":"  "}"#,
+        r#"{"api_key":null}"#,
+    ] {
+        let draft = platform("ibm", ibm, Some("watsonx"), payload);
+        let failure = rig.credentials.create(&rig.root, draft).await.unwrap_err();
+        assert_eq!(refused(&failure), ["payload.api_key"], "{payload}");
+    }
+    let half = r#"{"tenant_id":" ","client_id":"","client_secret":"sk-test-canary-0123456789"}"#;
+    let draft = platform(
+        "entra",
+        CredentialKind::AzureClientSecret,
+        Some("azure"),
+        half,
+    );
+    let failure = rig.credentials.create(&rig.root, draft).await.unwrap_err();
+    assert_eq!(
+        refused(&failure),
+        ["payload.tenant_id", "payload.client_id"]
+    );
+    assert!(!format!("{failure:?}").contains(CANARY));
+
+    let no_object = platform(
+        "ibm",
+        ibm,
+        Some("watsonx"),
+        r#""sk-test-canary-0123456789""#,
+    );
+    let failure = rig
+        .credentials
+        .create(&rig.root, no_object)
+        .await
+        .unwrap_err();
+    assert_eq!(refused(&failure), ["payload"]);
+    assert!(!format!("{failure:?}").contains(CANARY));
+
+    let created = rig
+        .credentials
+        .create(&rig.root, platform("ibm", ibm, Some("watsonx"), KEY))
+        .await
+        .unwrap();
+    let failure = rig
+        .credentials
+        .update_payload(
+            &rig.root,
+            created.id,
+            created.version,
+            SecretValue::new("{}"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused(&failure), ["payload.api_key"]);
+}
+
+/// A credential saved before its form left the token address out can still be renamed and given
+/// another key, with or without the address.
+#[tokio::test]
+async fn an_ibm_credential_of_no_provider_that_names_the_token_address_stays_editable() {
+    let rig = Rig::of_the_server("credentials_ibm").await;
+    let stored =
+        r#"{"api_key":"sk-old","iam_endpoint":"https://iam.cloud.ibm.com/identity/token"}"#;
+    let draft = platform("ibm", CredentialKind::IbmIam, None, stored);
+    let created = rig.credentials.create(&rig.root, draft).await.unwrap();
+    let version = rig
+        .credentials
+        .rename(&rig.root, created.id, created.version, "ibm-2")
+        .await
+        .unwrap();
+    for payload in [KEY, stored] {
+        let latest = rig.credentials.get(&rig.root, created.id).await.unwrap();
+        assert!(latest.version >= version);
+        rig.credentials
+            .update_payload(
+                &rig.root,
+                created.id,
+                latest.version,
+                SecretValue::new(payload),
+            )
+            .await
+            .unwrap();
+    }
 }

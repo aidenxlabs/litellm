@@ -16,14 +16,14 @@ use litellm_domain::usage::Usage;
 use litellm_infra_providers_core::search_only_vector_store;
 use litellm_infra_providers_core::send::Sender;
 use litellm_infra_providers_core::vector_search::{
-    authorized, bearer, capabilities, checked_vector, exchange, hit, json_post, malformed,
-    max_results, misconfigured, named_param, only, page, reference_name, refused, search_usage,
-    valid_name, vector_required,
+    PARAM_VECTOR_STORE_ID, authorized, bearer, capabilities, checked_vector, exchange, hit,
+    json_post, malformed, max_results, misconfigured, named_param, only, page, reference_name,
+    refused, search_usage, valid_name, vector_required,
 };
 use litellm_ports::provider::{
-    Call, Capabilities, CostBoundProvider, DeploymentView, FrozenRequest, Provider, ProviderId,
-    ProviderOffer, ProviderResourceRef, ResolvedCredentials, UnaryResult, UpstreamError,
-    VectorQuery,
+    Call, Capabilities, CostBoundProvider, DeploymentField, DeploymentView, FrozenRequest, Need,
+    PARAM_EMBEDDING_MODEL, Provider, ProviderId, ProviderOffer, ProviderResourceRef,
+    ResolvedCredentials, UnaryResult, UpstreamError, VectorQuery,
 };
 use litellm_protocol::vector_stores::{SearchRequest, SearchResponse};
 use litellm_util::secret::SecretValue;
@@ -209,6 +209,17 @@ impl MilvusAdapter {
 }
 
 impl Provider for MilvusAdapter {
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_VECTOR_STORE_ID, Need::Required),
+            DeploymentField::text(PARAM_EMBEDDING_MODEL, Need::Required),
+            DeploymentField::text(PARAM_ANNS_FIELD, Need::Required),
+            DeploymentField::text(PARAM_TEXT_FIELD, Need::Required),
+            DeploymentField::text(PARAM_DB_NAME, Need::Optional),
+            DeploymentField::text(PARAM_PARTITION_NAMES, Need::Optional),
+        ]
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
     }
