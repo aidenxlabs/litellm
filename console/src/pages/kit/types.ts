@@ -3,13 +3,16 @@
  * shows. Nothing here names data: rows, columns' values and replies come from the gateway. */
 
 import type { Caller, Readers } from '../../auth/AuthProvider';
+import type { ObjectKind } from './ObjectPicker';
 import type { Values } from './write';
 
 /** `secret_json` is a JSON document typed into a masked input and sent once. `long` is a text of several lines,
  * `secret_text` one that is masked, and `pairs` are secrets by their names. `payload` is what a credential of the
  * form's `kind` holds: the gateway says which fields that has.
- * `choice` is one of the field's `options`; `provider` is one of the providers of the gateway, and `endpoint`
- * the address a deployment of it calls. */
+ * `list` holds several entries, which its `source` offers, and `name` is one name out of it or any other. `choice`
+ * is one of the field's `options`; `provider` is one of the providers of the gateway, `endpoint` the address a
+ * deployment of it calls, and `model` a model of the price catalog, or any other. `day` is a day of no time zone,
+ * `time` an instant. `limits` is a limit policy. */
 export type FieldType =
   | 'text'
   | 'choice'
@@ -24,10 +27,27 @@ export type FieldType =
   | 'long'
   | 'secret_text'
   | 'pairs'
-  | 'payload';
+  | 'payload'
+  | 'name'
+  | 'model'
+  | 'day'
+  | 'time'
+  | 'limits';
 
 /** The values the gateway accepts for the `{name}` segments of a path that take only some, by name. */
 export type PathOptions = Readonly<Record<string, readonly string[]>>;
+
+/** The names of what the gateway lists of a kind; of its model groups only those of one kind, where not every
+ * one will do. */
+export interface NameSource {
+  names: ObjectKind;
+  only?: 'exact' | 'smart_router';
+}
+
+/** What the entries of a list are: names the gateway lists, or others; ids of what it lists; some of the
+ * `options`, whose texts are `<text>.<option>` (`options.<name>.<option>` when there is no `text`); or any
+ * text, of one line (`free`) or of several (`long`). */
+export type ListSource = NameSource | { ids: ObjectKind } | { options: readonly string[]; text?: string } | 'free' | 'long';
 
 export interface Field {
   name: string;
@@ -36,6 +56,15 @@ export interface Field {
   type?: FieldType;
   /** What a `choice` offers; their texts are `options.<name>.<option>`. */
   options?: readonly string[];
+  /** What the entries of a `list` are, or what a `name` is one of. */
+  source?: ListSource;
+  /** Of a `model`: it is called as its provider calls it, so none are offered before there is one. */
+  ofProvider?: true;
+  /** Whether `null` takes it away: of a PATCH that is what it sends when the field is emptied, where the gateway
+   * keeps any other; `limits` have a control that says so. */
+  clears?: true;
+  /** Of `limits`: they are those of a tag. */
+  ofTag?: true;
   required?: boolean;
   /** The option of another field of its document that it goes with: beside any other it is not asked for. */
   onlyWith?: { field: string; option: string };

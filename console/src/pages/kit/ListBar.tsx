@@ -12,10 +12,12 @@ import { Text } from '../../components/Text';
 import { keySearch, withoutKeys } from './cells';
 import { filterName } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
+import { SourcePicker } from './NamePicker';
 import { ObjectPicker, WHOLE_ID, isComposing, listNeeds, objectKindOf, useObjectNames } from './ObjectPicker';
 import type { ObjectKind } from './ObjectPicker';
 import { ProviderPicker } from './ProviderPicker';
-import type { Filter, ListPanel } from './types';
+import { TimeInput } from './TimeInput';
+import type { Filter, ListPanel, NameSource } from './types';
 import { presetFits, presetIn, presetsOf, windowFault, windowNow, windowWithin } from './window';
 import type { Values } from './write';
 
@@ -61,6 +63,10 @@ export function useHanging(held = false) {
   return { open, setOpen, close, button, around };
 }
 
+/** The filters whose value is a name the gateway lists, or another; and those whose value is a day. */
+const NAMED: ReadonlyMap<string, NameSource> = new Map([['tag', { names: 'tag' }]]);
+const DAYS: readonly string[] = ['start_date', 'end_date'];
+
 /** The name and the control of a filter. With `onChoose` it is the only one that is asked for; without, one
  * of a few values can be none of them. */
 function FilterField({
@@ -81,6 +87,7 @@ function FilterField({
   const id = useId();
   const name = filterName(filter);
   const kind = objectKindOf(name);
+  const source = NAMED.get(name);
   return (
     <div>
       <label htmlFor={id}>{filterLabel(t, name)}</label>
@@ -103,6 +110,10 @@ function FilterField({
           invalid={wrong}
           describedBy={wrong ? `${id}-wrong` : undefined}
         />
+      ) : source !== undefined ? (
+        <SourcePicker id={id} source={source} value={value} onChange={onChange} onChoose={onChoose} required={false} invalid={wrong} />
+      ) : DAYS.includes(name) ? (
+        <TimeInput id={id} value={value} onChange={onChange} instant={false} required={false} invalid={wrong} />
       ) : kind === undefined ? (
         <input id={id} type="text" autoComplete="off" value={value} onChange={(event) => onChange(event.target.value)} />
       ) : (
@@ -747,12 +758,13 @@ export function ListBar({
           {(['from', 'to'] as const).map((name) => (
             <div key={name}>
               <label htmlFor={`${id}-${name}`}>{t(`fields.${name}`)}</label>
-              <input
+              <TimeInput
                 id={`${id}-${name}`}
-                type="text"
                 value={dates[name] ?? ''}
-                aria-invalid={fault !== undefined}
-                onChange={(event) => setDraft({ ...dates, [name]: event.target.value })}
+                onChange={(value) => setDraft({ ...dates, [name]: value })}
+                instant={spec.timestamps === true}
+                required={false}
+                invalid={fault !== undefined}
               />
             </div>
           ))}

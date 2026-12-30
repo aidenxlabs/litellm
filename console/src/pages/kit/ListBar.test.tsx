@@ -10,6 +10,7 @@ import type { ColumnChoice } from './ListBar';
 import { ObjectPicker } from './ObjectPicker';
 import type { KnownObject, ObjectKind } from './ObjectPicker';
 import type { ListPanel } from './types';
+import { instantOf, localOf } from './window';
 import type { Values } from './write';
 
 let granted: (permission: string) => boolean = () => true;
@@ -325,6 +326,73 @@ describe('what a list is narrowed by, in one row', () => {
     expect(changed).toHaveBeenCalledTimes(1);
     await userEvent.keyboard('{Enter}');
     await waitFor(() => expect(now()).toEqual({ team_id: SALES }));
+  });
+
+  it('offers the tags the gateway knows, and takes any other', async () => {
+    rows['/admin/v1/tags'] = [{ id: PROD, name: 'production' }, { id: SALES, name: 'staging' }];
+    const TAGGED: Panel = { filters: ['tag'] };
+    render(<Bar panel={TAGGED} />);
+    await press('Tag');
+    expect(field('Tag')).toHaveAttribute('role', 'combobox');
+    await waitFor(() => expect(within(screen.getByRole('listbox')).getAllByRole('option').map((one) => one.textContent)).toEqual(['production', 'staging']));
+    await userEvent.click(screen.getByRole('option', { name: 'staging' }));
+    expect(now()).toEqual({ tag: 'staging' });
+    await press('Tag: staging');
+    // A tag of a request need not be one that the gateway knows, not even when it is the start of one.
+    await userEvent.keyboard('prod{Enter}');
+    expect(now()).toEqual({ tag: 'prod' });
+    cleanup();
+
+    granted = () => false;
+    render(<Bar panel={TAGGED} />);
+    await press('Tag');
+    expect(field('Tag')).not.toHaveAttribute('role');
+    await userEvent.keyboard('nightly');
+    await press('Apply');
+    expect(now()).toEqual({ tag: 'nightly' });
+  });
+
+  it('asks for a day with the control of one', async () => {
+    render(<Bar panel={{ filters: ['start_date', 'end_date'] }} start={{ start_date: '2026-12-01' }} />);
+    await press('Start date: 2026-12-01');
+    expect(field('Start date')).toHaveAttribute('type', 'date');
+    expect(field('Start date')).toHaveValue('2026-12-01');
+    fireEvent.change(field('Start date'), { target: { value: '2026-12-05' } });
+    await press('Apply');
+    expect(now()).toEqual({ start_date: '2026-12-05' });
+  });
+
+  it('asks for a time range of instants as the clock of the reader has them, and keeps those that stay', async () => {
+    const from = '2026-12-01T10:00:00.123Z';
+    render(<Bar />);
+    await userEvent.selectOptions(field('Time range'), 'Choose dates');
+    expect(field('From')).toHaveAttribute('type', 'datetime-local');
+    cleanup();
+
+    changed.mockClear();
+    const Held = () => {
+      const [state, setState] = useState<{ filters: Values; window: Values }>({ filters: {}, window: { from, to: '2026-12-02T10:00:00Z' } });
+      return <ListBar panel={KEYS} state={state} onChange={(next) => { changed(next); setState(next); }} />;
+    };
+    render(<Held />);
+    expect(field('From').value).toBe(localOf(from));
+    fireEvent.change(field('To'), { target: { value: '2026-12-03T08:30' } });
+    await press('Apply dates');
+    expect(now()).toEqual({ from, to: instantOf('2026-12-03T08:30') });
+    fireEvent.change(field('To'), { target: { value: '' } });
+    changed.mockClear();
+    await press('Apply dates');
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('asks for a time range of days with the control of a day', async () => {
+    render(<Bar panel={{ window: { days: 7, maxDays: 31 } }} />);
+    await userEvent.selectOptions(field('Time range'), 'Choose dates');
+    expect(field('From')).toHaveAttribute('type', 'date');
+    fireEvent.change(field('From'), { target: { value: '2026-12-01' } });
+    fireEvent.change(field('To'), { target: { value: '2026-12-09' } });
+    await press('Apply dates');
+    expect(now()).toEqual({ from: '2026-12-01', to: '2026-12-09' });
   });
 
   it('sends nothing for a name that is no object, and says so', async () => {

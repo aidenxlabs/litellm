@@ -1,6 +1,6 @@
 import { panelsOf } from '../kit/types';
 import type { Field, LinkPanel, ListPanel, PageSpec } from '../kit/types';
-import { body, choice, form, id, json, list, names, note, num, remove, report, row, setting, text } from './helpers';
+import { body, choice, form, id, json, limits, list, note, num, remove, report, row, setting, several, text } from './helpers';
 import { DAYS, spend } from './usage';
 import { settingFields } from './settingFields';
 
@@ -24,6 +24,23 @@ export const revokeKey = row('revoke', 'POST', `${KEYS}/{id}/revoke`, {
 
 /** A key is made on a page of its own. */
 export const newKey: LinkPanel = { kind: 'link', action: 'create_key', to: '?new=1', needs: 'keys:write' };
+
+/** The coding tools a team or a project can be limited to (`Harness`). */
+const HARNESSES = ['claude_code', 'codex', 'opencode', 'pi'];
+
+/** What a grant can be of (`grants`: the kind of its resource). */
+const GRANTED = [
+  'model_group',
+  'access_group',
+  'mcp_server',
+  'mcp_toolset',
+  'search_tool',
+  'claude_code_plugin',
+  'prompt',
+  'skill',
+  'agent',
+  'sandbox_profile',
+];
 
 /** What a budget is counted for (`budget_adjustments.scope_kind`), and over how long. */
 const SCOPES = [
@@ -122,12 +139,12 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
             needs: 'keys:write',
             fields: [
               text('name'),
-              names('allowed_models'),
-              names('allowed_tags'),
-              names('default_tags'),
-              names('policies'),
-              names('allowed_prompts'),
-              names('allowed_search_tools'),
+              several('allowed_models', { names: 'model_group' }),
+              several('allowed_tags', { names: 'tag' }),
+              several('default_tags', { names: 'tag' }),
+              several('policies', { names: 'policy' }),
+              several('allowed_prompts', { names: 'prompt' }),
+              several('allowed_search_tools', { names: 'search_tool' }),
             ],
           },
           version: 'etag',
@@ -213,13 +230,13 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         path: `${ACCESS_GROUPS}/{id}/members`,
         etagFrom: `${ACCESS_GROUPS}/{id}`,
         needs: 'access_groups:write',
-        fields: [id, names('model_group_ids'), names('mcp_server_ids')],
+        fields: [id, several('model_group_ids', { ids: 'model_group' }), several('mcp_server_ids', { ids: 'mcp_server' })],
       }),
       list(GRANTS, {
         detail: { path: `${GRANTS}/{id}` },
         columns: ['id', 'resource_kind', 'resource_id', 'grantee', 'created_by_user_id'],
         secondary: ['resource_kind', 'grantee'],
-        filters: ['grantee_org_id', 'grantee_team_id', 'grantee_project_id', 'resource_kind'],
+        filters: ['grantee_org_id', 'grantee_team_id', 'grantee_project_id', { name: 'resource_kind', options: GRANTED }],
         create: {
           method: 'POST',
           path: GRANTS,
@@ -244,7 +261,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: TEMPLATES,
           needs: 'limits:write',
-          fields: [text('name', true), text('owner_org_id'), json('policy', true)],
+          fields: [text('name', true), text('owner_org_id'), limits('policy', { required: true })],
         },
         rowActions: [remove(`${TEMPLATES}/{id}`, 'limits:write')],
         rowForms: [
@@ -254,7 +271,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PATCH',
               path: `${TEMPLATES}/{id}`,
               needs: 'limits:write',
-              fields: [text('name'), json('policy')],
+              fields: [text('name'), limits('policy')],
             },
             version: 'etag',
           },
@@ -303,14 +320,14 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
         path: `${ORGS}/{id}`,
         etagFrom: `${ORGS}/{id}`,
         needs: 'organizations:write',
-        fields: [id, text('name'), names('allowed_models'), num('end_user_cap')],
+        fields: [id, text('name'), several('allowed_models', { names: 'model_group' }), num('end_user_cap')],
       }),
       form('set_limit_policy', {
         method: 'PUT',
         path: `${ORGS}/{id}/limit-policy`,
         etagFrom: `${ORGS}/{id}`,
         needs: 'limits:write',
-        fields: [id, json('policy', true)],
+        fields: [id, limits('policy', { required: true, clears: true })],
       }),
     ],
     teams_under_org: list(`${TEAMS}?org_id={org_id}`, {
@@ -341,13 +358,13 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
               needs: 'projects:write',
               fields: [
                 text('name'),
-                names('allowed_models'),
+                several('allowed_models', { names: 'model_group' }),
                 text('priority_class'),
-                names('policies'),
-                names('allowed_prompts'),
-                names('allowed_plugins'),
-                names('allowed_search_tools'),
-                names('allowed_harnesses'),
+                several('policies', { names: 'policy' }),
+                several('allowed_prompts', { names: 'prompt' }),
+                several('allowed_plugins', { names: 'claude_code_plugin' }),
+                several('allowed_search_tools', { names: 'search_tool' }),
+                several('allowed_harnesses', { options: HARNESSES }),
               ],
             },
             version: 'etag',
@@ -358,7 +375,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PUT',
               path: `${PROJECTS}/{id}/limit-policy`,
               needs: 'limits:write',
-              fields: [json('policy', true)],
+              fields: [limits('policy', { required: true, clears: true })],
             },
             version: 'etag',
             notice: 'kit.limitPolicyReplaced',
@@ -384,7 +401,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: TAGS,
           needs: 'tags:write',
-          fields: [text('org_id', true), text('name', true), json('policy')],
+          fields: [text('org_id', true), text('name', true), limits('policy', { ofTag: true })],
         },
         rowActions: [remove(`${TAGS}/{id}`, 'tags:write')],
         rowForms: [
@@ -416,7 +433,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: TEAMS,
           needs: 'teams:write',
-          fields: [text('org_id', true), text('name', true), json('limit_policy'), names('allowed_models')],
+          fields: [text('org_id', true), text('name', true), limits('limit_policy'), several('allowed_models', { names: 'model_group' })],
         },
         rowActions: [
           row('block', 'POST', `${TEAMS}/{id}/block`, { ifMatchFrom: 'version', needs: 'teams:write' }),
@@ -433,13 +450,13 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
               needs: 'teams:write',
               fields: [
                 text('name'),
-                names('allowed_tags'),
-                names('default_tags'),
-                names('policies'),
-                names('allowed_prompts'),
-                names('allowed_plugins'),
-                names('allowed_search_tools'),
-                names('allowed_harnesses'),
+                several('allowed_tags', { names: 'tag' }),
+                several('default_tags', { names: 'tag' }),
+                several('policies', { names: 'policy' }),
+                several('allowed_prompts', { names: 'prompt' }),
+                several('allowed_plugins', { names: 'claude_code_plugin' }),
+                several('allowed_search_tools', { names: 'search_tool' }),
+                several('allowed_harnesses', { options: HARNESSES }),
               ],
             },
             version: 'etag',
@@ -450,7 +467,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PUT',
               path: `${TEAMS}/{id}/limit-policy`,
               needs: 'limits:write',
-              fields: [json('policy', true)],
+              fields: [limits('policy', { required: true, clears: true })],
             },
             version: 'etag',
             notice: 'kit.limitPolicyReplaced',
@@ -509,7 +526,7 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
       path: `${TEAMS}/{id}`,
       etagFrom: `${TEAMS}/{id}`,
       needs: 'teams:write',
-      fields: [id, names('allowed_models'), json('model_aliases')],
+      fields: [id, several('allowed_models', { names: 'model_group' }), json('model_aliases')],
     }),
     // The longest lifetime a member's key of the team may have (ruling 262): a team admin governs
     // it with `keys:write`.

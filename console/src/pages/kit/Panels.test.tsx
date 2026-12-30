@@ -1,12 +1,12 @@
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { Me } from '../../api/client';
 import { runtime } from '../../api/request';
 import { renderApp, strictI18n } from '../../test/harness';
-import { id, names } from '../specs/helpers';
-import { bodyOf } from './write';
+import { id, several } from '../specs/helpers';
+import { bodyOf, documentOf, fieldsIn, prefill, rowBody } from './write';
 
 const ORG = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
 const TEAM = '01ARZ3NDEKTSV4RRFFQ69G5FA2';
@@ -82,13 +82,50 @@ afterEach(() => {
   runtime.fetch = live;
 });
 
+/** What a form holds of a list. */
+const held = (...entries: string[]) => JSON.stringify(entries);
+
+describe('the entries of a list', () => {
+  const texts = several('texts', 'long');
+  const ODD = ['a, b', 'two\nlines', ' "quoted" '];
+
+  it('go out one by one as they are, whatever is in them', () => {
+    for (const method of ['POST', 'PUT'] as const) {
+      expect(bodyOf({ method, path: '/x', fields: [texts] }, { texts: held(...ODD) }), method).toEqual({ texts: ODD });
+    }
+  });
+
+  it('that are none are left out of what is new, and are what a PUT writes', () => {
+    expect(bodyOf({ method: 'POST', path: '/x', fields: [texts] }, {})).toEqual({});
+    expect(bodyOf({ method: 'PUT', path: '/x', fields: [texts] }, {})).toEqual({ texts: [] });
+    expect(() => bodyOf({ method: 'POST', path: '/x', fields: [several('texts', 'long', true)] }, {})).toThrow('invalid field: texts');
+  });
+
+  it('are read from a row, and go back in a PATCH only when they were changed', () => {
+    const form = { action: 'edit', submit: { method: 'PATCH', path: '/x', fields: [texts] } } as const;
+    const before = prefill(form, { texts: ODD });
+    expect(before).toEqual({ texts: held(...ODD) });
+    expect(prefill(form, { texts: [] })).toEqual({ texts: '' });
+    expect(rowBody(form, before, before, new Set())).toEqual({ body: undefined, kept: [] });
+    expect(rowBody(form, before, { texts: held('a, b') }, new Set())).toEqual({ body: { texts: ['a, b'] }, kept: [] });
+    expect(rowBody(form, before, { texts: '' }, new Set())).toEqual({ body: { texts: [] }, kept: [] });
+  });
+
+  it('are part of a document that is one value of a form', () => {
+    const made = documentOf([texts], { texts: held(...ODD) });
+    expect(JSON.parse(made)).toEqual({ texts: ODD });
+    expect(fieldsIn([texts], made)).toEqual({ texts: held(...ODD) });
+    expect(documentOf([texts], { texts: '' })).toBe('');
+  });
+});
+
 describe('kit forms, gates and spend filters', () => {
   it('sends empty arrays for cleared list fields on PUT writes', () => {
     const built = bodyOf(
       {
         method: 'PUT',
         path: '/admin/v1/access-groups/{id}/members',
-        fields: [id, names('model_group_ids'), names('mcp_server_ids')],
+        fields: [id, several('model_group_ids', { ids: 'model_group' }), several('mcp_server_ids', { ids: 'mcp_server' })],
       },
       { id: ORG },
     );
@@ -827,13 +864,14 @@ const sentTo = (method: string, path: string) =>
 
 describe('a field that names a provider', () => {
   const ADJUSTMENTS = '/admin/v1/cost-adjustments';
+  const FROM = `${new Date('2026-12-29T00:00').toISOString().slice(0, 19)}Z`;
 
   async function openForm(user: ReturnType<typeof userEvent.setup>) {
     caller.permissions = [...(caller.permissions ?? []), 'pricing:read', 'pricing:write'];
     renderApp('/cost-tracking?section=margin_and_discount');
     await user.click(await screen.findByRole('button', { name: 'Create' }));
     const form = within(screen.getByRole('form', { name: 'Create' }));
-    await user.type(form.getByLabelText('Effective from'), '2026-12-29T00:00:00Z');
+    fireEvent.change(form.getByLabelText('Effective from'), { target: { value: '2026-12-29T00:00' } });
     return { form, send: form.getByRole('button', { name: 'Create' }) };
   }
   const offered = () =>
@@ -849,7 +887,7 @@ describe('a field that names a provider', () => {
     await user.click(screen.getByRole('option', { name: /^Azure OpenAI/ }));
     expect(form.getByLabelText('Provider')).toHaveValue('Azure OpenAI');
     await user.click(send);
-    await waitFor(() => expect(sentTo('POST', ADJUSTMENTS)).toEqual([{ provider: 'azure', effective_from: '2026-12-29T00:00:00Z' }]));
+    await waitFor(() => expect(sentTo('POST', ADJUSTMENTS)).toEqual([{ provider: 'azure', effective_from: FROM }]));
   });
 
   it('is searched by the name, the ID and any other name of a provider', async () => {
@@ -886,7 +924,7 @@ describe('a field that names a provider', () => {
     await user.tab();
     expect(field).toHaveValue('Azure OpenAI');
     await user.click(send);
-    await waitFor(() => expect(sentTo('POST', ADJUSTMENTS)).toEqual([{ provider: 'azure', effective_from: '2026-12-29T00:00:00Z' }]));
+    await waitFor(() => expect(sentTo('POST', ADJUSTMENTS)).toEqual([{ provider: 'azure', effective_from: FROM }]));
   });
 
   it('shows all of them again when what is chosen is changed', async () => {
@@ -917,7 +955,225 @@ describe('a field that names a provider', () => {
     await waitFor(() => expect(asked.some((call) => call.path === '/admin/v1/meta/providers')).toBe(true));
     await user.type(form.getByRole('textbox', { name: 'Provider' }), 'openai');
     await user.click(send);
-    await waitFor(() => expect(sentTo('POST', ADJUSTMENTS)).toEqual([{ provider: 'openai', effective_from: '2026-12-29T00:00:00Z' }]));
+    await waitFor(() => expect(sentTo('POST', ADJUSTMENTS)).toEqual([{ provider: 'openai', effective_from: FROM }]));
+  });
+});
+
+describe('a field that names a model', () => {
+  const PROFILES = '/admin/v1/router-profiles';
+  const PROFILE = '01ARZ3NDEKTSV4RRFFQ69G5FE1';
+  const MODELS = '/admin/v1/meta/models';
+  const CATALOG: Readonly<Record<string, readonly string[]>> = {
+    '': ['anthropic/claude-opus-5-6', 'gpt-5', 'openai/gpt-5-mini'],
+    openai: ['gpt-5', 'gpt-5-mini'],
+    anthropic: ['claude-opus-5-6'],
+  };
+  const GROUPS = [
+    { id: '01ARZ3NDEKTSV4RRFFQ69G5FE2', name: 'chat', kind: 'exact', version: 1 },
+    { id: '01ARZ3NDEKTSV4RRFFQ69G5FE3', name: 'openai/*', kind: 'wildcard', version: 1 },
+    { id: '01ARZ3NDEKTSV4RRFFQ69G5FE4', name: 'by-task', kind: 'smart_router', version: 1 },
+  ];
+  const profile = { id: PROFILE, name: 'cheap', kind: 'quality', config: {}, default_target: 'chat', tags: [], version: 2 };
+
+  beforeEach(() => {
+    caller.permissions = [...(caller.permissions ?? []), 'models:write', 'pricing:read', 'pricing:write', 'router_profiles:read', 'router_profiles:write'];
+    answer('/admin/v1/meta/providers', () => json({ providers: PROVIDERS }));
+    answer('/admin/v1/model-groups', () => json({ items: GROUPS, next_cursor: null }));
+    answer(MODELS, () => {
+      const models = CATALOG[asked.at(-1)?.search.get('provider') ?? ''];
+      return models === undefined ? json({ error: { code: 'validation_failed', message: 'no', details: null } }, 422) : json({ models });
+    });
+    answer(PROFILES, () => json({ items: [profile], next_cursor: null }));
+    answer(`${PROFILES}/${PROFILE}`, () => {
+      const reply = json(profile);
+      reply.headers.set('etag', '"2"');
+      return reply;
+    });
+  });
+
+  const offered = () => {
+    const list = screen.queryByRole('listbox');
+    return list === null ? undefined : within(list).queryAllByRole('option').map((option) => option.textContent);
+  };
+  const readFor = () => asked.filter(({ path }) => path === MODELS).map(({ search }) => search.get('provider'));
+
+  it('offers a router the groups that are one model, and takes another name too', async () => {
+    const user = userEvent.setup();
+    renderApp('/models-and-endpoints?section=smart_router_config_test_validate');
+    const test = within(await screen.findByRole('form', { name: 'Test routing' }));
+    await user.click(test.getByLabelText('Model'));
+    await waitFor(() => expect(offered()).toEqual(['by-task']));
+    await user.keyboard('{Escape}');
+
+    const validate = within(screen.getByRole('form', { name: 'Validate' }));
+    await user.click(validate.getByLabelText('Default target model group'));
+    await waitFor(() => expect(offered()).toEqual(['chat']));
+    await user.type(validate.getByLabelText('Default target model group'), 'not-made-yet');
+    await user.tab();
+    expect(validate.getByLabelText('Default target model group')).toHaveValue('not-made-yet');
+  });
+
+  it('is taken away from a router by saving it empty', async () => {
+    const user = userEvent.setup();
+    renderApp(`/models-and-endpoints?section=smart_router_config_test_validate&open=${PROFILE}`);
+    const save = within(await screen.findByRole('form', { name: 'Save changes' }));
+    await user.clear(save.getByLabelText('Default target model group'));
+    await user.click(save.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(sentTo('PATCH', `${PROFILES}/${PROFILE}`)).toEqual([{ default_target: null }]));
+    expect(screen.queryByText('Kept as it was: an empty field does not clear it.')).toBeNull();
+  });
+
+  it('offers the models of the provider that is chosen', async () => {
+    const user = userEvent.setup();
+    renderApp('/models-and-endpoints?section=group_and_deployment_crud_enable_disable');
+    await user.click((await screen.findAllByRole('button', { name: 'Create' })).at(-1) as HTMLElement);
+    const form = within(screen.getByRole('form', { name: 'Create' }));
+    const model = form.getByLabelText('Upstream model');
+    expect(model).not.toHaveAttribute('role');
+    expect(model).toHaveAccessibleDescription('Choose a provider to see its models.');
+    await user.click(model);
+    expect(readFor()).toEqual([]);
+
+    const choose = async (name: RegExp) => {
+      const provider = await form.findByRole('combobox', { name: 'Provider' });
+      await user.click(provider);
+      await user.click(await screen.findByRole('option', { name }));
+    };
+    await choose(/^OpenAI/);
+    await user.click(model);
+    await waitFor(() => expect(offered()).toEqual(['gpt-5', 'gpt-5-mini']));
+    await user.click(screen.getByRole('option', { name: 'gpt-5-mini' }));
+    expect(model).toHaveValue('gpt-5-mini');
+    await choose(/^Anthropic/);
+    expect(model).toHaveValue('gpt-5-mini');
+    await user.clear(model);
+    await waitFor(() => expect(offered()).toEqual(['claude-opus-5-6']));
+    expect(readFor()).toEqual(['openai', 'anthropic']);
+  });
+
+  it('offers every model of the catalog where no provider needs to be chosen', async () => {
+    const user = userEvent.setup();
+    renderApp('/cost-tracking?section=cost_estimator');
+    const form = within(await screen.findByRole('form', { name: 'Estimate cost' }));
+    await user.click(form.getByLabelText('Model'));
+    await waitFor(() => expect(offered()).toEqual(CATALOG['']));
+    await user.keyboard('{Escape}');
+    await user.click(form.getByLabelText('Provider'));
+    await user.click(await screen.findByRole('option', { name: /^OpenAI/ }));
+    await user.click(form.getByLabelText('Model'));
+    await waitFor(() => expect(offered()).toEqual(['gpt-5', 'gpt-5-mini']));
+  });
+
+  it('is typed when the models cannot be read', async () => {
+    answer(MODELS, () => json({ error: { code: 'internal', message: 'boom', details: null } }, 500));
+    const user = userEvent.setup();
+    renderApp('/cost-tracking?section=cost_estimator');
+    const model = within(await screen.findByRole('form', { name: 'Estimate cost' })).getByLabelText('Model');
+    await user.click(model);
+    await waitFor(() => expect(model).not.toHaveAttribute('role'));
+    await user.type(model, 'gpt-5');
+    expect(model).toHaveValue('gpt-5');
+  });
+});
+
+describe('a limit policy that is asked for', () => {
+  const PROJECTS = '/admin/v1/projects';
+  const PROJECT = '01ARZ3NDEKTSV4RRFFQ69G5FE6';
+
+  it('replaces the one there is, is not sent empty, and is taken away by saying so', async () => {
+    const project = { id: PROJECT, name: 'search', version: 3 };
+    caller.permissions = [...(caller.permissions ?? []), 'projects:read', 'projects:write', 'limits:write'];
+    answer(PROJECTS, () => json({ items: [project], next_cursor: null }));
+    answer(`${PROJECTS}/${PROJECT}`, () => {
+      const reply = json(project);
+      reply.headers.set('etag', '"3"');
+      return reply;
+    });
+    const user = userEvent.setup();
+    renderApp(`/projects?open=${PROJECT}`);
+    const form = within(await screen.findByRole('form', { name: 'Replace limit policy' }));
+    const save = form.getByRole('button', { name: 'Replace limit policy' });
+    const sent = () => sentTo('PUT', `${PROJECTS}/${PROJECT}/limit-policy`);
+    await user.click(save);
+    expect(await form.findByRole('alert')).toHaveTextContent('Set at least one limit.');
+    expect(sent()).toEqual([]);
+
+    await user.type(form.getByLabelText('Budget'), '100');
+    expect(form.queryByRole('alert')).toBeNull();
+    await user.type(form.getByLabelText('Requests a minute'), '60');
+    await user.click(save);
+    await waitFor(() => expect(sent()).toEqual([{ policy: { budget: { hard_limit: '100', period: 'month' }, rate: { rpm: 60 } } }]));
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(form.getByLabelText('Remove every limit'));
+    await user.click(save);
+    await waitFor(() => expect(sent().at(-1)).toEqual({ policy: null }));
+  });
+
+  it('is sent with the edit of a template only when it was changed', async () => {
+    const TEMPLATES = '/admin/v1/limit-policy-templates';
+    const TEMPLATE = '01ARZ3NDEKTSV4RRFFQ69G5FE7';
+    // As the gateway writes a policy: every member is there, and what is not limited is null.
+    const rate = { rpm: 60, tpm: null, tpm_basis: 'total', max_concurrency: null, tpd: null, enforce: 'always', count_cache_read: false };
+    const policy = { budget: null, rate, resource_budgets: [], resource_rates: [] };
+    const template = { id: TEMPLATE, name: 'standard', owner_org_id: null, policy, version: 1 };
+    caller.permissions = [...(caller.permissions ?? []), 'limits:read', 'limits:write'];
+    answer(TEMPLATES, () => json({ items: [template], next_cursor: null }));
+    answer(`${TEMPLATES}/${TEMPLATE}`, () => {
+      const reply = json(template);
+      reply.headers.set('etag', '"1"');
+      return reply;
+    });
+    const user = userEvent.setup();
+    renderApp(`/budgets?open=${TEMPLATE}`);
+    const form = within(await screen.findByRole('form', { name: 'Save changes' }));
+    const save = form.getByRole('button', { name: 'Save changes' });
+    const sent = () => sentTo('PATCH', `${TEMPLATES}/${TEMPLATE}`);
+    expect(form.getByLabelText('Requests a minute')).toHaveValue(60);
+    await user.click(save);
+    await form.findByText('Nothing to save');
+    expect(sent()).toEqual([]);
+    const name = form.getByLabelText('Name');
+    await user.clear(name);
+    await user.type(name, 'renamed');
+    await user.click(save);
+    await waitFor(() => expect(sent()).toEqual([{ name: 'renamed' }]));
+  });
+});
+
+describe('an instant that is asked for', () => {
+  const ADJUSTMENTS = '/admin/v1/cost-adjustments';
+  const ADJUSTMENT = '01ARZ3NDEKTSV4RRFFQ69G5FE5';
+
+  it('is left as it is, changed, and taken away', async () => {
+    const adjustment = {
+      id: ADJUSTMENT,
+      margin: '0.1',
+      effective_from: '2026-12-01T00:00:00.123456Z',
+      effective_to: '2027-01-01T00:00:00Z',
+      version: 4,
+    };
+    caller.permissions = [...(caller.permissions ?? []), 'pricing:read', 'pricing:write'];
+    answer(ADJUSTMENTS, () => json({ items: [adjustment], next_cursor: null }));
+    answer(`${ADJUSTMENTS}/${ADJUSTMENT}`, () => {
+      const reply = json(adjustment);
+      reply.headers.set('etag', '"4"');
+      return reply;
+    });
+    const user = userEvent.setup();
+    renderApp(`/cost-tracking?section=margin_and_discount&open=${ADJUSTMENT}`);
+    const form = within(await screen.findByRole('form', { name: 'Save changes' }));
+    const save = form.getByRole('button', { name: 'Save changes' });
+    await user.click(save);
+    expect(await form.findByText('Nothing to save')).toBeInTheDocument();
+
+    fireEvent.change(form.getByLabelText('Effective to'), { target: { value: '2027-02-01T10:00' } });
+    await user.click(save);
+    const moved = `${new Date('2027-02-01T10:00').toISOString().slice(0, 19)}Z`;
+    await waitFor(() => expect(sentTo('PATCH', `${ADJUSTMENTS}/${ADJUSTMENT}`)).toEqual([{ effective_to: moved }]));
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.change(form.getByLabelText('Effective to'), { target: { value: '' } });
+    await user.click(save);
+    await waitFor(() => expect(sentTo('PATCH', `${ADJUSTMENTS}/${ADJUSTMENT}`).at(-1)).toEqual({ effective_to: null }));
   });
 });
 
@@ -1017,7 +1273,7 @@ describe('the address of a deployment', () => {
     await user.selectOptions(form.getByLabelText('Protocol'), 'HTTP');
     await user.type(form.getByLabelText('Service host'), 'vllm.models.svc.cluster.local');
     await user.type(form.getByLabelText('Port'), '8000');
-    await user.type(form.getByLabelText('Allowed networks'), '10.0.0.0/8, 10.1.0.0/16');
+    await user.type(form.getByLabelText('Allowed networks'), '10.0.0.0/8{Enter}10.1.0.0/16');
     expect(form.getByLabelText('Path prefix')).not.toBeRequired();
     // Another provider takes nothing of it away.
     await choose(user, form, /^OpenAI/);
@@ -1109,6 +1365,7 @@ describe('the payload of a credential', () => {
       ],
     },
     { kind: 'integration_secret', needs_origins: true, fields: [field('values', { input: 'pairs', secret: true })] },
+    { kind: 'oauth_device', needs_origins: false, fields: [field('client_id'), field('token_endpoint'), field('scopes', { input: 'list' })] },
   ];
 
   beforeEach(() => {
@@ -1170,6 +1427,23 @@ describe('the payload of a credential', () => {
     expect(form.queryByLabelText('Service account file (JSON)')).toBeNull();
     await send(user, form);
     await waitFor(() => expect(payloads()).toEqual([{}]));
+  });
+
+  it('takes the entries of a list one by one', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user, 'oauth_device');
+    await user.type(await form.findByLabelText('Client ID'), 'c-1');
+    await user.type(form.getByLabelText('Token endpoint (URL)'), 'https://auth.test/token');
+    const scopes = form.getByLabelText('Scopes');
+    expect(scopes).toBeRequired();
+    await user.type(scopes, 'openid profile{Enter}');
+    await user.type(scopes, 'offline_access');
+    await send(user, form);
+    await waitFor(() =>
+      expect(payloads()).toEqual([
+        { client_id: 'c-1', token_endpoint: 'https://auth.test/token', scopes: ['openid profile', 'offline_access'] },
+      ]),
+    );
   });
 
   it('forgets what was filled in for another kind', async () => {

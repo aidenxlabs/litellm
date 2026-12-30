@@ -9,6 +9,7 @@ import { Text } from '../../components/Text';
 import { Failure, Notice } from '../kit/Failure';
 import { ObjectPicker, WHOLE_ID } from '../kit/ObjectPicker';
 import type { WindowSpec } from '../kit/types';
+import { TimeInput } from '../kit/TimeInput';
 import { defaultWindow, windowFault } from '../kit/window';
 import type { WindowFault } from '../kit/window';
 
@@ -75,8 +76,8 @@ export function SpendExport() {
         body: {
           org_id: (values['org_id'] ?? '').trim(),
           format: values['format'],
-          from: (values['from'] ?? '').trim(),
-          to: (values['to'] ?? '').trim(),
+          from: values['from'],
+          to: values['to'],
         },
         idempotencyKey: crypto.randomUUID(),
       });
@@ -127,9 +128,9 @@ export function SpendExport() {
           <option value="parquet">{'parquet'}</option>
         </select>
         <label htmlFor={ids.from}>{t('fields.from')}</label>
-        <input id={ids.from} type="text" required value={values['from'] ?? ''} aria-invalid={fault !== undefined} onChange={(e) => set('from')(e.target.value)} />
+        <TimeInput id={ids.from} instant={false} required value={values['from'] ?? ''} invalid={fault !== undefined} onChange={set('from')} />
         <label htmlFor={ids.to}>{t('fields.to')}</label>
-        <input id={ids.to} type="text" required value={values['to'] ?? ''} aria-invalid={fault !== undefined} onChange={(e) => set('to')(e.target.value)} />
+        <TimeInput id={ids.to} instant={false} required value={values['to'] ?? ''} invalid={fault !== undefined} onChange={set('to')} />
         <button type="submit" className="primary">
           {t('actions.export')}
         </button>

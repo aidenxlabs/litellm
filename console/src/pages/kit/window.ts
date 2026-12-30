@@ -5,6 +5,21 @@ const DAY_MS = 86_400_000;
 
 const day = (at: Date): string => at.toISOString().slice(0, 10);
 
+const two = (value: number): string => String(value).padStart(2, '0');
+
+/** `instant` as the clock of the reader has it, to the second and in the form a browser holds it in: without the
+ * seconds where there are none. '' for what is no instant. */
+export function localOf(instant: string): string {
+  const at = new Date(instant);
+  if (Number.isNaN(at.getTime())) return '';
+  const date = [String(at.getFullYear()).padStart(4, '0'), two(at.getMonth() + 1), two(at.getDate())].join('-');
+  const seconds = at.getSeconds() === 0 ? '' : `:${two(at.getSeconds())}`;
+  return `${date}T${two(at.getHours())}:${two(at.getMinutes())}${seconds}`;
+}
+
+/** The instant, in UTC, at which the clock of the reader has `local`; '' for ''. */
+export const instantOf = (local: string): string => (local === '' ? '' : `${new Date(local).toISOString().slice(0, 19)}Z`);
+
 /** The default `from` and `to` of a window: the last `days`, of days today and those before it. A day
  * window with an exclusive end ends tomorrow, so that today is part of it. */
 export function defaultWindow(spec: WindowSpec, now: Date = new Date()): Values {

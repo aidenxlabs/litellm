@@ -1,5 +1,5 @@
 import type { PageSpec, SectionGroup } from '../kit/types';
-import { body, form, list, remove, row, setting, text, widget } from './helpers';
+import { body, form, list, remove, row, setting, text, time, widget } from './helpers';
 import { settingFields } from './settingFields';
 
 const IDP = '/admin/v1/identity-providers';
@@ -112,7 +112,7 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: `${IDP}/{idp_id}/scim-guard/approve`,
           needs: 'scim_guard:approve',
-          fields: [text('until', true)],
+          fields: [time('until', true)],
         }),
         form('reset', { method: 'POST', path: `${IDP}/{idp_id}/scim-guard/reset`, needs: 'scim_guard:approve' }),
       ],

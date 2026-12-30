@@ -1333,7 +1333,14 @@ describe('tenancy', () => {
     const form = await within(panel).findByRole('form', { name: say('actions.save') });
     const field = (key: string) => within(form).getByLabelText(say(`fields.${key}`));
     const save = () => userEvent.click(within(form).getByRole('button', { name: say('actions.save') }));
-    return { id, name, section, form, field, save };
+    /** The entries of the list `key`, and the button that drops one. */
+    const entries = (key: string) => {
+      const list = within(form).queryByRole('list', { name: say('kit.entriesOf').replace('{{name}}', say(`fields.${key}`)) });
+      return list === null ? [] : within(list).getAllByRole('listitem').map((item) => item.firstChild?.textContent);
+    };
+    const drop = (entry: string) =>
+      userEvent.click(within(form).getByRole('button', { name: say('kit.removeEntry').replace('{{name}}', entry) }));
+    return { id, name, section, form, field, save, entries, drop };
   }
 
   async function retype(input: HTMLElement, value: string): Promise<void> {
@@ -1342,9 +1349,9 @@ describe('tenancy', () => {
   }
 
   it('row_forms::a_patch_sends_only_what_was_changed', async () => {
-    const { id, name, section, form, field, save } = await editTeam(['rf-one']);
+    const { id, name, section, form, field, save, entries } = await editTeam(['rf-one']);
     expect(field('name')).toHaveValue(name);
-    expect(field('allowed_tags')).toHaveValue('rf-one');
+    expect(entries('allowed_tags')).toEqual(['rf-one']);
     const held = (await readTeam(id)).etag;
     const sent = watchWrites();
     await retype(field('name'), `${name}-2`);
@@ -1361,9 +1368,9 @@ describe('tenancy', () => {
   });
 
   it('row_forms::a_cleared_list_is_sent_empty_and_another_cleared_field_is_kept_with_a_note', async () => {
-    const { id, name, form, field, save } = await editTeam(['rf-one']);
+    const { id, name, form, field, save, drop } = await editTeam(['rf-one']);
     const sent = watchWrites();
-    await retype(field('allowed_tags'), '');
+    await drop('rf-one');
     await retype(field('name'), '');
     await save();
     await within(form).findByText(say('kit.notCleared'));
@@ -1374,14 +1381,14 @@ describe('tenancy', () => {
   });
 
   it('row_forms::an_entry_with_a_comma_is_left_whole', async () => {
-    const { id, name, form, field, save } = await editTeam(['rf,comma', 'rf-one']);
+    const { id, name, form, field, save, entries, drop } = await editTeam(['rf,comma', 'rf-one']);
     const sent = watchWrites();
-    expect(field('allowed_tags')).toHaveValue('rf,comma\nrf-one');
+    expect(entries('allowed_tags')).toEqual(['rf,comma', 'rf-one']);
     await retype(field('name'), `${name}-2`);
     await save();
     await within(form).findByText(say('kit.saved'));
     expect(sent[0]?.body).toEqual({ name: `${name}-2` });
-    await retype(field('allowed_tags'), 'rf,comma');
+    await drop('rf-one');
     await save();
     await waitFor(async () => expect((await readTeam(id)).data.allowed_tags).toEqual(['rf,comma']));
   });
@@ -1413,7 +1420,7 @@ describe('tenancy', () => {
     const policies = within(form).getByRole('group', { name: say('fields.policies') });
     expect(within(policies).getByText(say('kit.notReturned'))).toBeInTheDocument();
     expect(within(policies).getByRole('radio', { name: say('kit.keepCurrent') })).toBeChecked();
-    expect(within(policies).queryByRole('textbox')).toBeNull();
+    expect(within(policies).queryByLabelText(say('fields.policies'))).toBeNull();
     const sent = watchWrites();
     const save = () => userEvent.click(within(form).getByRole('button', { name: say('actions.save') }));
     await retype(within(form).getByLabelText(say('fields.name')), 'console-unread-2');
@@ -1421,7 +1428,7 @@ describe('tenancy', () => {
     await within(section).findByRole('button', { name: `${say('actions.details')} console-unread-2 ${id}` });
     expect(sent.map((write) => write.body)).toEqual([{ name: 'console-unread-2' }]);
     await userEvent.click(within(policies).getByRole('radio', { name: say('kit.replace') }));
-    expect(within(policies).getByRole('textbox')).toHaveValue('');
+    expect(within(policies).getByLabelText(say('fields.policies'))).toHaveValue('');
     await save();
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1]?.body).toEqual({ policies: [] });
@@ -1468,15 +1475,15 @@ describe('tenancy', () => {
   });
 
   it('row_forms::what_is_typed_while_a_save_is_under_way_is_kept', async () => {
-    const { id, name, form, field, save } = await editTeam(['rf-one', 'rf-two']);
+    const { id, name, form, field, save, entries, drop } = await editTeam(['rf-one', 'rf-two']);
     const sent = watchWrites();
     const letGo = holdBack('PATCH', `/admin/v1/teams/${id}`);
     await retype(field('name'), `${name}-2`);
     await save();
-    await retype(field('allowed_tags'), 'rf-two');
+    await drop('rf-one');
     letGo();
     await waitFor(() => expect(within(form).getByRole('button', { name: say('actions.save') })).toBeEnabled());
-    expect(field('allowed_tags')).toHaveValue('rf-two');
+    expect(entries('allowed_tags')).toEqual(['rf-two']);
     expect(field('name')).toHaveValue(`${name}-2`);
     await save();
     await waitFor(async () => expect((await readTeam(id)).data.allowed_tags).toEqual(['rf-two']));

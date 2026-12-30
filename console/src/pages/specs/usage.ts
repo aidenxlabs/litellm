@@ -1,5 +1,5 @@
 import type { ListPanel, PageSpec, WindowSpec } from '../kit/types';
-import { choice, form, id, list, names, note, num, remove, report, row, setting, text, widget } from './helpers';
+import { ONE_MODEL, ROUTERS, choice, day, form, id, list, named, note, num, remove, report, row, setting, several, text, widget } from './helpers';
 import { settingFields } from './settingFields';
 
 /** Contracts below mirror feature/p10-reqlogs (request-logs, sessions, analytics), feature/p10-spend
@@ -220,7 +220,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
             text('label'),
             text('monthly_fee', true),
             text('currency'),
-            text('billing_period_start', true),
+            day('billing_period_start', true),
             text('org_id'),
           ],
         },
@@ -243,7 +243,7 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
                 text('label'),
                 text('monthly_fee'),
                 text('currency'),
-                text('billing_period_start'),
+                day('billing_period_start'),
               ],
             },
             version: 'etag',
@@ -322,18 +322,18 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
         method: 'POST',
         path: SHADOW_EVALS,
         fields: [
-          names('router_names', true),
+          several('router_names', ROUTERS, true),
           text('shadow_percentage', true),
           choice('direction', ['forward', 'reverse']),
           text('org_id'),
-          names('key_ids'),
-          names('team_ids'),
-          names('user_ids'),
-          text('baseline_model'),
-          text('judge_model'),
+          several('key_ids', { ids: 'key' }),
+          several('team_ids', { ids: 'team' }),
+          several('user_ids', { ids: 'user' }),
+          named('baseline_model', ONE_MODEL),
+          named('judge_model', ONE_MODEL),
           num('duration_days'),
           text('max_budget'),
-          names('models'),
+          several('models', { names: 'model_group' }),
         ],
       },
       rowActions: [row('stop', 'POST', `${SHADOW_EVALS}/{id}/stop`, { confirm: true })],

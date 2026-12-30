@@ -27,7 +27,7 @@ import {
   words,
 } from '../test/pages';
 import { panelsOf } from './kit/types';
-import { defaultWindow, presetsOf, windowFault, windowOf } from './kit/window';
+import { defaultWindow, localOf, presetsOf, windowFault, windowOf } from './kit/window';
 import { specs } from './registry';
 import {
   DEFAULT_PROMPT,
@@ -415,21 +415,18 @@ describe('usage', () => {
     const urls = spy();
     const user = userEvent.setup();
     const asked = () => urls.filter((url) => new URL(url).pathname === '/admin/v1/request-logs').length;
-    const set = async (name: 'from' | 'to', value: string) => {
-      const input = within(section).getByLabelText(say(`fields.${name}`));
-      await user.clear(input);
-      await user.type(input, value);
-    };
+    const set = (name: 'from' | 'to', value: string) =>
+      fireEvent.change(within(section).getByLabelText(say(`fields.${name}`)), { target: { value: localOf(value) } });
     const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
     await user.selectOptions(within(section).getByLabelText(say('kit.window')), 'dates');
-    await set('from', ago(40));
-    await set('to', new Date().toISOString());
+    set('from', ago(40));
+    set('to', new Date().toISOString());
     await user.click(within(section).getByRole('button', { name: say('actions.apply_window') }));
     const refusal = say('kit.windowTooLong').replace('{{days}}', '31');
     await within(section).findByText(refusal);
     expect(asked()).toBe(0);
     // A window within the cap is sent.
-    await set('from', ago(2));
+    set('from', ago(2));
     await user.click(within(section).getByRole('button', { name: say('actions.apply_window') }));
     await waitFor(() => expect(asked()).toBe(1));
     expect(within(section).queryByText(refusal)).toBeNull();
@@ -780,8 +777,7 @@ describe('usage', () => {
     const user = userEvent.setup();
     await user.selectOptions(rangeOf(section), 'dates');
     const from = within(section).getByLabelText(say('fields.from'));
-    await user.clear(from);
-    await user.type(from, new Date(Date.now() - 10 * 86_400_000).toISOString());
+    fireEvent.change(from, { target: { value: localOf(new Date(Date.now() - 10 * 86_400_000).toISOString()) } });
     const before = seen.length;
     await user.click(within(section).getByRole('button', { name: say('actions.apply_window') }));
     expect(within(section).getByRole('alert')).toHaveTextContent(/^More than 7 days need a filter by /);

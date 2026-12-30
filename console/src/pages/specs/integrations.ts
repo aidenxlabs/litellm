@@ -1,6 +1,6 @@
 import type { PageSpec } from '../kit/types';
 import type { Field } from '../kit/types';
-import { body, choice, form, id, integrationForm, json, list, names, note, num, remove, report, row, secretJson, setting, text, widget } from './helpers';
+import { ONE_MODEL, body, choice, form, id, integrationForm, json, list, named, note, num, remove, report, row, secretJson, setting, several, text, widget } from './helpers';
 import { settingFields } from './settingFields';
 
 const INTEGRATIONS = '/admin/v1/integrations';
@@ -23,6 +23,9 @@ const GUARDRAIL_MODES = [
   'realtime_input_transcription',
 ];
 
+/** What a plugin can be sent of a call (`DataCategory`). */
+const DATA_CATEGORIES = ['content', 'images', 'tools', 'identity', 'headers'];
+
 /** What looks for something to alert about and has settings of its own (`detector_valid` of the gateway). */
 const DETECTORS = ['outage', 'slow', 'hanging', 'budget_alerts'];
 
@@ -40,7 +43,7 @@ const SERVER_FIELDS: readonly Field[] = [
   text('openapi_spec_id'),
   secretJson('auth', true),
   secretJson('static_headers'),
-  names('forward_headers'),
+  several('forward_headers', 'free'),
   choice('visibility', ['granted', 'all_keys']),
   choice('network_exposure', ['public', 'internal_only']),
   // Every server states its default per-call price; "0" is a free server (ruling 108).
@@ -165,7 +168,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
             text('org_id', true),
             choice('target_kind', ['guardrail', 'integration'], true),
             text('target_id', true),
-            names('data_categories', true),
+            several('data_categories', { options: DATA_CATEGORIES }, true),
           ],
         },
         rowActions: [remove(`${CONSENTS}/{org_id}/{target_kind}/{target_id}`, 'integrations:write')],
@@ -180,7 +183,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       method: 'POST',
       path: `${GUARDRAILS}/test`,
       needs: 'guardrails:write',
-      fields: [json('draft', true), choice('mode', GUARDRAIL_MODES, true), names('texts', true)],
+      fields: [json('draft', true), choice('mode', GUARDRAIL_MODES, true), several('texts', 'long', true)],
     }),
     blocked_words_validate: [
       list('/admin/v1/content-filter-lists', { detail: { path: '/admin/v1/content-filter-lists/{id}' } }),
@@ -203,7 +206,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       path: `${GUARDRAILS}/test`,
       needs: 'guardrails:write',
       body: { mode: 'realtime_input_transcription' },
-      fields: [json('draft', true), names('texts', true)],
+      fields: [json('draft', true), several('texts', 'long', true)],
     }),
   },
   policies: {
@@ -430,7 +433,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
       method: 'POST',
       path: '/admin/v1/vector-stores/{id}/ingest',
       needs: 'vector_stores:write',
-      fields: [id, json('file'), text('file_url'), text('file_id'), text('ocr_model'), json('chunking_strategy')],
+      fields: [id, json('file'), text('file_url'), text('file_id'), named('ocr_model', ONE_MODEL), json('chunking_strategy')],
     }),
     retrieval_test: form('search', {
       method: 'POST',

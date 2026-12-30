@@ -306,7 +306,9 @@ describe('integrations', () => {
     // Which guardrail is chosen by its name.
     await user.type(within(form).getByRole('combobox', { name: say('fields.target_id') }), name);
     await user.click(await within(form).findByRole('option', { name: (text) => text.startsWith(name) }));
-    await user.type(within(form).getByLabelText(say('fields.data_categories')), 'content');
+    await user.click(
+      within(within(form).getByRole('group', { name: say('fields.data_categories') })).getByLabelText(say('options.data_categories.content')),
+    );
     await user.click(within(form).getByRole('button', { name: say('actions.create') }));
     const consent = { org_id, target_kind: 'guardrail', target_id, data_categories: ['content'] };
     await waitFor(() => expect(sent).toEqual([{ path: CONSENTS, body: consent, ifMatch: null }]));

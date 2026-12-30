@@ -44,6 +44,7 @@ const SOURCES = {
   vector_store: { path: '/admin/v1/vector-stores', needs: 'vector_stores:read' },
   agent: { path: '/admin/v1/agents', needs: 'agents:read' },
   workflow_run: { path: '/admin/v1/workflows/runs', needs: 'workflows:read' },
+  claude_code_plugin: { path: '/admin/v1/claude-code-plugins', needs: 'claude_code_plugins:read' },
 } satisfies Readonly<Record<string, Source>>;
 
 /** What a field of one id stands for. */
@@ -155,6 +156,8 @@ export interface KnownObject {
 }
 
 interface Named extends KnownObject {
+  /** What kind of its kind it is, where the gateway says so: a model group is exact, a wildcard or a router. */
+  kind: string;
   /** What tells two of the same name apart. */
   detail: string;
   /** How the secret of a key starts, by which it is found too. */
@@ -181,10 +184,11 @@ function named(kind: ObjectKind, row: Readonly<Record<string, unknown>>): Named 
   // What has no name of its own is known by what it is: a deployment by its model, a channel by its kind.
   const said = text('upstream_model') || text('workflow_type') || (kind === 'alert_channel' ? text('kind') : '');
   const name = text('display_name') || text('name') || email || start || said || id;
-  return { id, name, detail: email === '' || email === name ? id : email, start, system: row['is_system'] === true };
+  return { id, name, kind: text('kind'), detail: email === '' || email === name ? id : email, start, system: row['is_system'] === true };
 }
 
-async function readObjects(kind: ObjectKind, search: string, signal: AbortSignal): Promise<Found> {
+/** The first page of the objects of `kind`; of those the gateway searches, the ones that match `search`. */
+export async function readObjects(kind: ObjectKind, search: string, signal: AbortSignal): Promise<Found> {
   const query = new URLSearchParams({ limit: String(LISTED) });
   if (search !== '') query.set('q', search);
   type Rows = Readonly<Record<string, unknown>>[];
@@ -253,7 +257,8 @@ export function keepInView(box: HTMLElement, entry: HTMLElement): void {
  * who may not read the list, and when it cannot be read, it is a plain text field.
  *
  * With `onChoose` it is there to choose one and be done: the list is open from the start, and `onChoose` is
- * told of the entry or the whole id that was chosen, but not of a name the reader leaves behind.
+ * told of the entry or the whole id that was chosen, but not of a name the reader leaves behind. With `onAdd`
+ * what is chosen goes to a list that the field stands under, whose ids `without` are not offered again.
  *
  * `known` are objects the page knows of by itself, which the gateway may not list to the caller: they stand
  * before those it lists or, with `only`, are all there is, and the gateway is not asked.
@@ -266,6 +271,8 @@ export function ObjectPicker({
   value,
   onChange,
   onChoose,
+  onAdd,
+  without = [],
   known,
   members = false,
   byEmail = false,
@@ -279,6 +286,9 @@ export function ObjectPicker({
   value: string;
   onChange: (value: string) => void;
   onChoose?: ((id: string) => void) | undefined;
+  /** Told of the name of what is added too, unless its id was pasted. */
+  onAdd?: ((id: string, name: string | undefined) => void) | undefined;
+  without?: readonly string[] | undefined;
   known?: { items: readonly KnownObject[]; only: boolean } | undefined;
   members?: boolean;
   byEmail?: boolean;
@@ -329,17 +339,21 @@ export function ObjectPicker({
   const wanted = typed.toLowerCase();
   const unlisted = (known?.items ?? []).filter(({ id: own }) => !found.items.some((item) => item.id === own));
   const all = [
-    ...unlisted.map((item) => ({ ...item, detail: item.name === item.id ? '' : item.id, start: '', system: false })),
+    ...unlisted.map((item) => ({ ...item, kind: '', detail: item.name === item.id ? '' : item.id, start: '', system: false })),
     ...found.items.filter((item) => !(members && item.system)),
   ];
-  const items = all.filter((item) =>
-    `${item.name}\n${item.detail}\n${item.id}\n${item.start}`.toLowerCase().includes(wanted),
+  const items = all.filter(
+    (item) =>
+      !without.includes(item.id) &&
+      `${item.name}\n${item.detail}\n${item.id}\n${item.start}`.toLowerCase().includes(wanted),
   );
   const at = items.findIndex((item) => item.id === marked);
   const shown = listed && open;
 
   // The name of what is chosen comes after the field is there: it gives way to what is typed as its id did.
   const alone = onChoose !== undefined;
+  // Whether what is typed is nothing by itself: it is there to find an entry.
+  const finds = alone || onAdd !== undefined;
   useEffect(() => {
     if (alone && name !== undefined && document.activeElement === field.current) field.current?.select();
   }, [alone, name]);
@@ -357,6 +371,10 @@ export function ObjectPicker({
   }
 
   function choose(item: Named) {
+    if (onAdd !== undefined) {
+      setMarked(undefined);
+      return onAdd(item.id, item.name);
+    }
     setChosen(item);
     onChange(item.id);
     setOpen(false);
@@ -388,10 +406,10 @@ export function ObjectPicker({
       if (!shown) show();
       else if (items.length > 0) setMarked(items[(Math.max(at, step === 1 ? -1 : 0) + step + items.length) % items.length]?.id);
     } else if (event.key === 'Enter' && shown) {
-      const item = items[at] ?? (alone ? undefined : meant());
+      const item = items[at] ?? (finds ? undefined : meant());
       // The key chooses; it does not send the form.
-      if (item !== undefined || (alone && typed !== '')) event.preventDefault();
-      if (item === undefined) return setEntered(alone && typed !== '');
+      if (item !== undefined || (finds && typed !== '')) event.preventDefault();
+      if (item === undefined) return setEntered(finds && typed !== '');
       choose(item);
       onChoose?.(item.id);
     } else if (event.key === 'Escape' && shown && !alone) {
@@ -419,6 +437,7 @@ export function ObjectPicker({
           setEntered(false);
           if (!pasted) return show();
           setOpen(false);
+          onAdd?.(text.trim(), undefined);
           onChoose?.(text.trim());
         }}
         onClick={show}

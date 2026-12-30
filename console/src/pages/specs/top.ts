@@ -1,5 +1,5 @@
 import type { Absent, PageSpec } from '../kit/types';
-import { form, list, note, report, row, secretJson, text, widget } from './helpers';
+import { KEY_SCOPES, form, list, note, report, row, secretJson, several, text, widget } from './helpers';
 import { newKey, revokeKey } from './tenancy';
 import { logs, spend } from './usage';
 
@@ -69,7 +69,7 @@ export const topSpecs: Readonly<Record<string, PageSpec>> = {
       fields: [
         { name: 'name', required: true },
         { name: 'team_id', required: true },
-        { name: 'scopes', type: 'list', required: true },
+        several('scopes', KEY_SCOPES, true),
       ],
     }),
   },

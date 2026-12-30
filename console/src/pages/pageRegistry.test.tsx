@@ -25,6 +25,47 @@ import { placeOf } from '../test/places';
 
 const messages = en as Record<string, string>;
 
+interface Schema {
+  $ref?: string;
+  type?: string | readonly string[];
+  items?: Schema;
+  properties?: Readonly<Record<string, Schema>>;
+  oneOf?: readonly Schema[];
+  anyOf?: readonly Schema[];
+}
+interface Described {
+  paths: Readonly<Record<string, Readonly<Record<string, { requestBody?: { content: Readonly<Record<string, { schema?: Schema }>> } }>>>>;
+  components: { schemas: Readonly<Record<string, Schema>> };
+}
+
+/** Every field a form of a page asks for, with what the gateway says of the member of the body it is. */
+function askedFields(): { at: string; field: Field; schema: Schema | undefined }[] {
+  const api = JSON.parse(readFileSync('openapi/admin.json', 'utf8')) as Described;
+  const unnamed = (path: string) => path.split('?')[0]?.replace(/\{\w+\}/g, '{}') ?? '';
+  const routes = new Map(Object.entries(api.paths).map(([path, operations]) => [unnamed(path), operations]));
+  const resolved = (schema: Schema | undefined): Schema | undefined => {
+    if (schema?.$ref !== undefined) return resolved(api.components.schemas[schema.$ref.split('/').at(-1) ?? '']);
+    const other = [...(schema?.oneOf ?? []), ...(schema?.anyOf ?? [])].filter(({ type }) => type !== 'null');
+    return other.length === 1 ? resolved(other[0]) : schema;
+  };
+  const found: { at: string; field: Field; schema: Schema | undefined }[] = [];
+  const walk = (value: unknown, at: string, write: { method?: string; path?: string }) => {
+    if (typeof value !== 'object' || value === null) return;
+    const { method = write.method, path = write.path, fields } = value as { method?: string; path?: string; fields?: unknown };
+    if (Array.isArray(fields) && method !== undefined && path !== undefined) {
+      const body = resolved(routes.get(unnamed(path))?.[method.toLowerCase()]?.requestBody?.content['application/json']?.schema);
+      for (const field of fields as readonly Field[]) {
+        found.push({ at: `${at} ${method} ${path} ${field.name}`, field, schema: resolved(body?.properties?.[field.name]) });
+      }
+    }
+    for (const inner of Object.values(value)) walk(inner, at, { ...(method === undefined ? {} : { method }), ...(path === undefined ? {} : { path }) });
+  };
+  for (const [page, spec] of Object.entries(specs)) {
+    for (const [fn, entry] of Object.entries(spec)) walk(entry, `${page}.${fn}`, {});
+  }
+  return found;
+}
+
 describe('page registry', () => {
   it('every registered page is built by the console', () => {
     const unbuilt = pages.map((page) => page.id).filter((id) => !builtPageIds.includes(id));
@@ -150,7 +191,7 @@ describe('page registry', () => {
     'api-keys.list_filter_search': { state: ['active expired rotating blocked revoked'] },
     'api-keys.period_spend': { scope_type: [SCOPES] },
     'api-keys.reset_spend_via_adjustment': { scope_type: [SCOPES], period: ['day week month total'] },
-    'access-groups.grant_to_org_team_key': { grantee_kind: ['org team project'] },
+    'access-groups.grant_to_org_team_key': { grantee_kind: ['org team project'], resource_kind: ['model_group access_group mcp_server mcp_toolset search_tool claude_code_plugin prompt skill agent sandbox_profile'] },
     'access-groups.group_budget': { scope_type: [SCOPES] },
     'organizations.members_add_remove_role': { role: ['org_admin'] },
     'teams.members_incl_bulk': { role: ['team_admin member viewer'] },
@@ -353,6 +394,37 @@ describe('page registry', () => {
       for (const [fn, entry] of Object.entries(spec)) walk(entry, `${id}.${fn}`);
     }
     expect(wrong).toEqual([]);
+  });
+
+  it('every list of texts says what its entries are', () => {
+    const texts = ({ type, items }: Schema) => [type].flat().includes('array') && [items?.type].flat().includes('string');
+    const asked = askedFields();
+    expect(asked.filter(({ schema }) => schema !== undefined && texts(schema)).length).toBeGreaterThan(20);
+    const wrong = asked.filter(({ field, schema }) =>
+      field.type === 'list' ? field.source === undefined : schema !== undefined && texts(schema),
+    );
+    expect(wrong.map(({ at }) => at)).toEqual([]);
+  });
+
+  it('every limit policy is filled in as one', () => {
+    const asked = askedFields().filter(
+      ({ at, field }) => field.name === 'limit_policy' || (field.name === 'policy' && /\/(limit-policy|limit-policy-templates|tags)\b/.test(at)),
+    );
+    expect(asked).toHaveLength(7);
+    expect(asked.filter(({ field }) => field.type !== 'limits').map(({ at }) => at)).toEqual([]);
+  });
+
+  it('every day and every instant has a control for one', () => {
+    const named = /(_at|_from|_to|_start)$|^(at|until)$/;
+    const wrong = askedFields().filter(({ field }) => named.test(field.name) && field.type !== 'day' && field.type !== 'time');
+    expect(wrong.map(({ at }) => at)).toEqual([]);
+  });
+
+  it('every model that is asked for is offered', () => {
+    const models = ['default_target', 'baseline_model', 'judge_model', 'ocr_model', 'upstream_model', 'model'];
+    const asked = askedFields().filter(({ at, field }) => models.includes(field.name) || at.endsWith('/admin/v1/price-overrides key'));
+    expect(asked).toHaveLength(11);
+    expect(asked.filter(({ field }) => field.type !== 'model' && (field.type !== 'name' || field.source === undefined)).map(({ at }) => at)).toEqual([]);
   });
 
   it('what a caller is not offered of the pages it may open', async () => {

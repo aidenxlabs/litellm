@@ -180,6 +180,22 @@ async fn credentials_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn form_controls() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    run_batch(
+        &litellm_test_suite::test_id!(),
+        "controls.spec.ts",
+        &[
+            "a_deployment_is_made_of_a_provider_and_a_model_that_are_offered",
+            "a_project_is_limited_to_models_and_tools_that_are_chosen",
+            "a_limit_policy_is_filled_in_and_edited_field_by_field",
+            "an_instant_is_chosen_in_the_time_zone_of_the_reader_and_taken_away_again",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cost_tracking_page() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(

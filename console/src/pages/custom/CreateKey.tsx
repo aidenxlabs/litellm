@@ -15,6 +15,7 @@ import { Meter } from '../../components/Meter';
 import { Copy, Text } from '../../components/Text';
 import { money } from '../kit/decimal';
 import { Failure, Notice } from '../kit/Failure';
+import { Checks } from '../kit/ListInput';
 import { ObjectPicker, WHOLE_ID, useObjectNames } from '../kit/ObjectPicker';
 import { SecretOnce } from '../kit/SecretOnce';
 import { placeRefusals, same } from '../kit/settingDraft';
@@ -165,38 +166,6 @@ function Wrong({ id, text }: { id: string; text: string | undefined }) {
     <p id={`${id}-wrong`} role="alert">
       <Text>{text}</Text>
     </p>
-  );
-}
-
-/** A choice of several, each a check box. */
-function Checks({
-  options,
-  chosen,
-  label,
-  onChange,
-}: {
-  options: readonly string[];
-  chosen: readonly string[];
-  label: (option: string) => string;
-  onChange: (chosen: readonly string[]) => void;
-}) {
-  return (
-    <ul className="choices">
-      {options.map((option) => (
-        <li key={option}>
-          <label>
-            <input
-              type="checkbox"
-              checked={chosen.includes(option)}
-              onChange={(event) =>
-                onChange(event.target.checked ? [...chosen, option] : chosen.filter((other) => other !== option))
-              }
-            />
-            <Text>{label(option)}</Text>
-          </label>
-        </li>
-      ))}
-    </ul>
   );
 }
 

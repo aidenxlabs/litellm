@@ -31,6 +31,12 @@ export class FieldError extends Error {
   }
 }
 
+/** The entries of a list, which a form holds as their JSON: whatever is in an entry, it stays one. */
+export const entriesOf = (raw: string): readonly string[] => (raw === '' ? [] : (JSON.parse(raw) as readonly string[]));
+
+/** What a form holds of a list with `entries`: '' for one that has none, as of any field that is not filled in. */
+export const heldList = (entries: readonly string[]): string => (entries.length === 0 ? '' : JSON.stringify(entries));
+
 function typed(field: Field, raw: string): unknown {
   switch (field.type ?? 'text') {
     case 'number': {
@@ -41,15 +47,13 @@ function typed(field: Field, raw: string): unknown {
     case 'bool':
       return raw === 'true';
     case 'list':
-      return raw
-        .split(',')
-        .map((item) => item.trim())
-        .filter((item) => item !== '');
+      return entriesOf(raw);
     case 'json':
     case 'secret_json':
     case 'endpoint':
     case 'pairs':
     case 'payload':
+    case 'limits':
       try {
         return JSON.parse(raw) as unknown;
       } catch {
@@ -111,7 +115,7 @@ export function fieldsIn(fields: readonly Field[], text: string): Values {
     fields.flatMap((field) => {
       const value = readAt(doc, field.name);
       if (value === undefined || value === null) return [];
-      if (Array.isArray(value)) return [[field.name, value.map(String).join(', ')]];
+      if (Array.isArray(value)) return [[field.name, heldList(value.map(String))]];
       return [[field.name, typeof value === 'object' ? JSON.stringify(value) : String(value)]];
     }),
   );
@@ -163,31 +167,24 @@ const SECRETS: readonly FieldType[] = ['password', 'secret_json', 'secret_text',
 
 export const isSecret = (field: Field): boolean => field.type !== undefined && SECRETS.includes(field.type);
 
-/** What the fields of a row form hold of `doc`: a list has one entry per line, so an entry may
- * contain a comma. A secret is never filled in. */
+/** What the fields of a row form hold of `doc`. A secret is never filled in. */
 export function prefill(form: RowForm, doc: unknown): Values {
   const values: Record<string, string> = {};
   for (const field of form.submit.fields ?? []) {
     const value = readAt(doc, form.from?.[field.name] ?? field.name);
     if (value === undefined || value === null || isSecret(field)) continue;
-    if (field.type === 'list') values[field.name] = Array.isArray(value) ? value.map(String).join('\n') : '';
-    else if (field.type === 'json') values[field.name] = JSON.stringify(value, null, 2);
+    if (field.type === 'list') values[field.name] = Array.isArray(value) ? heldList(value.map(String)) : '';
+    else if (field.type === 'json' || field.type === 'limits') values[field.name] = JSON.stringify(value, null, 2);
     else if (field.type === 'endpoint') values[field.name] = JSON.stringify(value);
     else values[field.name] = String(value);
   }
   return values;
 }
 
-const lines = (raw: string): string[] =>
-  raw
-    .split('\n')
-    .map((entry) => entry.trim())
-    .filter((entry) => entry !== '');
-
 /** What a row form sends. A PUT replaces what is there, so it carries every field that is not blank. A
  * PATCH carries the fields that differ from `before`, and of those the gateway does not return the
  * ones in `replaced`; a cleared field that is no list is not sent but named in `kept`, since what
- * clears it differs from route to route. A cleared list is sent empty. Nothing to send is no body. */
+ * clears it differs from route to route, unless it says that `null` does (`clears`). A cleared list is sent empty. Nothing to send is no body. */
 export function rowBody(
   form: RowForm,
   before: Values,
@@ -203,8 +200,9 @@ export function rowBody(
     if (blank && field.required === true) throw new FieldError(field.name);
     const unread = form.unread?.includes(field.name) === true;
     if (!whole && (unread ? !replaced.has(field.name) : raw === (before[field.name] ?? ''))) continue;
-    if (field.type === 'list') body[field.name] = lines(raw);
+    if (field.type === 'list') body[field.name] = entriesOf(raw);
     else if (!blank) put(body, field, typed(field, raw));
+    else if (!whole && field.clears === true) put(body, field, null);
     else if (!whole) kept.push(field.name);
   }
   return { body: Object.keys(body).length === 0 ? undefined : body, kept };

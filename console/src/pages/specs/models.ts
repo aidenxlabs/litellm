@@ -1,5 +1,5 @@
 import type { Panel, PageSpec, When } from '../kit/types';
-import { VISIBILITY, choice, endpoint, form, id, json, list, names, num, payload, provider, remove, report, row, setting, text, widget } from './helpers';
+import { ONE_MODEL, ROUTERS, VISIBILITY, choice, endpoint, form, id, json, list, named, num, payload, provider, remove, report, row, setting, several, text, time, widget } from './helpers';
 import { settingFields } from './settingFields';
 import { SPEND_SCOPES } from './usage';
 
@@ -36,6 +36,7 @@ const CREDENTIAL_KINDS = [
 ];
 const ROUTER_KINDS = ['semantic', 'complexity', 'adaptive', 'quality'];
 const PASSTHROUGH_AUTH = ['required', 'none'];
+const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'];
 
 // A price in the list says nothing of whose it is: the organization the list was read for does. Under
 // one, the rows are its own; without one, they are the gateway's.
@@ -82,7 +83,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: GROUPS,
           needs: 'models:write',
-          fields: [text('name', true), text('owner_org_id'), names('aliases'), choice('kind', ['exact', 'wildcard']), choice('visibility', VISIBILITY)],
+          fields: [text('name', true), text('owner_org_id'), several('aliases', 'free'), choice('kind', ['exact', 'wildcard']), choice('visibility', VISIBILITY)],
         },
         rowActions: [remove(`${GROUPS}/{id}`, 'models:write')],
         rowForms: [
@@ -92,7 +93,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PUT',
               path: `${GROUPS}/{id}/aliases`,
               needs: 'models:write',
-              fields: [names('aliases')],
+              fields: [several('aliases', 'free')],
             },
             version: 'etag',
           },
@@ -111,11 +112,11 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
             text('group_id', true),
             provider('provider', true),
             endpoint,
-            text('upstream_model', true),
+            { name: 'upstream_model', type: 'model', ofProvider: true, required: true },
             text('credential_id'),
             num('weight'),
             text('region'),
-            names('tags'),
+            several('tags', 'free'),
             num('rpm'),
             num('tpm'),
           ],
@@ -135,11 +136,11 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
               fields: [
                 provider('provider'),
                 endpoint,
-                text('upstream_model'),
+                { name: 'upstream_model', type: 'model', ofProvider: true },
                 text('credential_id'),
                 num('weight'),
                 text('region'),
-                names('tags'),
+                several('tags', 'free'),
                 num('rpm'),
                 num('tpm'),
               ],
@@ -164,7 +165,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
             payload,
             text('owner_org_id'),
             provider('allowed_provider'),
-            names('allowed_origins'),
+            several('allowed_origins', 'free'),
           ],
         },
         rowActions: [remove(`${CREDENTIALS}/{id}`, 'credentials:write')],
@@ -245,7 +246,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: ROUTER_PROFILES,
           needs: 'router_profiles:write',
-          fields: [text('name', true), choice('kind', ROUTER_KINDS, true), json('config', true), text('default_target'), names('tags'), text('org_id')],
+          fields: [text('name', true), choice('kind', ROUTER_KINDS, true), json('config', true), named('default_target', ONE_MODEL), several('tags', 'free'), text('org_id')],
         },
         rowActions: [
           row('delete', 'DELETE', `${ROUTER_PROFILES}/{id}`, {
@@ -261,7 +262,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PATCH',
               path: `${ROUTER_PROFILES}/{id}`,
               needs: 'router_profiles:write',
-              fields: [text('name'), json('config'), text('default_target'), names('tags')],
+              fields: [text('name'), json('config'), { ...named('default_target', ONE_MODEL), clears: true }, several('tags', 'free')],
             },
             version: 'etag',
           },
@@ -271,14 +272,14 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
         method: 'POST',
         path: `${ROUTER_PROFILES}/validate`,
         needs: 'router_profiles:write',
-        fields: [choice('kind', ROUTER_KINDS, true), json('config', true), text('default_target'), text('org_id')],
+        fields: [choice('kind', ROUTER_KINDS, true), json('config', true), named('default_target', ONE_MODEL), text('org_id')],
       }),
       // No `needs`: a team administrator tests in their own team; the gateway refuses everyone else.
       form('test_routing', {
         method: 'POST',
         path: `${ROUTER_PROFILES}/test-routing`,
         fields: [
-          text('model', true),
+          named('model', ROUTERS, true),
           text('team_id', true),
           text('prompt'),
           json('messages'),
@@ -303,8 +304,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
             choice('auth', PASSTHROUGH_AUTH),
             text('cost_per_request', true),
             text('max_cost_per_request'),
-            names('methods'),
-            names('allowed_headers'),
+            several('methods', { options: METHODS }),
+            several('allowed_headers', 'free'),
             num('body_limit_bytes'),
             json('usage_parser'),
             text('org_id'),
@@ -327,8 +328,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
                 choice('auth', PASSTHROUGH_AUTH),
                 text('cost_per_request'),
                 text('max_cost_per_request'),
-                names('methods'),
-                names('allowed_headers'),
+                several('methods', { options: METHODS }),
+                several('allowed_headers', 'free'),
               ],
             },
             version: 'etag',
@@ -340,14 +341,14 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
         path: `${KEYS}/{id}`,
         etagFrom: `${KEYS}/{id}`,
         needs: 'keys:write',
-        fields: [id, { name: 'allowed_passthrough_routes', type: 'list', required: true }],
+        fields: [id, several('allowed_passthrough_routes', 'free', true)],
       }),
       form('deny_routes', {
         method: 'PATCH',
         path: `${KEYS}/{id}`,
         etagFrom: `${KEYS}/{id}`,
         needs: 'keys:write',
-        fields: [id, { name: 'denied_passthrough_routes', type: 'list', required: true }],
+        fields: [id, several('denied_passthrough_routes', 'free', true)],
       }),
     ],
     team_model_aliases: form('save', {
@@ -368,7 +369,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PUT',
               path: '/admin/v1/access-groups/{id}/members',
               needs: 'access_groups:write',
-              fields: [names('model_group_ids'), names('mcp_server_ids')],
+              fields: [several('model_group_ids', { ids: 'model_group' }), several('mcp_server_ids', { ids: 'mcp_server' })],
             },
             version: 'etag',
           },
@@ -404,7 +405,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: ADJUSTMENTS,
           needs: 'pricing:write',
-          fields: [provider('provider'), text('model_group_id'), text('margin'), text('discount'), text('effective_from', true), text('effective_to')],
+          fields: [provider('provider'), text('model_group_id'), text('margin'), text('discount'), time('effective_from', true), time('effective_to')],
         },
         rowActions: [remove(`${ADJUSTMENTS}/{id}`, 'pricing:write')],
         rowForms: [
@@ -414,7 +415,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PATCH',
               path: `${ADJUSTMENTS}/{id}`,
               needs: 'pricing:write',
-              fields: [text('margin'), text('discount'), text('effective_from'), text('effective_to')],
+              fields: [text('margin'), text('discount'), time('effective_from'), { ...time('effective_to'), clears: true }],
             },
             version: 'etag',
           },
@@ -425,7 +426,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
       method: 'POST',
       path: '/admin/v1/pricing/estimate',
       needs: 'pricing:read',
-      fields: [text('model', true), provider('provider'), text('model_group_id'), text('org_id'), json('usage', true), text('at'), json('price_version')],
+      fields: [{ name: 'model', type: 'model', required: true }, provider('provider'), text('model_group_id'), text('org_id'), json('usage', true), time('at'), json('price_version')],
     }),
     price_overrides: [
       list(OVERRIDES, {
@@ -436,7 +437,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: OVERRIDES,
           needs: 'pricing:write',
-          fields: [text('key', true), json('price', true), text('org_id')],
+          fields: [{ name: 'key', type: 'model', required: true }, json('price', true), text('org_id')],
         },
         rowActions: [
           row('remove', 'DELETE', `${OVERRIDES}/{key}`, { confirm: true, when: OF_THE_GATEWAY, needs: 'pricing:write' }),

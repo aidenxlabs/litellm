@@ -1,5 +1,5 @@
 import type { PageSpec } from '../kit/types';
-import { VISIBILITY, body, choice, form, id, list, num, remove, report, row, setting, text, upload } from './helpers';
+import { KEY_SCOPES, VISIBILITY, body, choice, form, id, list, num, remove, report, row, setting, several, text, time, upload } from './helpers';
 import { spend } from './usage';
 import { settingFields } from './settingFields';
 
@@ -50,7 +50,7 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
         path: `${AGENTS}/{id}/keys`,
         needs: 'agents:write',
         secret: 'secret',
-        fields: [id, text('name', true), text('team_id', true), { name: 'scopes', type: 'list', required: true }, text('project_id'), text('expires_at'), { name: 'owner', type: 'json' }],
+        fields: [id, text('name', true), text('team_id', true), several('scopes', KEY_SCOPES, true), text('project_id'), time('expires_at'), { name: 'owner', type: 'json' }],
       }),
     ],
     agent_spend: spend('/admin/v1/spend?scope_type=agent&scope_id={scope_id}', []),

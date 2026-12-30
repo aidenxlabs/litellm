@@ -318,7 +318,7 @@ form:not(.setting, .filter-form, .new-key > *):has(> div:nth-of-type(4)) {
   max-width: 64rem;
 }
 
-form:not(.setting, .filter-form, .new-key > *):has(> div:nth-of-type(4)) > :is(:not(div:has(> label)), div:has(> .json-box)) {
+form:not(.setting, .filter-form, .new-key > *):has(> div:nth-of-type(4)) > :is(:not(div:has(> label), .entries), div:has(> .json-box)) {
   grid-column: 1 / -1;
 }
 
@@ -574,6 +574,62 @@ fieldset {
 
 .pairs > button {
   justify-self: start;
+}
+
+/* A field of several entries: those there are, under the control that adds the next. */
+.entries > ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.entries > ul > li {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding-inline-start: 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.5rem;
+  background: var(--inset);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+  /* A text of several lines is one entry. */
+  white-space: pre-wrap;
+}
+
+.entries > ul > li > button {
+  flex: none;
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+}
+
+/* The limits of the whole or of one resource, as many in a row as there is room for. */
+.limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  align-items: start;
+  gap: 1rem;
+}
+
+.limit-policy,
+.limit-policy > fieldset {
+  gap: 1rem;
+}
+
+.limit-policy > button,
+.limit-policy > fieldset > button {
+  justify-self: start;
+}
+
+.limit-policy .hint {
+  margin: 0;
 }
 
 /* Two views of one thing, side by side in one frame. */
@@ -2987,6 +3043,15 @@ main.auth {
 
 .list-more > div {
   flex: 0 1 18rem;
+}
+
+/* A field that says something under it: what is beside it stays level with the field. */
+.list-more:has(> div > .hint) {
+  align-items: start;
+}
+
+.list-more:has(> div > .hint) > button {
+  margin-top: 0.75rem;
 }
 
 .list-more > [role='alert'] {

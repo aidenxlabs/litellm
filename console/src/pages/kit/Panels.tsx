@@ -26,15 +26,19 @@ import { capital, clock, inWords, keyRow, keyStart, relativeTime, spanOf, wordsO
 import { wholeMoney } from './decimal';
 import { ColumnPicker, ListBar, PAGE_SIZES, PageBar, Shortcuts, isNarrowed, useHiddenColumns, useOwnOrganization } from './ListBar';
 import type { PageSize } from './ListBar';
+import { LimitPolicyInput } from './LimitPolicyInput';
+import { ListInput } from './ListInput';
+import { SourcePicker } from './NamePicker';
 import { openAddress, readAddress, writeAddress } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
 import { ObjectPicker, WHOLE_ID, addsMember, fieldText, listNeeds, objectKindOf, useObjectNames, withValue } from './ObjectPicker';
 import type { ObjectKind } from './ObjectPicker';
-import { ProviderPicker, useProviders } from './ProviderPicker';
+import { ModelPicker, ProviderPicker, useProviders } from './ProviderPicker';
 import type { Provider } from './ProviderPicker';
 import { SecretOnce } from './SecretOnce';
 import { SectionScope, SettingForm, isConflict, useUnsaved } from './SettingForm';
 import { readAt } from './settingDraft';
+import { TimeInput } from './TimeInput';
 import { useLoad } from './useLoad';
 import type { Load } from './useLoad';
 import { blockTitle, isThere, leadPanel } from './types';
@@ -245,7 +249,6 @@ function FieldInput({
   value,
   onChange,
   invalid,
-  perLine = false,
   note,
   kind = objectKindOf(field.name),
   members = false,
@@ -257,8 +260,6 @@ function FieldInput({
   value: string;
   onChange: (value: string) => void;
   invalid: boolean;
-  /** A list has one entry per line instead of commas between them. */
-  perLine?: boolean;
   /** Said of the field, under it. */
   note?: string | undefined;
   /** What it holds the id of, where more than its name says so; null for what is no id of the gateway. */
@@ -276,24 +277,64 @@ function FieldInput({
   const id = useId();
   const chosen = (field.type ?? 'text') === 'text' ? (kind ?? undefined) : undefined;
   const label = t(fieldText(field.label ?? field.name, chosen));
-  const said = byEmail ? t('kit.byEmail') : note;
-  const hint = field.type === 'list' ? t(perLine ? 'kit.onePerLine' : 'kit.commaSeparated') : said;
+  // Half a provider, while it is typed, is none.
+  const listed = listedOf(providers);
+  const provider = listed?.some((one) => one.id === beside['provider']) === true ? beside['provider'] : undefined;
+  const alone = field.type === 'model' && field.ofProvider === true && listed !== undefined && provider === undefined;
+  const hint = byEmail ? t('kit.byEmail') : (note ?? (alone ? t('kit.providerFirst') : undefined));
   const common = {
     'aria-invalid': invalid,
     'aria-describedby': hint === undefined ? undefined : `${id}-hint`,
     required: field.required === true,
   };
+  const picked = {
+    id,
+    value,
+    onChange,
+    required: common.required,
+    invalid,
+    describedBy: common['aria-describedby'],
+    placeholder: t(field.required === true ? 'kit.chooseOne' : 'kit.notSet'),
+  };
   if (field.type === 'endpoint') {
-    const provider = listedOf(providers)?.find((one) => one.id === beside['provider']);
-    return <EndpointInput label={label} value={value} onChange={onChange} provider={provider} />;
+    const chosenProvider = listed?.find((one) => one.id === beside['provider']);
+    return <EndpointInput label={label} value={value} onChange={onChange} provider={chosenProvider} />;
   }
   if (field.type === 'payload') {
     return <PayloadInput field={field} label={label} value={value} onChange={onChange} invalid={invalid} kind={beside['kind'] ?? ''} />;
   }
   if (field.type === 'pairs') return <PairsInput value={value} onChange={onChange} />;
+  if (field.type === 'list') {
+    return (
+      <ListInput
+        name={field.name}
+        label={label}
+        // A list the gateway describes, as those of a credential, says of no list that its entries are out of.
+        source={field.source ?? 'free'}
+        value={value}
+        onChange={onChange}
+        required={common.required}
+        invalid={invalid}
+        note={note}
+      />
+    );
+  }
+  if (field.type === 'limits') {
+    return (
+      <LimitPolicyInput
+        label={label}
+        value={value}
+        onChange={onChange}
+        required={common.required}
+        removable={field.clears === true}
+        ofTag={field.ofTag === true}
+        invalid={invalid}
+        note={note}
+      />
+    );
+  }
   let input: ReactNode;
-  const lines = field.type === 'list' && perLine;
-  switch (lines ? 'lines' : (field.type ?? 'text')) {
+  switch (field.type ?? 'text') {
     case 'bool':
       input = (
         <input
@@ -305,7 +346,6 @@ function FieldInput({
         />
       );
       break;
-    case 'lines':
     case 'long':
       input = (
         <textarea id={id} className="lines" value={value} onChange={(event) => onChange(event.target.value)} {...common} />
@@ -354,19 +394,33 @@ function FieldInput({
         <input id={id} type="number" value={value} onChange={(event) => onChange(event.target.value)} {...common} />
       );
       break;
-    case 'provider':
+    case 'day':
+    case 'time':
       input = (
-        <ProviderPicker
+        <TimeInput
           id={id}
           value={value}
           onChange={onChange}
+          instant={field.type === 'time'}
           required={common.required}
           invalid={invalid}
           describedBy={common['aria-describedby']}
-          placeholder={t(field.required === true ? 'kit.chooseOne' : 'kit.notSet')}
-          providers={providers}
         />
       );
+      break;
+    case 'name':
+      input =
+        typeof field.source === 'object' && 'names' in field.source ? (
+          <SourcePicker {...picked} source={field.source} />
+        ) : (
+          <input id={id} type="text" value={value} onChange={(event) => onChange(event.target.value)} {...common} />
+        );
+      break;
+    case 'model':
+      input = <ModelPicker {...picked} provider={provider ?? (field.ofProvider === true ? undefined : '')} />;
+      break;
+    case 'provider':
+      input = <ProviderPicker {...picked} providers={providers} />;
       break;
     case 'choice': {
       const known = field.options ?? [];
@@ -392,16 +446,10 @@ function FieldInput({
         ) : (
           <ObjectPicker
             key={chosen}
+            {...picked}
             kind={chosen}
-            id={id}
-            value={value}
-            onChange={onChange}
             members={members}
             byEmail={byEmail}
-            required={common.required}
-            invalid={invalid}
-            describedBy={common['aria-describedby']}
-            placeholder={t(field.required === true ? 'kit.chooseOne' : 'kit.notSet')}
           />
         );
   }
@@ -1472,7 +1520,6 @@ function RowFormView({
             value={edit.values[field.name] ?? ''}
             onChange={(value) => change(field, value)}
             invalid={invalid === field.name}
-            perLine
             note={noteOf(field)}
             providers={providers}
             beside={beside}
