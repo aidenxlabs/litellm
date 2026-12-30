@@ -2,6 +2,7 @@
 //! created, edited, hidden from or shown in the hub, given aliases and deleted. The fallback
 //! chains and policies of a group are in `routing`.
 
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -10,7 +11,10 @@ use axum::extract::{Path, RawQuery, Request, State};
 use axum::response::Response;
 use axum::routing::{get, put};
 use http::HeaderValue;
-use litellm_app::admin::models::{GroupDraft, GroupPatch, GroupRecord, ModelInfo, ModelsFlows};
+use litellm_app::admin::models::{
+    CallerCredential, CredentialOffer, DeploymentField, GroupDraft, GroupPatch, GroupRecord,
+    ModelInfo, ModelsFlows, Need, ParamInput, ProviderEntry,
+};
 use litellm_domain::admission::models::{ModelGroupKind, WildcardPolicy};
 use litellm_domain::admission::priority::GroupAdmission;
 use litellm_domain::ids::{ModelGroupId, OrgId};
@@ -348,18 +352,58 @@ async fn providers<Au: AdminAuthority, M: ModelsFlows>(
     _caller: AdminCaller,
 ) -> Result<Response, AdminError> {
     Ok(ok(&shape(&ProvidersReply {
-        providers: st
-            .service
-            .providers()
+        providers: st.service.providers().iter().map(provider_view).collect(),
+    })))
+}
+
+fn provider_view(p: &ProviderEntry) -> ProviderView {
+    ProviderView {
+        id: shape(&p.id),
+        display_name: p.display_name.clone(),
+        base_url: p.base_url.clone(),
+        aliases: shape(&p.aliases),
+        credentials: p.credentials.iter().map(offer_view).collect(),
+        deployment_fields: p.deployment_fields.iter().map(parameter_view).collect(),
+        caller_credential: match p.caller_credential {
+            CallerCredential::Deployment => ProviderCaller::Deployment,
+            CallerCredential::PersonalConnection => ProviderCaller::PersonalConnection,
+            CallerCredential::DelegatedOauth => ProviderCaller::DelegatedOauth,
+        },
+    }
+}
+
+fn offer_view(offer: &CredentialOffer) -> ProviderCredentialView {
+    ProviderCredentialView {
+        kind: offer.kind.name().to_owned(),
+        access_token: offer.access_token,
+        choices: offer
+            .choices
             .iter()
-            .map(|p| ProviderView {
-                id: shape(&p.id),
-                display_name: p.display_name.clone(),
-                base_url: p.base_url.clone(),
-                aliases: shape(&p.aliases),
+            .map(|(field, options)| {
+                let options = options.iter().map(|option| (*option).to_owned());
+                ((*field).to_owned(), options.collect())
             })
             .collect(),
-    })))
+    }
+}
+
+fn parameter_view(field: &DeploymentField) -> ProviderParameterView {
+    let (input, options) = match &field.input {
+        ParamInput::Text => (ProviderParameterInput::Text, Vec::new()),
+        ParamInput::Long => (ProviderParameterInput::Long, Vec::new()),
+        ParamInput::Choice(options) => (ProviderParameterInput::Choice, options.clone()),
+    };
+    ProviderParameterView {
+        name: field.name.to_owned(),
+        input,
+        options,
+        need: match field.need {
+            Need::Required => ProviderParameterNeed::Required,
+            Need::Conditional => ProviderParameterNeed::Conditional,
+            Need::Feature => ProviderParameterNeed::Feature,
+            Need::Optional => ProviderParameterNeed::Optional,
+        },
+    }
 }
 
 #[utoipa::path(get, path = "/admin/v1/meta/models", tag = "meta", operation_id = "meta_models_list", params(("provider" = Option<String>, Query, description = "the provider, or an alias of it, whose models are listed by the names it has for them; absent for every model of the price catalog by the name it has there")), responses((status = 200, body = CatalogModelsReply), (status = 422, body = crate::admin::openapi::ErrorEnvelope)))]
@@ -429,6 +473,66 @@ pub struct ProviderView {
     pub base_url: Option<String>,
     #[schema(value_type = Vec<String>)]
     pub aliases: Value,
+    /// The kinds of stored credential its deployments may use, the usual one first; none when a call
+    /// carries no credential of a deployment.
+    pub credentials: Vec<ProviderCredentialView>,
+    /// What its adapter reads of `params.provider` of a deployment.
+    pub deployment_fields: Vec<ProviderParameterView>,
+    pub caller_credential: ProviderCaller,
+}
+
+/// Whose credential the calls to a provider are made with.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderCaller {
+    /// The one of the deployment, if the provider takes any.
+    Deployment,
+    /// The account each user connects.
+    PersonalConnection,
+    /// The authorization each user gives to the MCP server the deployment names.
+    DelegatedOauth,
+}
+
+/// A kind of stored credential a provider takes.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct ProviderCredentialView {
+    pub kind: String,
+    /// Whether the key of an `api_key` is a token that is sent as it is, not the API key the vendor
+    /// issues.
+    pub access_token: bool,
+    /// The options that work with the provider, by the payload field they are of.
+    pub choices: BTreeMap<String, Vec<String>>,
+}
+
+/// How a parameter of a deployment is filled in: one line, several lines or one of its options.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderParameterInput {
+    Text,
+    Long,
+    Choice,
+}
+
+/// What a deployment lacks without a parameter.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderParameterNeed {
+    /// Every call is refused without it.
+    Required,
+    /// Every call is refused without it under a condition the deployment itself shows.
+    Conditional,
+    /// Some features are refused without it.
+    Feature,
+    Optional,
+}
+
+/// A parameter of a deployment of a provider, under its name in `params.provider`.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct ProviderParameterView {
+    pub name: String,
+    pub input: ProviderParameterInput,
+    pub options: Vec<String>,
+    pub need: ProviderParameterNeed,
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]

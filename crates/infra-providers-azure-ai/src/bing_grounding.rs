@@ -42,6 +42,7 @@ use litellm_domain::cost::bound::{
 };
 use litellm_domain::cost::catalog::CatalogEntry;
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::money::Quantity;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::{ServiceUnit, Usage, UsageSource};
@@ -57,9 +58,9 @@ use litellm_infra_providers_core::send::Sender;
 use litellm_infra_providers_core::transport::PodRoute;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
-    Call, Capabilities, CostBoundProvider, DeploymentView, FamilyPorts, FrozenRequest, ParamMatrix,
-    ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials,
-    TokenSourceError, UnaryResult, UpstreamError,
+    Call, Capabilities, CostBoundProvider, CredentialOffer, DeploymentView, FamilyPorts,
+    FrozenRequest, ParamMatrix, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    ResolvedCredentials, TokenSourceError, UnaryResult, UpstreamError,
 };
 use litellm_ports::search::SearchProvider;
 use litellm_protocol::{Extra, search};
@@ -407,6 +408,13 @@ impl BingGroundingAdapter {
 }
 
 impl Provider for BingGroundingAdapter {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![
+            CredentialOffer::of(CredentialKind::AzureApiKey),
+            CredentialOffer::of(CredentialKind::AzureClientSecret),
+        ]
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
     }

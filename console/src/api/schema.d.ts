@@ -7752,19 +7752,29 @@ export interface components {
          * @enum {string}
          */
         CredentialFieldInput: "text" | "long" | "list" | "pairs" | "choice";
+        /**
+         * @description Whether a payload the field applies to is refused without it.
+         * @enum {string}
+         */
+        CredentialFieldNeed: "required" | "own_identity" | "optional";
         /** @description A field of a credential's payload. */
         CredentialFieldView: {
             input: components["schemas"]["CredentialFieldInput"];
             name: string;
+            need: components["schemas"]["CredentialFieldNeed"];
             only_with?: components["schemas"]["CredentialFieldChoice"] | null;
             options: string[];
-            /** @description Whether a payload it applies to is refused without it. */
-            required: boolean;
             secret: boolean;
         };
         /** @description A kind of credential and the fields of its payload. */
         CredentialKindView: {
+            /** @description Whether a credential of the kind is created with this API. */
+            creatable: boolean;
             fields: components["schemas"]["CredentialFieldView"][];
+            /** @description Whether only the gateway itself, and no organization, has credentials of the kind. */
+            gateway_only: boolean;
+            /** @description Whether something else than a model provider uses a credential of the kind. */
+            general: boolean;
             kind: string;
             /** @description Whether a credential of the kind has to name the origins it may be sent to. */
             needs_origins: boolean;
@@ -10277,6 +10287,11 @@ export interface components {
             items: components["schemas"]["ProviderBudgetView"][];
             next_cursor: string | null;
         };
+        /**
+         * @description Whose credential the calls to a provider are made with.
+         * @enum {string}
+         */
+        ProviderCaller: "deployment" | "personal_connection" | "delegated_oauth";
         ProviderConnectionPoll: {
             status: string;
         };
@@ -10304,6 +10319,36 @@ export interface components {
         ProviderConnectionsReply: {
             items: components["schemas"]["ProviderConnectionView"][];
         };
+        /** @description A kind of stored credential a provider takes. */
+        ProviderCredentialView: {
+            /**
+             * @description Whether the key of an `api_key` is a token that is sent as it is, not the API key the vendor
+             *     issues.
+             */
+            access_token: boolean;
+            /** @description The options that work with the provider, by the payload field they are of. */
+            choices: {
+                [key: string]: string[];
+            };
+            kind: string;
+        };
+        /**
+         * @description How a parameter of a deployment is filled in: one line, several lines or one of its options.
+         * @enum {string}
+         */
+        ProviderParameterInput: "text" | "long" | "choice";
+        /**
+         * @description What a deployment lacks without a parameter.
+         * @enum {string}
+         */
+        ProviderParameterNeed: "required" | "conditional" | "feature" | "optional";
+        /** @description A parameter of a deployment of a provider, under its name in `params.provider`. */
+        ProviderParameterView: {
+            input: components["schemas"]["ProviderParameterInput"];
+            name: string;
+            need: components["schemas"]["ProviderParameterNeed"];
+            options: string[];
+        };
         ProviderPatchBody: {
             aux_credential_id?: string | null;
             config?: Record<string, never> | null;
@@ -10320,6 +10365,14 @@ export interface components {
             aliases: string[];
             /** @description The address every customer of the vendor calls; none when each one has its own. */
             base_url?: string | null;
+            caller_credential: components["schemas"]["ProviderCaller"];
+            /**
+             * @description The kinds of stored credential its deployments may use, the usual one first; none when a call
+             *     carries no credential of a deployment.
+             */
+            credentials: components["schemas"]["ProviderCredentialView"][];
+            /** @description What its adapter reads of `params.provider` of a deployment. */
+            deployment_fields: components["schemas"]["ProviderParameterView"][];
             /** @description The name its vendor goes by. */
             display_name: string;
             id: string;

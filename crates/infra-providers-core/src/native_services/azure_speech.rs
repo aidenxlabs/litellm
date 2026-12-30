@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use litellm_domain::passthrough::provider::PARAM_REGION;
 use litellm_domain::router::UpstreamErrorClass;
-use litellm_ports::provider::{DeploymentView, UpstreamError};
+use litellm_ports::provider::{DeploymentField, DeploymentView, Need, UpstreamError};
 use litellm_protocol::audio;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -170,6 +170,10 @@ impl ServiceImpl for AzureSpeech {
 
     fn bounded_by_request(&self) -> bool {
         true
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::text(PARAM_REGION, Need::Optional)]
     }
 
     /// The text to speech host of the deployment's region: its `region` parameter, else the region

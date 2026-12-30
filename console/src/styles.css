@@ -417,6 +417,13 @@ label + :is(input:not([type='checkbox'], [type='radio'], [type='file']), select,
   margin-top: 0;
 }
 
+/* What has to be filled in says so before it is sent; to a screen reader the control itself does. */
+label:has(+ :is(input, select, textarea):required)::after,
+label:has(+ .json-box textarea:required)::after,
+legend.required::after {
+  content: '\a0*' / '';
+}
+
 label:has(+ :is(input, select, textarea):focus-visible),
 label:has(+ .json-box textarea:focus-visible) {
   color: var(--link);
@@ -3464,6 +3471,12 @@ main:has(section:not([hidden]) .side-panel) button.primary:not(.side-panel *) {
 
 .side-panel details {
   border-block: 1px solid var(--line);
+}
+
+.side-panel fieldset > details > div {
+  display: grid;
+  gap: inherit;
+  padding: 0.5rem 0 1.25rem;
 }
 
 /* However long the form, the button that sends it stays in view. */

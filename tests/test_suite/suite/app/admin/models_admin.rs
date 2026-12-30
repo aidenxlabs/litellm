@@ -3,14 +3,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use litellm_app::admin::credentials::CredentialDraft;
 use litellm_app::admin::failure::AdminFailure;
-use litellm_app::admin::models::{DeploymentPatch, GroupPatch, ProbeTarget};
+use litellm_app::admin::models::{
+    DeploymentDraft, DeploymentPatch, GroupDraft, GroupPatch, ProbeTarget,
+};
 use litellm_domain::admission::models::{ModelGroupKind, WildcardPolicy};
 use litellm_domain::admission::priority::{GroupAdmission, RequiredCapacity};
-use litellm_domain::ids::ModelGroupId;
+use litellm_domain::credential::CredentialKind;
+use litellm_domain::ids::{CredentialId, ModelGroupId};
 use litellm_domain::router::policy::{DeploymentParams, Endpoint, FailedJobBilling};
 use litellm_domain::usage::detail::EndpointFamily;
 use litellm_test_suite::http_fixture::HttpFixture;
+use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
 use serde_json::json;
 use ulid::Ulid;
@@ -1343,4 +1348,343 @@ async fn models_are_offered_from_a_catalog_and_for_a_known_provider_only() {
     }
     let refused = rig.models.catalog_models(Some("nobody")).unwrap_err();
     assert_eq!(paths(&refused), ["provider"]);
+}
+
+// ---- What a provider needs of a deployment, as the server's own adapters declare it ----
+
+fn draft_of(
+    group: ModelGroupId,
+    provider: &str,
+    model: &str,
+    base: &str,
+    params: &[(&str, &str)],
+) -> DeploymentDraft {
+    DeploymentDraft {
+        provider: provider.to_owned(),
+        upstream_model: model.to_owned(),
+        params: provider_params(params),
+        ..deployment_draft(group, base)
+    }
+}
+
+fn provider_params(pairs: &[(&str, &str)]) -> DeploymentParams {
+    DeploymentParams {
+        provider: pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        ..DeploymentParams::default()
+    }
+}
+
+async fn stored(rig: &Rig, name: &str, kind: CredentialKind, payload: &str) -> CredentialId {
+    let draft = CredentialDraft {
+        owner_org: None,
+        name: name.to_owned(),
+        kind,
+        payload: SecretValue::new(payload),
+        allowed_provider: None,
+        allowed_origins: Vec::new(),
+    };
+    rig.credentials.create(&rig.root, draft).await.unwrap().id
+}
+
+const OWN: &str = "https://model.internal.example";
+const KEY: &str = r#"{"api_key":"sk-test-canary-0123456789"}"#;
+
+/// A provider, a model of it and the parameters of a deployment.
+type Called = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+#[tokio::test]
+async fn a_deployment_without_a_parameter_its_provider_needs_is_refused_naming_it() {
+    let rig = Rig::of_the_server("models_needs").await;
+    let group = rig.group(&rig.root, None, "needs").await;
+    let refusals: [(Called, &[&str]); 4] = [
+        (
+            ("vertex_ai", "gemini", &[]),
+            &["params.provider.project", "params.provider.location"],
+        ),
+        (
+            ("vertex", "gemini", &[("project", "p"), ("location", " ")]),
+            &["params.provider.location"],
+        ),
+        (
+            ("watsonx", "ibm/granite", &[]),
+            &["params.provider.project_id"],
+        ),
+        (("aws_polly", "neural", &[]), &["params.provider.region"]),
+    ];
+    for ((provider, model, params), expected) in refusals {
+        let draft = draft_of(group.id, provider, model, OWN, params);
+        let failure = rig
+            .models
+            .create_deployment(&rig.root, draft)
+            .await
+            .unwrap_err();
+        assert_eq!(paths(&failure), expected, "{provider}");
+    }
+    let accepted: [Called; 5] = [
+        (
+            "vertex_ai",
+            "gemini",
+            &[("project", "p"), ("location", "us-central1")],
+        ),
+        ("watsonx", "ibm/granite", &[("space_id", "s")]),
+        ("watsonx", "deployment/x", &[]),
+        ("aws_polly", "neural", &[("region", "eu-west-1")]),
+        ("openai", "gpt-test", &[]),
+    ];
+    for (provider, model, params) in accepted {
+        let draft = draft_of(group.id, provider, model, OWN, params);
+        rig.models
+            .create_deployment(&rig.root, draft)
+            .await
+            .unwrap();
+    }
+}
+
+/// The model of a wildcard group is known only when a request names it, so nothing is said of what
+/// depends on it.
+#[tokio::test]
+async fn a_wildcard_deployment_is_not_refused_for_what_its_model_may_say() {
+    let rig = Rig::of_the_server("models_needs_wildcard").await;
+    let draft = GroupDraft {
+        kind: ModelGroupKind::Wildcard,
+        wildcard: Some(serde_json::from_value::<WildcardPolicy>(json!({})).unwrap()),
+        ..group_draft(None, "ibm/*")
+    };
+    let group = rig.models.create_group(&rig.root, draft).await.unwrap();
+    let draft = draft_of(group.id, "watsonx", "{capture}", OWN, &[]);
+    rig.models
+        .create_deployment(&rig.root, draft)
+        .await
+        .unwrap();
+}
+
+/// Bedrock signs with a region only under an AWS identity, and a deployment without a credential
+/// may be called with a key of the request.
+#[tokio::test]
+async fn a_bedrock_deployment_needs_a_region_only_for_an_aws_credential() {
+    let rig = Rig::of_the_server("models_needs_bedrock").await;
+    let group = rig.group(&rig.root, None, "bedrock").await;
+    let aws = stored(&rig, "aws", CredentialKind::Aws, "{}").await;
+    let key = stored(&rig, "key", CredentialKind::ApiKey, KEY).await;
+    let with = |credential| DeploymentDraft {
+        credential,
+        ..draft_of(group.id, "bedrock", "claude", OWN, &[])
+    };
+    let failure = rig
+        .models
+        .create_deployment(&rig.root, with(Some(aws)))
+        .await
+        .unwrap_err();
+    assert_eq!(paths(&failure), ["params.provider.region"]);
+    for credential in [Some(key), None] {
+        rig.models
+            .create_deployment(&rig.root, with(credential))
+            .await
+            .unwrap();
+    }
+}
+
+/// Whoever names a credential of another owner learns nothing about it, whatever its kind is.
+#[tokio::test]
+async fn the_kind_of_a_credential_of_another_owner_is_not_told() {
+    let rig = Rig::of_the_server("models_needs_foreign").await;
+    let group = rig
+        .group(&rig.admin_a, Some(rig.org_a), "foreign-kinds")
+        .await;
+    let key = stored(&rig, "key", CredentialKind::ApiKey, KEY).await;
+    let aws = stored(&rig, "aws", CredentialKind::Aws, "{}").await;
+    let place = [("project", "p"), ("location", "us-central1")];
+    for draft in [
+        draft_of(group.id, "vertex_ai", "gemini", OWN, &place),
+        draft_of(group.id, "bedrock", "claude", OWN, &[]),
+    ] {
+        for credential in [key, aws] {
+            let draft = DeploymentDraft {
+                credential: Some(credential),
+                ..draft.clone()
+            };
+            let failure = rig
+                .models
+                .create_deployment(&rig.admin_a, draft)
+                .await
+                .unwrap_err();
+            assert_eq!(paths(&failure), ["credential_id"], "{failure:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_deployment_takes_a_credential_only_of_a_kind_its_provider_takes() {
+    let rig = Rig::of_the_server("models_needs_kind").await;
+    let group = rig.group(&rig.root, None, "kinds").await;
+    let key = stored(&rig, "key", CredentialKind::ApiKey, KEY).await;
+    let place = [("project", "p"), ("location", "us-central1")];
+    let vertex = draft_of(group.id, "vertex_ai", "gemini", OWN, &place);
+    let failure = rig
+        .models
+        .create_deployment(
+            &rig.root,
+            DeploymentDraft {
+                credential: Some(key),
+                ..vertex.clone()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(paths(&failure), ["credential_id"]);
+    let row = rig
+        .models
+        .create_deployment(&rig.root, vertex)
+        .await
+        .unwrap();
+    let patch = DeploymentPatch {
+        credential: Some(Some(key)),
+        ..DeploymentPatch::default()
+    };
+    let failure = rig
+        .models
+        .update_deployment(&rig.root, row.id, row.version, patch)
+        .await
+        .unwrap_err();
+    assert_eq!(paths(&failure), ["credential_id"]);
+
+    // Only the provider changes, and the credential that stays is of a kind the new one refuses.
+    let openai = DeploymentDraft {
+        credential: Some(key),
+        ..draft_of(group.id, "openai", "gpt-test", OWN, &place)
+    };
+    let row = rig
+        .models
+        .create_deployment(&rig.root, openai)
+        .await
+        .unwrap();
+    let patch = DeploymentPatch {
+        provider: Some("vertex_ai".to_owned()),
+        ..DeploymentPatch::default()
+    };
+    let failure = rig
+        .models
+        .update_deployment(&rig.root, row.id, row.version, patch)
+        .await
+        .unwrap_err();
+    assert_eq!(paths(&failure), ["credential_id"]);
+
+    // The key is ignored by a provider that needs none, before and after a change.
+    let petals = DeploymentDraft {
+        credential: Some(key),
+        ..draft_of(group.id, "petals", "llama", OWN, &[])
+    };
+    let row = rig
+        .models
+        .create_deployment(&rig.root, petals)
+        .await
+        .unwrap();
+    let patch = DeploymentPatch {
+        upstream_model: Some("llama-2".to_owned()),
+        ..DeploymentPatch::default()
+    };
+    rig.models
+        .update_deployment(&rig.root, row.id, row.version, patch)
+        .await
+        .unwrap();
+}
+
+/// A deployment saved before its parameters were checked keeps working on what it is: its weight
+/// and limits change, and what it already says may be sent back. Changing how it is called is not
+/// possible without what it lacks.
+#[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the management API does not write a deployment that lacks a parameter"
+)]
+async fn a_deployment_that_lacks_a_parameter_is_refused_only_when_its_calls_change() {
+    let rig = Rig::of_the_server("models_needs_old").await;
+    let group = rig.group(&rig.root, None, "old").await;
+    let place = [("project", "p"), ("location", "us-central1")];
+    let draft = draft_of(group.id, "vertex_ai", "gemini", OWN, &place);
+    let row = rig
+        .models
+        .create_deployment(&rig.root, draft)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE deployments SET params = params #- '{provider,location}' WHERE id = $1")
+        .bind(litellm_infra_postgres::ids::to_uuid(row.id.ulid()))
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    let old = rig.models.get_deployment(&rig.root, row.id).await.unwrap();
+    assert_eq!(old.params, provider_params(&[("project", "p")]));
+
+    let same = DeploymentPatch {
+        provider: Some("vertex".to_owned()),
+        endpoint: Some(old.endpoint.clone()),
+        upstream_model: Some(old.upstream_model.clone()),
+        params: Some(old.params.clone()),
+        credential: Some(None),
+        weight: Some(7),
+        rpm: Some(Some(60)),
+        ..DeploymentPatch::default()
+    };
+    let next = rig
+        .models
+        .update_deployment(&rig.root, old.id, old.version, same)
+        .await
+        .unwrap();
+    assert_eq!((next.weight, next.rpm), (7, Some(60)));
+
+    let changes = [
+        DeploymentPatch {
+            upstream_model: Some("gemini-2".to_owned()),
+            ..DeploymentPatch::default()
+        },
+        DeploymentPatch {
+            endpoint: Some(url("https://other.internal.example")),
+            ..DeploymentPatch::default()
+        },
+        DeploymentPatch {
+            params: Some(provider_params(&[("project", "q")])),
+            ..DeploymentPatch::default()
+        },
+    ];
+    for patch in changes {
+        let failure = rig
+            .models
+            .update_deployment(&rig.root, old.id, next.version, patch)
+            .await
+            .unwrap_err();
+        assert_eq!(paths(&failure), ["params.provider.location"]);
+    }
+}
+
+/// A service of a cluster has no public address to read a region from.
+#[tokio::test]
+async fn a_signed_provider_behind_a_cluster_service_needs_a_region() {
+    let rig = Rig::of_the_server("models_needs_cluster").await;
+    let group = rig.group(&rig.root, None, "cluster").await;
+    let service: Endpoint = serde_json::from_value(json!({
+        "kind": "k8s_service", "scheme": "http", "service_host": "speech.ml.svc.cluster.local",
+        "port": 8080, "allowed_cidrs": ["10.0.0.0/8"],
+    }))
+    .unwrap();
+    let draft = |params: &[(&str, &str)]| DeploymentDraft {
+        endpoint: service.clone(),
+        ..draft_of(group.id, "aws_polly", "neural", OWN, params)
+    };
+    let failure = rig
+        .models
+        .create_deployment(&rig.root, draft(&[]))
+        .await
+        .unwrap_err();
+    assert_eq!(paths(&failure), ["params.provider.region"]);
+    rig.models
+        .create_deployment(&rig.root, draft(&[("region", "eu-west-1")]))
+        .await
+        .unwrap();
 }

@@ -1,6 +1,6 @@
 import { request } from '../../api/request';
 import type { RequestOptions } from '../../api/request';
-import { readAt } from './settingDraft';
+import { readAt, writeAt } from './settingDraft';
 import type { Field, FieldType, RowForm, Submit, When } from './types';
 
 export type Values = Readonly<Record<string, string>>;
@@ -53,6 +53,7 @@ function typed(field: Field, raw: string): unknown {
     case 'endpoint':
     case 'pairs':
     case 'payload':
+    case 'provider_params':
     case 'limits':
       try {
         return JSON.parse(raw) as unknown;
@@ -121,6 +122,14 @@ export function fieldsIn(fields: readonly Field[], text: string): Values {
   );
 }
 
+/** What the document `text` of the parameters of a deployment sets for its provider, by name. */
+export const paramsIn = (text: string): Values => ((text === '' ? undefined : readAt(JSON.parse(text), 'provider')) ?? {}) as Values;
+
+/** The document `text` with the parameter `name` set to `value`, or without it when that is blank. Everything
+ * else in it stays as it was. */
+export const withParam = (text: string, name: string, value: string): string =>
+  JSON.stringify(writeAt(text === '' ? {} : JSON.parse(text), `provider.${name}`, value.trim() === '' ? undefined : value));
+
 /** Whether `value` is an email, as far as that can be told by its look. */
 export const isEmail = (value: string): boolean => /^[^\s@]+@[^\s@]+$/.test(value.trim());
 
@@ -175,7 +184,7 @@ export function prefill(form: RowForm, doc: unknown): Values {
     if (value === undefined || value === null || isSecret(field)) continue;
     if (field.type === 'list') values[field.name] = Array.isArray(value) ? heldList(value.map(String)) : '';
     else if (field.type === 'json' || field.type === 'limits') values[field.name] = JSON.stringify(value, null, 2);
-    else if (field.type === 'endpoint') values[field.name] = JSON.stringify(value);
+    else if (field.type === 'endpoint' || field.type === 'provider_params') values[field.name] = JSON.stringify(value);
     else values[field.name] = String(value);
   }
   return values;

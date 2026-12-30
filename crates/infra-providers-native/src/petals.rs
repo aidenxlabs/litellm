@@ -21,7 +21,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use http::Method;
 use litellm_domain::router::UpstreamErrorClass;
-use litellm_ports::provider::{ResolvedCredentials, UpstreamError};
+use litellm_ports::provider::{CredentialOffer, ResolvedCredentials, UpstreamError};
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
 use serde_json::Value;
@@ -92,6 +92,11 @@ fn form(job: &Job<'_>, cap: u64) -> Result<String, UpstreamError> {
 }
 
 impl Backend for Petals {
+    /// The swarm asks for none.
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        Vec::new()
+    }
+
     fn id(&self) -> &'static str {
         PROVIDER_ID
     }

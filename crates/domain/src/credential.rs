@@ -97,13 +97,33 @@ pub enum PayloadInput {
     Choice(&'static [&'static str]),
 }
 
+/// Whether a payload has to have a field that applies to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadNeed {
+    /// The payload is refused without it.
+    Required,
+    /// Without it the credential is the identity of the gateway's own host, which no organization can
+    /// have.
+    OwnIdentity,
+    Optional,
+}
+
+impl PayloadNeed {
+    pub fn name(self) -> &'static str {
+        match self {
+            PayloadNeed::Required => "required",
+            PayloadNeed::OwnIdentity => "own_identity",
+            PayloadNeed::Optional => "optional",
+        }
+    }
+}
+
 /// One field of the payload of a credential kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PayloadField {
     pub name: &'static str,
     pub input: PayloadInput,
-    /// Whether a payload it applies to is refused without it.
-    pub required: bool,
+    pub need: PayloadNeed,
     pub secret: bool,
     /// The choice, a field and its option, that the field applies to; a payload with another option
     /// is refused with it.
@@ -115,7 +135,7 @@ impl PayloadField {
         PayloadField {
             name,
             input,
-            required: true,
+            need: PayloadNeed::Required,
             secret: false,
             only_with: None,
         }
@@ -123,7 +143,14 @@ impl PayloadField {
 
     const fn optional(self) -> PayloadField {
         PayloadField {
-            required: false,
+            need: PayloadNeed::Optional,
+            ..self
+        }
+    }
+
+    const fn own_identity(self) -> PayloadField {
+        PayloadField {
+            need: PayloadNeed::OwnIdentity,
             ..self
         }
     }
@@ -141,15 +168,22 @@ impl PayloadField {
             ..self
         }
     }
+
+    /// Whether the field goes with what `payload` chooses.
+    fn applies_to(&self, payload: &serde_json::Map<String, serde_json::Value>) -> bool {
+        self.only_with.is_none_or(|(field, option)| {
+            payload.get(field).and_then(serde_json::Value::as_str) == Some(option)
+        })
+    }
 }
 
 const API_KEY_FIELDS: &[PayloadField] =
     &[PayloadField::new("api_key", PayloadInput::Text).secret()];
 const AWS_FIELDS: &[PayloadField] = &[
-    PayloadField::new("access_key_id", PayloadInput::Text).optional(),
+    PayloadField::new("access_key_id", PayloadInput::Text).own_identity(),
     PayloadField::new("secret_access_key", PayloadInput::Text)
         .secret()
-        .optional(),
+        .own_identity(),
     PayloadField::new("session_token", PayloadInput::Text)
         .secret()
         .optional(),
@@ -160,7 +194,7 @@ const GCP_SERVICE_ACCOUNT_FIELDS: &[PayloadField] =
     &[
         PayloadField::new("service_account_json", PayloadInput::Long)
             .secret()
-            .optional(),
+            .own_identity(),
     ];
 const AZURE_CLIENT_SECRET_FIELDS: &[PayloadField] = &[
     PayloadField::new("tenant_id", PayloadInput::Text),
@@ -182,10 +216,6 @@ const OAUTH_CLIENT_CREDENTIALS_FIELDS: &[PayloadField] = &[
     PayloadField::new("client_id", PayloadInput::Text),
     PayloadField::new("client_secret", PayloadInput::Text).secret(),
     PayloadField::new("scope", PayloadInput::Text).optional(),
-];
-const IBM_IAM_FIELDS: &[PayloadField] = &[
-    PayloadField::new("api_key", PayloadInput::Text).secret(),
-    PayloadField::new("iam_endpoint", PayloadInput::Text).optional(),
 ];
 const OCI_API_KEY_FIELDS: &[PayloadField] = &[
     PayloadField::new("tenancy_ocid", PayloadInput::Text),
@@ -237,13 +267,15 @@ impl CredentialKind {
     /// The fields of the kind's payload, in the order a form asks for them.
     pub fn payload_fields(self) -> &'static [PayloadField] {
         match self {
-            CredentialKind::ApiKey | CredentialKind::AzureApiKey => API_KEY_FIELDS,
+            // IBM's key is only ever sent to its own endpoint, so no `iam_endpoint` is asked for.
+            CredentialKind::ApiKey | CredentialKind::AzureApiKey | CredentialKind::IbmIam => {
+                API_KEY_FIELDS
+            }
             CredentialKind::Aws => AWS_FIELDS,
             CredentialKind::GcpServiceAccount => GCP_SERVICE_ACCOUNT_FIELDS,
             CredentialKind::AzureClientSecret => AZURE_CLIENT_SECRET_FIELDS,
             CredentialKind::OauthDevice => OAUTH_DEVICE_FIELDS,
             CredentialKind::OauthClientCredentials => OAUTH_CLIENT_CREDENTIALS_FIELDS,
-            CredentialKind::IbmIam => IBM_IAM_FIELDS,
             CredentialKind::OciApiKey => OCI_API_KEY_FIELDS,
             CredentialKind::GdchServiceAccount => GDCH_SERVICE_ACCOUNT_FIELDS,
             CredentialKind::WorkloadIdentity => WORKLOAD_IDENTITY_FIELDS,
@@ -263,6 +295,82 @@ impl CredentialKind {
             self,
             CredentialKind::IntegrationSecret | CredentialKind::WebhookUrl
         )
+    }
+
+    /// Whether the management API makes a credential of the kind. The identity secrets (SP keypairs, OIDC
+    /// client secrets, private keys) belong to the identity resources, and an `oauth_device` credential
+    /// is only the settings of personal connections ([用户裁定 2026-12-05：ruling 47]: no platform
+    /// refresh token is stored), each user's token coming from their own device flow.
+    pub fn creatable(self) -> bool {
+        !matches!(
+            self,
+            CredentialKind::IdentitySecret
+                | CredentialKind::SamlSpKeypair
+                | CredentialKind::OauthPrivateKey
+                | CredentialKind::OauthDevice
+        )
+    }
+
+    /// Whether only the gateway itself has credentials of the kind ([`validate_scope`]).
+    pub fn gateway_only(self) -> bool {
+        self == CredentialKind::WorkloadIdentity
+    }
+
+    /// Whether something else than a model provider uses a credential of the kind: a search tool, an MCP
+    /// server, a guardrail, an integration, an alert or an identity provider.
+    pub fn general(self) -> bool {
+        matches!(
+            self,
+            CredentialKind::ApiKey
+                | CredentialKind::Aws
+                | CredentialKind::OauthClientCredentials
+                | CredentialKind::IntegrationSecret
+                | CredentialKind::WebhookUrl
+                | CredentialKind::TlsClient
+        )
+    }
+
+    /// Whether a credential of this kind is used as one of `other`: the two kinds of a plain API key hold
+    /// the same.
+    pub fn stands_for(self, other: CredentialKind) -> bool {
+        let plain_key = |kind| matches!(kind, CredentialKind::ApiKey | CredentialKind::AzureApiKey);
+        self == other || (plain_key(self) && plain_key(other))
+    }
+
+    /// The required fields that `payload` leaves out or blank, of those that go with what it chooses,
+    /// and the ones it names without a value although the host's identity stands in only for one that
+    /// is left out. None for a payload that is no JSON object, which [`parse_payload`] refuses.
+    pub fn blank_fields(self, payload: &[u8]) -> Vec<&'static str> {
+        let Ok(payload) =
+            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(payload)
+        else {
+            return Vec::new();
+        };
+        self.payload_fields()
+            .iter()
+            .filter(|field| field.applies_to(&payload))
+            .filter(|field| {
+                let value = payload.get(field.name).filter(|value| !value.is_null());
+                match field.need {
+                    PayloadNeed::Required => value.is_none_or(is_blank),
+                    PayloadNeed::OwnIdentity => value.is_some_and(is_blank),
+                    PayloadNeed::Optional => false,
+                }
+            })
+            .map(|field| field.name)
+            .collect()
+    }
+}
+
+/// A value that says nothing. A list may be empty: which scopes a client asks for is its own to say.
+fn is_blank(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => true,
+        serde_json::Value::String(text) => text.trim().is_empty(),
+        serde_json::Value::Object(pairs) => pairs.is_empty(),
+        serde_json::Value::Bool(_) | serde_json::Value::Number(_) | serde_json::Value::Array(_) => {
+            false
+        }
     }
 }
 

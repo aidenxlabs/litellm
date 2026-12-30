@@ -35,9 +35,10 @@ use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::{ServiceUnit, Usage, UsageSource};
 use litellm_ports::media::MediaBody;
 use litellm_ports::provider::{
-    Call, Capabilities, CostBoundProvider, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest,
-    OcrProvider, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer,
-    ProviderPorts, ResolvedCredentials, UnaryResult, UpstreamError, upstream_model_of,
+    Call, Capabilities, CostBoundProvider, DeploymentField, DeploymentView, FamilyPorts,
+    FrozenBody, FrozenRequest, Need, OcrProvider, ParamMatrix, Protocol, ProtocolSet, Provider,
+    ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials, UnaryResult, UpstreamError,
+    upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, ocr};
 use litellm_util::secret::SecretValue;
@@ -384,6 +385,14 @@ impl ReductoAdapter {
 }
 
 impl Provider for ReductoAdapter {
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::choice(
+            PARAM_SETTINGS_MODEL,
+            &SETTINGS_MODELS,
+            Need::Required,
+        )]
+    }
+
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {
         Some(header_credentials(
             "authorization",

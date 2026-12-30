@@ -16,6 +16,7 @@ chat = "/chat/completions"
 kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
+credentials = [{ kind = "gdch_service_account" }, { kind = "api_key", access_token = true }]
 
 [protocols.chat]
 stream = true

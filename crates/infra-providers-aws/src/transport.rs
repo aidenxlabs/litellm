@@ -9,6 +9,7 @@ use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use http::header::{ACCEPT, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use litellm_domain::router::policy::CAPTURE_PLACEHOLDER;
 use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_infra_cloud_auth::aws::is_valid_region;
 use litellm_infra_providers_core::deadline::stream_by;
@@ -18,7 +19,8 @@ use litellm_infra_providers_core::send::Sender;
 use litellm_infra_providers_core::stream::aws_event_frames;
 use litellm_infra_providers_core::transport::PodRoute;
 use litellm_ports::provider::{
-    Call, DeploymentView, ResolvedCredentials, StreamItem, UpstreamError,
+    Call, DeploymentView, ResolvedCredentials, StreamItem, UpstreamError, blank_param,
+    upstream_model_of,
 };
 use url::Url;
 
@@ -207,6 +209,25 @@ pub(crate) fn region_in(host: Host, d: &DeploymentView<'_>, model: &str) -> Opti
         })
         .filter(|region| is_valid_region(region))
         .map(str::to_owned)
+}
+
+/// Whether nothing `d` sends to the endpoint family of `host` can be signed until it names its
+/// region: neither the parameter, the endpoint nor the model says it. The model of a wildcard
+/// group is not known yet, so nothing is said of a family that may read the region of it.
+pub(crate) fn lacks_region(host: Host, d: &DeploymentView<'_>) -> bool {
+    let model = upstream_model_of(d.row, d.captured_model);
+    let may_name_it = matches!(host, Host::BedrockRuntime | Host::AgentCore)
+        && model.contains(CAPTURE_PLACEHOLDER);
+    blank_param(d, PARAM_REGION) && !may_name_it && region_in(host, d, &model).is_none()
+}
+
+/// The missing `region` of an adapter whose every call is signed.
+pub(crate) fn missing_region(host: Host, d: &DeploymentView<'_>) -> Vec<&'static str> {
+    if lacks_region(host, d) {
+        vec![PARAM_REGION]
+    } else {
+        Vec::new()
+    }
 }
 
 pub(crate) use litellm_infra_cloud_auth::aws::encode_segment;

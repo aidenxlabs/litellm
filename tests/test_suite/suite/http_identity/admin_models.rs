@@ -2,6 +2,7 @@
 //! routing resources and `/routing-defaults` (plan P10 Tasks 17 and 18; design §8.11.4) over the real
 //! authentication chain and use cases.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,9 @@ use litellm_api_http::admin::extract::AdminAuthority;
 use litellm_api_http::session::PublicEdge;
 use litellm_app::UlidGen;
 use litellm_app::admin::credentials::CredentialsAdmin;
-use litellm_app::admin::models::{DeploymentRow, ModelsAdmin, ProviderEntry, ReachabilityProbe};
+use litellm_app::admin::models::{
+    DeploymentRow, ModelsAdmin, ProviderEntry, ReachabilityProbe, RegistryDirectory,
+};
 use litellm_app::admin::routing::RoutingAdmin;
 use litellm_app::admin::settings::SettingsAdmin;
 use litellm_app::admin::tenancy::Tenancy;
@@ -28,6 +31,7 @@ use litellm_infra_postgres::settings::PgSettingsRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_secrets::KeyRing;
 use litellm_ports::admin::{CatalogModels, ProviderDirectory};
+use litellm_ports::provider::{CredentialOffer, ProviderId};
 use litellm_ports::secrets::{KekId, KekStore};
 use litellm_ports::tenancy::NewOrg;
 use litellm_test_suite::http_fixture::HttpFixture;
@@ -67,23 +71,38 @@ impl ProviderDirectory for Directory {
         deployment.provider == "openai"
     }
 
+    fn credentials(&self, _provider: &str) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::ApiKey)]
+    }
+
+    fn missing_fields(
+        &self,
+        _deployment: &DeploymentRow,
+        _credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// What the server's own adapters say of a few of them.
     fn providers(&self) -> Vec<ProviderEntry> {
-        vec![
-            ProviderEntry {
-                id: "ollama".to_owned(),
-                display_name: "Ollama".to_owned(),
-                base_url: None,
-                aliases: Vec::new(),
-            },
-            ProviderEntry {
-                id: "openai".to_owned(),
-                display_name: "OpenAI".to_owned(),
-                base_url: Some("https://api.openai.com/v1".to_owned()),
-                aliases: vec!["aiohttp_openai".to_owned()],
-            },
-        ]
+        let registry = crate::infra_providers::p5_assembly::server_registry();
+        let openai = ProviderId("openai".to_owned());
+        let aliases = BTreeMap::from([("aiohttp_openai".to_owned(), openai)]);
+        let mut offered = RegistryDirectory::new(Arc::new(registry), aliases).providers();
+        offered.retain(|provider| OFFERED.contains(&provider.id.as_str()));
+        offered
     }
 }
+
+const OFFERED: [&str; 7] = [
+    "gigachat",
+    "microsoft_365_copilot",
+    "ollama",
+    "openai",
+    "petals",
+    "vertex_ai",
+    "watsonx",
+];
 
 /// The models of a catalog that prices two OpenAI models, one of them under its provider's
 /// prefix, and one Ollama model.
@@ -1009,17 +1028,11 @@ async fn meta_providers_lists_aliases_without_a_second_adapter_entry() {
         .iter()
         .map(|p| p["id"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        ids,
-        ["ollama", "openai"],
-        "an alias has no entry of its own"
-    );
-    assert_eq!(providers[1]["aliases"], json!(["aiohttp_openai"]));
+    assert_eq!(ids, OFFERED, "an alias has no entry of its own");
+    let of = |id: &str| providers.iter().find(|p| p["id"] == id).unwrap();
+    assert_eq!(of("openai")["aliases"], json!(["aiohttp_openai"]));
     // What a form shows of each, and the address it starts with where there is one.
-    let offered: Vec<_> = providers
-        .iter()
-        .map(|p| (&p["display_name"], &p["base_url"]))
-        .collect();
+    let offered = ["ollama", "openai"].map(|id| (&of(id)["display_name"], &of(id)["base_url"]));
     assert_eq!(
         offered,
         [
@@ -1035,6 +1048,84 @@ async fn meta_providers_lists_aliases_without_a_second_adapter_entry() {
     let fields = get(&rig, &c.member, "/admin/v1/meta/routing-fields").await;
     assert_eq!(fields.status, StatusCode::OK);
     assert_eq!(fields.body["fallbacks"]["max_chain_len"], 5);
+}
+
+/// A form for a credential or a deployment asks for what the provider's own adapter reads.
+#[tokio::test]
+async fn meta_providers_say_what_each_ones_credentials_and_deployments_hold() {
+    let rig = AdminRig::new("models_http_declared").await;
+    let c = cast(&rig).await;
+    let reply = get(&rig, &c.member, "/admin/v1/meta/providers").await;
+    let listed = reply.body["providers"].as_array().unwrap();
+    let declared = |id: &str| {
+        let provider = listed.iter().find(|p| p["id"] == id).unwrap();
+        json!([
+            provider["credentials"],
+            provider["deployment_fields"],
+            provider["caller_credential"],
+        ])
+    };
+    let takes = |kind: &str| json!({"kind": kind, "access_token": false, "choices": {}});
+    let text = |name: &str, need: &str| json!({"name": name, "input": "text", "options": [], "need": need});
+    assert_eq!(
+        declared("watsonx"),
+        json!([
+            [takes("ibm_iam"), {"kind": "api_key", "access_token": true, "choices": {}}],
+            [
+                text("project_id", "conditional"),
+                text("space_id", "conditional"),
+                text("api_version", "optional"),
+            ],
+            "deployment",
+        ])
+    );
+    assert_eq!(
+        declared("gigachat"),
+        json!([
+            [
+                {
+                    "kind": "oauth_client_credentials", "access_token": false,
+                    "choices": {"scope": ["GIGACHAT_API_PERS", "GIGACHAT_API_B2B", "GIGACHAT_API_CORP"]},
+                },
+                {"kind": "api_key", "access_token": true, "choices": {}},
+            ],
+            [{"name": "ca_pem", "input": "long", "options": [], "need": "optional"}],
+            "deployment",
+        ])
+    );
+    let vertex = declared("vertex_ai");
+    assert_eq!(
+        vertex,
+        json!([
+            [takes("gcp_service_account")],
+            [
+                text("project", "required"),
+                text("location", "required"),
+                text("gcs_bucket", "feature"),
+                text("vector_store_id", "feature"),
+                text("publisher", "optional"),
+                {
+                    "name": "ranking_location", "input": "choice",
+                    "options": ["global", "us", "eu"], "need": "optional",
+                },
+                text("vertex_engine_id", "optional"),
+                text("vertex_collection_id", "optional"),
+            ],
+            "deployment",
+        ])
+    );
+    assert_eq!(declared("petals"), json!([[], [], "deployment"]));
+    assert_eq!(
+        declared("microsoft_365_copilot"),
+        json!([
+            [],
+            [
+                text("mcp_server", "required"),
+                text("time_zone", "optional")
+            ],
+            "delegated_oauth",
+        ])
+    );
 }
 
 /// A form that names a model offers those the price catalog holds for the chosen provider.
@@ -1083,13 +1174,16 @@ async fn meta_credential_kinds_describe_the_payload_of_every_kind() {
         of("azure_client_secret"),
         &json!({
             "kind": "azure_client_secret",
+            "creatable": true,
+            "gateway_only": false,
+            "general": false,
             "needs_origins": false,
             "fields": [
-                {"name": "tenant_id", "input": "text", "required": true, "secret": false, "options": [], "only_with": null},
-                {"name": "client_id", "input": "text", "required": true, "secret": false, "options": [], "only_with": null},
-                {"name": "client_secret", "input": "text", "required": true, "secret": true, "options": [], "only_with": null},
+                {"name": "tenant_id", "input": "text", "need": "required", "secret": false, "options": [], "only_with": null},
+                {"name": "client_id", "input": "text", "need": "required", "secret": false, "options": [], "only_with": null},
+                {"name": "client_secret", "input": "text", "need": "required", "secret": true, "options": [], "only_with": null},
                 {
-                    "name": "cloud", "input": "choice", "required": false, "secret": false,
+                    "name": "cloud", "input": "choice", "need": "optional", "secret": false,
                     "options": ["public", "us_government", "china"], "only_with": null,
                 },
             ],
@@ -1098,16 +1192,42 @@ async fn meta_credential_kinds_describe_the_payload_of_every_kind() {
     assert_eq!(
         of("workload_identity")["fields"][3],
         json!({
-            "name": "federation_rule_id", "input": "text", "required": true, "secret": false,
+            "name": "federation_rule_id", "input": "text", "need": "required", "secret": false,
             "options": [], "only_with": {"field": "provider", "option": "anthropic"},
         })
     );
-    let bound: Vec<&str> = kinds
-        .iter()
-        .filter(|k| k["needs_origins"] == true)
-        .map(|k| k["kind"].as_str().unwrap())
-        .collect();
-    assert_eq!(bound, ["integration_secret", "webhook_url"]);
+    let need = |name: &str, field: usize| of(name)["fields"][field]["need"].clone();
+    assert_eq!(need("aws", 0), "own_identity");
+    assert_eq!(need("gcp_service_account", 0), "own_identity");
+    assert_eq!(of("ibm_iam")["fields"].as_array().unwrap().len(), 1);
+    let flagged = |flag: &str, value: bool| -> Vec<&str> {
+        kinds
+            .iter()
+            .filter(|k| k[flag] == value)
+            .map(|k| k["kind"].as_str().unwrap())
+            .collect()
+    };
+    assert_eq!(
+        flagged("needs_origins", true),
+        ["integration_secret", "webhook_url"]
+    );
+    let of_kinds = |test: fn(CredentialKind) -> bool| -> Vec<&str> {
+        let held = CredentialKind::ALL.into_iter().filter(|kind| test(*kind));
+        held.map(|kind| kind.name()).collect()
+    };
+    let mut not_created = flagged("creatable", false);
+    not_created.sort_unstable();
+    assert_eq!(
+        not_created,
+        [
+            "identity_secret",
+            "oauth_device",
+            "oauth_private_key",
+            "saml_sp_keypair"
+        ]
+    );
+    assert_eq!(flagged("gateway_only", true), ["workload_identity"]);
+    assert_eq!(flagged("general", true), of_kinds(CredentialKind::general));
     // The route needs a signed-in caller.
     let anonymous = super::Req::get(uri).send(&rig.app).await;
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);

@@ -21,6 +21,7 @@ use futures_util::stream::{self, BoxStream};
 use futures_util::{Stream, StreamExt};
 use http::header::{ACCEPT, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::policy::Endpoint;
 use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_domain::usage::normalize::{
@@ -33,12 +34,12 @@ use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::decisions::{DecisionsProvider, ExtractionProvider};
 use litellm_ports::provider::{
     AudioProvider, BatchesProvider, BetaPlacements, Call, CallResult, Capabilities, ChatProvider,
-    CompletionProvider, CostBoundProvider, CountTokensProvider, DeploymentView, EmbeddingsProvider,
-    FamilyPorts, FilesProvider, FrozenBody, FrozenRequest, ImagesProvider, ListedModel,
-    MessagesProvider, ModelFlags, ModelListingProvider, ModerationsProvider, OcrProvider, Outcome,
-    ParamMatrix, PriceLookup, Protocol, Provider, ProviderId, ProviderOffer, ProviderPorts,
-    RerankProvider, ResolvedCredentials, ResponsesProvider, StreamItem, UpstreamError,
-    VideoProvider,
+    CompletionProvider, CostBoundProvider, CountTokensProvider, CredentialOffer, DeploymentField,
+    DeploymentView, EmbeddingsProvider, FamilyPorts, FilesProvider, FrozenBody, FrozenRequest,
+    ImagesProvider, ListedModel, MessagesProvider, ModelFlags, ModelListingProvider,
+    ModerationsProvider, Need, OcrProvider, Outcome, ParamMatrix, PriceLookup, Protocol, Provider,
+    ProviderId, ProviderOffer, ProviderPorts, RerankProvider, ResolvedCredentials,
+    ResponsesProvider, StreamItem, UpstreamError, VideoProvider,
 };
 use litellm_ports::search::SearchProvider;
 use litellm_protocol::{Extra, Nullable, chat, completions, embeddings, messages, responses};
@@ -51,6 +52,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::bound::{CapTrust, Exposure, SpecCostBound};
+use crate::native_services::SERVICE_IMPLS;
 use crate::params::{self, ContentRefused, ParamShape, ParamTarget};
 use crate::quirks::{
     BusinessFailure, ChunkAction, CompatQuirks, QuirkCx, QuirkRegistry, UpstreamChunk,
@@ -2026,6 +2028,47 @@ impl Provider for CompatAdapter {
         key: &litellm_util::secret::SecretValue,
     ) -> Option<litellm_ports::provider::ResolvedCredentials> {
         self.credentials_for(None, key)
+    }
+
+    /// What `[auth]` says: no key, the settings of personal connections, the kinds it lists or a
+    /// plain key.
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        let auth = &self.upstream.spec.spec().auth;
+        if auth.kind == AuthKind::None {
+            Vec::new()
+        } else if auth.personal_connection {
+            vec![CredentialOffer::of(CredentialKind::OauthDevice)]
+        } else if auth.credentials.is_empty() {
+            vec![CredentialOffer::of(CredentialKind::ApiKey)]
+        } else {
+            auth.credentials
+                .iter()
+                .map(|listed| CredentialOffer {
+                    access_token: listed.access_token,
+                    ..CredentialOffer::of(listed.kind)
+                })
+                .collect()
+        }
+    }
+
+    /// The account whose models are listed, the task the embeddings are served for and what the native
+    /// services read.
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        let spec = self.upstream.spec.spec();
+        let account = (spec.model_listing.kind == ModelListingKind::FireworksAccounts)
+            .then(|| DeploymentField::text(ACCOUNT_PARAM, Need::Feature));
+        let task = spec
+            .protocols
+            .embeddings
+            .as_ref()
+            .and_then(|embeddings| embeddings.task.as_deref())
+            .map(|task| DeploymentField::choice(TASK_PARAM, &[task], Need::Feature));
+        let services = spec
+            .services
+            .values()
+            .filter_map(|service| SERVICE_IMPLS.get(service.native.as_deref()?))
+            .flat_map(|native| native.deployment_fields());
+        account.into_iter().chain(task).chain(services).collect()
     }
 
     fn id(&self) -> ProviderId {

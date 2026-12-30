@@ -206,10 +206,6 @@ impl Provider for MetaRealtime {
         self.compat.credentials_for(key)
     }
 
-    fn takes_stored_api_key(&self) -> bool {
-        self.compat.takes_stored_api_key()
-    }
-
     fn host_credentials<'a>(
         &'a self,
         d: &'a DeploymentRow,

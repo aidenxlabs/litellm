@@ -13,8 +13,9 @@ test('credential_create_shows_no_secret_afterwards', async ({ page }) => {
   const section = await openSection(page, 'models-and-endpoints', SECTION);
   const panel = await openCreate(section);
   await panel.getByLabel('Name').fill('e2e-credential');
-  await panel.getByLabel('Kind').selectOption('API key');
-  const payload = panel.getByLabel('API key', { exact: true });
+  // Without a provider it is a key for something else that the gateway calls.
+  await panel.getByRole('radio', { name: 'API key' }).check();
+  const payload = panel.getByRole('textbox', { name: 'API key', exact: true });
   // The payload goes into a masked field.
   await expect(payload).toHaveAttribute('type', 'password');
   await payload.fill(CANARY);

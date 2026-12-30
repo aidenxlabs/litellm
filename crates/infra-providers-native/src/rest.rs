@@ -20,6 +20,7 @@ use litellm_domain::cost::bound::{
     price_upper_bound, require_prices, token_bound_usage,
 };
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_domain::usage::{Usage, UsageSource};
 use litellm_infra_http::{
@@ -33,9 +34,10 @@ use litellm_infra_providers_core::transport::{PodRoute, Transport};
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CompletionProvider, CostBoundProvider,
-    DeploymentView, EmbeddingsProvider, FrozenBody, FrozenRequest, Outcome, ParamMatrix,
-    PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
-    ResolvedCredentials, UpstreamError, upstream_model_of,
+    CredentialOffer, DeploymentField, DeploymentView, EmbeddingsProvider, FrozenBody,
+    FrozenRequest, Outcome, ParamMatrix, PriceLookup, Protocol, ProtocolSet, Provider, ProviderId,
+    ProviderOffer, ProviderPorts, ResolvedCredentials, UpstreamError, blank_required,
+    upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, chat, completions, embeddings};
 use litellm_util::secret::SecretValue;
@@ -533,6 +535,25 @@ pub trait Backend: Send + Sync {
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials>;
+
+    /// [`Provider::credentials`].
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::ApiKey)]
+    }
+
+    /// [`Provider::deployment_fields`].
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        Vec::new()
+    }
+
+    /// [`Provider::missing_fields`].
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        _credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        blank_required(&self.deployment_fields(), d)
+    }
 
     /// The OpenAI parameter names the backend forwards; any other the request carries is refused
     /// or dropped by the deployment's policy.
@@ -1214,6 +1235,22 @@ pub fn json_of(bytes: &[u8]) -> Result<Value, UpstreamError> {
 impl Provider for PromptAdapter {
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {
         self.backend.credentials_for(key)
+    }
+
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        self.backend.credentials()
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        self.backend.deployment_fields()
+    }
+
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        self.backend.missing_fields(d, credential)
     }
 
     fn id(&self) -> ProviderId {

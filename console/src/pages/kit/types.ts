@@ -7,8 +7,9 @@ import type { ObjectKind } from './ObjectPicker';
 import type { Values } from './write';
 
 /** `secret_json` is a JSON document typed into a masked input and sent once. `long` is a text of several lines,
- * `secret_text` one that is masked, and `pairs` are secrets by their names. `payload` is what a credential of the
- * form's `kind` holds: the gateway says which fields that has.
+ * `secret_text` one that is masked, and `pairs` are secrets by their names. `credential_kind` is what a credential
+ * of the form's provider can be and `payload` what one of that kind holds; `provider_params` is the document of the
+ * parameters of a deployment, of which the form asks for those of its provider. The gateway says what each has.
  * `list` holds several entries, which its `source` offers, and `name` is one name out of it or any other. `choice`
  * is one of the field's `options`; `provider` is one of the providers of the gateway, `endpoint` the address a
  * deployment of it calls, and `model` a model of the price catalog, or any other. `day` is a day of no time zone,
@@ -28,6 +29,8 @@ export type FieldType =
   | 'secret_text'
   | 'pairs'
   | 'payload'
+  | 'credential_kind'
+  | 'provider_params'
   | 'name'
   | 'model'
   | 'day'
@@ -54,6 +57,8 @@ export interface Field {
   /** The `fields.<label>` text of the control, when the body name is not the right word for it. */
   label?: string;
   type?: FieldType;
+  /** The text that stands in the control while it is empty, where that means more than that it is not set. */
+  unset?: string;
   /** What a `choice` offers; their texts are `options.<name>.<option>`. */
   options?: readonly string[];
   /** What the entries of a `list` are, or what a `name` is one of. */

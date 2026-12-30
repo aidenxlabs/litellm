@@ -33,6 +33,7 @@ use litellm_domain::cost::bound::{
     output_cap, price_upper_bound, require_prices, token_bound_usage,
 };
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_domain::usage::{Usage, UsageSource};
 use litellm_infra_http::{HttpClients, UrlPolicy};
@@ -43,9 +44,10 @@ use litellm_infra_providers_core::transport::PodRoute;
 use litellm_ports::clock::Clock;
 use litellm_ports::provider::{
     BetaPlacements, Call, CallResult, Capabilities, ChatProvider, CostBoundProvider,
-    CountTokensProvider, DeploymentView, FrozenBody, FrozenRequest, MessagesProvider,
-    ModelListingProvider, ParamMatrix, PriceLookup, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderOffer, ProviderPorts, ResolvedCredentials, UpstreamError, upstream_model_of,
+    CountTokensProvider, CredentialOffer, DeploymentField, DeploymentView, FrozenBody,
+    FrozenRequest, MessagesProvider, ModelListingProvider, Need, ParamMatrix, PriceLookup,
+    Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials,
+    UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{chat as chat_wire, messages as messages_wire};
 use litellm_util::secret::SecretValue;
@@ -390,6 +392,21 @@ impl AnthropicAdapter {
 }
 
 impl Provider for AnthropicAdapter {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![
+            CredentialOffer::of(CredentialKind::ApiKey),
+            CredentialOffer::of(CredentialKind::WorkloadIdentity)
+                .with_choices(&[("provider", &[PROVIDER_ID])]),
+        ]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::text(
+            PARAM_ANTHROPIC_VERSION,
+            Need::Optional,
+        )]
+    }
+
     fn credentials_for(
         &self,
         key: &litellm_util::secret::SecretValue,

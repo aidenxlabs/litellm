@@ -14,6 +14,7 @@ pub use litellm_ports::admin::{CredentialMeta, DeploymentRef};
 use litellm_ports::clock::IdGen;
 use litellm_ports::config::ConfigScope;
 use litellm_ports::credentials::{AuditedCredentialRepo, CredentialRepoError};
+use litellm_ports::provider::CredentialOffer;
 use litellm_ports::secrets::{Envelope, KekStore};
 use litellm_ports::tenancy::{Actor, AuditEntry, TenancyRepo};
 use litellm_util::secret::SecretValue;
@@ -35,18 +36,11 @@ pub struct CredentialDraft {
     pub allowed_origins: Vec<String>,
 }
 
-/// The kinds a credential of the management API may have. The identity secrets (SP keypairs, OIDC
-/// client secrets, private keys) belong to the identity resources, and an `oauth_device` credential
-/// is only the settings of personal connections ([用户裁定 2026-12-05：ruling 47]: no platform
-/// refresh token is stored), each user's token coming from their own device flow.
-fn creatable(kind: CredentialKind) -> bool {
-    !matches!(
-        kind,
-        CredentialKind::IdentitySecret
-            | CredentialKind::SamlSpKeypair
-            | CredentialKind::OauthPrivateKey
-            | CredentialKind::OauthDevice
-    )
+/// Names each required field that `payload` leaves out or blank; what a field holds is not repeated.
+fn fail_blank(fields: &mut Fields, kind: CredentialKind, payload: &SecretValue) {
+    for name in kind.blank_fields(payload.expose().as_bytes()) {
+        fields.fail(&format!("payload.{name}"), "the field is required");
+    }
 }
 
 fn service_failure(error: CredentialServiceError) -> AdminFailure {
@@ -211,24 +205,7 @@ where
         ) {
             return Err(AdminFailure::Forbidden);
         }
-        let mut fields = Fields::default();
-        if !creatable(draft.kind) {
-            fields.fail("kind", "this kind of credential is not created here");
-        }
-        if draft.name.trim().is_empty() {
-            fields.fail("name", "the name is empty");
-        }
-        let provider = match draft.allowed_provider.as_deref() {
-            None => None,
-            Some(name) => {
-                let canonical = self.providers.canonical(name);
-                if canonical.is_none() {
-                    fields.fail("allowed_provider", "no adapter answers to this provider");
-                }
-                canonical
-            }
-        };
-        fields.finish()?;
+        let provider = self.check_draft(&draft)?;
         let scope = draft
             .owner_org
             .map_or(ConfigScope::Global, ConfigScope::Org);
@@ -254,6 +231,37 @@ where
             .ok_or(AdminFailure::Persistence)
     }
 
+    /// The document rules of a new credential; returns the id of the provider it is bound to.
+    fn check_draft(&self, draft: &CredentialDraft) -> Result<Option<String>, AdminFailure> {
+        let mut fields = Fields::default();
+        if draft.kind.creatable() {
+            fail_blank(&mut fields, draft.kind, &draft.payload);
+        } else {
+            fields.fail("kind", "this kind of credential is not created here");
+        }
+        if draft.name.trim().is_empty() {
+            fields.fail("name", "the name is empty");
+        }
+        let provider = match draft.allowed_provider.as_deref() {
+            None => None,
+            Some(name) => {
+                let canonical = self.providers.canonical(name);
+                match canonical.as_deref() {
+                    None => fields.fail("allowed_provider", "no adapter answers to this provider"),
+                    Some(id) => {
+                        let offers = self.providers.credentials(id);
+                        if draft.kind.creatable() && !CredentialOffer::takes(&offers, draft.kind) {
+                            fields.fail("kind", "the provider takes no credential of this kind");
+                        }
+                    }
+                }
+                canonical
+            }
+        };
+        fields.finish()?;
+        Ok(provider)
+    }
+
     /// Replaces the payload of a credential; returns the new version and nothing else.
     pub async fn update_payload(
         &self,
@@ -266,6 +274,9 @@ where
         if meta.version != expected_version {
             return Err(AdminFailure::VersionConflict);
         }
+        let mut fields = Fields::default();
+        fail_blank(&mut fields, meta.kind, &payload);
+        fields.finish()?;
         let scope = meta.owner_org.map_or(ConfigScope::Global, ConfigScope::Org);
         let kek = self.active_kek().await?;
         self.service

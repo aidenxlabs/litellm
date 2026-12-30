@@ -45,6 +45,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use http::HeaderName;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::UsageSource;
 use litellm_infra_cloud_auth::aws::AwsAuth;
@@ -52,22 +53,24 @@ use litellm_infra_http::{HttpClients, UrlPolicy};
 pub use litellm_infra_providers_core::adapter::BuildError;
 use litellm_infra_providers_core::adapter::CompatAdapter;
 use litellm_infra_providers_core::params::MESSAGES_NESTED_EXTRA;
-use litellm_infra_providers_core::vector_search::ports_of;
+use litellm_infra_providers_core::vector_search::{PARAM_VECTOR_STORE_ID, ports_of};
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::provider::Outcome;
 use litellm_ports::provider::{
     AudioProvider, BatchesProvider, BetaPlacements, Call, CallResult, Capabilities, ChatProvider,
-    CountTokensProvider, DeploymentView, EmbeddingsProvider, FamilyPorts, FilesProvider,
-    ImagesProvider, MessagesProvider, ModelListingProvider, NoBetaPlacements, ParamMatrix,
-    PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
-    RerankProvider, ResolvedCredentials, ResponsesProvider, UnaryResult, Upload, UpstreamError,
-    VectorStoresProvider, signature_family, upstream_model_of,
+    CountTokensProvider, CredentialOffer, DeploymentField, DeploymentView, EmbeddingsProvider,
+    FamilyPorts, FilesProvider, ImagesProvider, MessagesProvider, ModelListingProvider, Need,
+    NoBetaPlacements, PARAM_PUBLISHER, ParamMatrix, PriceLookup, Protocol, ProtocolSet, Provider,
+    ProviderId, ProviderOffer, ProviderPorts, RerankProvider, ResolvedCredentials,
+    ResponsesProvider, UnaryResult, Upload, UpstreamError, VectorStoresProvider, signature_family,
+    upstream_model_of,
 };
 use litellm_ports::session::RealtimeProvider;
 use litellm_protocol::{audio, chat, messages};
 use litellm_util::secret::SecretValue;
 
 use crate::sigv4::SigV4Signer;
+use crate::transport::{Host, missing_region};
 
 pub use crate::agentcore::{AgentCoreAdapter, PROVIDER_ID as AGENTCORE_ID};
 pub use crate::batches::PARAM_ROLE_ARN;
@@ -96,18 +99,6 @@ pub const PARAM_DEFAULT_MAX_TOKENS: &str = "default_max_tokens";
 pub const PARAM_ANTHROPIC_VERSION: &str = "anthropic_version";
 /// The `anthropic_version` an InvokeModel body carries unless the deployment names another.
 pub const DEFAULT_ANTHROPIC_VERSION: &str = "bedrock-2023-05-31";
-/// Every provider this crate registers: each one signs its calls with an AWS identity, so a
-/// stored `aws` credential serves each of them.
-pub const SIGNED_PROVIDERS: [&str; 8] = [
-    PROVIDER_ID,
-    POLLY_ID,
-    DECIDER_ID,
-    AGENTCORE_ID,
-    TEXTRACT_ID,
-    SAGEMAKER_CHAT_ID,
-    SAGEMAKER_NOVA_ID,
-    S3_VECTORS_ID,
-];
 /// Statuses Bedrock documents as not billed (design §7.3.8): validation, access, not found and
 /// throttling. 408 and 424 are excluded because the model may have run. User ruling 260
 /// (2026-12-12): each is a rejection before execution on the pages read 2026-12-12:
@@ -400,6 +391,35 @@ pub(crate) fn set_names<'a>(
 }
 
 impl Provider for BedrockAdapter {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![
+            CredentialOffer::of(CredentialKind::Aws),
+            CredentialOffer::of(CredentialKind::ApiKey),
+        ]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_REGION, Need::Conditional),
+            DeploymentField::text(PARAM_S3_BUCKET, Need::Feature),
+            DeploymentField::text(PARAM_ROLE_ARN, Need::Feature),
+            DeploymentField::text(PARAM_VECTOR_STORE_ID, Need::Feature),
+            DeploymentField::text(PARAM_PUBLISHER, Need::Optional),
+        ]
+    }
+
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        if credential == Some(CredentialKind::Aws) {
+            missing_region(Host::BedrockRuntime, d)
+        } else {
+            Vec::new()
+        }
+    }
+
     fn credentials_for(
         &self,
         key: &litellm_util::secret::SecretValue,

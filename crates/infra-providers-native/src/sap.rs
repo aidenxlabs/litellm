@@ -23,8 +23,11 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use http::Method;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
-use litellm_ports::provider::{ResolvedCredentials, UpstreamError};
+use litellm_ports::provider::{
+    CredentialOffer, DeploymentField, Need, ResolvedCredentials, UpstreamError,
+};
 use litellm_protocol::chat;
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
@@ -171,6 +174,17 @@ fn generation(reply: Reply) -> Result<Generation, UpstreamError> {
 }
 
 impl Backend for Sap {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![
+            CredentialOffer::of(CredentialKind::OauthClientCredentials),
+            CredentialOffer::access_token(),
+        ]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::text(PARAM_RESOURCE_GROUP, Need::Optional)]
+    }
+
     fn id(&self) -> &'static str {
         PROVIDER_ID
     }

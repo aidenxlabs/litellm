@@ -36,13 +36,14 @@ use litellm_infra_providers_core::deadline::{attempt_deadline, complete_by};
 use litellm_infra_providers_core::error::transport_error;
 use litellm_infra_providers_core::search_only_vector_store;
 use litellm_infra_providers_core::vector_search::{
-    MAX_RESPONSE_BYTES, capabilities, checked_vector, hit, malformed, max_results, misconfigured,
-    named_param, only, page, reference_name, refused, search_usage, vector_required,
+    MAX_RESPONSE_BYTES, PARAM_VECTOR_STORE_ID, capabilities, checked_vector, hit, malformed,
+    max_results, misconfigured, named_param, only, page, reference_name, refused, search_usage,
+    vector_required,
 };
 use litellm_ports::provider::{
-    Call, Capabilities, CostBoundProvider, DeploymentView, FrozenRequest, Provider, ProviderId,
-    ProviderOffer, ProviderResourceRef, ResolvedCredentials, UnaryResult, UpstreamError,
-    VectorQuery,
+    Call, Capabilities, CostBoundProvider, DeploymentField, DeploymentView, FrozenRequest, Need,
+    PARAM_EMBEDDING_MODEL, Provider, ProviderId, ProviderOffer, ProviderResourceRef,
+    ResolvedCredentials, UnaryResult, UpstreamError, VectorQuery,
 };
 use litellm_protocol::vector_stores::{SearchRequest, SearchResponse, SearchResult};
 use litellm_util::secret::SecretValue;
@@ -523,6 +524,15 @@ impl ValkeyAdapter {
 }
 
 impl Provider for ValkeyAdapter {
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_VECTOR_STORE_ID, Need::Required),
+            DeploymentField::text(PARAM_EMBEDDING_MODEL, Need::Required),
+            DeploymentField::text(PARAM_TEXT_FIELD, Need::Optional),
+            DeploymentField::text(PARAM_EMBEDDING_FIELD, Need::Optional),
+        ]
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
     }

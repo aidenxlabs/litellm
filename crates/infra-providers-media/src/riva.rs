@@ -32,10 +32,10 @@ use litellm_infra_providers_core::form::bcp47_language;
 use litellm_ports::clock::Clock;
 use litellm_ports::media::{MediaBody, bound_inputs};
 use litellm_ports::provider::{
-    AudioProvider, Call, CallResult, Capabilities, CostBoundProvider, DeploymentView, FamilyPorts,
-    FrozenBody, FrozenRequest, Outcome, ParamMatrix, PriceLookup, Protocol, ProtocolSet, Provider,
-    ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials, UnaryResult, Upload, UploadPart,
-    UpstreamError, upstream_model_of,
+    AudioProvider, Call, CallResult, Capabilities, CostBoundProvider, DeploymentField,
+    DeploymentView, FamilyPorts, FrozenBody, FrozenRequest, Need, Outcome, ParamMatrix,
+    PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    ResolvedCredentials, UnaryResult, Upload, UploadPart, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::audio;
 use litellm_util::secret::SecretValue;
@@ -739,6 +739,13 @@ impl RivaAdapter {
 }
 
 impl Provider for RivaAdapter {
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::text(
+            PARAM_NVCF_FUNCTION_ID,
+            Need::Optional,
+        )]
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
     }

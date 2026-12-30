@@ -26,8 +26,12 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use http::Method;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
-use litellm_ports::provider::{DeploymentView, ResolvedCredentials, UpstreamError};
+use litellm_ports::provider::{
+    CredentialOffer, DeploymentField, DeploymentView, Need, ResolvedCredentials, UpstreamError,
+    blank_param,
+};
 use litellm_util::secret::SecretValue;
 use serde_json::{Map, Value, json};
 
@@ -162,6 +166,26 @@ fn without_echo(text: String, prompt: &str) -> String {
 }
 
 impl Backend for Sagemaker {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::Aws)]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![DeploymentField::text(PARAM_REGION, Need::Conditional)]
+    }
+
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        _: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        if blank_param(d, PARAM_REGION) && signing_region(d).is_none() {
+            vec![PARAM_REGION]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn id(&self) -> &'static str {
         PROVIDER_ID
     }

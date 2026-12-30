@@ -29630,13 +29630,22 @@
           "choice"
         ]
       },
+      "CredentialFieldNeed": {
+        "type": "string",
+        "description": "Whether a payload the field applies to is refused without it.",
+        "enum": [
+          "required",
+          "own_identity",
+          "optional"
+        ]
+      },
       "CredentialFieldView": {
         "type": "object",
         "description": "A field of a credential's payload.",
         "required": [
           "name",
           "input",
-          "required",
+          "need",
           "secret",
           "options"
         ],
@@ -29646,6 +29655,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "need": {
+            "$ref": "#/components/schemas/CredentialFieldNeed"
           },
           "only_with": {
             "oneOf": [
@@ -29664,10 +29676,6 @@
               "type": "string"
             }
           },
-          "required": {
-            "type": "boolean",
-            "description": "Whether a payload it applies to is refused without it."
-          },
           "secret": {
             "type": "boolean"
           }
@@ -29678,15 +29686,30 @@
         "description": "A kind of credential and the fields of its payload.",
         "required": [
           "kind",
+          "creatable",
+          "gateway_only",
+          "general",
           "needs_origins",
           "fields"
         ],
         "properties": {
+          "creatable": {
+            "type": "boolean",
+            "description": "Whether a credential of the kind is created with this API."
+          },
           "fields": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CredentialFieldView"
             }
+          },
+          "gateway_only": {
+            "type": "boolean",
+            "description": "Whether only the gateway itself, and no organization, has credentials of the kind."
+          },
+          "general": {
+            "type": "boolean",
+            "description": "Whether something else than a model provider uses a credential of the kind."
           },
           "kind": {
             "type": "string"
@@ -39721,6 +39744,15 @@
           }
         }
       },
+      "ProviderCaller": {
+        "type": "string",
+        "description": "Whose credential the calls to a provider are made with.",
+        "enum": [
+          "deployment",
+          "personal_connection",
+          "delegated_oauth"
+        ]
+      },
       "ProviderConnectionPoll": {
         "type": "object",
         "required": [
@@ -39810,6 +39842,83 @@
           }
         }
       },
+      "ProviderCredentialView": {
+        "type": "object",
+        "description": "A kind of stored credential a provider takes.",
+        "required": [
+          "kind",
+          "access_token",
+          "choices"
+        ],
+        "properties": {
+          "access_token": {
+            "type": "boolean",
+            "description": "Whether the key of an `api_key` is a token that is sent as it is, not the API key the vendor\nissues."
+          },
+          "choices": {
+            "type": "object",
+            "description": "The options that work with the provider, by the payload field they are of.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "kind": {
+            "type": "string"
+          }
+        }
+      },
+      "ProviderParameterInput": {
+        "type": "string",
+        "description": "How a parameter of a deployment is filled in: one line, several lines or one of its options.",
+        "enum": [
+          "text",
+          "long",
+          "choice"
+        ]
+      },
+      "ProviderParameterNeed": {
+        "type": "string",
+        "description": "What a deployment lacks without a parameter.",
+        "enum": [
+          "required",
+          "conditional",
+          "feature",
+          "optional"
+        ]
+      },
+      "ProviderParameterView": {
+        "type": "object",
+        "description": "A parameter of a deployment of a provider, under its name in `params.provider`.",
+        "required": [
+          "name",
+          "input",
+          "options",
+          "need"
+        ],
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/ProviderParameterInput"
+          },
+          "name": {
+            "type": "string"
+          },
+          "need": {
+            "$ref": "#/components/schemas/ProviderParameterNeed"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "ProviderPatchBody": {
         "type": "object",
         "properties": {
@@ -39876,7 +39985,10 @@
         "required": [
           "id",
           "display_name",
-          "aliases"
+          "aliases",
+          "credentials",
+          "deployment_fields",
+          "caller_credential"
         ],
         "properties": {
           "aliases": {
@@ -39891,6 +40003,23 @@
               "null"
             ],
             "description": "The address every customer of the vendor calls; none when each one has its own."
+          },
+          "caller_credential": {
+            "$ref": "#/components/schemas/ProviderCaller"
+          },
+          "credentials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderCredentialView"
+            },
+            "description": "The kinds of stored credential its deployments may use, the usual one first; none when a call\ncarries no credential of a deployment."
+          },
+          "deployment_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderParameterView"
+            },
+            "description": "What its adapter reads of `params.provider` of a deployment."
           },
           "display_name": {
             "type": "string",

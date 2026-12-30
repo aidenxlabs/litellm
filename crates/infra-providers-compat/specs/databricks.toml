@@ -23,6 +23,7 @@ decisions = "/"
 kind = "header"
 header = "Authorization"
 format = "Bearer {key}"
+credentials = [{ kind = "databricks_oauth" }, { kind = "api_key" }]
 
 # The Anthropic route takes the same bearer key and names the Anthropic API version.
 [auth.messages]

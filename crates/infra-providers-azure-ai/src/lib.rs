@@ -15,6 +15,7 @@ use http::HeaderName;
 use http::header::AUTHORIZATION;
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::decisions::ir::IrResponse;
 use litellm_domain::passthrough::provider::valid_azure_deployment;
 use litellm_domain::router::UpstreamErrorClass;
@@ -25,18 +26,21 @@ pub use litellm_infra_providers_core::adapter::BuildError;
 use litellm_infra_providers_core::adapter::{CompatAdapter, CompatDeps, build_builtin};
 use litellm_infra_providers_core::azure_hosts::{COGNITIVE_SERVICES_SCOPE, ad_host_allowed};
 use litellm_infra_providers_core::quirks::QuirkRegistry;
+use litellm_infra_providers_core::vector_search::PARAM_VECTOR_STORE_ID;
 use litellm_ports::decisions::{DecisionsCall, DecisionsCaps, DecisionsProvider};
 use litellm_ports::provider::{
     BetaPlacements, Call, CallResult, Capabilities, ChatProvider, CostBoundProvider,
-    CountTokensProvider, DeploymentView, EmbeddingsProvider, FamilyPorts, FrozenRequest,
-    ImageStreamEvent, ImagesProvider, MessagesProvider, ModelListingProvider, OcrProvider,
-    Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, RerankProvider,
-    ResolvedCredentials, ResponsesProvider, UnaryResult, Upload, UpstreamError,
-    VectorStoresProvider, upstream_model_of,
+    CountTokensProvider, CredentialOffer, DeploymentField, DeploymentView, EmbeddingsProvider,
+    FamilyPorts, FrozenRequest, ImageStreamEvent, ImagesProvider, MessagesProvider,
+    ModelListingProvider, Need, OcrProvider, PARAM_EMBEDDING_MODEL, Protocol, ProtocolSet,
+    Provider, ProviderId, ProviderOffer, ProviderPorts, RerankProvider, ResolvedCredentials,
+    ResponsesProvider, UnaryResult, Upload, UpstreamError, VectorStoresProvider, upstream_model_of,
 };
 use litellm_protocol::{chat, embeddings, images, messages, ocr, rerank, responses};
 use litellm_util::secret::SecretValue;
 use url::Url;
+
+use crate::vector_stores::PARAM_VECTOR_FIELD;
 
 pub mod agents;
 pub mod bing_grounding;
@@ -490,6 +494,24 @@ impl AzureAiAdapter {
 }
 
 impl Provider for AzureAiAdapter {
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![
+            CredentialOffer::of(CredentialKind::AzureApiKey),
+            CredentialOffer::of(CredentialKind::AzureClientSecret),
+        ]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_VECTOR_STORE_ID, Need::Feature),
+            DeploymentField::text(PARAM_EMBEDDING_MODEL, Need::Feature),
+            DeploymentField::text(VERSION_KEY, Need::Optional),
+            DeploymentField::text(IMAGES_VERSION_KEY, Need::Optional),
+            DeploymentField::text(RESPONSES_VERSION_KEY, Need::Optional),
+            DeploymentField::text(PARAM_VECTOR_FIELD, Need::Optional),
+        ]
+    }
+
     fn credentials_for(
         &self,
         key: &litellm_util::secret::SecretValue,

@@ -13,17 +13,20 @@ use std::time::SystemTime;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::usage::Usage;
 use litellm_infra_providers_core::search_only_vector_store;
 use litellm_infra_providers_core::send::Sender;
 use litellm_infra_providers_core::vector_search::{
-    aws_signed, capabilities, checked_vector, exchange, hit, json_post, malformed, max_results,
-    misconfigured, named_param, only, page, reference_name, search_usage, vector_required,
+    PARAM_VECTOR_STORE_ID, aws_signed, capabilities, checked_vector, exchange, hit, json_post,
+    malformed, max_results, misconfigured, named_param, only, page, reference_name, search_usage,
+    vector_required,
 };
 use litellm_ports::clock::Clock;
 use litellm_ports::provider::{
-    Call, Capabilities, CostBoundProvider, DeploymentView, FrozenRequest, Provider, ProviderId,
-    ProviderOffer, ProviderResourceRef, UnaryResult, UpstreamError, VectorQuery,
+    Call, Capabilities, CostBoundProvider, CredentialOffer, DeploymentField, DeploymentView,
+    FrozenRequest, Need, PARAM_EMBEDDING_MODEL, Provider, ProviderId, ProviderOffer,
+    ProviderResourceRef, UnaryResult, UpstreamError, VectorQuery, blank_param, blank_required,
 };
 use litellm_protocol::vector_stores::{SearchRequest, SearchResponse};
 use serde::Deserialize;
@@ -238,6 +241,35 @@ impl OpenSearchAdapter {
 }
 
 impl Provider for OpenSearchAdapter {
+    /// Every request is signed with an AWS identity.
+    fn credentials(&self) -> Vec<CredentialOffer> {
+        vec![CredentialOffer::of(CredentialKind::Aws)]
+    }
+
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        vec![
+            DeploymentField::text(PARAM_VECTOR_STORE_ID, Need::Required),
+            DeploymentField::text(PARAM_EMBEDDING_MODEL, Need::Required),
+            DeploymentField::text(PARAM_REGION, Need::Conditional),
+            DeploymentField::text(PARAM_TEXT_FIELD, Need::Optional),
+            DeploymentField::text(PARAM_EMBEDDING_FIELD, Need::Optional),
+        ]
+    }
+
+    /// The region is missing when the endpoint is no official AWS host, whose name says it.
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        _: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        let mut missing = blank_required(&self.deployment_fields(), d);
+        let official = d.base_url.host_str().and_then(aws_target).is_some();
+        if !official && blank_param(d, PARAM_REGION) {
+            missing.push(PARAM_REGION);
+        }
+        missing
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
     }
@@ -251,11 +283,6 @@ impl Provider for OpenSearchAdapter {
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {
         capabilities()
-    }
-
-    /// Every request is signed with an AWS identity; a stored api key is a configuration error.
-    fn takes_stored_api_key(&self) -> bool {
-        false
     }
 }
 

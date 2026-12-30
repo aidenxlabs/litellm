@@ -27,10 +27,10 @@ use litellm_ports::decisions::{
 use litellm_ports::media::{DocumentFetcher, FetchScope, image_unit, pixels_of};
 use litellm_ports::provider::{
     AudioProvider, BatchesProvider, Call, CallResult, CancelAck, Created, DeleteOutcome,
-    DeploymentView, FilesProvider, ImageStreamEvent, ImagesProvider, JobPoll, ModelFlags,
-    ModerationsProvider, OcrProvider, Outcome, ProviderFuture, ProviderJobRef, ProviderResourceRef,
-    RerankProvider, ResolvedCredentials, StreamItem, UnaryResult, Upload, UploadPart,
-    UpstreamError, VideoProvider, VideoRequest,
+    DeploymentField, DeploymentView, FilesProvider, ImageStreamEvent, ImagesProvider, JobPoll,
+    ModelFlags, ModerationsProvider, OcrProvider, Outcome, ProviderFuture, ProviderJobRef,
+    ProviderResourceRef, RerankProvider, ResolvedCredentials, StreamItem, UnaryResult, Upload,
+    UploadPart, UpstreamError, VideoProvider, VideoRequest,
 };
 use litellm_ports::search::SearchProvider;
 use litellm_protocol::decisions::ExtractionResponse;
@@ -171,6 +171,11 @@ pub trait ServiceImpl: Send + Sync {
         _base: &Url,
     ) -> Result<Option<Url>, UpstreamError> {
         Ok(None)
+    }
+
+    /// The parameters of the deployment the service reads ([`Provider::deployment_fields`]).
+    fn deployment_fields(&self) -> Vec<DeploymentField> {
+        Vec::new()
     }
 
     /// The model the request body names for the deployment's `model`.
