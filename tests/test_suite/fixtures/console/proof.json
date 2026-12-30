@@ -5580,6 +5580,17 @@
             },
             "actual": "0"
           }
+        },
+        {
+          "changed": {
+            "expected": {
+              "place": "F16/page/admin/opening every page",
+              "row": [],
+              "column": "Requests left in the log",
+              "value": "0"
+            },
+            "actual": "2"
+          }
         }
       ]
     },
@@ -5992,14 +6003,21 @@
     "/v1/utils/transform_request": []
   },
   "undeclared": {
+    "/admin/v1/agents/identity-providers": [],
+    "/admin/v1/integration-kinds": [],
     "/admin/v1/keys/usage": [
       "F03"
     ],
+    "/admin/v1/me": [],
+    "/admin/v1/meta/providers": [],
     "/admin/v1/router-profiles/{id}/benchmarks": [
       "F19"
     ],
     "/admin/v1/shadow-evals": [
       "F19"
-    ]
+    ],
+    "/public/agent_hub": [],
+    "/public/mcp_hub": [],
+    "/public/skill_hub": []
   }
 }

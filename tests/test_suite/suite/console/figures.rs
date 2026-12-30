@@ -313,6 +313,26 @@ fn verdicts(proof: &Proof, findings: &Findings) -> Vec<String> {
     said
 }
 
+/// How many claims of `proof` stand where, and the names of those that are not proven.
+fn standing(proof: &Proof) -> Vec<String> {
+    let kinds = [("functions", &proof.functions), ("figures", &proof.figures)];
+    let lines = kinds.map(|(kind, claims)| {
+        let of = |status: Status| -> Vec<&str> {
+            let claims = claims.iter().filter(|(_, claim)| claim.status == status);
+            claims.map(|(name, _)| name.as_str()).collect()
+        };
+        let (proven, defective) = (of(Status::Proven).len(), of(Status::Defective).len());
+        let unproven = of(Status::Unproven);
+        let names = match unproven.is_empty() {
+            true => String::new(),
+            false => format!(": {}", unproven.join(", ")),
+        };
+        let unproven = unproven.len();
+        format!("{kind}: {proven} proven, {defective} defective, {unproven} unproven{names}")
+    });
+    lines.to_vec()
+}
+
 /// How much of what one settled call used, by what it is priced as.
 type Used = BTreeMap<String, u64>;
 
@@ -467,6 +487,7 @@ struct Sheet {
     /// What is read of the management API, and what it has to answer.
     reads: Vec<Read>,
     views: Vec<View>,
+    tampering: Tampering,
     expected: Expected,
     /// What the guardrail decided: the team, the guardrail, the decision and how often.
     decisions: Vec<(String, String, String, u64)>,
@@ -880,7 +901,7 @@ fn the_fixture_adds_up() {
 }
 
 /// What `pages.json` declares: every `<page>/<function>` and every route.
-fn declared() -> (BTreeSet<String>, BTreeSet<String>) {
+fn declared() -> (BTreeSet<String>, BTreeMap<String, Vec<String>>) {
     let path = litellm_test_suite::workspace_root().join("console/pages.json");
     let pages: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -893,13 +914,13 @@ fn declared() -> (BTreeSet<String>, BTreeSet<String>) {
             .collect()
     };
     let mut functions = BTreeSet::new();
-    let mut routes = BTreeSet::new();
+    let mut routes = BTreeMap::new();
     for page in pages["pages"].as_array().unwrap() {
         let id = page["id"].as_str().unwrap();
         for function in texts(&page["functions"]) {
             functions.insert(format!("{id}/{function}"));
         }
-        routes.extend(texts(&page["api"]));
+        routes.insert(id.to_owned(), texts(&page["api"]));
     }
     (functions, routes)
 }
@@ -907,7 +928,8 @@ fn declared() -> (BTreeSet<String>, BTreeSet<String>) {
 #[test]
 fn the_proof_lists_every_function_figure_and_route() {
     let proof = proof();
-    let (functions, routes) = declared();
+    let (functions, pages) = declared();
+    let routes: BTreeSet<String> = pages.into_values().flatten().collect();
     let figures: BTreeSet<String> = (1..=20).map(|n| format!("F{n:02}")).collect();
     // The names only one of the two has.
     let apart = |listed: Vec<&String>, wanted: &BTreeSet<String>| -> Vec<String> {
@@ -3136,6 +3158,39 @@ struct Cell {
     value: String,
 }
 
+/// One reply that is changed on its way to a page, which has to show the change.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tampering {
+    place: String,
+    /// What the place reads, and the values that tell which of its rows is changed.
+    route: String,
+    of: BTreeMap<String, String>,
+    /// Where the place shows the amount of that row; the columns in the order of their names.
+    row: Vec<String>,
+    columns: Vec<String>,
+    changes: Vec<Tamper>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tamper {
+    change: String,
+    /// What the row costs after a change of its amount.
+    cost: Option<String>,
+    /// What the place has to say then.
+    shows: String,
+}
+
+/// What the browser has read, as `Reading` in `console/e2e/figures.spec.ts`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reading {
+    places: BTreeMap<String, Vec<Cell>>,
+    tampered: BTreeMap<String, Vec<Cell>>,
+    routes: BTreeMap<String, Vec<String>>,
+}
+
 impl View {
     fn place(&self) -> String {
         let caller = self.caller.trim_start_matches('@');
@@ -3172,11 +3227,7 @@ impl World {
 }
 
 /// Has a browser read every place the fixture lists; `None` where there is no browser.
-async fn read_browser(
-    world: &World,
-    names: &Names,
-    test: &str,
-) -> Option<BTreeMap<String, Vec<Cell>>> {
+async fn read_browser(world: &World, names: &Names, test: &str) -> Option<Reading> {
     if !ensure_browser_ready(test).unwrap() {
         return None;
     }
@@ -3185,7 +3236,9 @@ async fn read_browser(
     let views = world.sheet.views.iter();
     let views: Vec<Value> = views.map(|view| view.directions(world, names)).collect();
     let mut seed = world.seed.clone();
-    seed["figures"] = json!({"out": out, "now": after_the_traffic(world).await, "views": views});
+    let tampers = tampers(world, names).await;
+    let now = after_the_traffic(world).await;
+    seed["figures"] = json!({"out": out, "now": now, "views": views, "tampers": tampers});
     let seed = seed.to_string();
     let run = move || run_playwright("figures.spec.ts", &[("LITELLM_CONSOLE_SEED", &seed)]);
     let report = tokio::task::spawn_blocking(run).await.unwrap().unwrap();
@@ -3209,6 +3262,59 @@ async fn after_the_traffic(world: &World) -> String {
     after.fetch_one(&mut conn).await.unwrap()
 }
 
+/// The changes of the reply as the browser takes them.
+async fn tampers(world: &World, names: &Names) -> Vec<Value> {
+    let tampering = &world.sheet.tampering;
+    let view = world.view(&tampering.place);
+    let route = world.addressed(names, &tampering.route);
+    let (_, reply) = world
+        .call(&view.caller, "GET", &route, None, &Value::Null)
+        .await;
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    let is_it = |row: &Value| {
+        tampering
+            .of
+            .iter()
+            .all(|(field, value)| row[field] == **value)
+    };
+    let row = reply["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(is_it)
+        .unwrap();
+    let changes = tampering.changes.iter().map(|tamper| {
+        let (place, change, cost) = (&tampering.place, &tamper.change, &tamper.cost);
+        json!({"place": place, "route": route, "row": row, "change": change, "cost": cost})
+    });
+    changes.collect()
+}
+
+impl World {
+    fn view(&self, place: &str) -> &View {
+        self.sheet
+            .views
+            .iter()
+            .find(|view| view.place() == place)
+            .unwrap()
+    }
+
+    /// What `cells` say of the columns that are compared in `view`.
+    fn figures_in(&self, names: &Names, view: &View, cells: &[Cell]) -> Vec<Figure> {
+        let cells = cells
+            .iter()
+            .filter(|cell| view.columns.contains(&cell.column));
+        let figures = cells.map(|cell| {
+            let row = cell.row.iter().map(|part| self.read_off(names, "", part));
+            let row: Vec<String> = row.collect();
+            let row: Vec<&str> = row.iter().map(String::as_str).collect();
+            let value = self.read_off(names, &cell.column, &cell.value);
+            Figure::new(&view.place(), &row, &cell.column, &value)
+        });
+        figures.collect()
+    }
+}
+
 /// Reads the pages and adds what is off to `findings`; a figure without a page was not read.
 async fn read_pages(world: &World, names: &Names, test: &str, findings: &mut Findings) {
     let Some(read) = read_browser(world, names, test).await else {
@@ -3223,29 +3329,111 @@ async fn read_pages(world: &World, names: &Names, test: &str, findings: &mut Fin
     for view in &world.sheet.views {
         let place = view.place();
         let due = world.due(&place, &view.key, &view.columns);
-        let cells = read[&place].iter();
-        let cells = cells.filter(|cell| view.columns.contains(&cell.column));
-        let found = cells.map(|cell| {
-            let row = cell.row.iter().map(|part| world.read_off(names, "", part));
-            let row: Vec<String> = row.collect();
-            let row: Vec<&str> = row.iter().map(String::as_str).collect();
-            let value = world.read_off(names, &cell.column, &cell.value);
-            Figure::new(&place, &row, &cell.column, &value)
-        });
-        let found: Vec<Figure> = found.collect();
+        let found = world.figures_in(names, view, &read.places[&place]);
         let off = findings
             .entry(view.figure.clone())
             .or_insert_with(|| Some(Vec::new()));
         off.get_or_insert_default()
             .extend(differences(&due, &found));
     }
-    assert_times(world, names, &read).await;
+    let log = read_log(world, names).await;
+    assert_times(names, &log, &read.places);
+    let off = left_behind(world, &log);
+    findings
+        .entry("F16".to_owned())
+        .or_default()
+        .get_or_insert_default()
+        .extend(off);
+    assert_tampered(world, names, &read.tampered);
+    assert_routes(test, &read.routes);
 }
 
-/// The pages of the log say when each request came and how long it took as the log has it.
-async fn assert_times(world: &World, names: &Names, read: &BTreeMap<String, Vec<Cell>>) {
+/// Whoever opens a page asks no model for anything: that leaves no request in the log.
+fn left_behind(world: &World, log: &Times) -> Vec<Difference> {
+    let (place, column) = (
+        "F16/page/admin/opening every page",
+        "Requests left in the log",
+    );
+    let unsent = log.keys().filter(|request| !request.contains('@')).count();
+    let found = Figure::new(place, &[], column, &unsent.to_string());
+    differences(&world.due(place, &[], &[column.to_owned()]), &[found])
+}
+
+/// Every change of the reply is seen on the page, and nothing else is.
+fn assert_tampered(world: &World, names: &Names, read: &BTreeMap<String, Vec<Cell>>) {
+    let tampering = &world.sheet.tampering;
+    let view = world.view(&tampering.place);
+    let due = world.due(&tampering.place, &view.key, &view.columns);
+    for tamper in &tampering.changes {
+        let found = world.figures_in(names, view, &read[&tamper.change]);
+        let changed = tampering.columns.iter().map(|column| {
+            let mut row = due.iter().filter(|figure| figure.row == tampering.row);
+            let expected = row.find(|figure| figure.column == *column).unwrap().clone();
+            Difference::Changed {
+                expected,
+                actual: tamper.shows.clone(),
+            }
+        });
+        let changed: Vec<Difference> = changed.collect();
+        assert_eq!(differences(&due, &found), changed, "{}", tamper.change);
+    }
+}
+
+/// No page asks for what neither `pages.json` nor the proof lists. What a page asks for and only
+/// another one declares is written down beside the findings.
+fn assert_routes(test: &str, asked: &BTreeMap<String, Vec<String>>) {
+    let (_, pages) = declared();
+    assert!(
+        asked.keys().eq(pages.keys()),
+        "every page is opened: {asked:?}"
+    );
+    let proof = proof();
+    let known = proof.routes.keys().chain(proof.undeclared.keys());
+    let known: Vec<String> = known.cloned().collect();
+    let (nowhere, elsewhere) = strays(&known, &pages, asked);
+    let file = dist_dir(test).unwrap().join("routes.json");
+    std::fs::write(&file, serde_json::to_string_pretty(&elsewhere).unwrap()).unwrap();
+    assert_eq!(nowhere, BTreeMap::new(), "nobody declares these");
+}
+
+/// Lists of routes, of paths or of pages, by a name.
+type Lists = BTreeMap<String, Vec<String>>;
+
+/// The paths that are none of the `known` routes, each with the pages that asked for it, and those that
+/// a page asked for and another one declares.
+fn strays(known: &[String], pages: &Lists, asked: &Lists) -> (Lists, Lists) {
+    let (mut nowhere, mut elsewhere) = (Lists::new(), Lists::new());
+    for (page, paths) in asked {
+        for path in paths {
+            let among = |routes: &[String]| routes.iter().any(|route| fits(route, path));
+            let list = match (among(known), among(&pages[page])) {
+                (true, true) => continue,
+                (true, false) => &mut elsewhere,
+                (false, true | false) => &mut nowhere,
+            };
+            list.entry(path.clone()).or_default().push(page.clone());
+        }
+    }
+    (nowhere, elsewhere)
+}
+
+/// Whether `path` is one of `route`, whose parts in braces stand for ids.
+fn fits(route: &str, path: &str) -> bool {
+    let (route, path): (Vec<&str>, Vec<&str>) =
+        (route.split('/').collect(), path.split('/').collect());
+    let fit = |(part, of): (&&str, &&str)| match part.starts_with('{') {
+        true => Ulid::from_string(of).is_ok(),
+        false => part == of,
+    };
+    route.len() == path.len() && route.iter().zip(&path).all(fit)
+}
+
+/// When every request of the day came and how many milliseconds it took, as the log has it.
+type Times = BTreeMap<String, (String, i64)>;
+
+async fn read_log(world: &World, names: &Names) -> Times {
     let day = "from={live_day}T00:00:00Z&to={live_day+1}T00:00:00Z";
-    let path = world.addressed(names, &format!("/admin/v1/request-logs?{day}"));
+    let path = world.addressed(names, &format!("/admin/v1/request-logs?{day}&limit=100"));
     let (_, log) = world.call("@admin", "GET", &path, None, &Value::Null).await;
     let log: Value = serde_json::from_str(&log).unwrap();
     let rows = log["items"].as_array().unwrap().iter().map(|row| {
@@ -3257,7 +3445,11 @@ async fn assert_times(world: &World, names: &Names, read: &BTreeMap<String, Vec<
         let request = names.symbolic(row["request_id"].as_str().unwrap());
         (request, (clock, row["duration_ms"].as_i64().unwrap()))
     });
-    let rows: BTreeMap<String, (String, i64)> = rows.collect();
+    rows.collect()
+}
+
+/// The pages of the log say of each request what `log` has.
+fn assert_times(names: &Names, log: &Times, read: &BTreeMap<String, Vec<Cell>>) {
     let mut told = 0;
     for cell in read
         .iter()
@@ -3267,7 +3459,7 @@ async fn assert_times(world: &World, names: &Names, read: &BTreeMap<String, Vec<
         let Some((clock, millis)) = cell
             .row
             .first()
-            .and_then(|row| rows.get(&names.symbolic(row)))
+            .and_then(|row| log.get(&names.symbolic(row)))
         else {
             continue;
         };
@@ -3280,7 +3472,8 @@ async fn assert_times(world: &World, names: &Names, read: &BTreeMap<String, Vec<
         told += 1;
     }
     // The time and the duration of every request, once more those of the member, and the ten last.
-    assert_eq!(told, 2 * (rows.len() + 24) + 10);
+    let sent = log.keys().filter(|request| request.contains('@')).count();
+    assert_eq!(told, 2 * (sent + 24) + 10);
 }
 
 /// Whether `text` is `millis` as a page writes it: whole up to a second, then to a tenth of one.
@@ -3537,7 +3730,9 @@ async fn every_figure_matches_or_is_registered() {
     read_pages(&world, &names, &test, &mut findings).await;
     let file = dist_dir(&test).unwrap().join("findings.json");
     std::fs::write(&file, serde_json::to_string_pretty(&findings).unwrap()).unwrap();
-    let verdicts = verdicts(&proof(), &findings);
+    let proof = proof();
+    println!("{}", standing(&proof).join("\n"));
+    let verdicts = verdicts(&proof, &findings);
     assert_eq!(verdicts, Vec::<String>::new(), "{}", file.display());
 }
 /// A request nobody sent has no row, and the wait says which one it is.
@@ -3979,4 +4174,88 @@ fn the_answers_due_agree_with_themselves() {
         }
     }
     assert!(looked > 0, "no row was looked at");
+}
+/// A part in braces stands for an id and nothing else: another route that has a word in its place is
+/// not declared with it. What the proof does not list is named even when the page declares it.
+#[test]
+fn a_route_nobody_declares_is_named() {
+    let of = |routes: &[&str]| {
+        routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<String>>()
+    };
+    let agent = format!("/admin/v1/agents/{}", Ulid::from_parts(1, 2));
+    let known = of(&[
+        "/admin/v1/agents",
+        "/admin/v1/agents/{id}",
+        "/admin/v1/keys",
+    ]);
+    let pages = BTreeMap::from([
+        (
+            "agents".to_owned(),
+            of(&["/admin/v1/agents", "/admin/v1/agents/{id}", "/admin/v1/a2a"]),
+        ),
+        ("api-keys".to_owned(), of(&["/admin/v1/keys"])),
+    ]);
+    let unlisted = ["/admin/v1/a2a", "/admin/v1/agents/identity-providers"];
+    let asked = [
+        "/admin/v1/agents",
+        &agent,
+        unlisted[0],
+        unlisted[1],
+        "/admin/v1/keys",
+    ];
+    let asked = BTreeMap::from([("agents".to_owned(), of(&asked))]);
+    let by = |routes: &[&str]| -> Lists {
+        routes
+            .iter()
+            .map(|route| (route.to_string(), of(&["agents"])))
+            .collect()
+    };
+    let (nowhere, elsewhere) = strays(&known, &pages, &asked);
+    assert_eq!(nowhere, by(&unlisted));
+    assert_eq!(elsewhere, by(&["/admin/v1/keys"]));
+}
+
+/// A page that shows what a changed reply says is held to it to the letter.
+#[test]
+fn the_tampered_amounts_are_the_ones_due() {
+    let sheet = sheet();
+    let tampering = &sheet.tampering;
+    let of = sheet.history.iter().find(|row| row.id == "H05").unwrap();
+    let cents = |amount: Decimal| {
+        let half_up = RoundingStrategy::MidpointAwayFromZero;
+        amount.round_dp_with_strategy(2, half_up)
+    };
+    let shown = |text: &str| text.replace(['$', ','], "").parse::<Decimal>().unwrap();
+    for change in &tampering.changes {
+        let due = match change.change.as_str() {
+            "drop_row" => Decimal::ZERO,
+            "repeat_row" => of.amount + of.amount,
+            "change_cost" => change.cost.as_ref().unwrap().parse().unwrap(),
+            other => panic!("{other} is no change"),
+        };
+        assert_eq!(shown(&change.shows), cents(due), "{}", change.change);
+        assert_ne!(
+            cents(due),
+            cents(of.amount),
+            "{} would not show",
+            change.change
+        );
+    }
+}
+
+/// What is not proven is named, so that nobody takes the number of the proven for all there is.
+#[test]
+fn the_unproven_are_named() {
+    let proof = claimed("unproven", "not run yet", &[]);
+    let said = standing(&proof);
+    assert_eq!(
+        said,
+        [
+            "functions: 0 proven, 0 defective, 0 unproven",
+            "figures: 0 proven, 0 defective, 1 unproven: F01"
+        ]
+    );
 }

@@ -4,10 +4,11 @@ import { gunzipSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
 import type { Browser, Locator, Page, Request } from '@playwright/test';
 
+import { placeOf } from '../src/test/places';
 import { seed } from './support/gateway';
 import type { Credentials } from './support/gateway';
 import { openMenu, signIn } from './support/login';
-import { cardFigures, entriesOf, open, openRow, openSection, tableFigures, text } from './support/pages';
+import { cardFigures, entriesOf, open, openRow, openSection, registry, tableFigures, text } from './support/pages';
 import type { Cell } from './support/pages';
 
 /** One place where the console shows figures, as `fixtures/console/figures.json` lists it. */
@@ -36,30 +37,58 @@ interface View {
   timezone?: string;
 }
 
+/** A change of one reply on its way to a page, which has to show it. */
+interface Tamper {
+  /** The place that is read once more. */
+  place: string;
+  /** The path of the reply and what its query begins with. */
+  route: string;
+  /** Which of its `items` is changed, and how. */
+  row: number;
+  change: 'drop_row' | 'repeat_row' | 'change_cost';
+  /** What the row costs after a change of its amount. */
+  cost: string | null;
+}
+
 /** What the Rust harness hands over with the seeded gateway. */
 interface Figures {
-  /** The file the cells of every place are written to. */
+  /** The file what was read is written to. */
   out: string;
   /** The time the pages take for the present. */
   now: string;
   views: View[];
+  tampers: Tamper[];
+}
+
+/** What is written there. */
+interface Reading {
+  /** The cells of every place. */
+  places: Record<string, Cell[]>;
+  /** Those of the place of every tamper, by its change. */
+  tampered: Record<string, Cell[]>;
+  /** The paths every page of `pages.json` asked the gateway for. */
+  routes: Record<string, string[]>;
 }
 
 const figures = (): Figures => (seed() as unknown as { figures: Figures }).figures;
 
 const credentialsOf = (caller: string): Credentials => (seed() as unknown as Record<string, Credentials>)[caller] as Credentials;
 
-/** What each page has asked for and has no answer to, and when the last of it was asked or answered. */
-const asked = new WeakMap<Page, { open: Set<Request>; at: number }>();
+/** What each page has asked for and has no answer to, when the last of it was asked or answered, and the
+ * paths its scripts have asked for. */
+const asked = new WeakMap<Page, { open: Set<Request>; at: number; paths: Set<string> }>();
 
 function watch(page: Page): void {
-  const state = { open: new Set<Request>(), at: Date.now() };
+  const state = { open: new Set<Request>(), at: Date.now(), paths: new Set<string>() };
   asked.set(page, state);
   const note = (change: () => void) => {
     change();
     state.at = Date.now();
   };
-  page.on('request', (request) => note(() => state.open.add(request)));
+  page.on('request', (request) => {
+    note(() => state.open.add(request));
+    if (['fetch', 'xhr', 'eventsource'].includes(request.resourceType())) state.paths.add(new URL(request.url()).pathname);
+  });
   const over = (request: Request) => note(() => state.open.delete(request));
   page.on('requestfinished', over);
   page.on('requestfailed', over);
@@ -162,6 +191,41 @@ async function readView(page: Page, view: View): Promise<Cell[]> {
   }
 }
 
+/** Reads `view` while one reply is changed as `tamper` says. */
+async function readTampered(page: Page, view: View, tamper: Tamper): Promise<Cell[]> {
+  const wanted = (url: URL) => url.href.includes(tamper.route);
+  await page.route(wanted, async (route) => {
+    const response = await route.fetch();
+    const json = (await response.json()) as { items: Record<string, unknown>[] };
+    const row = json.items[tamper.row];
+    const rows = { drop_row: [], repeat_row: [row, row], change_cost: [{ ...row, cost: tamper.cost }] };
+    json.items = json.items.flatMap((one) => (one === row ? (rows[tamper.change] as Record<string, unknown>[]) : [one]));
+    await route.fulfill({ response, json });
+  });
+  try {
+    return await readView(page, view);
+  } finally {
+    await page.unroute(wanted);
+  }
+}
+
+/** Opens every page of `pages.json` and every section of it; the paths each of them asked for. */
+async function walk(page: Page): Promise<Record<string, string[]>> {
+  const routes: Record<string, string[]> = {};
+  const paths = asked.get(page)?.paths ?? new Set<string>();
+  for (const entry of registry) {
+    paths.clear();
+    await open(page, entry);
+    await settled(page);
+    for (const fn of entry.functions.filter((one) => placeOf(entry, one).kind === 'section')) {
+      await openSection(page, entry.id, fn);
+      await settled(page);
+    }
+    routes[entry.id] = [...paths].sort();
+  }
+  return routes;
+}
+
 /** Signs `caller` in, in a browser of their own whose clock stands still. */
 async function pageOf(browser: Browser, caller: string, timezone: string | undefined): Promise<Page> {
   const context = await browser.newContext({ locale: 'en-US', timezoneId: timezone ?? 'UTC' });
@@ -177,24 +241,34 @@ async function pageOf(browser: Browser, caller: string, timezone: string | undef
 }
 
 test('every_figure_is_read_off_its_page', async ({ browser }) => {
-  const { out, views } = figures();
-  test.setTimeout(views.length * 60_000);
-  const read: Record<string, Cell[]> = {};
+  const { out, views, tampers } = figures();
+  test.setTimeout((views.length + tampers.length + registry.length) * 60_000);
+  const read: Reading = { places: {}, tampered: {}, routes: {} };
   const failing: string[] = [];
   const pages = new Map<string, Page>();
+  const pageFor = async ({ caller, timezone }: Pick<View, 'caller' | 'timezone'>): Promise<Page> => {
+    const who = `${caller} ${timezone ?? ''}`;
+    const page = pages.get(who) ?? (await pageOf(browser, caller, timezone));
+    pages.set(who, page);
+    return page;
+  };
   for (const view of views) {
     await test.step(view.place, async () => {
-      const who = `${view.caller} ${view.timezone ?? ''}`;
-      const page = pages.get(who) ?? (await pageOf(browser, view.caller, view.timezone));
-      pages.set(who, page);
+      const page = await pageFor(view);
       // One place that cannot be read does not hide the others.
       try {
-        read[view.place] = await readView(page, view);
+        read.places[view.place] = await readView(page, view);
       } catch (error) {
         failing.push(`${view.place}: ${String(error)}`);
       }
     });
   }
+  for (const tamper of tampers) {
+    const view = views.find(({ place }) => place === tamper.place);
+    if (view === undefined) throw new Error(`there is no place ${tamper.place}`);
+    read.tampered[tamper.change] = await readTampered(await pageFor(view), view, tamper);
+  }
+  read.routes = await walk(await pageFor({ caller: 'admin' }));
   writeFileSync(out, JSON.stringify(read, null, 2));
   expect(failing).toEqual([]);
 });
