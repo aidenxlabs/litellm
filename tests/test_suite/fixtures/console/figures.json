@@ -6247,15 +6247,7 @@
       "choose": [
         [
           "Time range",
-          "Choose dates"
-        ],
-        [
-          "From",
-          "{live_day}"
-        ],
-        [
-          "To",
-          "{live_day}"
+          "Last 7 days"
         ]
       ],
       "read": "table"
@@ -6373,15 +6365,7 @@
         ],
         [
           "Time range",
-          "Choose dates"
-        ],
-        [
-          "From",
-          "{live_day}"
-        ],
-        [
-          "To",
-          "{live_day}"
+          "Last 7 days"
         ]
       ],
       "read": "table"

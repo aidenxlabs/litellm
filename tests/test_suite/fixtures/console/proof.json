@@ -1259,7 +1259,7 @@
         "console::figures::broken_rollups_are_found",
         "console::figures::stream_endings_are_settled_as_registered"
       ],
-      "limits": "Proven against stand-ins for the providers only. What is imported proves the sums, not the pricing. What a call without an answer (E) or one that broke off (P) is charged for is worked out by the rule of the gateway, the input it counts and 1.2 tokens for each one passed on, and is not proven against the bill of a provider; the answer of L08 is made by hand. What is counted and not charged for is proven with one imported call. D3: what a removed member has spent cannot be asked for any more. The page is read as a member, the administrator of a team and the one of the platform; the administrators of an organization are held to the API only.",
+      "limits": "Proven against stand-ins for the providers only. What is imported proves the sums, not the pricing. What a call without an answer (E) or one that broke off (P) is charged for is worked out by the rule of the gateway, the input it counts and 1.2 tokens for each one passed on, and is not proven against the bill of a provider; the answer of L08 is made by hand. What is counted and not charged for is proven with one imported call. D14: a table of spend leaves out the day that is chosen as To and does not say so, and refuses a range of one day; what is of today is read as the last seven days. D3: what a removed member has spent cannot be asked for any more. The page is read as a member, the administrator of a team and the one of the platform; the administrators of an organization are held to the API only.",
       "defect": [
         {
           "extra": {
@@ -1612,6 +1612,116 @@
             "column": "cache_write_tokens",
             "value": "9216"
           }
+        },
+        {
+          "missing": {
+            "place": "F02/page/member/my usage march",
+            "row": [
+              "2026-03-31",
+              "@o3-mini"
+            ],
+            "column": "Resource kind",
+            "value": "Model group"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/page/member/my usage march",
+            "row": [
+              "2026-03-31",
+              "@o3-mini"
+            ],
+            "column": "Provider",
+            "value": ""
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/page/member/my usage march",
+            "row": [
+              "2026-03-31",
+              "@o3-mini"
+            ],
+            "column": "Cost",
+            "value": "0.1000001"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/page/member/my usage march",
+            "row": [
+              "2026-03-31",
+              "@o3-mini"
+            ],
+            "column": "Requests",
+            "value": "1"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/page/member/my usage march",
+            "row": [
+              "2026-03-31",
+              "@o3-mini"
+            ],
+            "column": "Input tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/page/member/my usage march",
+            "row": [
+              "2026-03-31",
+              "@o3-mini"
+            ],
+            "column": "Output tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/page/member/my usage march",
+            "row": [
+              "2026-03-31",
+              "@o3-mini"
+            ],
+            "column": "Metered only cost",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/page/member/my usage march",
+            "row": [
+              "2026-03-31",
+              "@o3-mini"
+            ],
+            "column": "Cache read tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/page/member/my usage march",
+            "row": [
+              "2026-03-31",
+              "@o3-mini"
+            ],
+            "column": "Cache write tokens",
+            "value": "0"
+          }
+        },
+        {
+          "missing": {
+            "place": "F02/page/member/my usage march",
+            "row": [
+              "2026-03-31",
+              "@o3-mini"
+            ],
+            "column": "User",
+            "value": ""
+          }
         }
       ]
     },
@@ -1636,7 +1746,7 @@
       "tests": [
         "console::figures::every_figure_matches_or_is_registered"
       ],
-      "limits": "Proven against stand-ins for the providers only. What is imported proves the sums, not the pricing. The file is read as the administrator of an organization, and is right for the days it is made for. D14: the form hands on To as the first day that is left out and does not say so, and the last day a reader chose is missing; the other periods of the page include it.",
+      "limits": "Proven against stand-ins for the providers only. What is imported proves the sums, not the pricing. The file is read as the administrator of an organization, and is right for the days it is made for. D14: the form hands on To as the first day that is left out and does not say so, and the last day a reader chose is missing; the cards of the page include it, its tables of spend do not (F02).",
       "defect": [
         {
           "missing": {

@@ -119,9 +119,14 @@ async function settled(page: Page): Promise<void> {
 async function choose(place: Locator, label: string, value: string, sent: boolean): Promise<void> {
   const field = place.getByLabel(label, { exact: true }).and(place.locator('input, select, textarea')).filter({ visible: true });
   const button = place.getByRole('button', { name: label, exact: true });
+  // One of a few values is an item of the menu behind the button.
+  const item = place.getByRole('menuitemradio', { name: value, exact: true });
   await expect(field.or(button).first()).toBeVisible();
   if ((await field.count()) === 0) await button.click();
-  if ((await field.evaluate((one) => one.tagName)) === 'SELECT') {
+  await expect(field.or(item).first()).toBeVisible();
+  if ((await item.count()) > 0) {
+    await item.click();
+  } else if ((await field.evaluate((one) => one.tagName)) === 'SELECT') {
     await field.selectOption({ label: value });
   } else {
     await field.fill(value);
@@ -165,6 +170,8 @@ async function readView(page: Page, view: View): Promise<Cell[]> {
   const send = (name: string) => place.locator('form').getByRole('button', { name, exact: true });
   const sends = await Promise.all((view.press ?? []).map((name) => send(name).count()));
   for (const [label, value] of view.choose ?? []) await choose(place, label, value, sends.some((forms) => forms > 0));
+  // What the page refuses leaves it as it was: what it shows then is not what was asked for.
+  if (view.choose !== undefined) await expect(place.getByRole('alert').filter({ visible: true })).toHaveCount(0);
   for (const name of view.press ?? []) await place.getByRole('button', { name, exact: true }).click();
   if (view.unfold !== undefined) {
     place = place.locator('details').filter({ has: page.locator('summary', { hasText: view.unfold }) });
