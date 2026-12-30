@@ -45,7 +45,8 @@ interface Row {
 /** The first rows of the list at `path` that the gateway finds for `search`, once it has stayed the same
  * for a moment. Until they are there, those of the search before are searched here. */
 function useRows(path: string, search: string): { rows: readonly Row[]; waiting: boolean; failed: boolean } {
-  const wanted = search.length < ENOUGH ? '' : search;
+  const minLength = /[\p{Script=Han}]/u.test(search) ? 1 : ENOUGH;
+  const wanted = search.length < minLength ? '' : search;
   const asked = usePaused(wanted, true);
   const { state } = useLoad(async (signal) => {
     if (asked === '') return { asked, rows: [] };

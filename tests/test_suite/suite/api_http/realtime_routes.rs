@@ -37,7 +37,7 @@ use super::inference::{Site, json_of, request};
 use super::send;
 use crate::app::admission::e2e::Setup;
 use crate::app::inference::rig::{STUB_RESPONSES, closed_base};
-use crate::app::session::STUB_REALTIME;
+use crate::app::session::{STUB_REALTIME, response_created, response_done, text_usage};
 use crate::support::{bounded, capture_logs, capture_traces};
 
 const GROUP: &str = "realtime";
@@ -167,6 +167,23 @@ async fn until_close(socket: &mut Ws) -> (Vec<Value>, Option<CloseCode>) {
             }
             Some(Ok(_)) => {}
             Some(Err(_)) | None => return (events, None),
+        }
+    }
+}
+
+/// Reads the socket up to the next event of type `kind`.
+pub(super) async fn until_event(socket: &mut Ws, kind: &str) {
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(20), socket.next())
+            .await
+            .expect("the socket answered in time")
+            .expect("the socket stays open")
+            .unwrap();
+        if let tungstenite::Message::Text(text) = next {
+            let event: Value = serde_json::from_str(text.as_str()).unwrap();
+            if event["type"] == kind {
+                return;
+            }
         }
     }
 }
@@ -875,6 +892,27 @@ async fn every_helper_route_needs_auth_and_a_webrtc_allowed_group() {
 }
 
 #[tokio::test]
+async fn every_helper_call_is_recorded_with_its_caller() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    use super::request_log_mw::{Recorder, caller_recorded, hook};
+    bounded(async {
+        let w = world("rt_helpers_log", true, |_| {}).await;
+        w.site.rig.stub_realtime.set_helper_body("{}");
+        for (path, content_type, body) in HELPER_PATHS {
+            let sink = Arc::new(Recorder::default());
+            let edge = RealtimeEdge::new(Arc::new(PgAuditSink::new(w.site.rig.pools())));
+            let app = w.site.app_with_realtime(edge, Some(hook(sink.clone(), 20)));
+            let call = post(path, Some(w.site.key()), content_type, body);
+            let (status, headers, _) = send(&app, call).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            caller_recorded(&sink, &headers).await;
+        }
+        w.site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn responses_socket_frame_with_a_repeated_key_is_refused() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
     bounded(async {
@@ -1417,6 +1455,42 @@ async fn websocket_session_logs_one_record_on_close() {
         assert_eq!(record.outcome, Outcome::Success);
         assert!(record.key_id.is_some() && record.org_id.is_some() && record.team_id.is_some());
         assert!(record.ended_at >= record.started_at);
+        w.site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_realtime_session_is_recorded_with_the_cost_of_all_its_turns() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    use super::request_log_mw::{Recorder, hook, records};
+    use crate::app::inference::attached::events;
+    bounded(async {
+        let sink = Arc::new(Recorder::default());
+        let log = Some(hook(sink.clone(), 20));
+        let w = world_logged("rt_log_cost", Setup::default(), params(false), |_| {}, log).await;
+        let mut socket = connect(w.addr, "/v1/realtime?model=realtime", Some(w.site.key()))
+            .await
+            .unwrap();
+        for input in [100, 300] {
+            let stub = &w.site.rig.stub_realtime;
+            stub.push_json(response_created());
+            stub.push_json(response_done(text_usage(input, 20)));
+            until_event(&mut socket, "response.done").await;
+        }
+        socket
+            .send(tungstenite::Message::Close(None))
+            .await
+            .unwrap();
+        until_close(&mut socket).await;
+        let record = records(&sink, 1).await.remove(0);
+        let billed = events(&w.site.rig, record.request_id).await;
+        let turns = billed.iter().filter(|event| !event.6.is_zero()).count();
+        assert_eq!(turns, 2, "{billed:?}");
+        assert_eq!(
+            record.cost_display.map(|cost| cost.amount()),
+            Some(billed.iter().map(|event| event.6).sum())
+        );
         w.site.close().await;
     })
     .await;

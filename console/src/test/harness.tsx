@@ -13,6 +13,10 @@ export async function strictI18n(): Promise<void> {
   await initI18n('en', true);
 }
 
+export async function strictI18nFor(language: string): Promise<void> {
+  await initI18n(language, true);
+}
+
 export async function signIn(who: Credentials): Promise<void> {
   await login(who.email, who.password);
 }
@@ -26,7 +30,10 @@ export async function openMenu(): Promise<HTMLElement> {
 /** The menu with the pages of every group in it. */
 export async function openAllPages(): Promise<HTMLElement> {
   const menu = await openMenu();
-  await userEvent.click(within(menu).getByRole('button', { name: 'View all pages' }));
+  const toggle = within(menu).queryByRole('button', { name: 'View all pages' });
+  if (toggle?.getAttribute('aria-expanded') === 'false') {
+    await userEvent.click(toggle);
+  }
   return menu;
 }
 

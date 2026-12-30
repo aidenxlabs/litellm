@@ -259,26 +259,23 @@ pub fn check_pages(pages: &Value, locale_keys: &BTreeSet<String>) -> Vec<Finding
     findings
 }
 
-/// The keys of a locale file.
-fn locale_keys(path: &Path) -> Result<BTreeSet<String>, XtaskError> {
-    Ok(read_json(path)?
-        .as_object()
+fn locale_keys_of(doc: &Value) -> BTreeSet<String> {
+    doc.as_object()
         .map(|object| object.keys().cloned().collect())
-        .unwrap_or_default())
+        .unwrap_or_default()
 }
 
-/// Locale files must share one key set.
+/// Locale files must share `en.json`'s key set.
 pub fn check_locales(sets: &BTreeMap<String, BTreeSet<String>>) -> Vec<Finding> {
-    let Some((first_name, first)) = sets.iter().next() else {
-        return vec![found(Rule::LocaleKeyMismatch, "there is no locale file")];
+    let Some(english) = sets.get("en.json") else {
+        return vec![found(Rule::LocaleKeyMismatch, "en.json is missing")];
     };
     sets.iter()
-        .skip(1)
-        .filter(|(_, keys)| *keys != first)
+        .filter(|(name, keys)| name.as_str() != "en.json" && *keys != english)
         .map(|(name, _)| {
             found(
                 Rule::LocaleKeyMismatch,
-                format!("{name} differs from {first_name}"),
+                format!("{name} differs from en.json"),
             )
         })
         .collect()
@@ -309,8 +306,8 @@ pub fn check_source(file: &str, source: &str) -> Vec<Finding> {
     if text.contains("dangerouslySetInnerHTML") {
         findings.push(found(Rule::DangerouslySetInnerHtml, file));
     }
-    let node = Regex::new(r"(?:^|[^=])>\s*([A-Za-z][^<>{}=;()\[\]]*?)\s*<");
-    let attribute = Regex::new(r#"\s(?:aria-label|title|alt|placeholder)="[^"{}]*[A-Za-z]"#);
+    let node = Regex::new(r"(?:^|[^=])>\s*([A-Za-z\p{Han}][^<>{}=;()\[\]]*?)\s*<");
+    let attribute = Regex::new(r#"\s(?:aria-label|title|alt|placeholder)="[^"{}]*[A-Za-z\p{Han}]"#);
     if let Ok(re) = node {
         for caps in re.captures_iter(&text) {
             findings.push(found(
@@ -354,6 +351,7 @@ pub fn check(dir: &Path) -> Result<Vec<Finding>, XtaskError> {
     findings.extend(check_lock(&read_json(&dir.join("package-lock.json"))?));
     let locales_dir = dir.join("src/i18n/locales");
     let mut sets = BTreeMap::new();
+    let mut docs = BTreeMap::new();
     for entry in std::fs::read_dir(&locales_dir)? {
         let path = entry?.path();
         if path.extension().and_then(|e| e.to_str()) == Some("json") {
@@ -362,10 +360,13 @@ pub fn check(dir: &Path) -> Result<Vec<Finding>, XtaskError> {
                 .and_then(|n| n.to_str())
                 .unwrap_or_default()
                 .to_owned();
-            sets.insert(name, locale_keys(&path)?);
+            let doc = read_json(&path)?;
+            sets.insert(name.clone(), locale_keys_of(&doc));
+            docs.insert(name, doc);
         }
     }
     findings.extend(check_locales(&sets));
+    findings.extend(check_locale_placeholders(&docs));
     let english = sets.get("en.json").cloned().unwrap_or_default();
     findings.extend(check_pages(&read_json(&dir.join("pages.json"))?, &english));
     let mut files = Vec::new();
@@ -479,4 +480,76 @@ pub fn openapi(dir: &Path, server: &Path, check: bool) -> Result<(), XtaskError>
         std::fs::write(&target, fresh)?;
     }
     Ok(())
+}
+
+/// Every locale file must preserve the exact `{{variable}}` interpolation placeholders of `en.json`.
+pub fn check_locale_placeholders(docs: &BTreeMap<String, Value>) -> Vec<Finding> {
+    let Some(english) = docs.get("en.json").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let Ok(re) = Regex::new(r"\{\{\s*([\w.]+)\s*\}\}") else {
+        return Vec::new();
+    };
+    let placeholders = |text: &str| -> BTreeSet<String> {
+        re.captures_iter(text)
+            .filter_map(|caps| caps.get(1).map(|m| m.as_str().to_owned()))
+            .collect()
+    };
+    let mut findings = Vec::new();
+    for (name, doc) in docs {
+        if name == "en.json" {
+            continue;
+        }
+        let Some(entries) = doc.as_object() else {
+            continue;
+        };
+        for (key, en_val) in english {
+            let Some(other_val) = entries.get(key) else {
+                continue;
+            };
+            let en_vars = en_val.as_str().map(placeholders).unwrap_or_default();
+            let other_vars = other_val.as_str().map(placeholders).unwrap_or_default();
+            if en_vars != other_vars {
+                findings.push(found(
+                    Rule::LocaleKeyMismatch,
+                    format!("{name} key `{key}` placeholders {other_vars:?} differ from en.json {en_vars:?}"),
+                ));
+            }
+        }
+    }
+    findings
+}
+
+#[cfg(test)]
+mod i18n_gate_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hardcoded_cjk_text_and_attributes_are_flagged() {
+        let rules_of = |src: &str| -> BTreeSet<Rule> {
+            check_source("Sample.tsx", src).into_iter().map(|f| f.rule).collect()
+        };
+        assert!(rules_of("export const A = () => <p>确认提交</p>;").contains(&Rule::HardcodedVisibleText));
+        assert!(rules_of("export const A = () => <input placeholder=\"请输入名称\" />;").contains(&Rule::HardcodedVisibleText));
+        assert!(rules_of("export const A = () => <p>{t('actions.save')}</p>;").is_empty());
+    }
+
+    #[test]
+    fn locales_anchor_on_english_and_verify_placeholders() {
+        let keys = |names: &[&str]| -> BTreeSet<String> { names.iter().map(|s| (*s).to_owned()).collect() };
+        let missing_en = BTreeMap::from([("de.json".to_owned(), keys(&["a"]))]);
+        assert!(!check_locales(&missing_en).is_empty());
+
+        let en = json!({ "hello": "Hello {{name}}", "plain": "Save" });
+        let zh_ok = json!({ "hello": "你好，{{name}}", "plain": "保存" });
+        let zh_bad = json!({ "hello": "你好，{{user}}", "plain": "保存" });
+        let ok_docs = BTreeMap::from([("en.json".to_owned(), en.clone()), ("zh-CN.json".to_owned(), zh_ok)]);
+        assert!(check_locale_placeholders(&ok_docs).is_empty());
+        let bad_docs = BTreeMap::from([("en.json".to_owned(), en), ("zh-CN.json".to_owned(), zh_bad)]);
+        let findings = check_locale_placeholders(&bad_docs);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule, Rule::LocaleKeyMismatch);
+        assert!(findings[0].detail.contains("hello"));
+    }
 }

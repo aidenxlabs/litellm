@@ -65,6 +65,8 @@ enum GuardrailKnowledge {
 
 #[derive(Default)]
 struct Facts {
+    /// The id the request was given, for a record made without an answer to read it from.
+    request_id: Option<RequestId>,
     principal: Option<PrincipalFacts>,
     key_prefix: Option<String>,
     end_user: Option<EndUserId>,
@@ -83,7 +85,10 @@ struct Facts {
     stream: bool,
     upstream_status: Option<u16>,
     usage: Option<Usage>,
+    /// What the settlements of the request came to.
     cost: Option<Money>,
+    /// The cost the answer named, shown when nothing settled.
+    response_cost: Option<Money>,
     guardrails: Vec<GuardrailDecision>,
     /// Guardrail edits applied to the request so far, and how many of them the body handed over with
     /// `set_bodies` carries: the body is the edited version only while the two are equal.
@@ -275,6 +280,27 @@ impl RequestLogContext {
         });
         if let Some(end) = ready {
             self.finish(end);
+        }
+    }
+
+    /// The id this request goes by, on its answer and in the ledger.
+    pub fn set_request_id(&self, request_id: RequestId) {
+        self.with(|f| f.request_id = Some(request_id));
+    }
+
+    /// The client went away before its answer began: the request ends with `http_status`, once the
+    /// work that goes on without the client has ended. A client that was not yet known leaves no
+    /// record, or anybody could fill the log with connections it opens and drops.
+    pub fn client_left(&self, http_status: u16) {
+        let known = self.with(|f| f.principal.is_some().then_some(f.request_id));
+        if let Some(request_id) = known {
+            self.end_response(ResponseEnd {
+                request_id,
+                http_status,
+                ended_at: self.hook.clock.now(),
+                cancelled_by_client: true,
+                ttft_ms: None,
+            });
         }
     }
 
@@ -661,7 +687,7 @@ impl RequestLogContext {
             cache_hit: facts.cache_hit,
             stream: facts.stream,
             usage_summary: facts.usage.clone(),
-            cost_display: facts.cost,
+            cost_display: facts.cost.or(facts.response_cost),
             trace_id: facts.trace_id.clone(),
             mcp_server_id: facts.mcp_server,
             tool_name: facts.tool.clone(),
@@ -711,6 +737,30 @@ tokio::task_local! {
     static CURRENT: Arc<RequestLogContext>;
 }
 
+/// The log of the current request for work that goes on in a task of its own: the work adds its
+/// facts to that log, and the record stays open until it has ended or this is dropped. Taken while
+/// the request is served, since a record that was made is not opened again.
+#[derive(Default)]
+pub struct CarriedLog(Option<(Arc<RequestLogContext>, EndHold)>);
+
+impl CarriedLog {
+    /// The log of the request the current task serves; empty outside a request that is logged.
+    pub fn current() -> CarriedLog {
+        CarriedLog(RequestLogContext::current().map(|log| {
+            let hold = log.hold_end();
+            (log, hold)
+        }))
+    }
+
+    /// Runs `work` with the log it carries as the current one.
+    pub async fn run<F: std::future::Future>(self, work: F) -> F::Output {
+        match self.0 {
+            Some((log, _hold)) => log.scope(work).await,
+            None => work.await,
+        }
+    }
+}
+
 impl RequestLogContext {
     /// Runs `work` with this context as the current one.
     pub async fn scope<F: std::future::Future>(self: &Arc<Self>, work: F) -> F::Output {
@@ -727,6 +777,13 @@ impl RequestLogContext {
         CURRENT.try_with(|current| f(current)).ok();
     }
 
+    /// Whether the tools this request runs are part of its own record. Those of a model call are;
+    /// a tool that an agent or a realtime session runs is recorded on its own.
+    pub fn covers_tools(&self) -> bool {
+        let surface = self.with(|f| f.class.as_ref().map(|(surface, _)| *surface));
+        surface.unwrap_or(self.surface) == Surface::Inference
+    }
+
     /// Notes on the current context which plugin stop ended the request (see
     /// [`RequestLogContext::set_plugin_stop`]).
     pub fn note_plugin_stop(stop: PluginStop) {
@@ -735,12 +792,12 @@ impl RequestLogContext {
 
     /// What a settlement says about the call: the groups, the deployment and provider, the
     /// metered usage, one attempt per model operation, and the cost the operations were priced at
-    /// (for display; the ledger holds the authoritative figure).
+    /// (for display; the ledger holds the authoritative figure). A request that settles more than
+    /// once, as one that is tried again or a session of many turns, costs the sum.
     pub fn note_settlement(&self, items: &[SettleItem]) {
         self.with(|f| {
-            let mut total: Option<Money> = None;
             for item in items {
-                total = match total {
+                f.cost = match f.cost {
                     Some(sum) => sum.checked_add(item.cost.total).ok().or(Some(sum)),
                     None => Some(item.cost.total),
                 };
@@ -763,7 +820,6 @@ impl RequestLogContext {
                     f.cache_hit |= *cache_hit;
                 }
             }
-            f.cost = total;
         });
     }
 
@@ -774,7 +830,7 @@ impl RequestLogContext {
         self.with(|f| {
             f.deployment = f.deployment.or(facts.deployment);
             f.fallback_used |= facts.fallback;
-            f.cost = f.cost.or(facts.cost);
+            f.response_cost = facts.cost;
         });
     }
 }

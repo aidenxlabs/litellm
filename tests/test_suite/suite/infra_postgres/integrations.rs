@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use litellm_domain::alerting::{AlertType, Level};
-use litellm_domain::ids::{ApiKeyId, CredentialId, InstanceId, IntegrationId, OrgId, TeamId};
+use litellm_domain::ids::{
+    ApiKeyId, CredentialId, EventId, InstanceId, IntegrationId, OrgId, TeamId,
+};
+use litellm_domain::integrations::consent::{ConsentTarget, DataCategory};
 use litellm_domain::integrations::policy::ContentMode;
 use litellm_domain::integrations::{
     EventBody, EventKind, IntegrationEvent, IntegrationKind, IntegrationScope,
@@ -14,12 +17,15 @@ use litellm_domain::resilience::{BreakerSnapshot, BreakerState};
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::integrations::{PgIntegrations, PgOpsAlertWriter};
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
+use litellm_infra_postgres::revision::read_all;
 use litellm_ports::alerting::{OpsAlert, OpsAlertWriter};
 use litellm_ports::clock::Clock;
+use litellm_ports::config::{ConfigScope, RevisionVector};
 use litellm_ports::integration::{
-    ClaimedCursor, CursorError, CursorRepo, CursorState, DlqEntry, DlqRepo, FailureRecord, Gap,
-    GapReason, GapRepo, IntegrationRecord, IntegrationRepo, RepoError,
+    ClaimedCursor, Consent, CursorError, CursorRepo, CursorState, DlqEntry, DlqRepo, FailureRecord,
+    Gap, GapReason, GapRepo, IntegrationAdminRepo, IntegrationRecord, IntegrationRepo, RepoError,
 };
+use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::tenant::TenantFixture;
 use litellm_util::secret::SecretValue;
@@ -73,6 +79,11 @@ impl Harness {
         let rec = record(name);
         self.repo.create(&rec).await.unwrap();
         rec.id
+    }
+
+    async fn revisions(&self) -> RevisionVector {
+        let mut conn = self.pool.acquire().await.unwrap();
+        read_all(&mut conn).await.unwrap()
     }
 
     async fn set_due(&self, id: IntegrationId, at: Timestamp) {
@@ -1117,6 +1128,91 @@ async fn consenting_orgs_lists_only_integration_consents_of_that_destination() {
                 .unwrap()
                 .is_empty()
         );
+        h.close().await;
+    })
+    .await;
+}
+
+fn audit() -> AuditEntry {
+    AuditEntry {
+        id: EventId::new(Ulid::new()),
+        actor_kind: AuditActorKind::User,
+        actor_id: "user:admin".to_owned(),
+        jwt_subject: None,
+    }
+}
+
+fn consent(org: OrgId, target: IntegrationId) -> Consent {
+    Consent {
+        org,
+        target_kind: ConsentTarget::Integration,
+        target_id: target.ulid(),
+        data_categories: vec![DataCategory::Content],
+        consented_at: Timestamp::now(),
+        consented_by: "user:admin".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn granting_and_withdrawing_a_consent_each_advance_the_revision_of_the_organization() {
+    bounded(async {
+        let h = harness("integrations_consent_revision").await;
+        let a = OrgId::new(
+            TenantFixture::insert_org_team_key(&h.pool)
+                .await
+                .unwrap()
+                .org,
+        );
+        let b = OrgId::new(
+            TenantFixture::insert_org_team_key(&h.pool)
+                .await
+                .unwrap()
+                .org,
+        );
+        let id = h.add("global").await;
+        let before = h.revisions().await;
+        h.repo
+            .put_consent_audited(&audit(), &consent(a, id))
+            .await
+            .unwrap();
+        let granted = h.revisions().await;
+        assert!(granted.get(&ConfigScope::Org(a)) > before.get(&ConfigScope::Org(a)));
+        h.repo
+            .delete_consent_audited(&audit(), a, ConsentTarget::Integration, id.ulid())
+            .await
+            .unwrap();
+        let withdrawn = h.revisions().await;
+        assert!(withdrawn.get(&ConfigScope::Org(a)) > granted.get(&ConfigScope::Org(a)));
+        for scope in [ConfigScope::Org(b), ConfigScope::Global] {
+            assert_eq!(
+                before.get(&scope),
+                withdrawn.get(&scope),
+                "only the organization that decided loads its configuration again"
+            );
+        }
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn withdrawing_a_consent_that_is_not_there_changes_no_revision() {
+    bounded(async {
+        let h = harness("integrations_consent_missing").await;
+        let org = OrgId::new(
+            TenantFixture::insert_org_team_key(&h.pool)
+                .await
+                .unwrap()
+                .org,
+        );
+        let id = h.add("global").await;
+        let before = h.revisions().await;
+        let refused = h
+            .repo
+            .delete_consent_audited(&audit(), org, ConsentTarget::Integration, id.ulid())
+            .await;
+        assert!(matches!(refused, Err(RepoError::NotFound)), "{refused:?}");
+        assert_eq!(before, h.revisions().await);
         h.close().await;
     })
     .await;

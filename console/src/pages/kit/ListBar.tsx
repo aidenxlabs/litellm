@@ -14,6 +14,7 @@ import { filterName } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
 import { ObjectPicker, WHOLE_ID, isComposing, listNeeds, objectKindOf, useObjectNames } from './ObjectPicker';
 import type { ObjectKind } from './ObjectPicker';
+import { ProviderPicker } from './ProviderPicker';
 import type { Filter, ListPanel } from './types';
 import { presetFits, presetIn, presetsOf, windowFault, windowNow, windowWithin } from './window';
 import type { Values } from './write';
@@ -92,6 +93,16 @@ function FilterField({
             </option>
           ))}
         </select>
+      ) : name === 'provider' ? (
+        <ProviderPicker
+          id={id}
+          value={value}
+          onChange={onChange}
+          onChoose={onChoose}
+          required={false}
+          invalid={wrong}
+          describedBy={wrong ? `${id}-wrong` : undefined}
+        />
       ) : kind === undefined ? (
         <input id={id} type="text" autoComplete="off" value={value} onChange={(event) => onChange(event.target.value)} />
       ) : (
@@ -252,7 +263,7 @@ function FilterBox({
             onChoose={set}
             wrong={wrong}
           />
-          {kind !== undefined && can(listNeeds(kind)) ? null : <button type="submit">{t('actions.filter')}</button>}
+          {name === 'provider' || (kind !== undefined && can(listNeeds(kind))) ? null : <button type="submit">{t('actions.filter')}</button>}
         </HangingForm>
       ) : null}
     </div>

@@ -1,6 +1,7 @@
 //! Active probing (design §8.3, §8.16; plan Task 32, D36): a group whose routing policy sets a
 //! `probe_interval_s` has its cooling-down deployments probed, once per interval, with the
-//! smallest real call the adapter serves. The probe takes the deployment's single probe right
+//! smallest real call of the endpoint that serves its model: the type the price catalog states for
+//! the model says which one. The probe takes the deployment's single probe right
 //! (the same one a request would take), so it never races a request for it, and reports its
 //! result to the shared health state, which is the only effect it has on routing.
 //!
@@ -17,8 +18,8 @@
 //! right and reports nothing; a group whose probe cannot be prepared is tried again after its
 //! interval, with one WARN. A probe settles by the rule of every call (§8.7.1, `failed`): a call
 //! that never left, or a status the adapter declares as not billed, settles as proven zero. Any
-//! other failure after the send settles on `PartialEvidence` at the one-token estimate of the
-//! probe (E-T32-2): a probe is never left `uncertain`, since an uncertain operation does not
+//! other failure after the send settles on `PartialEvidence` at what the endpoint counts for a
+//! call that brought nothing, its one-token prompt or units of its own (E-T32-2): a probe is never left `uncertain`, since an uncertain operation does not
 //! expire and a failing upstream would otherwise fill the deployment backlog (D9) and block
 //! tenants. A deployment whose probe operation could not be settled is not probed again by this
 //! leader. An error after the operation is open settles it as not invoked before it returns.
@@ -28,6 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use futures_util::future::BoxFuture;
 use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::billing::{
     CallEnd, ChargePolicy, OperationRole, PartialEvidence, PartialReason, SettlementContract, Slot,
@@ -54,20 +56,26 @@ use litellm_ports::health_log::{
     CheckSource, DeploymentProbe, HealthCheckEntry, HealthCheckLog, ManualCheckError,
 };
 use litellm_ports::jobs::{JobError, JobName, LeaderLease};
+use litellm_ports::media::{Staged, StagedFile};
 use litellm_ports::provider::{
-    Call, ChatProvider, ClientHeaders, DeploymentView, EmbeddingsProvider, FrozenBody,
-    FrozenRequest, Outcome, ProviderId, ProviderPorts, ProviderRegistry, ResolvedCredentials,
-    UpstreamError, upstream_model_of,
+    Call, ClientHeaders, DeploymentView, FrozenBody, FrozenRequest, Outcome, Protocol, ProtocolSet,
+    ProviderId, ProviderPorts, ProviderRegistry, ResolvedCredentials, UpstreamError,
+    upstream_model_of,
 };
-use litellm_protocol::{chat, embeddings};
+use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::{Job, RunFailure, Schedule, Target, targets};
-use crate::billing::{Pricing, settle_item_for_end, settle_item_partial};
+use crate::billing::{Pricing, settle_item_for_end, settle_item_partial_usage};
 use crate::config::{Snapshot, SnapshotHandle};
-use crate::inference::{CredentialResolver, completed, failed};
+use crate::inference::models::catalog_entry;
+use crate::inference::{
+    CallEndpoint, ChatEndpoint, CompletionsEndpoint, CredentialResolver, EmbeddingsEndpoint,
+    ImageGenerationEndpoint, ModerationsEndpoint, OcrEndpoint, RerankEndpoint, ResponsesEndpoint,
+    SpeechEndpoint, TranscriptionEndpoint, completed, evidence_usage, failed,
+};
 
 const ACTIVE_PROBE: JobName = JobName("active_probe");
 const EVENT: &str = "active_probe_failed";
@@ -76,11 +84,23 @@ const EVENT: &str = "active_probe_failed";
 pub const PROBE_TICK: Duration = Duration::from_secs(5);
 /// Longest one probe call may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest the probe of an image model may take: a picture takes longer than a word. It has to stay
+/// below `PROBE_RIGHT_TTL`.
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long a probe holds the probe right: longer than the call and its ledger writes.
 const PROBE_RIGHT_TTL: Duration = Duration::from_secs(120);
 const PROBE_PROMPT: &str = "ping";
 const PROBE_MAX_TOKENS: u64 = 1;
-/// What the prompt of a probe is estimated at when a failed probe settles.
+/// The smallest output cap the responses endpoint takes.
+const PROBE_MAX_RESPONSE_TOKENS: u64 = 16;
+const PROBE_PICTURE: &str = "A plain blue circle on a white background";
+const PROBE_VOICE: &str = "alloy";
+/// The providers whose voices have names of their own, `PROBE_VOICE` not among them.
+const OWN_VOICES: [&str; 3] = ["dashscope", "groq", "mistral"];
+/// A page to read: a PNG of 128 by 64 pixels that says PING.
+const OCR_PAGE: &str = "iVBORw0KGgoAAAANSUhEUgAAAIAAAABAAQAAAAD6rULSAAAAUElEQVR42mP4jwYYhrkAA+P/BoYf9h/qHzDYU02A/R//H/kfjB9q5KG2DFoBoNOBAnYMNfIIv1AswP4fJvCD2gL2H6gtgBZzVBAYWRkIFQAAnWkto7n/y4oAAAAASUVORK5CYII=";
+/// What the prompt of a probe is estimated at when a failed probe settles, for a model that is
+/// given text and bills by tokens.
 const PROBE_PROMPT_TOKENS: u64 = 1;
 
 /// The services a probe uses.
@@ -175,10 +195,277 @@ fn price_version(snapshot: &Snapshot) -> Option<PriceVersion> {
     })
 }
 
-/// The smallest call a provider serves: one token of chat, else a one-word embedding.
-enum Ping {
-    Chat(Arc<dyn ChatProvider>, Box<chat::Request>),
-    Embeddings(Arc<dyn EmbeddingsProvider>, Box<embeddings::Request>),
+/// One request that shows whether a deployment works, whatever endpoint serves its model.
+trait Check: Send + Sync {
+    fn frozen_body(&self) -> FrozenBody;
+    /// The usage the check settles on when it was sent and failed.
+    fn failed_usage(&self) -> Result<Usage, String>;
+    /// Longest the call may take.
+    fn time_limit(&self) -> Duration;
+    /// Sends the call; the usage it settles on, `bound` being the most it can come to.
+    fn send<'a>(
+        self: Box<Self>,
+        ports: &'a ProviderPorts,
+        cx: &'a CallCx<'a>,
+        bound: &'a UpperBound,
+    ) -> BoxFuture<'a, Result<Usage, UpstreamError>>;
+}
+
+/// The smallest call of endpoint `E`.
+struct Ping<E: CallEndpoint> {
+    request: E::Req,
+    time_limit: Duration,
+}
+
+impl<E: CallEndpoint> Check for Ping<E> {
+    fn frozen_body(&self) -> FrozenBody {
+        E::frozen_body(&self.request)
+    }
+
+    fn failed_usage(&self) -> Result<Usage, String> {
+        let own_units = E::partial_usage(&self.request, &PROBE_EVIDENCE, 0).is_some();
+        let prompt = if own_units || E::estimate_text(&self.request).is_empty() {
+            0
+        } else {
+            PROBE_PROMPT_TOKENS
+        };
+        evidence_usage::<E>(&self.request, &PROBE_EVIDENCE, prompt)
+            .map_err(|error| format!("the usage of a failed call: {error}"))
+    }
+
+    fn time_limit(&self) -> Duration {
+        self.time_limit
+    }
+
+    fn send<'a>(
+        self: Box<Self>,
+        ports: &'a ProviderPorts,
+        cx: &'a CallCx<'a>,
+        bound: &'a UpperBound,
+    ) -> BoxFuture<'a, Result<Usage, UpstreamError>> {
+        Box::pin(async move {
+            let Some(call) = E::invoke(ports, cx.call(self.request)) else {
+                return Err(UpstreamError {
+                    sent: false,
+                    ..upstream_failure(UpstreamErrorClass::Server)
+                });
+            };
+            let usage = match tokio::time::timeout(self.time_limit, call).await {
+                Ok(Ok(Outcome::Complete(_, usage))) => usage,
+                Ok(Ok(Outcome::Stream(_))) => {
+                    return Err(upstream_failure(UpstreamErrorClass::Server));
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(_) => return Err(upstream_failure(UpstreamErrorClass::Timeout)),
+            };
+            Ok(if E::settles_at_bound(&usage) {
+                E::at_bound(usage, bound)
+            } else {
+                usage
+            })
+        })
+    }
+}
+
+/// A check, or why there is none.
+type Checked = Result<Box<dyn Check>, String>;
+
+/// The check that sends `request` to endpoint `E`.
+fn ping<E: CallEndpoint>(request: &Value, time_limit: Duration) -> Checked {
+    // Read from its text: a request can keep a part of the text it was read from.
+    let request = serde_json::from_str(&request.to_string())
+        .map_err(|error| format!("the request of the check: {error}"))?;
+    Ok(Box::new(Ping::<E> {
+        request,
+        time_limit,
+    }))
+}
+
+/// The check of a model that is asked with text: one token of chat, else a one-word embedding.
+fn text_check(ports: &ProviderPorts, model: &str) -> Checked {
+    if ports.chat.is_some() {
+        let request = json!({
+            "model": model,
+            "messages": [{ "role": "user", "content": PROBE_PROMPT }],
+            "max_tokens": PROBE_MAX_TOKENS,
+            "stream": false,
+        });
+        ping::<ChatEndpoint>(&request, PROBE_TIMEOUT)
+    } else if ports.embeddings.is_some() {
+        embedding_check(model)
+    } else {
+        Err("the provider serves neither chat nor embeddings".to_owned())
+    }
+}
+
+fn embedding_check(model: &str) -> Checked {
+    let request = json!({ "model": model, "input": PROBE_PROMPT });
+    ping::<EmbeddingsEndpoint>(&request, PROBE_TIMEOUT)
+}
+
+fn responses_check(model: &str) -> Checked {
+    let request = json!({
+        "model": model,
+        "input": PROBE_PROMPT,
+        "max_output_tokens": PROBE_MAX_RESPONSE_TOKENS,
+        "stream": false,
+    });
+    ping::<ResponsesEndpoint>(&request, PROBE_TIMEOUT)
+}
+
+fn completion_check(model: &str) -> Checked {
+    let request = json!({
+        "model": model,
+        "prompt": PROBE_PROMPT,
+        "max_tokens": PROBE_MAX_TOKENS,
+        "stream": false,
+    });
+    ping::<CompletionsEndpoint>(&request, PROBE_TIMEOUT)
+}
+
+fn moderation_check(model: &str) -> Checked {
+    let request = json!({ "model": model, "input": PROBE_PROMPT });
+    ping::<ModerationsEndpoint>(&request, PROBE_TIMEOUT)
+}
+
+fn image_check(model: &str) -> Checked {
+    let request = json!({ "model": model, "prompt": PROBE_PICTURE, "n": 1 });
+    ping::<ImageGenerationEndpoint>(&request, IMAGE_TIMEOUT)
+}
+
+fn speech_check(model: &str) -> Checked {
+    let request = json!({ "model": model, "input": PROBE_PROMPT, "voice": PROBE_VOICE });
+    ping::<SpeechEndpoint>(&request, PROBE_TIMEOUT)
+}
+
+fn transcription_check(model: &str) -> Checked {
+    let fields = serde_json::from_value(json!({ "model": model }))
+        .map_err(|error| format!("the request of the check: {error}"))?;
+    let file = StagedFile {
+        field: "file".to_owned(),
+        filename: Some("ping.wav".to_owned()),
+        content_type: Some("audio/wav".to_owned()),
+        data: silent_wav(),
+        duration_seconds: Some(Decimal::ONE),
+        dimensions: None,
+    };
+    Ok(Box::new(Ping::<TranscriptionEndpoint> {
+        request: Staged {
+            fields,
+            files: vec![file],
+        },
+        time_limit: PROBE_TIMEOUT,
+    }))
+}
+
+fn rerank_check(model: &str) -> Checked {
+    let request = json!({ "model": model, "query": PROBE_PROMPT, "documents": [PROBE_PROMPT] });
+    ping::<RerankEndpoint>(&request, PROBE_TIMEOUT)
+}
+
+fn ocr_check(model: &str) -> Checked {
+    let page = format!("data:image/png;base64,{OCR_PAGE}");
+    let request = json!({
+        "model": model,
+        "document": { "type": "image_url", "image_url": page },
+    });
+    ping::<OcrEndpoint>(&request, PROBE_TIMEOUT)
+}
+
+/// One second of silence: a WAV file of 16 kHz, one channel and 16 bits a sample.
+fn silent_wav() -> Bytes {
+    const RATE: u32 = 16_000;
+    const BYTES_PER_SECOND: u32 = 32_000;
+    const RIFF_BYTES: u32 = 32_036;
+    const FILE_BYTES: usize = 32_044;
+    let mut wav = Vec::with_capacity(FILE_BYTES);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&RIFF_BYTES.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    // PCM, one channel.
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&BYTES_PER_SECOND.to_le_bytes());
+    // Two bytes, 16 bits a sample.
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&16_u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&BYTES_PER_SECOND.to_le_bytes());
+    wav.resize(FILE_BYTES, 0);
+    Bytes::from(wav)
+}
+
+/// The check of a model of type `mode`, as the price catalog calls it, at a provider that has `ports`
+/// and serves the protocols `native` for it; or why one request cannot check it. A model the
+/// catalog does not know is asked with text, and so is one the gateway serves through chat because
+/// its provider has no endpoint for its type.
+fn check_of(
+    ports: &ProviderPorts,
+    native: ProtocolSet,
+    provider: &str,
+    mode: Option<&str>,
+    model: &str,
+) -> Checked {
+    let families = &ports.families;
+    let own: (Protocol, bool, fn(&str) -> Checked) = match mode {
+        None | Some("chat") => return text_check(ports, model),
+        Some("responses") => (
+            Protocol::Responses,
+            ports.responses.is_some(),
+            responses_check,
+        ),
+        Some("completion") => (
+            Protocol::TextCompletion,
+            ports.completions.is_some(),
+            completion_check,
+        ),
+        Some("embedding") => (
+            Protocol::Embeddings,
+            ports.embeddings.is_some(),
+            embedding_check,
+        ),
+        Some("moderation") => (
+            Protocol::Moderations,
+            families.moderations.is_some(),
+            moderation_check,
+        ),
+        Some("image_generation") => (
+            Protocol::ImageGeneration,
+            families.images.is_some(),
+            image_check,
+        ),
+        Some("audio_speech") => (Protocol::Speech, families.audio.is_some(), speech_check),
+        Some("audio_transcription") => (
+            Protocol::Transcription,
+            families.audio.is_some(),
+            transcription_check,
+        ),
+        Some("rerank") => (Protocol::Rerank, families.rerank.is_some(), rerank_check),
+        Some("ocr") => (Protocol::Ocr, families.ocr.is_some(), ocr_check),
+        Some(other) => {
+            return Err(format!(
+                "a model of type {other} cannot be checked with one request"
+            ));
+        }
+    };
+    let (protocol, has_port, check) = own;
+    if !has_port || !native.contains(protocol) {
+        return match mode {
+            Some("responses" | "completion") => text_check(ports, model),
+            other => Err(format!(
+                "the provider serves no {} endpoint",
+                other.unwrap_or_default()
+            )),
+        };
+    }
+    if protocol == Protocol::Speech && OWN_VOICES.contains(&provider) {
+        return Err(format!(
+            "the provider {provider} has voice names of its own, so its speech models cannot be checked"
+        ));
+    }
+    check(model)
 }
 
 fn frozen(body: FrozenBody, priced_at: jiff::Timestamp) -> FrozenRequest {
@@ -192,63 +479,6 @@ fn frozen(body: FrozenBody, priced_at: jiff::Timestamp) -> FrozenRequest {
         tool_schema_bytes: 0,
         streaming: false,
         priced_at,
-    }
-}
-
-impl Ping {
-    fn of(
-        ports: &ProviderPorts,
-        model: &str,
-        priced_at: jiff::Timestamp,
-    ) -> Option<(Ping, FrozenRequest)> {
-        if let Some(port) = &ports.chat {
-            let request: chat::Request = serde_json::from_value(json!({
-                "model": model,
-                "messages": [{ "role": "user", "content": PROBE_PROMPT }],
-                "max_tokens": PROBE_MAX_TOKENS,
-                "stream": false,
-            }))
-            .ok()?;
-            let body = frozen(FrozenBody::Chat(request.clone()), priced_at);
-            return Some((Ping::Chat(Arc::clone(port), Box::new(request)), body));
-        }
-        let port = ports.embeddings.as_ref()?;
-        let request: embeddings::Request =
-            serde_json::from_value(json!({ "model": model, "input": PROBE_PROMPT })).ok()?;
-        let body = frozen(FrozenBody::Embeddings(request.clone()), priced_at);
-        Some((Ping::Embeddings(Arc::clone(port), Box::new(request)), body))
-    }
-
-    /// Sends the call; the usage the upstream reported.
-    async fn send(
-        self,
-        deployment: &DeploymentView<'_>,
-        credentials: &ResolvedCredentials,
-        timeouts: Timeouts,
-    ) -> Result<Usage, UpstreamError> {
-        let span = tracing::info_span!("active_probe_call", deployment = %deployment.row.id);
-        let started = Instant::now();
-        let cx = CallCx {
-            deployment,
-            credentials,
-            timeouts,
-            request_budget: started.checked_add(PROBE_TIMEOUT).unwrap_or(started),
-            span: &span,
-        };
-        let sent = async {
-            match self {
-                Ping::Chat(port, request) => match port.chat(cx.call(*request)).await? {
-                    Outcome::Complete(_, usage) => Ok(usage),
-                    Outcome::Stream(_) => Err(upstream_failure(UpstreamErrorClass::Server)),
-                },
-                Ping::Embeddings(port, request) => {
-                    port.embed(cx.call(*request)).await.map(|(_, usage)| usage)
-                }
-            }
-        };
-        tokio::time::timeout(PROBE_TIMEOUT, sent)
-            .await
-            .unwrap_or_else(|_| Err(upstream_failure(UpstreamErrorClass::Timeout)))
     }
 }
 
@@ -289,8 +519,11 @@ fn upstream_failure(class: UpstreamErrorClass) -> UpstreamError {
 }
 
 /// Everything one probe needs, gathered before the probe right is taken.
-struct Prepared {
-    ping: Ping,
+struct Prepared<'a> {
+    check: Box<dyn Check>,
+    ports: &'a ProviderPorts,
+    /// The usage the probe settles on when it was sent and failed.
+    failed_usage: Usage,
     base: Url,
     bound: UpperBound,
     /// The instant the bound was priced at; the probe's operation records it.
@@ -328,29 +561,33 @@ fn probe_result(error: &UpstreamError, cooldown_ms: u64) -> ProbeResult {
 }
 
 /// How a probe operation is closed.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 enum Closing {
     End(CallEnd),
-    /// Sent and failed with no declared no-charge status: the estimated cost of the probe.
-    Estimated,
+    /// Sent and failed with no declared no-charge status: the usage the probe is estimated at.
+    Estimated(Box<Usage>),
 }
 
 impl Closing {
-    fn of(sent: &Result<Usage, UpstreamError>, proven_zero: &BTreeSet<u16>) -> Closing {
+    fn of(
+        sent: &Result<Usage, UpstreamError>,
+        proven_zero: &BTreeSet<u16>,
+        failed_usage: Usage,
+    ) -> Closing {
         match sent {
             Ok(usage) => Closing::End(completed(usage)),
             Err(error) => match failed(error, proven_zero) {
                 CallEnd::ErrorBeforeCommit {
                     no_charge_declared: false,
                 }
-                | CallEnd::Partial { .. } => Closing::Estimated,
+                | CallEnd::Partial { .. } => Closing::Estimated(Box::new(failed_usage)),
                 end => Closing::End(end),
             },
         }
     }
 }
 
-/// The evidence a failed probe settles on: the one-token prompt, nothing generated.
+/// The evidence a failed probe settles on: nothing generated.
 const PROBE_EVIDENCE: PartialEvidence = PartialEvidence::unanswered(PartialReason::ProbeFailed);
 
 /// How an open probe operation settles: its closing, its usage and the effects that commit with
@@ -379,7 +616,12 @@ struct Dispatch {
 impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
     /// The adapter, the call, its cost bound, the system team and the credentials of `target`;
     /// the reason when any is missing.
-    async fn prepare(&self, target: &Target<'_>, price: PriceVersion) -> Result<Prepared, String> {
+    async fn prepare(
+        &self,
+        snapshot: &Snapshot,
+        target: &Target<'_>,
+        price: PriceVersion,
+    ) -> Result<Prepared<'_>, String> {
         let services = &self.services;
         let row = target.deployment;
         let base = target.base_url().ok_or("the deployment has no URL")?;
@@ -387,10 +629,6 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
             .providers
             .get(&ProviderId(row.provider.clone()))
             .ok_or("no adapter serves the provider")?;
-        let model = upstream_model_of(row, None).into_owned();
-        let priced_at = services.clock.now();
-        let (ping, request) = Ping::of(ports, &model, priced_at)
-            .ok_or("the provider serves neither chat nor embeddings")?;
         let view = DeploymentView {
             row,
             captured_model: None,
@@ -399,9 +637,17 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
             provider_params: &row.params.provider,
             flags: None,
         };
+        let check = check_of(
+            ports,
+            ports.provider().capabilities(&view).native,
+            &row.provider,
+            catalog_entry(snapshot, row, None).and_then(|entry| entry.capabilities.mode.as_deref()),
+            &upstream_model_of(row, None),
+        )?;
+        let priced_at = services.clock.now();
         let bound = ports
             .bound
-            .bound(&view, &request, &price)
+            .bound(&view, &frozen(check.frozen_body(), priced_at), &price)
             .map_err(|unboundable| format!("the call cannot be bounded: {unboundable}"))?;
         let team = services
             .teams
@@ -416,7 +662,9 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
             .map_err(|error| format!("credentials: {error}"))?;
         let proven_zero = ports.provider().proven_zero_statuses(&view);
         Ok(Prepared {
-            ping,
+            failed_usage: check.failed_usage()?,
+            check,
+            ports,
             base,
             bound,
             priced_at,
@@ -427,7 +675,7 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
     }
 
     /// The admission of one probe: no budget scope, so no tenant limit applies.
-    fn batch(&self, p: &Prepared, target: &Target<'_>, key: OperationKey) -> AdmissionBatch {
+    fn batch(&self, p: &Prepared<'_>, target: &Target<'_>, key: OperationKey) -> AdmissionBatch {
         AdmissionBatch {
             effects: Vec::new(),
             request_id: key.request_id,
@@ -462,7 +710,7 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
     }
 
     /// Admits and dispatches the probe operation.
-    async fn open(&self, p: &Prepared, target: &Target<'_>) -> Result<Dispatch, String> {
+    async fn open(&self, p: &Prepared<'_>, target: &Target<'_>) -> Result<Dispatch, String> {
         let services = &self.services;
         let key = OperationKey {
             request_id: RequestId::from_ulid(services.ids.ulid()),
@@ -513,7 +761,7 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
         snapshot: &Snapshot,
         target: &Target<'_>,
         price: PriceVersion,
-        p: Prepared,
+        p: Prepared<'_>,
         dispatch: Dispatch,
         audit: Option<AuditEntry>,
     ) -> Ran {
@@ -526,11 +774,19 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
             provider_params: &row.params.provider,
             flags: None,
         };
-        let timeouts = probe_timeouts(target.settings.routing.timeouts.timeouts);
+        let limit = p.check.time_limit();
+        let span = tracing::info_span!("active_probe_call", deployment = %row.id);
         let started = Instant::now();
-        let sent = p.ping.send(&view, &p.credentials, timeouts).await;
+        let cx = CallCx {
+            deployment: &view,
+            credentials: &p.credentials,
+            timeouts: probe_timeouts(target.settings.routing.timeouts.timeouts, limit),
+            request_budget: started.checked_add(limit).unwrap_or(started),
+            span: &span,
+        };
+        let sent = p.check.send(p.ports, &cx, &p.bound).await;
         let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        let closing = Closing::of(&sent, &p.proven_zero);
+        let closing = Closing::of(&sent, &p.proven_zero, p.failed_usage);
         let usage = sent
             .as_ref()
             .map_or_else(|_| Usage::estimated(), Usage::clone);
@@ -601,13 +857,9 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
         };
         let item = match closing {
             Closing::End(end) => settle_item_for_end(dispatch.op, end, detail, &pricing),
-            Closing::Estimated => settle_item_partial(
-                dispatch.op,
-                PROBE_EVIDENCE,
-                PROBE_PROMPT_TOKENS,
-                detail,
-                &pricing,
-            ),
+            Closing::Estimated(usage) => {
+                settle_item_partial_usage(dispatch.op, PROBE_EVIDENCE, *usage, detail, &pricing)
+            }
         }
         .map_err(|error| format!("settlement item: {error}"));
         let settled = match item {
@@ -704,7 +956,7 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
         if now_ms < until_ms {
             return Ok(Looked::Idle);
         }
-        let prepared = match self.prepare(target, price).await {
+        let prepared = match self.prepare(snapshot, target, price).await {
             Ok(prepared) => prepared,
             Err(reason) => return Ok(Looked::Unprepared(reason)),
         };
@@ -757,13 +1009,13 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
     }
 }
 
-/// The group's timeouts, none longer than a probe may take.
-fn probe_timeouts(group: Timeouts) -> Timeouts {
+/// The group's timeouts, none longer than the probe may take.
+fn probe_timeouts(group: Timeouts, longest: Duration) -> Timeouts {
     Timeouts {
-        connect: group.connect.min(PROBE_TIMEOUT),
-        ttft: group.ttft.min(PROBE_TIMEOUT),
-        idle: group.idle.min(PROBE_TIMEOUT),
-        total_non_stream: group.total_non_stream.min(PROBE_TIMEOUT),
+        connect: group.connect.min(longest),
+        ttft: group.ttft.min(longest),
+        idle: group.idle.min(longest),
+        total_non_stream: group.total_non_stream.min(longest),
     }
 }
 
@@ -876,7 +1128,7 @@ impl<B: BillingRepo, T: SystemTeamRepo> ActiveProbe<B, T> {
             .find(|t| t.deployment.id == deployment && t.group.kind == ModelGroupKind::Exact)
             .ok_or(ManualCheckError::NotFound)?;
         let prepared = self
-            .prepare(&target, price)
+            .prepare(&snapshot, &target, price)
             .await
             .map_err(ManualCheckError::Unprepared)?;
         let dispatch = self

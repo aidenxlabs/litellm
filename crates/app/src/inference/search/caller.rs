@@ -52,6 +52,7 @@ use crate::error::AppError;
 use crate::inference::media::refuse_references;
 use crate::inference::settle::{OwnedPricing, completed, failed, failed_item, settle_with_retries};
 use crate::inference::{CallAdmission, CredentialResolver};
+use crate::request_log::CarriedLog;
 
 /// The catalog model a search provider's per-query price is filed under.
 pub const SEARCH_PRICE_MODEL: &str = "search";
@@ -630,7 +631,8 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchCaller<R, G> {
         let p = Arc::clone(&self.p);
         let tool_id = tool.id;
         let provider = tool.provider.clone();
-        let settled = self.p.tasks.spawn(async move {
+        let log = CarriedLog::current();
+        let settled = self.p.tasks.spawn(log.run(async move {
             let view = DeploymentView {
                 row: &row,
                 captured_model: None,
@@ -714,7 +716,7 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchCaller<R, G> {
                 }
             };
             (response, settle)
-        });
+        }));
         let (response, settle) = settled
             .await
             .map_err(|e| AppError::from_fault("the search task ended", &e))?;

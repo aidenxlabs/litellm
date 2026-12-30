@@ -21,6 +21,7 @@ use tokio_util::task::TaskTracker;
 
 use super::agents_list_routes::ViaServices;
 use super::inference::{Site, json_of, request};
+use super::request_log_mw::{Recorder, caller_recorded, platform};
 use super::send;
 use crate::app::admission::e2e::Setup;
 use crate::support::bounded;
@@ -51,8 +52,18 @@ impl SearchCalls for Stub {
     }
 }
 
+/// The routes as the server serves them: behind the log layer, which gives each request its id.
 fn app(site: &Site, service: &Arc<Stub>, max_body: usize) -> axum::Router {
-    router(SearchApi {
+    routes(site, service, max_body, &Arc::default())
+}
+
+fn routes(
+    site: &Site,
+    service: &Arc<Stub>,
+    max_body: usize,
+    logged: &Arc<Recorder>,
+) -> axum::Router {
+    let routes = router(SearchApi {
         auth: Arc::new(ViaServices(site.rig.services())),
         service: Arc::clone(service),
         trusted_proxies: TrustedProxies {
@@ -64,7 +75,8 @@ fn app(site: &Site, service: &Arc<Stub>, max_body: usize) -> axum::Router {
         max_body_bytes: max_body,
         tasks: TaskTracker::new(),
         shutdown: CancellationToken::new(),
-    })
+    });
+    platform(routes, logged)
 }
 
 const BODY: &str = r#"{"query":"a"}"#;
@@ -121,6 +133,21 @@ async fn every_route_authenticates_and_the_path_names_the_tool() {
         )
         .await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_search_request_is_recorded_with_its_caller() {
+    bounded(async {
+        let site = Site::open("http_search_log", Setup::default(), 100).await;
+        let sink = Arc::new(Recorder::default());
+        let app = routes(&site, &Arc::new(Stub::default()), 1024, &sink);
+        let call = request("POST", "/v1/search", Some(site.key()), Body::from(BODY));
+        let (status, headers, _) = send(&app, call).await;
+        assert_eq!(status, StatusCode::OK);
+        caller_recorded(&sink, &headers).await;
         site.close().await;
     })
     .await;

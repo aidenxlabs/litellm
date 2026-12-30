@@ -882,14 +882,14 @@ where
         result
     }
 
-    /// The request log record of this tool call, unless the call runs inside a request that is
-    /// logged already (a tool of a chat). A caller without a client address is recorded with the
+    /// The request log record of this tool call, unless the call is part of the record of the
+    /// request around it (a tool of a chat). A caller without a client address is recorded with the
     /// address left empty.
     /// One call is one record whatever carried it: a batch of calls writes one each, and the other
     /// methods of the protocol write none.
     fn tool_log(&self, p: &McpPrincipal, request_id: RequestId) -> Option<ToolCallLog> {
         let hook = self.request_log.as_ref()?;
-        if crate::request_log::RequestLogContext::current().is_some() {
+        if crate::request_log::RequestLogContext::current().is_some_and(|log| log.covers_tools()) {
             return None;
         }
         let user_agent = p

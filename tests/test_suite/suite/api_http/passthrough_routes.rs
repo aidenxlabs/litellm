@@ -13,8 +13,10 @@ use litellm_ports::passthrough::{EndpointAuth, PassthroughRepo};
 use serde_json::json;
 
 use super::inference::{Site, request, with_headers};
+use super::request_log_mw::{Recorder, caller_recorded, hook, records};
 use super::send;
 use crate::app::admission::e2e::Setup;
+use crate::app::inference::attached::events;
 use crate::app::passthrough::{
     Capture, Reply, Wiring, credential, draft, equip, price_for_providers, wire,
 };
@@ -438,9 +440,12 @@ async fn forged_gateway_headers_from_an_upstream_change_nothing_in_the_log_and_n
         let seen = sink.0.lock().unwrap().clone();
         assert_eq!(seen.len(), 1);
         let record = &seen[0];
-        assert!(
-            record.cost_display.is_none(),
-            "the forged cost is not logged"
+        let charged = events(&site.rig, record.request_id).await;
+        assert_eq!(charged.len(), 1);
+        assert_eq!(
+            record.cost_display.map(|cost| cost.amount()),
+            Some(charged[0].6),
+            "the log shows what the ledger charged; it reads no cost of its own from a header"
         );
         assert!(
             record.deployment_id.is_none(),
@@ -1049,6 +1054,63 @@ async fn cloud_provider_routes_serve_the_deployment_after_authentication_and_nev
                 "{path}: the caller's key reached the provider"
             );
         }
+        s.site.close().await;
+    })
+    .await;
+}
+
+/// A registered endpoint at a price of its own, behind a log that keeps its records.
+async fn open_logged(case: &str) -> (Fixture, std::sync::Arc<Recorder>) {
+    let mut s = open(case, 100).await;
+    let sink = std::sync::Arc::new(Recorder::default());
+    s.app = attach(
+        s.site.app_with_request_log(hook(sink.clone(), 20)),
+        std::sync::Arc::clone(&s.wiring.service),
+    );
+    let mut priced = draft("/pt/priced", &s.capture.url());
+    priced.cost_per_request = rust_decimal::Decimal::new(25, 2);
+    s.wiring.config.upsert(true, None, priced).await.unwrap();
+    (s, sink)
+}
+
+#[tokio::test]
+async fn a_passthrough_call_is_recorded_under_the_id_of_its_ledger_row_with_its_cost() {
+    bounded(async {
+        let (s, sink) = open_logged("http_pt_log").await;
+        let call = request("GET", "/pt/priced/x", Some(s.site.key()), Body::empty());
+        let (status, headers, _) = send(&s.app, call).await;
+        assert_eq!(status, StatusCode::OK);
+        let record = caller_recorded(&sink, &headers).await;
+        let billed = events(&s.site.rig, record.request_id).await;
+        assert_eq!(billed.len(), 1, "the ledger has the call under the same id");
+        assert_eq!(
+            record.cost_display.map(|cost| cost.amount()),
+            Some(billed[0].6)
+        );
+        s.site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_passthrough_client_that_leaves_early_still_leaves_a_cost_in_the_log() {
+    use futures_util::StreamExt;
+    use litellm_domain::request_log::Outcome;
+    use tower::ServiceExt;
+    bounded(async {
+        let (s, sink) = open_logged("http_pt_log_cut").await;
+        let call = request("GET", "/pt/priced/x", Some(s.site.key()), Body::empty());
+        let response = s.app.clone().oneshot(call).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = response.into_body().into_data_stream();
+        assert!(body.next().await.is_some());
+        drop(body);
+        let record = records(&sink, 1).await.remove(0);
+        assert_eq!(record.outcome, Outcome::ClientCancelled);
+        assert!(
+            record.cost_display.is_some(),
+            "the record waited for the settlement: {record:?}"
+        );
         s.site.close().await;
     })
     .await;

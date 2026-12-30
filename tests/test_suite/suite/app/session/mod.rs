@@ -31,7 +31,8 @@ pub(crate) use stub::{STUB_REALTIME, StubRealtimeProvider};
 use super::admission::e2e::Setup;
 use super::inference::rig::{Api, Rig, closed_base};
 
-pub(super) use stub::{response_created, response_done, response_done_without_usage, text_usage};
+pub(super) use stub::response_done_without_usage;
+pub(crate) use stub::{response_created, response_done, text_usage};
 
 /// The real catalog row the OpenAI cases price against.
 pub(super) const MODEL: &str = "gpt-realtime";

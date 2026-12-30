@@ -55,11 +55,11 @@ export const row = (key: string, method: RowAction['method'], path: string, rest
 export const body: Field = { name: 'body', type: 'json', required: true };
 export const id: Field = { name: 'id', required: true };
 export const text = (name: string, required = false): Field => ({ name, required });
+/** A field that names a model provider adapter from `/admin/v1/meta/providers`. */
+export const provider = (name = 'provider', required = false): Field => ({ name, type: 'provider', required });
 /** A field that takes one of the values the gateway accepts. */
 export const choice = (name: string, options: readonly string[], required = false): Field => ({ name, type: 'choice', options, required });
 export const names = (name: string, required = false): Field => ({ name, type: 'list', required });
-/** A field that names a provider of the gateway. */
-export const provider = (name: string, required = false): Field => ({ name, type: 'provider', required });
 /** Where a deployment of the form's provider is. */
 export const endpoint: Field = { name: 'endpoint', type: 'endpoint', required: true };
 

@@ -24,6 +24,7 @@ use litellm_app::auth::AuthError;
 use litellm_app::error::AppError;
 use litellm_app::identity::api_auth::ApiAuthentication;
 use litellm_app::inference::PipelineServices;
+use litellm_app::request_log::CarriedLog;
 use litellm_app::session::{
     AuditSink, ClientSocket, GeminiLiveEndpoint, HelperConfig, HelperInbound, LiveWire,
     RealtimeEndpoint, RealtimeHelper, RealtimeHelpers, SessionConfig, SessionEnd, SessionInbound,
@@ -246,6 +247,7 @@ async fn upgrade<A: ApiAuthentication + 'static>(
         };
         let limit = realtime.max_frame_bytes;
         let drain = Arc::clone(&http.edge.drain);
+        let log = CarriedLog::current();
         upgrade
             .protocols(SUBPROTOCOLS)
             .max_message_size(limit)
@@ -255,12 +257,12 @@ async fn upgrade<A: ApiAuthentication + 'static>(
                 let (to_session, incoming) = mpsc::channel(CHANNEL_FRAMES);
                 let (outgoing, from_session) = mpsc::channel(CHANNEL_FRAMES);
                 let client = ClientSocket { incoming, outgoing };
-                let session = tasks.spawn(async move {
+                let session = tasks.spawn(log.run(async move {
                     let result = start(&realtime, wire, inbound, client).await;
                     drain.tally(result.as_ref().err());
                     drop(in_flight);
                     result
-                });
+                }));
                 bridge(socket, session, to_session, from_session, limit, hold).await;
             })
     })
@@ -277,18 +279,8 @@ async fn handshake<A: ApiAuthentication + 'static>(
     let creds =
         websocket_credentials(&parts.headers)?.ok_or(AppError::Auth(AuthError::Unauthenticated))?;
     let ctx = http.context(parts, pattern)?;
-    let log = crate::request_log_mw::context_of(&parts.extensions);
-    if let Some(log) = &log {
-        log.set_presented_key(creds.token().expose());
-    }
-    let principal = http
-        .svc
-        .auth
-        .authenticate_inference(Some(&creds), &ctx)
-        .await?;
-    if let Some(log) = &log {
-        log.set_principal(&principal);
-    }
+    let verify = http.svc.auth.authenticate_inference(Some(&creds), &ctx);
+    crate::request_log_mw::recorded_caller(parts, Some(&creds), verify).await?;
     let query = forwarded_query(parts.uri.query()).ok_or_else(|| AppError::InvalidRequest {
         reason: "the query string is too long".to_owned(),
     })?;
@@ -544,10 +536,8 @@ async fn prepare_helper<A: ApiAuthentication + 'static>(
 ) -> Result<HelperInbound, AppError> {
     let creds = credentials(&parts.headers)?.ok_or(AppError::Auth(AuthError::Unauthenticated))?;
     let ctx = http.context(parts, pattern)?;
-    http.svc
-        .auth
-        .authenticate_inference(Some(&creds), &ctx)
-        .await?;
+    let verify = http.svc.auth.authenticate_inference(Some(&creds), &ctx);
+    crate::request_log_mw::recorded_caller(parts, Some(&creds), verify).await?;
     let media = parts
         .headers
         .get(header::CONTENT_TYPE)

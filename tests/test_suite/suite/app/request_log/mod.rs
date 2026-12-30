@@ -1,4 +1,4 @@
-mod hook;
+pub(in crate::app) mod hook;
 mod jobs;
 mod policy;
 mod queue;

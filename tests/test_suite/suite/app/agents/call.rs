@@ -2375,3 +2375,39 @@ async fn definition_with_mcp_tools_fails_closed_when_the_mcp_family_is_switched_
     })
     .await;
 }
+
+#[tokio::test]
+async fn an_agent_stream_cut_by_the_client_still_leaves_a_cost_in_the_log() {
+    use crate::app::request_log::hook::{Recorder, begin, end, hook, id};
+    use litellm_domain::request_log::Outcome;
+    bounded(async {
+        let w = world("a2a_stream_gone_log").await;
+        let mut priced = w.spec_of("planner");
+        priced.price = Some(flat("0.5"));
+        w.add(priced).await;
+        let event =
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"kind": "task", "id": "t1"}}).to_string();
+        w.server.queue(Reply::sse(&[&event, &event, &event]));
+        let sink = Arc::new(Recorder::default());
+        let log = begin(&hook(Arc::clone(&sink), 20));
+        log.set_principal(&w.principal);
+        let body = message("message/stream");
+        let response = log.scope(w.call("planner", &body, &[])).await.unwrap();
+        let AgentBody::Sse(mut stream) = response.body else {
+            panic!("an event stream was expected");
+        };
+        assert!(stream.next().await.is_some());
+        drop(stream);
+        log.end_response(end(200, Some(id()), true));
+        let record = sink.first().await;
+        assert_eq!(record.outcome, Outcome::ClientCancelled);
+        let settled = w.settled_count(1).await;
+        assert_eq!(
+            record.cost_display,
+            Some(settled[0].cost.total),
+            "the record waited for the settlement"
+        );
+        w.close().await;
+    })
+    .await;
+}

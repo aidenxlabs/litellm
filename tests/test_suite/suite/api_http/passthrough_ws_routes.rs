@@ -25,8 +25,12 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite};
 
 use super::inference::Site;
+use super::realtime_routes::until_event;
+use super::request_log_mw::{Recorder, hook, records};
 use crate::app::admission::e2e::Setup;
+use crate::app::inference::attached::events;
 use crate::app::passthrough::{WsUpstream, draft, sockets_for, wire};
+use crate::app::session::{response_created, response_done, text_usage};
 use crate::support::bounded;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -81,6 +85,16 @@ async fn open(
     case: &str,
     anonymous_per_minute: u64,
     tune: impl FnOnce(&mut SocketConfig),
+) -> Fixture {
+    open_over(case, anonymous_per_minute, tune, |site| site.app.clone()).await
+}
+
+/// [`open`] with the passthrough put around the routes `routes` builds.
+async fn open_over(
+    case: &str,
+    anonymous_per_minute: u64,
+    tune: impl FnOnce(&mut SocketConfig),
+    routes: impl FnOnce(&Site) -> Router,
 ) -> Fixture {
     let site = Site::open(case, Setup::default(), 100).await;
     let wiring = wire(&site.rig, anonymous_per_minute);
@@ -151,10 +165,7 @@ async fn open(
     let mut cfg = SocketConfig::default();
     tune(&mut cfg);
     let sockets = sockets_for(&site.rig, &wiring.service, cfg);
-    let app = attach_sockets(
-        attach(site.app.clone(), Arc::clone(&wiring.service)),
-        sockets,
-    );
+    let app = attach_sockets(attach(routes(&site), Arc::clone(&wiring.service)), sockets);
     let addr = serve(app).await;
     Fixture { site, ws, addr }
 }
@@ -404,6 +415,40 @@ async fn ws_passthrough_never_selects_or_forwards_a_key_bearing_subprotocol() {
                 handshake.headers
             );
         }
+        f.site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_passthrough_socket_is_recorded_with_the_cost_of_all_its_turns() {
+    bounded(async {
+        let sink = Arc::new(Recorder::default());
+        let log = hook(sink.clone(), 20);
+        let f = open_over(
+            "ws_log_cost",
+            100,
+            |_| {},
+            |site| site.app_with_request_log(log),
+        )
+        .await;
+        let path = "/openai/ws/v1/realtime?model=gpt-realtime";
+        let mut socket = connect(f.addr, path, Some(f.site.key()), 0).await.unwrap();
+        for input in [1000, 3000] {
+            f.ws.send_json(&response_created()).await;
+            f.ws.send_json(&response_done(text_usage(input, 200))).await;
+            until_event(&mut socket, "response.done").await;
+        }
+        socket.close(None).await.unwrap();
+        while let Some(Ok(_)) = socket.next().await {}
+        let record = records(&sink, 1).await.remove(0);
+        let billed = events(&f.site.rig, record.request_id).await;
+        let turns = billed.iter().filter(|event| !event.6.is_zero()).count();
+        assert_eq!(turns, 2, "{billed:?}");
+        assert_eq!(
+            record.cost_display.map(|cost| cost.amount()),
+            Some(billed.iter().map(|event| event.6).sum())
+        );
         f.site.close().await;
     })
     .await;

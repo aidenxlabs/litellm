@@ -26,6 +26,7 @@ use litellm_domain::guardrails::price_override;
 use litellm_domain::guardrails::verdict::{Detection, Verdict};
 use litellm_domain::ids::{GuardrailId, ModelGroupId, RequestId};
 use litellm_domain::ratelimit::InputTokens;
+use litellm_domain::request_log::PluginStop;
 use litellm_domain::resource::ResourceRef;
 use litellm_ports::billing::{OperationKey, SettleItem};
 use litellm_ports::clock::{Clock, IdGen};
@@ -42,6 +43,7 @@ use crate::auth::{AuthError, Principal};
 use crate::config::SnapshotHandle;
 use crate::error::AppError;
 use crate::inference::{CallAdmission, price_version, settle_with_retries, zero_bound};
+use crate::request_log::RequestLogContext;
 
 const MAX_TEXTS: usize = 1_000;
 const MAX_TOTAL_BYTES: usize = 1_048_576;
@@ -105,6 +107,7 @@ pub trait GuardrailApply: Send + Sync {
         principal: &'a Principal,
         name: &'a str,
         request: ApplyRequest,
+        request_id: RequestId,
     ) -> BoxFuture<'a, Result<ApplyOutcome, AppError>>;
 }
 
@@ -469,6 +472,7 @@ impl GuardrailApplier {
         principal: &Principal,
         name: &str,
         request: ApplyRequest,
+        request_id: RequestId,
     ) -> Result<ApplyOutcome, AppError> {
         if !principal.scopes.contains(&KeyScope::GuardrailsApply) {
             return Err(AppError::Auth(AuthError::Forbidden));
@@ -480,7 +484,6 @@ impl GuardrailApplier {
             .resolve_named(principal.org, name)?
             .ok_or(AppError::NotFound)?;
         let (mode, direction) = mode_for(&named.row.modes, request.input_type)?;
-        let request_id = RequestId::from_ulid(self.p.ids.ulid());
         let id = named.row.id;
         let instance = self.instance(principal, &named, (request_id, &request))?;
         let input = input_of(
@@ -583,7 +586,14 @@ impl GuardrailApply for GuardrailApplier {
         principal: &'a Principal,
         name: &'a str,
         request: ApplyRequest,
+        request_id: RequestId,
     ) -> BoxFuture<'a, Result<ApplyOutcome, AppError>> {
-        Box::pin(self.run(principal, name, request))
+        Box::pin(async move {
+            let result = self.run(principal, name, request, request_id).await;
+            if let Err(AppError::GuardrailBlocked(_)) = &result {
+                RequestLogContext::note_plugin_stop(PluginStop::BlockedByGuardrail);
+            }
+            result
+        })
     }
 }

@@ -12,14 +12,16 @@ use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
+use http::request::Parts;
 use http_body::{Frame, SizeHint};
+use litellm_app::auth::{Credentials, Principal};
 use litellm_app::error::AppError;
 use litellm_app::request_log::{RequestLogContext, RequestLogHook, ResponseEnd, ResponseFacts};
 use litellm_domain::ids::RequestId;
 use litellm_domain::request_log::{RouteFamily, Surface};
 
 use crate::client_ip::{TrustedProxies, request_context};
-use crate::error::status_and_code;
+use crate::error::{CLIENT_CLOSED_REQUEST, status_and_code};
 
 const X_REQUEST_ID: &str = "x-request-id";
 
@@ -131,7 +133,9 @@ pub(crate) async fn log(State(edge): State<LogEdge>, mut req: Request, next: Nex
         .map(str::to_owned);
     let ctx = hook.begin(ip, user_agent.as_deref(), surface, family);
     req.extensions_mut().insert(Arc::clone(&ctx));
-    let response = next.run(req).await;
+    let mut unanswered = Unanswered(Some(Arc::clone(&ctx)));
+    let response = ctx.scope(next.run(req)).await;
+    unanswered.0 = None;
     let (mut parts, body) = response.into_parts();
     facts_of(
         &ctx,
@@ -157,6 +161,18 @@ pub(crate) async fn log(State(edge): State<LogEdge>, mut req: Request, next: Nex
             done: false,
         }),
     )
+}
+
+/// A request without an answer yet. A client that goes away drops it, and there is no response body
+/// then to end the record.
+struct Unanswered(Option<Arc<RequestLogContext>>);
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        if let Some(ctx) = &self.0 {
+            ctx.client_left(CLIENT_CLOSED_REQUEST.as_u16());
+        }
+    }
 }
 
 /// What the gateway's own handler attached to the response, and the error a refusal carried.
@@ -273,13 +289,16 @@ pub fn log_platform_routes(
     )
 }
 
-/// Every answer names the request that produced it, as the inference routes do; the request log
-/// reads the id from there, so an answer without one would leave no record.
-pub(crate) async fn stamp_request_id(req: Request, next: Next) -> Response {
+/// Gives the request an id, which its handler takes with [`request_id_of`], and names it on the
+/// answer, as the inference routes do; the request log reads the id from there, so an answer
+/// without one would leave no record.
+pub(crate) async fn stamp_request_id(mut req: Request, next: Next) -> Response {
+    let request_id = RequestId::from_ulid(ulid::Ulid::new());
+    req.extensions_mut().insert(request_id);
+    RequestLogContext::with_current(|log| log.set_request_id(request_id));
     let mut response = next.run(req).await;
     if !response.headers().contains_key(X_REQUEST_ID)
-        && let Ok(value) =
-            http::HeaderValue::from_str(&RequestId::from_ulid(ulid::Ulid::new()).to_string())
+        && let Ok(value) = http::HeaderValue::from_str(&request_id.to_string())
     {
         response.headers_mut().insert(X_REQUEST_ID, value);
     }
@@ -289,6 +308,33 @@ pub(crate) async fn stamp_request_id(req: Request, next: Next) -> Response {
 /// The request's log context, when the request is logged.
 pub(crate) fn context_of(extensions: &http::Extensions) -> Option<Arc<RequestLogContext>> {
     extensions.get::<Arc<RequestLogContext>>().cloned()
+}
+
+/// The id [`stamp_request_id`] gave the request.
+pub(crate) fn request_id_of(extensions: &http::Extensions) -> Result<RequestId, AppError> {
+    extensions
+        .get::<RequestId>()
+        .copied()
+        .ok_or(AppError::Internal("the request has no id"))
+}
+
+/// Runs `verify`, the authentication of the caller that presented `creds`, and records who calls:
+/// the prefix of the key before it, the principal after it. A request that is not logged is only
+/// authenticated.
+pub(crate) async fn recorded_caller<E>(
+    parts: &Parts,
+    creds: Option<&Credentials>,
+    verify: impl Future<Output = Result<Arc<Principal>, E>>,
+) -> Result<Arc<Principal>, E> {
+    let log = parts.extensions.get::<Arc<RequestLogContext>>();
+    if let (Some(log), Some(creds)) = (log, creds) {
+        log.set_presented_key(creds.token().expose());
+    }
+    let principal = verify.await?;
+    if let Some(log) = log {
+        log.set_principal(&principal);
+    }
+    Ok(principal)
 }
 
 /// Names what served a request the log layer could only classify by path: the surface and family

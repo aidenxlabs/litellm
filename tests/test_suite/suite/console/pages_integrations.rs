@@ -29,6 +29,9 @@ async fn integration_pages_vitest_suite_passes_against_a_real_gateway() {
             "mcp_servers::what_the_gateway_never_changes_is_sent_and_not_offered",
             "tool_policies::a_tool_offers_set_or_replace_by_what_it_has",
             "guardrails::a_driver_is_shown_and_opened_by_its_name",
+            "guardrails::an_organization_consent_is_granted_listed_and_withdrawn",
+            "guardrails::a_reader_sees_the_consents_and_no_button_to_change_them",
+            "guardrails::the_drivers_say_which_data_they_need",
             "alert_detectors::the_settings_of_an_organization_are_saved_for_that_organization",
         ],
     )

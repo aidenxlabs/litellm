@@ -320,6 +320,52 @@ function OwnerPicker({
 
 /** The models of a key that may not call all of its team: a choice of the model groups, or their names
  * from whoever may not read those. */
+interface Project {
+  id: string;
+  name: string;
+  team_id: string;
+}
+
+/** The projects of the chosen team, for whoever may list projects; plain input otherwise. */
+function ProjectPicker({
+  id,
+  team,
+  value,
+  onChange,
+  invalid,
+  describedBy,
+}: {
+  id: string;
+  team: string;
+  value: string;
+  onChange: (project: string) => void;
+  invalid: boolean;
+  describedBy: string | undefined;
+}) {
+  const { can } = useMe();
+  const whole = WHOLE_ID.test(team);
+  const listed = can('projects:read');
+  const { state } = useLoad(
+    async (signal) =>
+      whole && listed
+        ? (await readAll<Project>('/admin/v1/projects', signal)).filter((project) => project.team_id === team)
+        : [],
+    `projects ${team}`,
+  );
+  const known = !listed ? undefined : { items: whole && state.status === 'ready' ? state.data : [], only: true };
+  return (
+    <ObjectPicker
+      kind="project"
+      id={id}
+      value={value}
+      onChange={onChange}
+      known={known}
+      required={false}
+      invalid={invalid}
+      describedBy={describedBy}
+    />
+  );
+}
 function ModelNames({ id, chosen, onChange, wrong }: {
   id: string;
   chosen: readonly string[];
@@ -705,12 +751,11 @@ function KeyForm({
         ))}
         <Field id={`${id}-project_id`} label={t('fields.project_id')} wrong={wrong.get('project_id')}>
           {(held) => (
-            <ObjectPicker
-              kind="project"
+            <ProjectPicker
               id={held.id}
+              team={draft.team}
               value={draft.project}
               onChange={(project) => change({ project })}
-              required={false}
               invalid={held['aria-invalid']}
               describedBy={held['aria-describedby']}
             />
@@ -897,9 +942,13 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
     setFailure(undefined);
     setDraft((held) => {
       const next = { ...held, ...part };
-      // Whoever was chosen is of the team that was chosen.
-      const moved = next.team !== held.team && next.owner.kind !== 'me';
-      return moved ? { ...next, owner: { ...next.owner, id: '' } as KeyOwner } : next;
+      if (next.team === held.team) return next;
+      // Whoever and whichever project was chosen is of the team that was chosen.
+      return {
+        ...next,
+        ...(next.owner.kind === 'me' ? {} : { owner: { ...next.owner, id: '' } as KeyOwner }),
+        ...('project' in part ? {} : { project: '' }),
+      };
     });
   }
 

@@ -134,7 +134,9 @@ pub(crate) use media_gate::{is_data_url, unique_keys};
 pub(crate) use pipeline::{
     charge_of, check_wildcard, deployment_url, group_output_capacity, price_version, zero_bound,
 };
-pub(crate) use settle::{OwnedPricing, completed, failed, failed_item, proven_zero_of};
+pub(crate) use settle::{
+    OwnedPricing, completed, evidence_usage, failed, failed_item, proven_zero_of,
+};
 pub use settle::{SettlementSubmitter, settle_with_retries};
 
 /// Settings of the call pipeline.

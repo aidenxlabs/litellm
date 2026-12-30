@@ -5,6 +5,7 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
@@ -21,11 +22,12 @@ use litellm_app::integrations::Actor;
 use litellm_domain::admission::headers::RateLimitHeaders;
 use litellm_domain::guardrails::Mode;
 use litellm_domain::guardrails::block::GuardrailRef;
-use litellm_domain::ids::GuardrailId;
+use litellm_domain::ids::{GuardrailId, RequestId};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use ulid::Ulid;
 
+use super::request_log_mw::{Recorder as LoggedRecords, caller_recorded, platform};
 use crate::app::admission::e2e::Setup;
 use crate::app::inference::rig::Rig;
 use crate::support::bounded;
@@ -62,7 +64,7 @@ impl ApiAuthentication for KeyAuth {
 }
 
 struct Recorder {
-    calls: Mutex<Vec<(String, ApplyRequest)>>,
+    calls: Mutex<Vec<(String, ApplyRequest, RequestId)>>,
     reply: Mutex<Option<Result<ApplyOutcome, AppError>>>,
 }
 
@@ -72,11 +74,12 @@ impl GuardrailApply for Recorder {
         _principal: &'a Principal,
         name: &'a str,
         request: ApplyRequest,
+        request_id: RequestId,
     ) -> BoxFuture<'a, Result<ApplyOutcome, AppError>> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((name.to_owned(), request));
+            .push((name.to_owned(), request, request_id));
         let reply = self
             .reply
             .lock()
@@ -101,19 +104,18 @@ fn outcome(texts: &[&str], verdict: ApplyVerdict) -> ApplyOutcome {
     }
 }
 
-async fn send(
-    principal: Arc<Principal>,
-    reply: Result<ApplyOutcome, AppError>,
-    token: Option<&str>,
-    body: Value,
-) -> (StatusCode, Value, Arc<Recorder>) {
-    let recorder = Arc::new(Recorder {
+fn answering(reply: Result<ApplyOutcome, AppError>) -> Arc<Recorder> {
+    Arc::new(Recorder {
         calls: Mutex::new(Vec::new()),
         reply: Mutex::new(Some(reply)),
-    });
-    let app = router(ApplyGuardrailApi {
+    })
+}
+
+/// The route as the server serves it: behind the log layer.
+fn app(principal: Arc<Principal>, recorder: &Arc<Recorder>, logged: &Arc<LoggedRecords>) -> Router {
+    let routes = router(ApplyGuardrailApi {
         auth: Arc::new(KeyAuth(principal)),
-        apply: Arc::clone(&recorder) as Arc<dyn GuardrailApply>,
+        apply: Arc::clone(recorder) as Arc<dyn GuardrailApply>,
         trusted_proxies: TrustedProxies {
             cidrs: Vec::new(),
             xff_hops: 1,
@@ -121,6 +123,10 @@ async fn send(
         identity_header_names: Vec::new(),
         webhook_header_names: Vec::new(),
     });
+    platform(routes, logged)
+}
+
+fn post(token: Option<&str>, body: &Value) -> Request<Body> {
     let mut request = Request::builder()
         .method("POST")
         .uri("/v1/guardrails/probe/apply")
@@ -132,7 +138,18 @@ async fn send(
     request
         .extensions_mut()
         .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
-    let response = app.oneshot(request).await.unwrap();
+    request
+}
+
+async fn send(
+    principal: Arc<Principal>,
+    reply: Result<ApplyOutcome, AppError>,
+    token: Option<&str>,
+    body: Value,
+) -> (StatusCode, Value, Arc<Recorder>) {
+    let recorder = answering(reply);
+    let app = app(principal, &recorder, &Arc::default());
+    let response = app.oneshot(post(token, &body)).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     (
@@ -148,6 +165,33 @@ fn calls(recorder: &Recorder) -> usize {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .len()
+}
+
+#[tokio::test]
+async fn a_guardrail_applied_directly_is_recorded_with_its_caller_under_one_id() {
+    bounded(async {
+        let rig = Rig::open("apply_http_log", Setup::default()).await;
+        let recorder = answering(Ok(outcome(&["hi"], ApplyVerdict::Allow)));
+        let logged = Arc::default();
+        let app = app(rig.stack.principal().await, &recorder, &logged);
+        let body = json!({ "text": "hi", "input_type": "request" });
+        let response = app.oneshot(post(Some("good-key"), &body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers().clone();
+        to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let record = caller_recorded(&logged, &headers).await;
+        assert_eq!(
+            recorder
+                .calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)[0]
+                .2,
+            record.request_id,
+            "the check runs under the id of its record"
+        );
+        rig.close().await;
+    })
+    .await;
 }
 
 #[tokio::test]

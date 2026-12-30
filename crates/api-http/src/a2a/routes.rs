@@ -9,10 +9,8 @@ use litellm_app::auth::Principal;
 use litellm_app::error::AppError;
 use litellm_app::identity::api_auth::ApiAuthentication;
 use litellm_app::request_log::RequestLogContext;
-use litellm_domain::ids::RequestId;
 use litellm_domain::platform::agent::rpc::{ErrorCode, error_body};
 use serde_json::Value;
-use ulid::Ulid;
 use url::Url;
 
 use super::A2aApi;
@@ -22,6 +20,7 @@ use crate::client_ip::request_context;
 use crate::error::ErrorProtocol;
 use crate::inference::{detached, fail};
 use crate::ops::json_response;
+use crate::request_log_mw::{recorded_caller, request_id_of};
 
 use super::{MODEL_ROUTE, ROUTE};
 
@@ -52,10 +51,6 @@ where
     A: ApiAuthentication + 'static,
 {
     let creds = credentials(&parts.headers)?;
-    let log = parts.extensions.get::<Arc<RequestLogContext>>();
-    if let (Some(log), Some(creds)) = (log, creds.as_ref()) {
-        log.set_presented_key(creds.token().expose());
-    }
     let peer = parts
         .extensions
         .get::<ConnectInfo<SocketAddr>>()
@@ -69,14 +64,8 @@ where
         &api.identity_header_names,
         &api.webhook_header_names,
     );
-    let principal = api
-        .auth
-        .authenticate_inference(creds.as_ref(), &ctx)
-        .await?;
-    if let Some(log) = log {
-        log.set_principal(&principal);
-    }
-    Ok(principal)
+    let verify = api.auth.authenticate_inference(creds.as_ref(), &ctx);
+    Ok(recorded_caller(parts, creds.as_ref(), verify).await?)
 }
 
 /// The caller's credentials for the model call of a stored agent definition (§8.23.7.1), under the
@@ -167,13 +156,17 @@ where
         Ok(caller) => caller,
         Err(error) => return refused(error),
     };
+    let request_id = match request_id_of(&parts.extensions) {
+        Ok(request_id) => request_id,
+        Err(error) => return refused(error),
+    };
     let cancel = api.shutdown.child_token();
     let client_gone = cancel.clone().drop_guard();
     let request = AgentRequest {
         headers: headers_of(&parts),
         body,
         gateway_url: gateway,
-        request_id: RequestId::from_ulid(Ulid::new()),
+        request_id,
         cancel,
         caller: Some(caller),
     };

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use super::agents_list_routes::ViaServices;
 use super::inference::{Site, request};
+use super::request_log_mw::{Recorder, caller_recorded, platform};
 use super::send;
 use crate::app::admission::e2e::Setup;
 use crate::support::bounded;
@@ -448,6 +449,21 @@ async fn malformed_and_oversized_requests_are_refused_without_echoing_them() {
         assert_eq!(events["count"], 0);
         let (_, detail) = call(&app, "GET", &base, &key, None).await;
         assert_eq!(detail["status"], "pending");
+        site.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_workflow_request_is_recorded_with_its_caller() {
+    bounded(async {
+        let site = Site::open("http_workflows_log", Setup::default(), 100).await;
+        let sink = Arc::new(Recorder::default());
+        let app = platform(app(&site, true, true), &sink);
+        let list = request("GET", "/v1/workflows/runs", Some(site.key()), Body::empty());
+        let (status, headers, _) = send(&app, list).await;
+        assert_eq!(status, StatusCode::OK);
+        caller_recorded(&sink, &headers).await;
         site.close().await;
     })
     .await;

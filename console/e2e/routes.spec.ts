@@ -115,10 +115,10 @@ test.describe('accessibility the unit environment cannot check', () => {
         for (const id of await contrastViolations(page)) failing.push(`${colorScheme} ${what}: ${id}`);
       }
     };
+    await both('all pages');
+    await menu.getByRole('button', { name: text('shell.allPages') }).click();
     await menu.getByRole('button', { name: text('shell.navGroup.access'), exact: true }).hover();
     await both('the menu');
-    await menu.getByRole('button', { name: text('shell.allPages') }).click();
-    await both('all pages');
     await menu.getByRole('button', { name: text('shell.closeMenu') }).click();
     await page.getByRole('combobox', { name: text('shell.search') }).fill('key');
     await both('the search');
@@ -282,6 +282,8 @@ test('every_page_fits_a_phone_and_shows_one_primary_action', async ({ page }) =>
 
   await page.setViewportSize({ width: 390, height: 844 });
   const menu = await openMenu(page);
+  for (const wrong of await misfits(page, true)) failing.push(`all pages: ${wrong}`);
+  await menu.getByRole('button', { name: text('shell.allPages') }).click();
   await menu.getByRole('button', { name: text('shell.navGroup.access'), exact: true }).click();
   await menu.getByRole('button', { name: text('shell.editFavourites') }).click();
   for (const wrong of await misfits(page, true)) failing.push(`the menu: ${wrong}`);

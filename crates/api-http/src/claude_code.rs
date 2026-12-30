@@ -33,6 +33,7 @@ use crate::client_ip::{TrustedProxies, request_context};
 use crate::error::ErrorProtocol;
 use crate::inference::fail;
 use crate::mcp::public::{IpLimiter, admit_public};
+use crate::request_log_mw::recorded_caller;
 use crate::session::{PublicEdge, error_reply, form_pairs, json_reply, only};
 
 const PATH: &str = "/claude-code/marketplace.json";
@@ -152,8 +153,8 @@ where
         &api.identity_header_names,
         &api.webhook_header_names,
     );
-    api.auth
-        .authenticate_inference(Some(creds), &ctx)
+    let verify = api.auth.authenticate_inference(Some(creds), &ctx);
+    recorded_caller(parts, Some(creds), verify)
         .await
         .map_err(|error| refused(error.into()))
 }

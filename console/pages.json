@@ -907,6 +907,8 @@
         "/admin/v1/guardrails",
         "/admin/v1/guardrails/{id}",
         "/admin/v1/guardrail-drivers",
+        "/admin/v1/plugin-consents",
+        "/admin/v1/plugin-consents/{org_id}/{target_kind}/{target_id}",
         "/admin/v1/guardrails/test",
         "/admin/v1/content-filter-lists",
         "/admin/v1/content-filter-lists/validate",

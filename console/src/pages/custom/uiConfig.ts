@@ -1,4 +1,5 @@
 import { request } from '../../api/request';
+import { syncFromSiteDefault } from '../../i18n';
 
 /** The gateway's branding (`ui-settings` theme and banner, the uploaded logo and favicon). */
 export interface UiBrand {
@@ -22,7 +23,19 @@ export interface FullUiConfig {
   default_language: string;
 }
 
-export const getFullUiConfig = () => request<FullUiConfig>('GET', '/ui/v1/config');
+let inflightConfig: ReturnType<typeof request<FullUiConfig>> | undefined;
+
+export function getFullUiConfig(): ReturnType<typeof request<FullUiConfig>> {
+  inflightConfig ??= request<FullUiConfig>('GET', '/ui/v1/config')
+    .then((reply) => {
+      void syncFromSiteDefault(reply.data.default_language);
+      return reply;
+    })
+    .finally(() => {
+      inflightConfig = undefined;
+    });
+  return inflightConfig;
+}
 
 /** The UI config as the signed-in frame holds it: not read yet, read, or unreadable. */
 export type UiConfigState = FullUiConfig | 'failed' | undefined;

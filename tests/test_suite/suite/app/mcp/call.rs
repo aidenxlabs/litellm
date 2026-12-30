@@ -3313,6 +3313,55 @@ mod tool_policy {
     }
 
     #[tokio::test]
+    async fn a_tool_of_an_agent_is_recorded_beside_the_request_of_the_agent() {
+        use litellm_domain::request_log::{RouteFamily, Surface};
+        let _heavy = litellm_test_suite::pg::heavy_slot();
+        bounded(async {
+            let rig = Rig::open("mcp_log_agent", e2e::Setup::default(), priced()).await;
+            let sink = Arc::new(LogSink::default());
+            let hook = logging_hook(sink.clone(), BodyMode::None);
+            let (pipeline, principal) = logged(&rig, Arc::clone(&hook));
+            let agent = hook.begin(
+                std::net::IpAddr::from([10, 2, 2, 2]),
+                None,
+                Surface::A2a,
+                RouteFamily::new("a2a").unwrap(),
+            );
+            agent
+                .scope(pipeline.call(
+                    &principal,
+                    &RouteScope::Aggregate,
+                    Rig::request("echo", json!({"text": "inside"})),
+                    CancellationToken::new(),
+                ))
+                .await
+                .unwrap();
+            let (tool, _) = records(&sink, 1).await.remove(0);
+            assert_eq!(
+                (tool.surface, tool.tool_name.as_deref()),
+                (Surface::Mcp, Some("echo"))
+            );
+            assert!(tool.cost_display.is_some(), "{tool:?}");
+            agent.finish(litellm_app::request_log::ResponseEnd {
+                request_id: Some(litellm_domain::ids::RequestId::from_ulid(ulid::Ulid::new())),
+                http_status: 200,
+                ended_at: jiff::Timestamp::now(),
+                cancelled_by_client: false,
+                ttft_ms: None,
+            });
+            let (outer, _) = records(&sink, 2).await.remove(1);
+            assert_eq!(outer.surface, Surface::A2a);
+            assert_eq!(
+                (outer.tool_name, outer.cost_display),
+                (None, None),
+                "the tool and its cost are those of the tool's own record"
+            );
+            rig.close().await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_call_inside_a_logged_request_adds_no_record_of_its_own_and_a_caller_without_an_address_is_recorded_with_none()
      {
         let _heavy = litellm_test_suite::pg::heavy_slot();

@@ -97,6 +97,9 @@ pub(in crate::app) type Api = ApiAuthenticator<CountingRepo, RedisLimiter, TestC
 pub(in crate::app) type Pipe = CallPipeline<ChatEndpoint, Api>;
 
 const PROVIDER_KEY: &str = "upstream-test-key";
+/// A provider the price catalog serves the rows of every other provider, so a stub registered under
+/// it is priced like the real models it is asked for.
+pub(in crate::app) const GATEWAY: &str = "litellm_proxy";
 /// The group the rig's `/v1/messages` safeguards classifier is (§8.18.11); a test that needs it
 /// creates it.
 pub(in crate::app) const SAFEGUARD_CLASSIFIER: &str = "safeguard-classifier";
@@ -173,6 +176,7 @@ impl CredentialResolver for Keys {
             STUB_COUNT,
             super::gemini_native::STUB_GEMINI,
             super::images::STUB_MEDIA,
+            GATEWAY,
             crate::app::async_jobs::stub_runs::STUB_RUNS,
             ollama::PROVIDER_ID,
         ]

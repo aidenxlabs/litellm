@@ -221,7 +221,7 @@ fn failed_as(error: &UpstreamError, proven_zero: &BTreeSet<u16>, unanswered: boo
 
 /// The usage a call of endpoint `E` settles on under `evidence`: the endpoint's own units when it
 /// does not bill by tokens, else the token rule of §8.7.1 over `admitted_prompt`.
-pub(super) fn evidence_usage<E: CallEndpoint>(
+pub(crate) fn evidence_usage<E: CallEndpoint>(
     req: &E::Req,
     evidence: &PartialEvidence,
     admitted_prompt: u64,

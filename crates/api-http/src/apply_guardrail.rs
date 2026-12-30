@@ -26,6 +26,7 @@ use crate::client_ip::{TrustedProxies, request_context};
 use crate::error::{ErrorProtocol, ratelimit_headers};
 use crate::inference::fail;
 use crate::ops::json_response;
+use crate::request_log_mw::{recorded_caller, request_id_of};
 
 /// The largest accepted request body: the checked text is bounded by the use case, this only
 /// bounds what is read before it can be judged.
@@ -159,9 +160,14 @@ async fn serve<A: ApiAuthentication + 'static>(
         &api.identity_header_names,
         &api.webhook_header_names,
     );
-    let principal = match api.auth.authenticate_inference(creds.as_ref(), &ctx).await {
+    let verify = api.auth.authenticate_inference(creds.as_ref(), &ctx);
+    let principal = match recorded_caller(&parts, creds.as_ref(), verify).await {
         Ok(principal) => principal,
         Err(error) => return refuse(error.into()),
+    };
+    let request_id = match request_id_of(&parts.extensions) {
+        Ok(request_id) => request_id,
+        Err(error) => return refuse(error),
     };
     let bytes = match to_bytes(body, MAX_BODY_BYTES).await {
         Ok(bytes) => bytes,
@@ -182,7 +188,11 @@ async fn serve<A: ApiAuthentication + 'static>(
         }
     };
     let outcome = match request {
-        Ok(request) => api.apply.apply(&principal, &name, request).await,
+        Ok(request) => {
+            api.apply
+                .apply(&principal, &name, request, request_id)
+                .await
+        }
         Err(error) => Err(error),
     };
     match outcome {

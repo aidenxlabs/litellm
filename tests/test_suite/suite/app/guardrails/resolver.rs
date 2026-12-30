@@ -15,13 +15,17 @@ use litellm_domain::guardrails::mounts::{
     MountCandidate, MountSource, RequestGuardrailFields, RequestedGuardrail, ResolveOptions,
     TeamGuardrailFlags,
 };
-use litellm_domain::ids::{GuardrailId, IdentityProviderId};
-use litellm_domain::integrations::consent::DataCategory;
+use litellm_domain::ids::{EventId, GuardrailId, IdentityProviderId};
+use litellm_domain::integrations::consent::{ConsentTarget, DataCategory};
+use litellm_infra_postgres::integrations::PgIntegrations;
 use litellm_ports::audit::{AuditEntry, AuditError, AuditSink};
 use litellm_ports::clock::RandomDraw;
 use litellm_ports::guardrail::{PolicyAttachment, PolicyFailure, PolicySource, ResolveCtx};
+use litellm_ports::integration::{Consent, IntegrationAdminRepo};
+use litellm_ports::tenancy;
 use litellm_test_suite::tenant::{GuardrailFixture, InstanceSpec};
 use serde_json::{Map, Value, json};
+use ulid::Ulid;
 
 use crate::support::bounded;
 use crate::support::guardrail_world::GuardrailWorld;
@@ -158,6 +162,59 @@ async fn global_instance_applies_only_to_consenting_orgs() {
 
         assert_eq!(names(&resolve_ok(&w, &w.a.ctx()).await), ["global"]);
         assert!(names(&resolve_ok(&w, &w.b.ctx()).await).is_empty());
+        w.close().await;
+    })
+    .await;
+}
+
+/// Who the consent writes of a test are recorded for.
+fn written_by_admin() -> tenancy::AuditEntry {
+    tenancy::AuditEntry {
+        id: EventId::new(Ulid::new()),
+        actor_kind: tenancy::AuditActorKind::User,
+        actor_id: "user:admin".to_owned(),
+        jwt_subject: None,
+    }
+}
+
+#[tokio::test]
+async fn a_consent_and_its_withdrawal_take_effect_without_any_other_change() {
+    bounded(async {
+        let mut w = GuardrailWorld::new("gr_resolver_consent_now").await;
+        let mut global = spec(&w, "global", false);
+        global.default_on = true;
+        let global = insert(&w, global).await;
+        w.publish().await;
+        assert!(names(&resolve_ok(&w, &w.a.ctx()).await).is_empty());
+
+        let repo = PgIntegrations::new(&w.pools);
+        let consent = Consent {
+            org: w.a.org,
+            target_kind: ConsentTarget::Guardrail,
+            target_id: global.ulid(),
+            data_categories: vec![DataCategory::Content],
+            consented_at: jiff::Timestamp::now(),
+            consented_by: "tests".to_owned(),
+        };
+        repo.put_consent_audited(&written_by_admin(), &consent)
+            .await
+            .unwrap();
+        w.reload().await;
+        assert_eq!(names(&resolve_ok(&w, &w.a.ctx()).await), ["global"]);
+
+        repo.delete_consent_audited(
+            &written_by_admin(),
+            w.a.org,
+            ConsentTarget::Guardrail,
+            global.ulid(),
+        )
+        .await
+        .unwrap();
+        w.reload().await;
+        assert!(
+            names(&resolve_ok(&w, &w.a.ctx()).await).is_empty(),
+            "the guardrail sees nothing more of an organization that withdrew its consent"
+        );
         w.close().await;
     })
     .await;

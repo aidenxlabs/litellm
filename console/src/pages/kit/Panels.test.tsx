@@ -411,6 +411,398 @@ describe('kit forms, gates and spend filters', () => {
     expect(within(createForm).getByRole('alert')).toHaveTextContent('Team is not valid.');
     expect(asked.some((call) => call.path === '/admin/v1/integrations' && call.method === 'POST')).toBe(false);
   });
+
+  it('names the row detail drawer after the opening cell when rows have neither name nor id', async () => {
+    const prev = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const url = new URL(String(input), 'http://gateway.test');
+      if (url.pathname === '/admin/v1/budget-balances') {
+        return json({
+          items: [
+            {
+              scope_type: 'user',
+              scope_id: caller.user_id,
+              resource_kind: null,
+              resource_id: null,
+              period: 'month',
+              hard_limit: '100.00',
+              soft_limit: null,
+              settled: '12.50',
+              reserved: '0',
+            },
+          ],
+          next_cursor: null,
+        });
+      }
+      return prev(input, init);
+    };
+    const user = userEvent.setup();
+    renderApp('/chat/usage?section=budget_remaining');
+
+    const rowButton = await screen.findByRole('button', { name: 'Details User' });
+    await user.click(rowButton);
+
+    expect(await screen.findByRole('heading', { name: 'Details: User' })).toBeInTheDocument();
+  });
+
+  it('renders MCP OpenAPI spec tools and MCP server tools as tables instead of raw JSON', async () => {
+    const SPEC = '01ARZ3NDEKTSV4RRFFQ69G5FA4';
+    const SERVER = '01ARZ3NDEKTSV4RRFFQ69G5FA5';
+    caller.permissions = [
+      ...(caller.permissions ?? []),
+      'mcp_servers:read',
+      'mcp_openapi_specs:read',
+    ];
+    const prev = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const url = new URL(String(input), 'http://gateway.test');
+      if (url.pathname === '/admin/v1/mcp-openapi-specs') {
+        return json({ items: [{ id: SPEC, name: 'github-spec', owner_org: ORG, version: 1 }] });
+      }
+      if (url.pathname === `/admin/v1/mcp-openapi-specs/${SPEC}/tools`) {
+        return json({ tools: [{ name: 'search_issues', description: 'Search GitHub issues', input_schema: { type: 'object' } }] });
+      }
+      if (url.pathname === '/admin/v1/mcp-servers') {
+        return json({ items: [{ id: SERVER, name: 'github-mcp', transport: 'http', approval_status: 'active', version: 1 }], next_cursor: null });
+      }
+      if (url.pathname === `/admin/v1/mcp-servers/${SERVER}/tools`) {
+        return json({ ok: true, error_class: null, tools: [{ name: 'create_pr', description: 'Create PR', input_schema: { type: 'object' } }] });
+      }
+      return prev(input, init);
+    };
+    const user = userEvent.setup();
+
+    renderApp('/mcp-servers?section=server_crud_import_discover_openapi');
+    const specToolsHeading = await screen.findByRole('heading', { name: 'Tools of one specification' });
+    const specBlock = specToolsHeading.closest('section') as HTMLElement;
+    await user.click(within(specBlock).getByRole('combobox', { name: 'OpenAPI spec' }));
+    await user.click(await screen.findByRole('option', { name: /github-spec/ }));
+    const specTable = await within(specBlock).findByRole('table');
+    expect(within(specTable).getByText('search_issues')).toBeInTheDocument();
+    cleanup();
+
+    renderApp('/mcp-servers?section=tool_test_list_call');
+    const serverSection = await screen.findByRole('region', { name: 'Server tools' });
+    await user.click(within(serverSection).getByRole('combobox', { name: 'MCP server' }));
+    await user.click(await screen.findByRole('option', { name: /github-mcp/ }));
+    const serverTable = await within(serverSection).findByRole('table');
+    expect(within(serverTable).getByText('create_pr')).toBeInTheDocument();
+  });
+
+  it('restarts DeviceFlow with the new flow_handle and pending status when reconnecting a provider', async () => {
+    let starts = 0;
+    const polledHandles: string[] = [];
+    const prev = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const url = new URL(String(input), 'http://gateway.test');
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/admin/v1/me/provider-connections' && method === 'GET') {
+        return json({
+          items: [{ credential_name: 'copilot', provider: 'github_copilot', connected: false, github_login: null, connected_at: null }],
+        });
+      }
+      if (url.pathname === '/admin/v1/me/provider-connections/copilot/start' && method === 'POST') {
+        starts += 1;
+        return json({
+          user_code: `CODE-${String(starts)}`,
+          verification_uri: 'https://github.com/login/device',
+          expires_in: 900,
+          interval: 1,
+          flow_handle: `handle-${String(starts)}`,
+        });
+      }
+      if (url.pathname === '/admin/v1/me/provider-connections/copilot/poll' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { flow_handle: string };
+        polledHandles.push(body.flow_handle);
+        return json({ status: body.flow_handle === 'handle-1' ? 'expired' : 'connected' });
+      }
+      return prev(input, init);
+    };
+
+    const user = userEvent.setup();
+    renderApp('/chat/credentials');
+
+    await user.click(await screen.findByRole('button', { name: 'Connect copilot' }));
+    await screen.findByText('CODE-1');
+    await waitFor(
+      () => expect(document.querySelector('[data-flow-status]')).toHaveAttribute('data-flow-status', 'expired'),
+      { timeout: 2500 },
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Connect copilot' }));
+    await screen.findByText('CODE-2');
+    expect(document.querySelector('[data-flow-status]')).toHaveAttribute('data-flow-status', 'pending');
+
+    await waitFor(() => expect(polledHandles).toContain('handle-2'), { timeout: 2500 });
+  });
+
+  it('clears cross-team project selection on team switch in CreateKey and scopes projects to the chosen team', async () => {
+    const TEAM_B = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
+    const PROJ_A = '01ARZ3NDEKTSV4RRFFQ69G5FC1';
+    const PROJ_B = '01ARZ3NDEKTSV4RRFFQ69G5FC2';
+    caller.permissions = [...(caller.permissions ?? []), 'keys:write', 'limits:read'];
+    const prev = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const url = new URL(String(input), 'http://gateway.test');
+      if (url.pathname === '/admin/v1/teams') {
+        return json({
+          items: [
+            { id: TEAM, name: 'support', org_id: ORG },
+            { id: TEAM_B, name: 'platform-eng', org_id: ORG },
+          ],
+          next_cursor: null,
+        });
+      }
+      if (url.pathname === `/admin/v1/teams/${TEAM}`) return json({ id: TEAM, name: 'support', org_id: ORG });
+      if (url.pathname === `/admin/v1/teams/${TEAM_B}`) return json({ id: TEAM_B, name: 'platform-eng', org_id: ORG });
+      if (url.pathname === '/admin/v1/projects') {
+        return json({
+          items: [
+            { id: PROJ_A, name: 'support-bot', team_id: TEAM, org_id: ORG },
+            { id: PROJ_B, name: 'infra-runner', team_id: TEAM_B, org_id: ORG },
+          ],
+          next_cursor: null,
+        });
+      }
+      return prev(input, init);
+    };
+
+    const user = userEvent.setup();
+    renderApp('/api-keys?new=1');
+
+    const form = await screen.findByRole('form', { name: 'Create API key' });
+    const teamInput = within(form).getByRole('combobox', { name: 'Team' });
+    await user.click(teamInput);
+    await user.click(await screen.findByRole('option', { name: /support/ }));
+
+    await user.click(within(form).getByText('Tags and policies'));
+    const projectInput = within(form).getByRole('combobox', { name: 'Project' });
+    await user.click(projectInput);
+
+    await waitFor(() => expect(screen.queryByRole('option', { name: /support-bot/ })).not.toBeNull());
+    expect(screen.queryByRole('option', { name: /infra-runner/ })).toBeNull();
+    await user.click(screen.getByRole('option', { name: /support-bot/ }));
+    expect(projectInput).toHaveValue('support-bot');
+
+    await user.clear(teamInput);
+    await user.click(teamInput);
+    await user.click(await screen.findByRole('option', { name: /platform-eng/ }));
+
+    expect(projectInput).toHaveValue('');
+  });
+
+  it('refuses whitespace-only draft_id in McpDraftOAuth without sending an empty-segment request', async () => {
+    caller.permissions = [...(caller.permissions ?? []), 'mcp_servers:read', 'mcp_servers:write'];
+    const user = userEvent.setup();
+    renderApp('/mcp-servers?section=server_crud_import_discover_openapi');
+
+    const authForm = await screen.findByRole('form', { name: 'Authorize' });
+    await user.type(within(authForm).getByLabelText('Draft id'), '   ');
+    await user.click(within(authForm).getByRole('button', { name: 'Authorize' }));
+
+    expect(asked.some((call) => call.path.includes('/mcp-server-drafts/'))).toBe(false);
+  });
+
+  it('localizes dynamic table headers, status badges, detail keys, permissions, and setting select options in zh-CN', async () => {
+    const { resetLocaleLoaders, switchLanguage } = await import('../../i18n');
+    resetLocaleLoaders();
+    window.localStorage.clear();
+    await switchLanguage('zh-CN');
+
+    const KEY = '01ARZ3NDEKTSV4RRFFQ69G5FC9';
+    let siteDefault = 'en';
+    caller.permissions = [...(caller.permissions ?? []), 'identity_providers:read', 'ui_settings:read', 'ui_settings:write'];
+    const prev = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const url = new URL(String(input), 'http://gateway.test');
+      const reply = await prev(input, init);
+      if (url.pathname === '/ui/v1/config' && reply.ok) {
+        const cfg = (await reply.json()) as Record<string, unknown>;
+        return json({ ...cfg, default_language: siteDefault });
+      }
+      if (url.pathname === '/admin/v1/keys') {
+        return json({
+          items: [{ id: KEY, name: 'prod-key', prefix: 'abcd1234', state: 'active', team_id: TEAM, expires_at: null, version: 1 }],
+          next_cursor: null,
+        });
+      }
+      if (url.pathname === `/admin/v1/keys/${KEY}`) {
+        return json({
+          id: KEY,
+          name: 'prod-key',
+          state: 'active',
+          team_id: TEAM,
+          permissions: ['teams:read', 'teams:write'],
+          version: 1,
+        });
+      }
+      if (url.pathname === '/admin/v1/ui-settings') {
+        if ((init?.method ?? 'GET') === 'PUT') {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as { default_language?: string };
+          siteDefault = parsed.default_language ?? siteDefault;
+        }
+        return json({
+          value: { theme: 'dark', nav_visibility: [], page_access: [], banner: null, default_language: siteDefault },
+          version: 1,
+        });
+      }
+      return reply;
+    };
+
+    const user = userEvent.setup();
+    renderApp('/api-keys');
+    const table = await screen.findByRole('table');
+    const headers = within(table).getAllByRole('columnheader').map((th) => th.textContent);
+    expect(headers).toContain('名称');
+    expect(headers).toContain('团队');
+    expect(within(table).getByText('正常')).toBeVisible();
+
+    await user.click(within(table).getByRole('button', { name: /prod-key/ }));
+    const drawer = await screen.findByRole('group', { name: /prod-key/ });
+    expect(within(drawer).getByText('所属团队')).toBeVisible();
+    expect(within(drawer).getByText('读取、写入')).toBeVisible();
+    cleanup();
+
+    renderApp('/ui-theme');
+    const themeSelect = await screen.findByLabelText('配色方案');
+    expect(within(themeSelect).getByRole('option', { name: '深色' })).toHaveValue('dark');
+    cleanup();
+
+    window.localStorage.clear();
+    siteDefault = 'zh-CN';
+    await switchLanguage('zh-CN', { persist: false });
+    renderApp('/admin-panel?section=default_language');
+    const langSelect = await screen.findByRole('combobox', { name: '默认语言' });
+    const optionLabels = within(langSelect).getAllByRole('option').map((opt) => opt.textContent);
+    expect(optionLabels).toEqual(['跟随浏览器', 'English', '简体中文']);
+    await user.selectOptions(langSelect, 'en');
+    await user.click(screen.getByRole('button', { name: '保存更改' }));
+    await waitFor(() => expect(document.documentElement.lang).toBe('en'));
+  });
+
+  it('offers the gateway providers as a combobox on deployment create, edit and draft connection test', async () => {
+    const GROUP = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
+    const DEPLOYMENT = '01ARZ3NDEKTSV4RRFFQ69G5FB3';
+    caller.permissions = [...(caller.permissions ?? []), 'models:write'];
+    const baseFetch = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const reply = await baseFetch(input, init);
+      const last = asked.at(-1);
+      if (last?.path === '/admin/v1/meta/providers') {
+        return json({
+          providers: [
+            { id: 'openai', display_name: 'OpenAI', base_url: 'https://api.openai.com/v1', aliases: [] },
+            { id: 'azure_openai', display_name: 'Azure OpenAI', base_url: null, aliases: ['azure'] },
+          ],
+        });
+      }
+      if (last?.path === '/admin/v1/model-groups' && last.method === 'GET') {
+        return json({ items: [{ id: GROUP, name: 'gpt-4o', kind: 'exact', visibility: 'public', aliases: [], version: 1 }], next_cursor: null });
+      }
+      if (last?.path === '/admin/v1/deployments' && last.method === 'GET') {
+        return json({
+          items: [{ id: DEPLOYMENT, model_group_id: GROUP, provider: 'openai', upstream_model: 'gpt-4o', state: 'enabled', weight: 1, version: 1 }],
+          next_cursor: null,
+        });
+      }
+      if (last?.path === `/admin/v1/deployments/${DEPLOYMENT}` && last.method === 'GET') {
+        return new Response(
+          JSON.stringify({ id: DEPLOYMENT, model_group_id: GROUP, provider: 'openai', upstream_model: 'gpt-4o', state: 'enabled', weight: 1, version: 1 }),
+          { status: 200, headers: { 'content-type': 'application/json', etag: '"1"' } },
+        );
+      }
+      if (last?.path === '/admin/v1/deployments' && last.method === 'POST') {
+        return json({ id: DEPLOYMENT }, 201);
+      }
+      return reply;
+    };
+
+    const user = userEvent.setup();
+    renderApp('/models-and-endpoints?section=group_and_deployment_crud_enable_disable');
+    const creates = await screen.findAllByRole('button', { name: 'Create' });
+    await user.click(creates[1] as HTMLElement);
+
+    const drawer = screen.getByRole('group', { name: 'Create' });
+    const form = within(drawer).getByRole('form', { name: 'Create' });
+    const providerField = within(form).getByLabelText('Provider');
+    expect(providerField).toHaveAttribute('role', 'combobox');
+    expect(providerField).toHaveAttribute('placeholder', 'Choose one');
+
+    await user.click(providerField);
+    expect(await screen.findByRole('option', { name: /azure_openai/ })).toHaveTextContent('Azure OpenAI azure_openai, azure');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.getByRole('group', { name: 'Create' })).toBeInTheDocument();
+
+    await user.click(within(form).getByLabelText('Model group'));
+    await user.click(await screen.findByRole('option', { name: /gpt-4o/ }));
+    await user.click(providerField);
+    await user.click(await screen.findByRole('option', { name: /azure_openai/ }));
+    await user.type(within(form).getByLabelText('Address'), 'https://api.example.com');
+    await user.type(within(form).getByLabelText('Upstream model'), 'gpt-4o');
+    await user.click(within(form).getByRole('button', { name: 'Create' }));
+
+    await waitFor(() =>
+      expect(asked.find((call) => call.method === 'POST' && call.path === '/admin/v1/deployments')?.body).toMatchObject({
+        group_id: GROUP,
+        provider: 'azure_openai',
+        endpoint: { kind: 'url', base_url: 'https://api.example.com' },
+        upstream_model: 'gpt-4o',
+      }),
+    );
+
+    await user.click(await screen.findByRole('button', { name: new RegExp(`Details.*${DEPLOYMENT}`) }));
+    const saveForm = await screen.findByRole('form', { name: 'Save changes' });
+    const editProvider = within(saveForm).getByLabelText('Provider');
+    expect(editProvider).toHaveAttribute('role', 'combobox');
+    await waitFor(() => expect(editProvider).toHaveValue('OpenAI'));
+    await user.click(editProvider);
+    await waitFor(() =>
+      expect(within(within(saveForm).getByRole('listbox')).getAllByRole('option').map((el) => el.firstChild?.textContent)).toEqual(['Azure OpenAI', 'OpenAI']),
+    );
+    cleanup();
+
+    renderApp('/models-and-endpoints?section=test_connection');
+    const providerInputs = await screen.findAllByLabelText('Provider');
+    expect(providerInputs[0]).toHaveAttribute('role', 'combobox');
+  });
+
+  it('offers the provider combobox on credential allowed_provider and cost-tracking forms, but not for a subscription account, which only one provider has', async () => {
+    caller.permissions = [
+      ...(caller.permissions ?? []),
+      'credentials:write',
+      'pricing:read',
+      'pricing:write',
+      'subscription_accounts:read',
+      'subscription_accounts:write',
+    ];
+    answer('/admin/v1/meta/credential-kinds', () => json({ kinds: [] }));
+    const user = userEvent.setup();
+
+    renderApp('/models-and-endpoints?section=credentials_without_payload_readback');
+    await user.click(await screen.findByRole('button', { name: 'Create' }));
+    const allowedProvider = within(screen.getByRole('form', { name: 'Create' })).getByLabelText('Allowed provider');
+    expect(allowedProvider).toHaveAttribute('role', 'combobox');
+    expect(allowedProvider).toHaveAttribute('placeholder', 'Not set');
+    cleanup();
+
+    renderApp('/cost-tracking?section=margin_and_discount');
+    await user.click(await screen.findByRole('button', { name: 'Create' }));
+    expect(within(screen.getByRole('form', { name: 'Create' })).getByLabelText('Provider')).toHaveAttribute('role', 'combobox');
+    cleanup();
+
+    renderApp('/cost-tracking?section=cost_estimator');
+    expect(await screen.findByLabelText('Provider')).toHaveAttribute('role', 'combobox');
+    cleanup();
+
+    asked = [];
+    renderApp('/usage?section=subscription_accounts');
+    await user.click(await screen.findByRole('button', { name: 'Create' }));
+    const subProvider = within(screen.getByRole('form', { name: 'Create' })).getByLabelText('Provider');
+    expect(subProvider).not.toHaveAttribute('role', 'combobox');
+    await user.click(subProvider);
+    expect(asked.some((call) => call.path === '/admin/v1/meta/providers')).toBe(false);
+  });
 });
 
 /** What the gateway lists of its providers. */
@@ -452,7 +844,7 @@ describe('a field that names a provider', () => {
     const user = userEvent.setup();
     const { form, send } = await openForm(user);
     await user.click(await form.findByRole('combobox', { name: 'Provider' }));
-    expect(offered()).toEqual(['Anthropic anthropic', 'Any compatible server openai_like', 'Azure OpenAI azure', 'OpenAI openai']);
+    expect(offered()).toEqual(['Anthropic anthropic', 'Any compatible server openai_like', 'Azure OpenAI azure, azure_text', 'OpenAI openai, aiohttp_openai']);
 
     await user.click(screen.getByRole('option', { name: /^Azure OpenAI/ }));
     expect(form.getByLabelText('Provider')).toHaveValue('Azure OpenAI');
@@ -468,7 +860,7 @@ describe('a field that names a provider', () => {
     for (const [typed, found] of [
       ['anthro', ['Anthropic anthropic']],
       ['openai_l', ['Any compatible server openai_like']],
-      ['aiohttp', ['OpenAI openai']],
+      ['aiohttp', ['OpenAI openai, aiohttp_openai']],
     ] as const) {
       await user.clear(field);
       await user.type(field, typed);

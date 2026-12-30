@@ -31,7 +31,7 @@ const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(1);
 /// (user ruling 2026-12-06, ruling 97); sent with the last upstream error when every one left was.
 const FALLBACKS_SKIPPED_HEADER: &str = "x-litellm-fallbacks-skipped-for-capacity";
 /// 499, the status for a client that closed the connection before the answer.
-const CLIENT_CLOSED_REQUEST: StatusCode = match StatusCode::from_u16(499) {
+pub(crate) const CLIENT_CLOSED_REQUEST: StatusCode = match StatusCode::from_u16(499) {
     Ok(status) => status,
     Err(_) => StatusCode::BAD_REQUEST,
 };

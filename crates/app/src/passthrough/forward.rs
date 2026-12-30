@@ -30,6 +30,7 @@ use tokio_util::task::TaskTracker;
 use super::usage::Tap;
 use crate::admission::Ticket;
 use crate::inference::{CallAdmission, settle_with_retries};
+use crate::request_log::CarriedLog;
 
 const PROVIDER_LABEL: &str = "passthrough";
 
@@ -276,6 +277,8 @@ pub(super) struct Forward {
     forwarded: u64,
     failure: Option<io::Error>,
     tasks: TaskTracker,
+    /// The log of the request, for the settlement.
+    log: CarriedLog,
 }
 
 impl Forward {
@@ -297,6 +300,7 @@ impl Forward {
             forwarded: 0,
             failure: None,
             tasks,
+            log: CarriedLog::current(),
         }
     }
 
@@ -318,9 +322,10 @@ impl Forward {
 
     fn finish(&mut self, end: End) {
         self.body = None;
+        let log = std::mem::take(&mut self.log);
         if let Some(ledger) = self.ledger.take() {
             let charge = self.charge_of(&end);
-            self.settling = Some(self.tasks.spawn(ledger.settle(end, charge)));
+            self.settling = Some(self.tasks.spawn(log.run(ledger.settle(end, charge))));
         }
     }
 }
@@ -374,7 +379,8 @@ impl Drop for Forward {
         let end = self.cut(PartialReason::ClientCancelled);
         let charge = self.charge_of(&end);
         if tokio::runtime::Handle::try_current().is_ok() {
-            self.tasks.spawn(ledger.settle(end, charge));
+            let log = std::mem::take(&mut self.log);
+            self.tasks.spawn(log.run(ledger.settle(end, charge)));
         }
     }
 }

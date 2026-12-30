@@ -10,8 +10,10 @@ import {
   entryOf,
   headings,
   openAs,
+  openCreate,
   openRow,
   plantSecrets,
+  rowAction,
   say,
   sectionOf,
   settled,
@@ -260,6 +262,109 @@ describe('integrations', () => {
     expect(openers.map((opener) => opener.getAttribute('aria-label'))).toEqual(
       names.map((name) => `${say('actions.details')} ${name}`),
     );
+  });
+
+  const CONSENTS = '/admin/v1/plugin-consents';
+
+  /** A guardrail of the whole gateway; its id. */
+  const newGuardrail = async (name: string): Promise<string> => {
+    const body = { name, driver: 'banned_keywords', modes: ['pre_call'], params: { keywords: ['row'] } };
+    const made = await request<{ id: string }>('POST', '/admin/v1/guardrails', { body, idempotencyKey: crypto.randomUUID() });
+    return made.data.id;
+  };
+
+  /** The consents on the guardrails page, once they were read. */
+  const consentsShown = async (): Promise<HTMLElement> => {
+    const section = await sectionOf('guardrails', 'instance_crud');
+    const consents = await within(section).findByRole('region', { name: say('blocks.plugin-consents') });
+    await settled(consents);
+    return consents;
+  };
+
+  it('guardrails::an_organization_consent_is_granted_listed_and_withdrawn', async () => {
+    const name = `consent-${crypto.randomUUID()}`;
+    let target_id = '';
+    const { gateway } = await openAs('admin', 'guardrails', async () => {
+      target_id = await newGuardrail(name);
+    });
+    const { org_id } = gateway.org_admin;
+    const consents = await consentsShown();
+    expect(headings(consents)).toEqual([
+      'Organization',
+      'Target kind',
+      'Target',
+      'Data categories',
+      'Consented',
+      'Consented by',
+      say('kit.actions'),
+    ]);
+    const sent = watchWrites();
+    const user = userEvent.setup();
+    const form = await openCreate(consents);
+    fireEvent.change(within(form).getByLabelText(say('fields.org_id')), { target: { value: org_id } });
+    await user.selectOptions(within(form).getByLabelText(say('fields.target_kind')), 'guardrail');
+    // Which guardrail is chosen by its name.
+    await user.type(within(form).getByRole('combobox', { name: say('fields.target_id') }), name);
+    await user.click(await within(form).findByRole('option', { name: (text) => text.startsWith(name) }));
+    await user.type(within(form).getByLabelText(say('fields.data_categories')), 'content');
+    await user.click(within(form).getByRole('button', { name: say('actions.create') }));
+    const consent = { org_id, target_kind: 'guardrail', target_id, data_categories: ['content'] };
+    await waitFor(() => expect(sent).toEqual([{ path: CONSENTS, body: consent, ifMatch: null }]));
+
+    // Its row says of which organization and guardrail it is, by their names.
+    const row = (await within(consents).findByRole('cell', { name })).closest('tr') as HTMLElement;
+    expect(within(row).getByRole('cell', { name: say('options.target_kind.guardrail') })).toBeInTheDocument();
+    expect(within(row).getByRole('cell', { name: 'content' })).toBeInTheDocument();
+
+    await user.click(await rowAction(consents, 'delete', `${target_id} ${org_id}`));
+    expect(sent).toHaveLength(1);
+    await user.click(await screen.findByRole('button', { name: say('dialog.confirm') }));
+    await waitFor(() => expect(within(consents).queryByRole('cell', { name })).toBeNull());
+    expect(sent.slice(1)).toEqual([{ path: `${CONSENTS}/${org_id}/guardrail/${target_id}`, body: undefined, ifMatch: null }]);
+    const left = (await request<{ data: { target_id: string }[] }>('GET', CONSENTS)).data.data;
+    expect(left.filter((one) => one.target_id === target_id)).toEqual([]);
+  });
+
+  it('guardrails::a_reader_sees_the_consents_and_no_button_to_change_them', async () => {
+    const name = `read-${crypto.randomUUID()}`;
+    const lost = ['integrations:write'];
+    const asked: string[] = [];
+    await openAs('admin', 'guardrails', async ({ org_admin: { org_id } }) => {
+      const target_id = await newGuardrail(name);
+      await request('PUT', CONSENTS, { body: { org_id, target_kind: 'guardrail', target_id, data_categories: ['content'] } });
+      const live = runtime.fetch;
+      runtime.fetch = async (input, init) => {
+        const { pathname } = new URL(String(input));
+        asked.push(pathname);
+        const reply = await live(input, init);
+        if (pathname !== '/admin/v1/me') return reply;
+        const me = (await reply.json()) as { permissions: string[] };
+        return Response.json({ ...me, permissions: me.permissions.filter((one) => !lost.includes(one)) });
+      };
+    });
+    const consents = await consentsShown();
+    expect(await within(consents).findByRole('cell', { name })).toBeInTheDocument();
+    expect(within(consents).queryByRole('button', { name: say('actions.create') })).toBeNull();
+    expect(within(consents).queryAllByRole('button', { name: (text) => text.startsWith(say('kit.actions')) })).toEqual([]);
+
+    // Whoever may not read them is not shown the list, and it is not asked for.
+    cleanup();
+    lost.push('integrations:read');
+    asked.length = 0;
+    renderApp('/guardrails');
+    await settled(await sectionOf('guardrails', 'instance_crud'));
+    expect(screen.queryByRole('region', { name: say('blocks.plugin-consents') })).toBeNull();
+    expect(asked).toContain('/admin/v1/guardrails');
+    expect(asked).not.toContain(CONSENTS);
+  });
+
+  it('guardrails::the_drivers_say_which_data_they_need', async () => {
+    await openAs('admin', 'guardrails');
+    const section = await sectionOf('guardrails', 'provider_param_schema');
+    await settled(section);
+    expect(headings(section)).toContain('Data categories');
+    const row = within(section).getByRole('button', { name: `${say('actions.details')} banned_keywords` }).closest('tr');
+    expect(within(row as HTMLElement).getByRole('cell', { name: 'content' })).toBeInTheDocument();
   });
 
   it('pages_integrations::a_policy_template_is_listed_by_its_title', async () => {

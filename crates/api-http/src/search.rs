@@ -15,18 +15,17 @@ use litellm_app::error::AppError;
 use litellm_app::identity::api_auth::ApiAuthentication;
 use litellm_app::inference::search::{SearchCalls, SearchRequest};
 use litellm_domain::billing::Slot;
-use litellm_domain::ids::RequestId;
 use litellm_protocol::search::Request as SearchBody;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use ulid::Ulid;
 
 use crate::auth::credentials;
 use crate::client_ip::{TrustedProxies, request_context};
 use crate::error::{ErrorProtocol, ratelimit_headers};
 use crate::inference::{detached, fail};
 use crate::ops::json_response;
+use crate::request_log_mw::{recorded_caller, request_id_of};
 
 const ROUTE: &str = "/v1/search";
 const CALL_PATHS: [&str; 2] = ["/v1/search", "/search"];
@@ -88,10 +87,8 @@ where
         &api.identity_header_names,
         &api.webhook_header_names,
     );
-    Ok(api
-        .auth
-        .authenticate_inference(creds.as_ref(), &ctx)
-        .await?)
+    let verify = api.auth.authenticate_inference(creds.as_ref(), &ctx);
+    Ok(recorded_caller(parts, creds.as_ref(), verify).await?)
 }
 
 async fn invoke<A, S>(State(api): State<Arc<SearchApi<A, S>>>, req: Request) -> Response
@@ -133,12 +130,16 @@ where
             reason: "the request does not match the search schema".to_owned(),
         });
     };
+    let request_id = match request_id_of(&parts.extensions) {
+        Ok(request_id) => request_id,
+        Err(error) => return refused(error),
+    };
     let cancel = api.shutdown.child_token();
     let client_gone = cancel.clone().drop_guard();
     let call = SearchRequest {
         name,
         request,
-        request_id: RequestId::from_ulid(Ulid::new()),
+        request_id,
         part_index: 0,
         slot: Slot::PRIMARY,
         cancel,

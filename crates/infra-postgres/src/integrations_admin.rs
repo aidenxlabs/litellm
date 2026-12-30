@@ -706,6 +706,9 @@ impl PgIntegrations {
         .execute(&mut *tx)
         .await
         .map_err(repo_db)?;
+        bump(&mut tx, &ConfigScope::Org(consent.org))
+            .await
+            .map_err(repo_db)?;
         audit(
             &mut tx,
             entry,
@@ -743,6 +746,9 @@ impl PgIntegrations {
         if done.rows_affected() == 0 {
             return Err(RepoError::NotFound);
         }
+        bump(&mut tx, &ConfigScope::Org(org))
+            .await
+            .map_err(repo_db)?;
         audit(
             &mut tx,
             entry,

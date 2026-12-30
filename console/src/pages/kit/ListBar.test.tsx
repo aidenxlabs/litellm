@@ -570,5 +570,52 @@ describe('what a list is narrowed by, in one row', () => {
         window.matchMedia = wide;
       }
     });
+
+    it('offers gateway model providers in both a standalone provider filter and MoreFilters without requiring a ULID', async () => {
+      const baseFetch = runtime.fetch;
+      runtime.fetch = async (input, init) => {
+        const url = new URL(String(input), 'http://gateway.test');
+        if (url.pathname === '/admin/v1/meta/providers') {
+          asked.push(url.pathname);
+          return new Response(
+            JSON.stringify({
+              providers: [
+                { id: 'anthropic', display_name: 'Anthropic', base_url: 'https://api.anthropic.com', aliases: [] },
+                { id: 'azure_openai', display_name: 'Azure OpenAI', base_url: null, aliases: ['azure'] },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return baseFetch(input, init);
+      };
+
+      render(<Bar panel={{ filters: ['provider'] }} />);
+      await press('Provider');
+      expect(field('Provider')).toHaveFocus();
+      expect(field('Provider')).toHaveAttribute('role', 'combobox');
+      expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+      await userEvent.click(await screen.findByRole('option', { name: /anthropic/ }));
+      expect(now()).toEqual({ provider: 'anthropic' });
+      await waitFor(() => expect(button('Provider: anthropic')).toHaveFocus());
+      cleanup();
+
+      changed.mockClear();
+      render(<Bar panel={LOGS} />);
+      await press('More filters');
+      const providerInput = within(form()).getByLabelText('Provider');
+      expect(providerInput).toHaveAttribute('role', 'combobox');
+      await userEvent.click(providerInput);
+      await userEvent.click(await within(form()).findByRole('option', { name: /azure_openai/ }));
+      await userEvent.click(within(form()).getByRole('button', { name: 'Apply' }));
+      expect(now()).toEqual({ provider: 'azure_openai' });
+
+      await press('More filters (1)');
+      const reopenedInput = within(form()).getByLabelText('Provider');
+      await userEvent.clear(reopenedInput);
+      await userEvent.type(reopenedInput, 'legacy_retired_provider');
+      await userEvent.click(within(form()).getByRole('button', { name: 'Apply' }));
+      expect(now()).toEqual({ provider: 'legacy_retired_provider' });
+    });
   });
 });
