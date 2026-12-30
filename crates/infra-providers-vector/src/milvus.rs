@@ -22,7 +22,8 @@ use litellm_infra_providers_core::vector_search::{
 };
 use litellm_ports::provider::{
     Call, Capabilities, CostBoundProvider, DeploymentView, FrozenRequest, Provider, ProviderId,
-    ProviderResourceRef, ResolvedCredentials, UnaryResult, UpstreamError, VectorQuery,
+    ProviderOffer, ProviderResourceRef, ResolvedCredentials, UnaryResult, UpstreamError,
+    VectorQuery,
 };
 use litellm_protocol::vector_stores::{SearchRequest, SearchResponse};
 use litellm_util::secret::SecretValue;
@@ -210,6 +211,13 @@ impl MilvusAdapter {
 impl Provider for MilvusAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Milvus".to_owned(),
+            base_url: None,
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

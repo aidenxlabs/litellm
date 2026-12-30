@@ -36,8 +36,8 @@ use litellm_domain::usage::{ServiceUnit, Usage, UsageSource};
 use litellm_ports::media::MediaBody;
 use litellm_ports::provider::{
     Call, Capabilities, CostBoundProvider, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest,
-    OcrProvider, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts,
-    ResolvedCredentials, UnaryResult, UpstreamError, upstream_model_of,
+    OcrProvider, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer,
+    ProviderPorts, ResolvedCredentials, UnaryResult, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, ocr};
 use litellm_util::secret::SecretValue;
@@ -393,6 +393,13 @@ impl Provider for ReductoAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Reducto".to_owned(),
+            base_url: None,
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

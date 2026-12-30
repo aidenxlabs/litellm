@@ -389,6 +389,10 @@ impl Backend for Oci {
         PROVIDER_ID
     }
 
+    fn display_name(&self) -> &'static str {
+        "Oracle Cloud Infrastructure (OCI)"
+    }
+
     fn credentials_for(&self, _: &SecretValue) -> Option<ResolvedCredentials> {
         None
     }

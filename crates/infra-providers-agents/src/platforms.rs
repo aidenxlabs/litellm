@@ -35,7 +35,7 @@ use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
     FrozenRequest, Outcome, ParamMatrix, PriceLookup, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderPorts, ResolvedCredentials, UpstreamError, upstream_model_of,
+    ProviderOffer, ProviderPorts, ResolvedCredentials, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::agent_platforms::{
     databricks_reply, databricks_target, langflow_answer_text, langgraph_answer_text,
@@ -85,6 +85,14 @@ impl Platform {
             Platform::Langgraph => LANGGRAPH_ID,
             Platform::Langflow => LANGFLOW_ID,
             Platform::DatabricksAgent => DATABRICKS_AGENT_ID,
+        }
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Platform::Langgraph => "LangGraph",
+            Platform::Langflow => "Langflow",
+            Platform::DatabricksAgent => "Databricks agent",
         }
     }
 
@@ -332,6 +340,13 @@ fn authorize(
 impl Provider for PlatformAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(self.platform.id().to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: self.platform.display_name().to_owned(),
+            base_url: None,
+        }
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

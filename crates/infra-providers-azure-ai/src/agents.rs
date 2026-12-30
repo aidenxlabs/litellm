@@ -78,8 +78,8 @@ use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
     FrozenBody, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderPorts, ResolvedCredentials, ResponsesProvider, TokenSourceError, UpstreamError,
-    upstream_model_of,
+    ProviderOffer, ProviderPorts, ResolvedCredentials, ResponsesProvider, TokenSourceError,
+    UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{Extra, chat, responses};
 use litellm_util::secret::SecretValue;
@@ -644,6 +644,13 @@ fn responses_credentials(
 impl Provider for AzureAiAgentsAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Azure AI Foundry agents".to_owned(),
+            base_url: None,
+        }
     }
 
     /// A key is the Azure AD token the reference takes as `api_key`, sent as a bearer token.

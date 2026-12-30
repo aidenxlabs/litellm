@@ -38,8 +38,8 @@ use litellm_ports::decisions::{DecisionsCall, DecisionsCaps, DecisionsProvider};
 use litellm_ports::media::MediaBody;
 use litellm_ports::provider::{
     Call, Capabilities, CostBoundProvider, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest,
-    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, ResolvedCredentials,
-    UnaryResult, UpstreamError, upstream_model_of,
+    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    ResolvedCredentials, UnaryResult, UpstreamError, upstream_model_of,
 };
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
@@ -305,6 +305,13 @@ impl Provider for DeciderAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Strands Decider".to_owned(),
+            base_url: None,
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

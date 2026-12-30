@@ -41,7 +41,7 @@ use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
     FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderPorts, ResolvedCredentials, StreamItem, UpstreamError,
+    ProviderOffer, ProviderPorts, ResolvedCredentials, StreamItem, UpstreamError,
 };
 use litellm_protocol::a2a::{
     FAILED_STATES, TERMINAL_STATES, Unrepresentable, chat_request, message_of_chat, result_text,
@@ -355,6 +355,13 @@ fn step<S>(data: &str, state: &mut Events<S>) -> Result<Option<chat::Chunk>, Ups
 impl Provider for A2aAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "A2A agent".to_owned(),
+            base_url: None,
+        }
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

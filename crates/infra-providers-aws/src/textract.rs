@@ -26,8 +26,8 @@ use litellm_infra_providers_core::adapter::BuildError;
 use litellm_ports::media::MediaBody;
 use litellm_ports::provider::{
     Call, CostBoundProvider, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest, OcrProvider,
-    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, UnaryResult,
-    UpstreamError, upstream_model_of,
+    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    UnaryResult, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, ocr};
 use serde::Deserialize;
@@ -246,6 +246,13 @@ impl TextractAdapter {
 impl Provider for TextractAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Amazon Textract".to_owned(),
+            base_url: None,
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> litellm_ports::provider::Capabilities {

@@ -36,7 +36,8 @@ use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::provider::{
     Call, CallResult, CallerCredential, Capabilities, ChatProvider, CostBoundProvider,
     DeploymentView, FamilyPorts, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet,
-    Provider, ProviderId, ProviderPorts, ResolvedCredentials, StreamItem, UpstreamError,
+    Provider, ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials, StreamItem,
+    UpstreamError,
 };
 use litellm_protocol::a2a::unsent_params;
 use litellm_protocol::chat;
@@ -420,6 +421,13 @@ fn one_chunk(
 impl Provider for Microsoft365CopilotAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Microsoft 365 Copilot".to_owned(),
+            base_url: None,
+        }
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

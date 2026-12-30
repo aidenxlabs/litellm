@@ -16,8 +16,8 @@ use litellm_infra_providers_core::quirks::QuirkRegistry;
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CompletionProvider, CostBoundProvider,
     DeploymentView, EmbeddingsProvider, FamilyPorts, FrozenRequest, ListedModel,
-    ModelListingProvider, Protocol, Provider, ProviderId, ProviderPorts, ResolvedCredentials,
-    ResponsesProvider, UpstreamError, upstream_model_of,
+    ModelListingProvider, Protocol, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    ResolvedCredentials, ResponsesProvider, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{chat, completions, embeddings, responses};
 use litellm_util::secret::SecretValue;
@@ -32,6 +32,9 @@ const AZURE_SPEC: &str = include_str!("../specs/azure.toml");
 /// How one provider addresses a call and formats credentials.
 pub trait Scheme: Send + Sync + 'static {
     const SPEC: &'static str;
+    /// Whether every customer calls the address of the spec; it is a placeholder where each one has
+    /// a resource of its own.
+    const SHARED_ADDRESS: bool;
 
     fn base_url(
         d: &DeploymentView<'_>,
@@ -48,6 +51,7 @@ pub struct OpenAi;
 
 impl Scheme for OpenAi {
     const SPEC: &'static str = OPENAI_SPEC;
+    const SHARED_ADDRESS: bool = true;
 
     fn base_url(
         d: &DeploymentView<'_>,
@@ -67,6 +71,7 @@ pub struct Azure;
 
 impl Scheme for Azure {
     const SPEC: &'static str = AZURE_SPEC;
+    const SHARED_ADDRESS: bool = false;
 
     fn base_url(
         d: &DeploymentView<'_>,
@@ -203,6 +208,14 @@ impl<S: Scheme> Provider for Adapter<S> {
 
     fn id(&self) -> ProviderId {
         self.inner.id()
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        let of_spec = self.inner.offer();
+        ProviderOffer {
+            base_url: of_spec.base_url.filter(|_| S::SHARED_ADDRESS),
+            ..of_spec
+        }
     }
 
     fn capabilities(&self, d: &DeploymentView<'_>) -> Capabilities {

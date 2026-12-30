@@ -41,7 +41,8 @@ use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
     FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderPorts, ResolvedCredentials, TokenSourceError, UpstreamError, upstream_model_of,
+    ProviderOffer, ProviderPorts, ResolvedCredentials, TokenSourceError, UpstreamError,
+    upstream_model_of,
 };
 use litellm_protocol::chat;
 use litellm_util::secret::SecretValue;
@@ -225,6 +226,13 @@ impl AgentEngineAdapter {
 impl Provider for AgentEngineAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Vertex AI Agent Engine".to_owned(),
+            base_url: None,
+        }
     }
 
     /// A client key is a ready access token, as on Vertex AI.

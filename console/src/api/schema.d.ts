@@ -3739,6 +3739,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/v1/meta/credential-kinds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** meta: credential kinds */
+        get: operations["get_admin_v1_meta_credential_kinds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/v1/meta/providers": {
         parameters: {
             query?: never;
@@ -7705,6 +7722,37 @@ export interface components {
              */
             payload: Record<string, never>;
         };
+        /** @description The option of another field of the payload. */
+        CredentialFieldChoice: {
+            field: string;
+            option: string;
+        };
+        /**
+         * @description How a field of a payload is filled in: one line, several lines, a list of strings, values by
+         *     names of the caller's, or one of its options.
+         * @enum {string}
+         */
+        CredentialFieldInput: "text" | "long" | "list" | "pairs" | "choice";
+        /** @description A field of a credential's payload. */
+        CredentialFieldView: {
+            input: components["schemas"]["CredentialFieldInput"];
+            name: string;
+            only_with?: components["schemas"]["CredentialFieldChoice"] | null;
+            options: string[];
+            /** @description Whether a payload it applies to is refused without it. */
+            required: boolean;
+            secret: boolean;
+        };
+        /** @description A kind of credential and the fields of its payload. */
+        CredentialKindView: {
+            fields: components["schemas"]["CredentialFieldView"][];
+            kind: string;
+            /** @description Whether a credential of the kind has to name the origins it may be sent to. */
+            needs_origins: boolean;
+        };
+        CredentialKindsReply: {
+            kinds: components["schemas"]["CredentialKindView"][];
+        };
         CredentialPatchBody: {
             name?: string | null;
             /**
@@ -10251,6 +10299,10 @@ export interface components {
         /** @description A provider of the gateway and the names that stand for it. */
         ProviderView: {
             aliases: string[];
+            /** @description The address every customer of the vendor calls; none when each one has its own. */
+            base_url?: string | null;
+            /** @description The name its vendor goes by. */
+            display_name: string;
             id: string;
         };
         ProvidersReply: {
@@ -21989,6 +22041,35 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_admin_v1_meta_credential_kinds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CredentialKindsReply"];
+                };
             };
             /** @description Error */
             default: {

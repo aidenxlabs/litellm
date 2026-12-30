@@ -36,8 +36,9 @@ use litellm_ports::provider::{
     CompletionProvider, CostBoundProvider, CountTokensProvider, DeploymentView, EmbeddingsProvider,
     FamilyPorts, FilesProvider, FrozenBody, FrozenRequest, ImagesProvider, ListedModel,
     MessagesProvider, ModelFlags, ModelListingProvider, ModerationsProvider, OcrProvider, Outcome,
-    ParamMatrix, PriceLookup, Protocol, Provider, ProviderId, ProviderPorts, RerankProvider,
-    ResolvedCredentials, ResponsesProvider, StreamItem, UpstreamError, VideoProvider,
+    ParamMatrix, PriceLookup, Protocol, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    RerankProvider, ResolvedCredentials, ResponsesProvider, StreamItem, UpstreamError,
+    VideoProvider,
 };
 use litellm_ports::search::SearchProvider;
 use litellm_protocol::{Extra, Nullable, chat, completions, embeddings, messages, responses};
@@ -2029,6 +2030,15 @@ impl Provider for CompatAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(self.upstream.spec.spec().id.clone())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        let compiled = &self.upstream.spec;
+        let spec = compiled.spec();
+        ProviderOffer {
+            display_name: spec.display_name.clone().unwrap_or_else(|| spec.id.clone()),
+            base_url: compiled.deployment_base_url(None).ok().map(String::from),
+        }
     }
 
     fn caller_credential(&self) -> litellm_ports::provider::CallerCredential {

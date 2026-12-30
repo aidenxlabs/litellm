@@ -1091,6 +1091,100 @@ pub struct CredentialCreateBody {
     #[doc = "The JSON document of the kind; accepted here and never returned."]
     pub payload: crate::Secret<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
 }
+#[doc = "The option of another field of the payload."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct CredentialFieldChoice {
+    pub field: ::std::string::String,
+    pub option: ::std::string::String,
+}
+#[doc = "How a field of a payload is filled in: one line, several lines, a list of strings, values by\nnames of the caller's, or one of its options."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum CredentialFieldInput {
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "long")]
+    Long,
+    #[serde(rename = "list")]
+    List,
+    #[serde(rename = "pairs")]
+    Pairs,
+    #[serde(rename = "choice")]
+    Choice,
+}
+impl ::std::fmt::Display for CredentialFieldInput {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Text => f.write_str("text"),
+            Self::Long => f.write_str("long"),
+            Self::List => f.write_str("list"),
+            Self::Pairs => f.write_str("pairs"),
+            Self::Choice => f.write_str("choice"),
+        }
+    }
+}
+impl ::std::str::FromStr for CredentialFieldInput {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "text" => Ok(Self::Text),
+            "long" => Ok(Self::Long),
+            "list" => Ok(Self::List),
+            "pairs" => Ok(Self::Pairs),
+            "choice" => Ok(Self::Choice),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for CredentialFieldInput {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CredentialFieldInput {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "A field of a credential's payload."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct CredentialFieldView {
+    pub input: CredentialFieldInput,
+    pub name: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub only_with: ::std::option::Option<CredentialFieldChoice>,
+    pub options: ::std::vec::Vec<::std::string::String>,
+    #[doc = "Whether a payload it applies to is refused without it."]
+    pub required: bool,
+    pub secret: bool,
+}
+#[doc = "A kind of credential and the fields of its payload."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct CredentialKindView {
+    pub fields: ::std::vec::Vec<CredentialFieldView>,
+    pub kind: ::std::string::String,
+    #[doc = "Whether a credential of the kind has to name the origins it may be sent to."]
+    pub needs_origins: bool,
+}
+#[doc = "`CredentialKindsReply`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct CredentialKindsReply {
+    pub kinds: ::std::vec::Vec<CredentialKindView>,
+}
 #[doc = "`CredentialPatchBody`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
 pub struct CredentialPatchBody {
@@ -4491,6 +4585,11 @@ pub struct ProviderPatchBody {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct ProviderView {
     pub aliases: ::std::vec::Vec<::std::string::String>,
+    #[doc = "The address every customer of the vendor calls; none when each one has its own."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub base_url: ::std::option::Option<::std::string::String>,
+    #[doc = "The name its vendor goes by."]
+    pub display_name: ::std::string::String,
     pub id: ::std::string::String,
 }
 #[doc = "`ProvidersReply`"]
@@ -6418,4 +6517,30 @@ pub struct WorkflowRunView {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct WorkflowRunViewData {
     pub data: ::std::vec::Vec<WorkflowRunView>,
+}
+#[doc = " Error types."]
+pub mod error {
+    #[doc = r" Error from a `TryFrom` or `FromStr` implementation."]
+    pub struct ConversionError(::std::borrow::Cow<'static, str>);
+    impl ::std::error::Error for ConversionError {}
+    impl ::std::fmt::Display for ConversionError {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> Result<(), ::std::fmt::Error> {
+            ::std::fmt::Display::fmt(&self.0, f)
+        }
+    }
+    impl ::std::fmt::Debug for ConversionError {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> Result<(), ::std::fmt::Error> {
+            ::std::fmt::Debug::fmt(&self.0, f)
+        }
+    }
+    impl From<&'static str> for ConversionError {
+        fn from(value: &'static str) -> Self {
+            Self(value.into())
+        }
+    }
+    impl From<String> for ConversionError {
+        fn from(value: String) -> Self {
+            Self(value.into())
+        }
+    }
 }

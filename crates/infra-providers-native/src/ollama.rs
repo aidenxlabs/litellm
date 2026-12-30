@@ -42,8 +42,8 @@ use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CompletionProvider, CostBoundProvider,
     DeploymentView, EmbeddingsProvider, FrozenBody, FrozenRequest, ListedModel,
     ModelListingProvider, Outcome, ParamMatrix, PriceLookup, Protocol, ProtocolSet, Provider,
-    ProviderId, ProviderPorts, ResolvedCredentials, StreamItem, UnaryResult, UpstreamError,
-    upstream_model_of,
+    ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials, StreamItem, UnaryResult,
+    UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, chat, completions, embeddings};
 use litellm_util::secret::SecretValue;
@@ -1402,6 +1402,13 @@ impl Provider for OllamaAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Ollama".to_owned(),
+            base_url: None,
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

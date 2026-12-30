@@ -34,8 +34,8 @@ use litellm_ports::media::{MediaBody, bound_inputs};
 use litellm_ports::provider::{
     AudioProvider, Call, CallResult, Capabilities, CostBoundProvider, DeploymentView, FamilyPorts,
     FrozenBody, FrozenRequest, Outcome, ParamMatrix, PriceLookup, Protocol, ProtocolSet, Provider,
-    ProviderId, ProviderPorts, ResolvedCredentials, UnaryResult, Upload, UploadPart, UpstreamError,
-    upstream_model_of,
+    ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials, UnaryResult, Upload, UploadPart,
+    UpstreamError, upstream_model_of,
 };
 use litellm_protocol::audio;
 use litellm_util::secret::SecretValue;
@@ -741,6 +741,13 @@ impl RivaAdapter {
 impl Provider for RivaAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "NVIDIA Riva".to_owned(),
+            base_url: None,
+        }
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

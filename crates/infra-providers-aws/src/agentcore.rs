@@ -50,7 +50,8 @@ use litellm_infra_providers_core::exchange::{malformed, sent_failure};
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
     FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderPorts, ResolvedCredentials, UnaryResult, UpstreamError, upstream_model_of,
+    ProviderOffer, ProviderPorts, ResolvedCredentials, UnaryResult, UpstreamError,
+    upstream_model_of,
 };
 use litellm_ports::search::SearchProvider;
 use litellm_protocol::a2a::result_text;
@@ -452,6 +453,13 @@ impl Provider for AgentCoreAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Amazon Bedrock AgentCore".to_owned(),
+            base_url: None,
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

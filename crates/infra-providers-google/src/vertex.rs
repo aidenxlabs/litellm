@@ -29,7 +29,7 @@ use litellm_ports::provider::{
     CostBoundProvider, CountTokensProvider, DeploymentView, EmbeddingsProvider, FamilyPorts,
     FilesProvider, FineTuningProvider, FrozenBody, FrozenRequest, GeminiGenerateProvider,
     ImagesProvider, InteractionsProvider, MessagesProvider, NoBetaPlacements, Outcome, ParamMatrix,
-    Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, RerankProvider,
+    Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, RerankProvider,
     ResolvedCredentials, UpstreamError, VectorStoresProvider, VideoProvider, upstream_model_of,
 };
 use litellm_ports::session::{RealtimeProvider, SessionOpen, SocketDialer, UpstreamSession};
@@ -864,6 +864,13 @@ impl Provider for VertexAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Google Vertex AI".to_owned(),
+            base_url: None,
+        }
     }
 
     /// Messages to Claude also takes the nested keys Anthropic documents (user ruling 122).

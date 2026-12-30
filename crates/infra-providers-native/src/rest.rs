@@ -34,8 +34,8 @@ use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CompletionProvider, CostBoundProvider,
     DeploymentView, EmbeddingsProvider, FrozenBody, FrozenRequest, Outcome, ParamMatrix,
-    PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, ResolvedCredentials,
-    UpstreamError, upstream_model_of,
+    PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    ResolvedCredentials, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, chat, completions, embeddings};
 use litellm_util::secret::SecretValue;
@@ -523,6 +523,14 @@ pub struct Embedded {
 /// How one prompt becomes one upstream exchange.
 pub trait Backend: Send + Sync {
     fn id(&self) -> &'static str;
+
+    /// The name its vendor goes by.
+    fn display_name(&self) -> &'static str;
+
+    /// The address every customer of the vendor calls; `None` when each one has its own.
+    fn public_address(&self) -> Option<&'static str> {
+        None
+    }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials>;
 
@@ -1210,6 +1218,13 @@ impl Provider for PromptAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(self.backend.id().to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: self.backend.display_name().to_owned(),
+            base_url: self.backend.public_address().map(str::to_owned),
+        }
     }
 
     /// An embeddings call takes the keys the backend declares for the model (user ruling 122);

@@ -24,7 +24,7 @@ use litellm_ports::media::{MediaBody, bound_inputs};
 use litellm_ports::provider::{
     AudioProvider, Call, CallResult, Capabilities, CostBoundProvider, DeploymentView, FamilyPorts,
     FrozenBody, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderPorts, UnaryResult, Upload, UpstreamError, upstream_model_of,
+    ProviderOffer, ProviderPorts, UnaryResult, Upload, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::audio;
 use serde_json::{Map, Value, json};
@@ -307,6 +307,13 @@ impl PollyAdapter {
 impl Provider for PollyAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Amazon Polly".to_owned(),
+            base_url: None,
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

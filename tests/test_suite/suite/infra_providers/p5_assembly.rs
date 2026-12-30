@@ -1,7 +1,7 @@
 //! How the family crates assemble their adapters (plan P5 Task 8): what each `all` registers, and
 //! that a provider added beside them needs nothing from the server's wiring.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use litellm_domain::cost::bound::{Unboundable, UpperBound};
@@ -258,6 +258,57 @@ fn the_family_crates_register_every_native_provider_and_every_compat_spec() {
         .collect();
     assert!(expected.len() > native.len());
     assert_eq!(ids(&registry), expected);
+}
+
+/// What the console lists a provider by: its vendor's name, never only the id the gateway keys it by.
+#[test]
+fn every_provider_offers_a_name_and_a_compat_one_what_its_spec_says() {
+    let specs = builtin_specs();
+    let registry = server_registry();
+    let mut unnamed = Vec::new();
+    for id in registry.ids() {
+        let offer = registry.get(id).unwrap().provider().offer();
+        match specs.iter().find(|spec| spec.spec().id == id.0) {
+            Some(spec) => {
+                let named = spec.spec().display_name.as_ref();
+                assert_eq!(Some(&offer.display_name), named, "{id}");
+                let own = spec.deployment_base_url(None).ok().map(String::from);
+                assert_eq!(offer.base_url, own, "{id}");
+            }
+            None if offer.display_name == id.0 => unnamed.push(id.0.clone()),
+            None => {}
+        }
+    }
+    assert_eq!(unnamed, Vec::<String>::new());
+}
+
+/// An address is offered only where every customer calls the same one, and as the adapter joins its
+/// paths to it. Azure's spec holds a placeholder and Bedrock's address is of one region.
+#[test]
+fn a_native_provider_offers_an_address_only_when_every_customer_calls_the_same() {
+    let specs = builtin_specs();
+    let registry = server_registry();
+    let offered: BTreeMap<String, String> = registry
+        .ids()
+        .filter(|id| !specs.iter().any(|spec| spec.spec().id == id.0))
+        .filter_map(|id| {
+            let address = registry.get(id)?.provider().offer().base_url?;
+            Some((id.0.clone(), address))
+        })
+        .collect();
+    let expected = [
+        ("anthropic", "https://api.anthropic.com"),
+        ("anthropic_text", "https://api.anthropic.com"),
+        ("cohere", "https://api.cohere.com"),
+        ("gemini", "https://generativelanguage.googleapis.com"),
+        ("gigachat", "https://gigachat.devices.sberbank.ru/api/v1"),
+        ("manus", "https://api.manus.im"),
+        ("nlp_cloud", "https://api.nlpcloud.io/v1"),
+        ("openai", "https://api.openai.com/v1"),
+        ("predibase", "https://serving.app.predibase.com"),
+    ]
+    .map(|(id, address)| (id.to_owned(), address.to_owned()));
+    assert_eq!(offered, BTreeMap::from(expected));
 }
 
 /// The server's AWS token source serves a stored `aws` credential to the providers of

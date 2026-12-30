@@ -83,10 +83,14 @@ impl ProviderDirectory for Directory {
         vec![
             ProviderEntry {
                 id: "ollama".to_owned(),
+                display_name: "Ollama".to_owned(),
+                base_url: None,
                 aliases: Vec::new(),
             },
             ProviderEntry {
                 id: "openai".to_owned(),
+                display_name: "OpenAI".to_owned(),
+                base_url: Some("https://api.openai.com/v1".to_owned()),
                 aliases: vec!["aiohttp_openai".to_owned()],
             },
         ]

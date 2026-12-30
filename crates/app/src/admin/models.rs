@@ -1358,14 +1358,19 @@ impl ProviderDirectory for RegistryDirectory {
     fn providers(&self) -> Vec<ProviderEntry> {
         self.registry
             .ids()
-            .map(|id| ProviderEntry {
-                id: id.0.clone(),
-                aliases: self
-                    .aliases
-                    .iter()
-                    .filter(|(_, target)| *target == id)
-                    .map(|(name, _)| name.clone())
-                    .collect(),
+            .filter_map(|id| {
+                let offer = self.registry.get(id)?.provider().offer();
+                Some(ProviderEntry {
+                    id: id.0.clone(),
+                    display_name: offer.display_name,
+                    base_url: offer.base_url,
+                    aliases: self
+                        .aliases
+                        .iter()
+                        .filter(|(_, target)| *target == id)
+                        .map(|(name, _)| name.clone())
+                        .collect(),
+                })
             })
             .collect()
     }

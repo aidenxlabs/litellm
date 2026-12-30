@@ -9,7 +9,7 @@ use axum::extract::{Path, Request, State};
 use axum::response::Response;
 use axum::routing::get;
 use litellm_app::admin::credentials::{CredentialDraft, CredentialMeta, CredentialsFlows};
-use litellm_domain::credential::CredentialKind;
+use litellm_domain::credential::{CredentialKind, PayloadField, PayloadInput};
 use litellm_domain::ids::{CredentialId, OrgId};
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
@@ -40,6 +40,7 @@ where
                 .delete(remove::<Au, C>),
         )
         .route("/admin/v1/credentials/{id}/usage", get(usage::<Au, C>))
+        .route("/admin/v1/meta/credential-kinds", get(kinds))
         .with_state(Group {
             auth,
             service,
@@ -218,6 +219,42 @@ async fn usage<Au: AdminAuthority, C: CredentialsFlows>(
     })))
 }
 
+/// What a form for a credential asks for, by its kind.
+async fn kinds(_caller: AdminCaller) -> Response {
+    ok(&shape(&CredentialKindsReply {
+        kinds: CredentialKind::ALL.map(kind_view).into(),
+    }))
+}
+
+fn kind_view(kind: CredentialKind) -> CredentialKindView {
+    CredentialKindView {
+        kind: kind.name().to_owned(),
+        needs_origins: kind.needs_origins(),
+        fields: kind.payload_fields().iter().map(field_view).collect(),
+    }
+}
+
+fn field_view(field: &PayloadField) -> CredentialFieldView {
+    let (input, options): (_, &[&str]) = match field.input {
+        PayloadInput::Text => (CredentialFieldInput::Text, &[]),
+        PayloadInput::Long => (CredentialFieldInput::Long, &[]),
+        PayloadInput::List => (CredentialFieldInput::List, &[]),
+        PayloadInput::Pairs => (CredentialFieldInput::Pairs, &[]),
+        PayloadInput::Choice(options) => (CredentialFieldInput::Choice, options),
+    };
+    CredentialFieldView {
+        name: field.name.to_owned(),
+        input,
+        required: field.required,
+        secret: field.secret,
+        options: options.iter().map(|option| (*option).to_owned()).collect(),
+        only_with: field.only_with.map(|(of, option)| CredentialFieldChoice {
+            field: of.to_owned(),
+            option: option.to_owned(),
+        }),
+    }
+}
+
 /// Credential metadata; a reply never carries the payload.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct CredentialView {
@@ -243,4 +280,50 @@ pub struct CredentialUsageView {
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct CredentialUsageReply {
     pub items: Vec<CredentialUsageView>,
+}
+
+/// How a field of a payload is filled in: one line, several lines, a list of strings, values by
+/// names of the caller's, or one of its options.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialFieldInput {
+    Text,
+    Long,
+    List,
+    Pairs,
+    Choice,
+}
+
+/// The option of another field of the payload.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct CredentialFieldChoice {
+    pub field: String,
+    pub option: String,
+}
+
+/// A field of a credential's payload.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct CredentialFieldView {
+    pub name: String,
+    pub input: CredentialFieldInput,
+    /// Whether a payload it applies to is refused without it.
+    pub required: bool,
+    pub secret: bool,
+    pub options: Vec<String>,
+    /// The option the field applies to; a payload with another one is refused with it.
+    pub only_with: Option<CredentialFieldChoice>,
+}
+
+/// A kind of credential and the fields of its payload.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct CredentialKindView {
+    pub kind: String,
+    /// Whether a credential of the kind has to name the origins it may be sent to.
+    pub needs_origins: bool,
+    pub fields: Vec<CredentialFieldView>,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct CredentialKindsReply {
+    pub kinds: Vec<CredentialKindView>,
 }

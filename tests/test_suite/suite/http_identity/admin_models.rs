@@ -18,6 +18,7 @@ use litellm_app::admin::settings::SettingsAdmin;
 use litellm_app::admin::tenancy::Tenancy;
 use litellm_app::secrets::{CredentialService, PlaintextCache};
 use litellm_domain::authz::Role;
+use litellm_domain::credential::CredentialKind;
 use litellm_infra_http::{HttpAgentOutbound, HttpClients, HttpConfig};
 use litellm_infra_postgres::admin_models::PgModelAdminRepo;
 use litellm_infra_postgres::credentials::PgCredentialRepo;
@@ -69,10 +70,14 @@ impl ProviderDirectory for Directory {
         vec![
             ProviderEntry {
                 id: "ollama".to_owned(),
+                display_name: "Ollama".to_owned(),
+                base_url: None,
                 aliases: Vec::new(),
             },
             ProviderEntry {
                 id: "openai".to_owned(),
+                display_name: "OpenAI".to_owned(),
+                base_url: Some("https://api.openai.com/v1".to_owned()),
                 aliases: vec!["aiohttp_openai".to_owned()],
             },
         ]
@@ -992,6 +997,18 @@ async fn meta_providers_lists_aliases_without_a_second_adapter_entry() {
         "an alias has no entry of its own"
     );
     assert_eq!(providers[1]["aliases"], json!(["aiohttp_openai"]));
+    // What a form shows of each, and the address it starts with where there is one.
+    let offered: Vec<_> = providers
+        .iter()
+        .map(|p| (&p["display_name"], &p["base_url"]))
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            (&json!("Ollama"), &Value::Null),
+            (&json!("OpenAI"), &json!("https://api.openai.com/v1")),
+        ]
+    );
     // The route needs a signed-in caller.
     let anonymous = super::Req::get("/admin/v1/meta/providers")
         .send(&rig.app)
@@ -1000,6 +1017,52 @@ async fn meta_providers_lists_aliases_without_a_second_adapter_entry() {
     let fields = get(&rig, &c.member, "/admin/v1/meta/routing-fields").await;
     assert_eq!(fields.status, StatusCode::OK);
     assert_eq!(fields.body["fallbacks"]["max_chain_len"], 5);
+}
+
+/// A form for a credential has the fields the gateway names for its kind.
+#[tokio::test]
+async fn meta_credential_kinds_describe_the_payload_of_every_kind() {
+    let rig = AdminRig::new("models_http_kinds").await;
+    let c = cast(&rig).await;
+    let uri = "/admin/v1/meta/credential-kinds";
+    let reply = get(&rig, &c.member, uri).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let kinds = reply.body["kinds"].as_array().unwrap();
+    let names: Vec<&str> = kinds.iter().map(|k| k["kind"].as_str().unwrap()).collect();
+    assert_eq!(names, CredentialKind::ALL.map(|kind| kind.name()));
+    let of = |name: &str| kinds.iter().find(|k| k["kind"] == name).unwrap();
+    assert_eq!(
+        of("azure_client_secret"),
+        &json!({
+            "kind": "azure_client_secret",
+            "needs_origins": false,
+            "fields": [
+                {"name": "tenant_id", "input": "text", "required": true, "secret": false, "options": [], "only_with": null},
+                {"name": "client_id", "input": "text", "required": true, "secret": false, "options": [], "only_with": null},
+                {"name": "client_secret", "input": "text", "required": true, "secret": true, "options": [], "only_with": null},
+                {
+                    "name": "cloud", "input": "choice", "required": false, "secret": false,
+                    "options": ["public", "us_government", "china"], "only_with": null,
+                },
+            ],
+        })
+    );
+    assert_eq!(
+        of("workload_identity")["fields"][3],
+        json!({
+            "name": "federation_rule_id", "input": "text", "required": true, "secret": false,
+            "options": [], "only_with": {"field": "provider", "option": "anthropic"},
+        })
+    );
+    let bound: Vec<&str> = kinds
+        .iter()
+        .filter(|k| k["needs_origins"] == true)
+        .map(|k| k["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(bound, ["integration_secret", "webhook_url"]);
+    // The route needs a signed-in caller.
+    let anonymous = super::Req::get(uri).send(&rig.app).await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 }
 
 /// A resource that exists but is not the caller's and one that does not exist answer alike: reads

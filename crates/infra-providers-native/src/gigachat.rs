@@ -45,6 +45,8 @@ use crate::rest::{
 };
 
 pub const PROVIDER_ID: &str = "gigachat";
+/// The address every customer of the vendor calls.
+const API_BASE: &str = "https://gigachat.devices.sberbank.ru/api/v1";
 /// Deployment parameter: extra PEM trust roots for the deployment's origin, global deployments only.
 pub const PARAM_CA_PEM: &str = "ca_pem";
 const JSON: &str = "application/json";
@@ -173,6 +175,14 @@ fn generation(reply: Reply) -> Result<Generation, UpstreamError> {
 impl Backend for GigaChat {
     fn id(&self) -> &'static str {
         PROVIDER_ID
+    }
+
+    fn display_name(&self) -> &'static str {
+        "GigaChat"
+    }
+
+    fn public_address(&self) -> Option<&'static str> {
+        Some(API_BASE)
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

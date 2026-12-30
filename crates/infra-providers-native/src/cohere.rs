@@ -41,8 +41,8 @@ use litellm_ports::clock::Clock;
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView,
     EmbeddingsProvider, FrozenBody, FrozenRequest, Outcome, ParamMatrix, PriceLookup, Protocol,
-    ProtocolSet, Provider, ProviderId, ProviderPorts, ResolvedCredentials, StreamItem,
-    UpstreamError, upstream_model_of,
+    ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials,
+    StreamItem, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, chat, embeddings};
 use litellm_util::secret::SecretValue;
@@ -51,6 +51,8 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 pub const PROVIDER_ID: &str = "cohere";
+/// The address every customer of the vendor calls.
+const API_BASE: &str = "https://api.cohere.com";
 /// Most texts one embed call may carry (the v2 reference).
 pub const EMBED_MAX_BATCH: u32 = 96;
 /// Largest non-streaming response body read.
@@ -1402,6 +1404,13 @@ impl Provider for CohereAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Cohere".to_owned(),
+            base_url: Some(API_BASE.to_owned()),
+        }
     }
 
     /// An OCR call takes the one option Cohere Parse reads (user ruling 122); the other protocols

@@ -314,6 +314,7 @@ pub const OPS: &[Op] = &[
     Op { id: "delete_admin_v1_memories_id", method: "DELETE", path: "/admin/v1/memories/{id}" },
     Op { id: "get_admin_v1_memories_id", method: "GET", path: "/admin/v1/memories/{id}" },
     Op { id: "put_admin_v1_memories_id", method: "PUT", path: "/admin/v1/memories/{id}" },
+    Op { id: "get_admin_v1_meta_credential_kinds", method: "GET", path: "/admin/v1/meta/credential-kinds" },
     Op { id: "get_admin_v1_meta_providers", method: "GET", path: "/admin/v1/meta/providers" },
     Op { id: "get_admin_v1_meta_roles", method: "GET", path: "/admin/v1/meta/roles" },
     Op { id: "get_admin_v1_meta_routing_fields", method: "GET", path: "/admin/v1/meta/routing-fields" },

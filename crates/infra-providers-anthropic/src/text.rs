@@ -48,8 +48,8 @@ use litellm_infra_providers_core::stream::{Frame, sse_frames};
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CompletionProvider, CostBoundProvider,
     DeploymentView, FrozenBody, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet,
-    Provider, ProviderId, ProviderPorts, ResolvedCredentials, StreamItem, UpstreamError,
-    upstream_model_of,
+    Provider, ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials, StreamItem,
+    UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, chat, completions};
 use litellm_util::secret::SecretValue;
@@ -653,6 +653,13 @@ impl Provider for AnthropicTextAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Anthropic text completions".to_owned(),
+            base_url: Some(crate::API_BASE.to_owned()),
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

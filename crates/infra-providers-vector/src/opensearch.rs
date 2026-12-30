@@ -23,7 +23,7 @@ use litellm_infra_providers_core::vector_search::{
 use litellm_ports::clock::Clock;
 use litellm_ports::provider::{
     Call, Capabilities, CostBoundProvider, DeploymentView, FrozenRequest, Provider, ProviderId,
-    ProviderResourceRef, UnaryResult, UpstreamError, VectorQuery,
+    ProviderOffer, ProviderResourceRef, UnaryResult, UpstreamError, VectorQuery,
 };
 use litellm_protocol::vector_stores::{SearchRequest, SearchResponse};
 use serde::Deserialize;
@@ -240,6 +240,13 @@ impl OpenSearchAdapter {
 impl Provider for OpenSearchAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "OpenSearch".to_owned(),
+            base_url: None,
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

@@ -353,6 +353,8 @@ async fn providers<Au: AdminAuthority, M: ModelsFlows>(
             .iter()
             .map(|p| ProviderView {
                 id: shape(&p.id),
+                display_name: p.display_name.clone(),
+                base_url: p.base_url.clone(),
                 aliases: shape(&p.aliases),
             })
             .collect(),
@@ -408,6 +410,10 @@ pub struct ModelGroupView {
 pub struct ProviderView {
     #[schema(value_type = String)]
     pub id: Value,
+    /// The name its vendor goes by.
+    pub display_name: String,
+    /// The address every customer of the vendor calls; none when each one has its own.
+    pub base_url: Option<String>,
     #[schema(value_type = Vec<String>)]
     pub aliases: Value,
 }

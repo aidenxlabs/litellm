@@ -30,7 +30,7 @@ use litellm_ports::provider::{
     BetaPlacements, Call, CallResult, Capabilities, ChatProvider, CostBoundProvider,
     CountTokensProvider, DeploymentView, EmbeddingsProvider, FamilyPorts, FrozenRequest,
     ImageStreamEvent, ImagesProvider, MessagesProvider, ModelListingProvider, OcrProvider,
-    Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, RerankProvider,
+    Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, RerankProvider,
     ResolvedCredentials, ResponsesProvider, UnaryResult, Upload, UpstreamError,
     VectorStoresProvider, upstream_model_of,
 };
@@ -520,6 +520,13 @@ impl Provider for AzureAiAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Azure AI Foundry".to_owned(),
+            base_url: None,
+        }
     }
 
     /// The keys of a protocol are the ones the spec that serves it on this deployment takes

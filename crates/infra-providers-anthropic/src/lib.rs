@@ -45,7 +45,7 @@ use litellm_ports::provider::{
     BetaPlacements, Call, CallResult, Capabilities, ChatProvider, CostBoundProvider,
     CountTokensProvider, DeploymentView, FrozenBody, FrozenRequest, MessagesProvider,
     ModelListingProvider, ParamMatrix, PriceLookup, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderPorts, ResolvedCredentials, UpstreamError, upstream_model_of,
+    ProviderOffer, ProviderPorts, ResolvedCredentials, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{chat as chat_wire, messages as messages_wire};
 use litellm_util::secret::SecretValue;
@@ -54,6 +54,8 @@ use serde_json::Value;
 use url::Url;
 
 pub const PROVIDER_ID: &str = "anthropic";
+/// The address every customer of the vendor calls.
+pub(crate) const API_BASE: &str = "https://api.anthropic.com";
 /// The `anthropic-version` a deployment without an `anthropic_version` parameter sends.
 pub const DEFAULT_API_VERSION: &str = "2023-06-01";
 /// Deployment parameter: the `anthropic-version` the deployment sends, `YYYY-MM-DD`. It is never
@@ -397,6 +399,13 @@ impl Provider for AnthropicAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Anthropic".to_owned(),
+            base_url: Some(API_BASE.to_owned()),
+        }
     }
 
     fn capabilities(&self, d: &DeploymentView<'_>) -> Capabilities {

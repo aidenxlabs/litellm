@@ -166,6 +166,10 @@ impl Backend for Sagemaker {
         PROVIDER_ID
     }
 
+    fn display_name(&self) -> &'static str {
+        "Amazon SageMaker"
+    }
+
     fn credentials_for(&self, _: &SecretValue) -> Option<ResolvedCredentials> {
         None
     }

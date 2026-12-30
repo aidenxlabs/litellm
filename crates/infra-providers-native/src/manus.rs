@@ -49,8 +49,9 @@ use litellm_ports::clock::IdGen;
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, CostBoundProvider, Created, DeleteOutcome, DeploymentView,
     FamilyPorts, FilesProvider, FrozenRequest, Outcome, ParamMatrix, PriceLookup, Protocol,
-    ProtocolSet, Provider, ProviderFuture, ProviderId, ProviderPorts, ProviderResourceRef,
-    ResolvedCredentials, ResponsesProvider, StreamItem, Upload, UpstreamError, upstream_model_of,
+    ProtocolSet, Provider, ProviderFuture, ProviderId, ProviderOffer, ProviderPorts,
+    ProviderResourceRef, ResolvedCredentials, ResponsesProvider, StreamItem, Upload, UpstreamError,
+    upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, files, responses};
 use litellm_util::secret::SecretValue;
@@ -672,6 +673,13 @@ impl FilesProvider for ManusAdapter {
 impl Provider for ManusAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Manus".to_owned(),
+            base_url: Some(MANUS_API_BASE.to_owned()),
+        }
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

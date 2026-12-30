@@ -74,11 +74,31 @@ fn registry_directory_lists_each_provider_with_its_own_aliases() {
     let listed: Vec<(String, Vec<String>)> = directory()
         .providers()
         .into_iter()
-        .map(|ProviderEntry { id, aliases }| (id, aliases))
+        .map(|ProviderEntry { id, aliases, .. }| (id, aliases))
         .collect();
     assert_eq!(
         listed,
         [("mistral".to_owned(), vec!["mistral_alt".to_owned()])]
+    );
+}
+
+/// What a form offers of a provider is what its adapter says of it.
+#[test]
+fn registry_directory_lists_what_each_adapter_offers() {
+    let spec = BASE.replace(
+        "id = \"mistral\"",
+        "id = \"mistral\"\ndisplay_name = \"Mistral AI\"",
+    );
+    let registry = ProviderRegistry::new([adapter(&spec).ports()]).unwrap();
+    let listed = RegistryDirectory::new(Arc::new(registry), BTreeMap::new()).providers();
+    assert_eq!(
+        listed,
+        [ProviderEntry {
+            id: "mistral".to_owned(),
+            display_name: "Mistral AI".to_owned(),
+            base_url: Some("https://api.acme.test/v1".to_owned()),
+            aliases: Vec::new(),
+        }]
     );
 }
 

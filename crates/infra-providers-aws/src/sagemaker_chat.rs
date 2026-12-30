@@ -44,7 +44,7 @@ use litellm_domain::usage::{Usage, UsageSource};
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView, FamilyPorts,
     FrozenBody, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderPorts, ResolvedCredentials, UpstreamError, upstream_model_of,
+    ProviderOffer, ProviderPorts, ResolvedCredentials, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::chat;
 use serde_json::{Map, Value, json};
@@ -123,6 +123,13 @@ impl Variant {
         match self {
             Variant::Chat => CHAT_ID,
             Variant::Nova => NOVA_ID,
+        }
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Variant::Chat => "Amazon SageMaker chat",
+            Variant::Nova => "Amazon SageMaker Nova",
         }
     }
 
@@ -516,6 +523,13 @@ impl Dialect for PayloadStream {
 impl Provider for SagemakerChatAdapter {
     fn id(&self) -> ProviderId {
         ProviderId(self.variant.id().to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: self.variant.display_name().to_owned(),
+            base_url: None,
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

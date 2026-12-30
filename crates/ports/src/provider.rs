@@ -645,9 +645,27 @@ pub enum CallerCredential {
     DelegatedOauth,
 }
 
+/// What an administrator chooses a provider by, and what a new deployment of it starts with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderOffer {
+    /// The vendor's name for it.
+    pub display_name: String,
+    /// The address every customer of the vendor calls, as the adapter joins its paths to it. `None`
+    /// where each customer has an address of its own.
+    pub base_url: Option<String>,
+}
+
 pub trait Provider: Send + Sync {
     fn id(&self) -> ProviderId;
     fn capabilities(&self, d: &DeploymentView<'_>) -> Capabilities;
+
+    /// An adapter that names nothing is known by its id.
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: self.id().0,
+            base_url: None,
+        }
+    }
 
     /// The client keys outside a protocol type's own fields that this adapter takes in a
     /// `protocol` request on `d` (user ruling 122): top-level names, and nested ones as dotted
@@ -1844,6 +1862,10 @@ impl JoinedProvider {
 impl Provider for JoinedProvider {
     fn id(&self) -> ProviderId {
         self.base.id()
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        self.base.offer()
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

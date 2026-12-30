@@ -317,6 +317,9 @@ pub trait DeploymentProbe: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderEntry {
     pub id: String,
+    pub display_name: String,
+    /// The address every customer of the provider calls, when there is one.
+    pub base_url: Option<String>,
     pub aliases: Vec<String>,
 }
 

@@ -418,6 +418,10 @@ impl Backend for Watsonx {
         PROVIDER_ID
     }
 
+    fn display_name(&self) -> &'static str {
+        "IBM watsonx.ai"
+    }
+
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {
         Some(bearer(key))
     }
@@ -511,6 +515,10 @@ impl Backend for Watsonx {
 impl Backend for WatsonxText {
     fn id(&self) -> &'static str {
         TEXT_PROVIDER_ID
+    }
+
+    fn display_name(&self) -> &'static str {
+        "IBM watsonx.ai text"
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

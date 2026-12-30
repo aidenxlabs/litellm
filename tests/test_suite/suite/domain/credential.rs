@@ -1,10 +1,15 @@
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use litellm_domain::UnknownVariant;
 use litellm_domain::credential::{
-    AzureCloud, CredentialError, CredentialKind, CredentialPayload, WorkloadProvider,
-    check_webhook_origin, credential_aad, parse_payload, validate_allowed_origins,
-    validate_keypair_pem, validate_scope,
+    ApiKeyPayload, AwsPayload, AzureClientSecretPayload, AzureCloud, CredentialError,
+    CredentialKind, CredentialPayload, DatabricksOauthPayload, GcpServiceAccountPayload,
+    GdchServiceAccountPayload, IbmIamPayload, IdentitySecretPayload, IntegrationSecretPayload,
+    OauthClientCredentialsPayload, OauthDevicePayload, OauthPrivateKeyPayload, OciApiKeyPayload,
+    PayloadField, PayloadInput, SamlSpKeypairPayload, TlsClientPayload, WebhookUrlPayload,
+    WorkloadIdentityPayload, WorkloadProvider, check_webhook_origin, credential_aad, parse_payload,
+    validate_allowed_origins, validate_keypair_pem, validate_scope,
 };
 use litellm_domain::ids::{CredentialId, OrgId, UserId};
 use litellm_domain::scope::ConfigScope;
@@ -359,6 +364,200 @@ const MINIMAL: [(CredentialKind, &str); 17] = [
         r#"{"url":"https://hooks.slack.com/services/T0/B0/whk-1"}"#,
     ),
 ];
+
+/// The names between backquotes in what serde answers to a name it does not know, but for that one.
+fn known_to<T: serde::de::DeserializeOwned>(unknown: &str) -> BTreeSet<String> {
+    let refusal = serde_json::from_str::<T>(unknown).err().unwrap();
+    let text = refusal.to_string();
+    text.split('`')
+        .skip(3)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The fields the payload of `kind` is read into.
+fn read_fields(kind: CredentialKind) -> BTreeSet<String> {
+    let doc = r#"{"no such field":0}"#;
+    match kind {
+        CredentialKind::ApiKey | CredentialKind::AzureApiKey => known_to::<ApiKeyPayload>(doc),
+        CredentialKind::Aws => known_to::<AwsPayload>(doc),
+        CredentialKind::GcpServiceAccount => known_to::<GcpServiceAccountPayload>(doc),
+        CredentialKind::AzureClientSecret => known_to::<AzureClientSecretPayload>(doc),
+        CredentialKind::OauthDevice => known_to::<OauthDevicePayload>(doc),
+        CredentialKind::OauthClientCredentials => known_to::<OauthClientCredentialsPayload>(doc),
+        CredentialKind::IbmIam => known_to::<IbmIamPayload>(doc),
+        CredentialKind::OciApiKey => known_to::<OciApiKeyPayload>(doc),
+        CredentialKind::GdchServiceAccount => known_to::<GdchServiceAccountPayload>(doc),
+        CredentialKind::WorkloadIdentity => known_to::<WorkloadIdentityPayload>(doc),
+        CredentialKind::IntegrationSecret => known_to::<IntegrationSecretPayload>(doc),
+        CredentialKind::TlsClient => known_to::<TlsClientPayload>(doc),
+        CredentialKind::DatabricksOauth => known_to::<DatabricksOauthPayload>(doc),
+        CredentialKind::IdentitySecret => known_to::<IdentitySecretPayload>(doc),
+        CredentialKind::SamlSpKeypair => known_to::<SamlSpKeypairPayload>(doc),
+        CredentialKind::OauthPrivateKey => known_to::<OauthPrivateKeyPayload>(doc),
+        CredentialKind::WebhookUrl => known_to::<WebhookUrlPayload>(doc),
+    }
+}
+
+#[test]
+fn the_fields_named_for_a_kind_are_the_ones_its_payload_is_read_into() {
+    for kind in CredentialKind::ALL {
+        let named: Vec<&str> = kind.payload_fields().iter().map(|f| f.name).collect();
+        let distinct: BTreeSet<String> = named.iter().map(|n| (*n).to_owned()).collect();
+        assert_eq!(distinct, read_fields(kind), "{}", kind.name());
+        assert_eq!(
+            distinct.len(),
+            named.len(),
+            "{} names one twice",
+            kind.name()
+        );
+    }
+}
+
+/// What a form sends for `field` of `kind`: something that is found again where it is shown.
+fn filled(kind: CredentialKind, field: &PayloadField, chosen: &str) -> serde_json::Value {
+    let marked = format!("given-{}", field.name.replace('_', "-"));
+    match (field.input, kind, field.name) {
+        (PayloadInput::Choice(_), ..) => chosen.into(),
+        (PayloadInput::List, ..) => serde_json::json!([marked]),
+        (PayloadInput::Pairs, ..) => serde_json::json!({ "token": marked }),
+        (_, CredentialKind::SamlSpKeypair, "private_key_pem") => pkcs8_pem(&p256_key()).into(),
+        (_, CredentialKind::SamlSpKeypair, _) => CHAIN.into(),
+        (.., "token_endpoint" | "iam_endpoint" | "host" | "url") => {
+            format!("https://{marked}.example/x").into()
+        }
+        (.., "token_file") => format!("/{marked}").into(),
+        (PayloadInput::Text | PayloadInput::Long, ..) => marked.into(),
+    }
+}
+
+/// The payload of `kind` with the fields that apply beside the option `chosen` and that `keep` keeps.
+fn payload_of(
+    kind: CredentialKind,
+    chosen: &str,
+    keep: impl Fn(&PayloadField) -> bool,
+) -> Result<CredentialPayload, CredentialError> {
+    let doc: serde_json::Map<String, serde_json::Value> = kind
+        .payload_fields()
+        .iter()
+        .filter(|field| field.only_with.is_none_or(|(_, option)| option == chosen))
+        .filter(|field| keep(field))
+        .map(|field| (field.name.to_owned(), filled(kind, field, chosen)))
+        .collect();
+    parse(kind, &serde_json::Value::Object(doc).to_string())
+}
+
+/// Every option of the kind's choices; one that is none for a kind without a choice.
+fn options_of(kind: CredentialKind) -> Vec<&'static str> {
+    let options: Vec<&str> = kind
+        .payload_fields()
+        .iter()
+        .filter_map(|field| match field.input {
+            PayloadInput::Choice(options) => Some(options),
+            PayloadInput::Text | PayloadInput::Long | PayloadInput::List | PayloadInput::Pairs => {
+                None
+            }
+        })
+        .flatten()
+        .copied()
+        .collect();
+    if options.is_empty() {
+        vec![""]
+    } else {
+        options
+    }
+}
+
+#[test]
+fn a_payload_is_taken_with_its_required_fields_and_refused_without_one_of_them() {
+    for kind in CredentialKind::ALL {
+        assert!(!kind.payload_fields().is_empty(), "{}", kind.name());
+        for chosen in options_of(kind) {
+            let at = format!("{} {chosen}", kind.name());
+            payload_of(kind, chosen, |_| true).unwrap_or_else(|e| panic!("{at}: {e}"));
+            payload_of(kind, chosen, |f| f.required)
+                .unwrap_or_else(|e| panic!("{at}, required only: {e}"));
+            for field in kind.payload_fields() {
+                let applies = field.only_with.is_none_or(|(_, option)| option == chosen);
+                if field.required && applies {
+                    let without = payload_of(kind, chosen, |f| f.required && f.name != field.name);
+                    assert!(without.is_err(), "{at} without {}", field.name);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_field_of_another_choice_is_refused() {
+    let kind = CredentialKind::WorkloadIdentity;
+    let bound: Vec<&PayloadField> = kind
+        .payload_fields()
+        .iter()
+        .filter(|field| field.only_with.is_some())
+        .collect();
+    assert_eq!(bound.len(), 4, "{bound:?}");
+    for (own, other) in [
+        (ANTHROPIC_WORKLOAD, "openai"),
+        (OPENAI_WORKLOAD, "anthropic"),
+    ] {
+        for field in &bound {
+            let Some((by, option)) = field.only_with else {
+                continue;
+            };
+            assert_eq!(by, "provider");
+            if option == other {
+                let mut doc: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(own).unwrap();
+                doc.insert(field.name.to_owned(), "x".into());
+                let refused = parse(kind, &serde_json::Value::Object(doc).to_string());
+                assert!(refused.is_err(), "{} beside {own}", field.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_choice_has_every_option_the_payload_takes() {
+    let listed = |kind| options_of(kind).into_iter().map(str::to_owned).collect();
+    let clouds: BTreeSet<String> = listed(CredentialKind::AzureClientSecret);
+    assert_eq!(clouds, known_to::<AzureCloud>(r#""no such cloud""#));
+    let providers: BTreeSet<String> = listed(CredentialKind::WorkloadIdentity);
+    assert_eq!(
+        providers,
+        known_to::<WorkloadProvider>(r#""no such provider""#)
+    );
+}
+
+/// A form hides exactly what the gateway itself never shows of a payload.
+#[test]
+fn a_field_is_secret_when_the_payload_does_not_show_it() {
+    for kind in CredentialKind::ALL {
+        for chosen in options_of(kind) {
+            let shown = format!("{:?}", payload_of(kind, chosen, |_| true).unwrap());
+            for field in kind.payload_fields() {
+                let marked = match (kind, field.name) {
+                    (CredentialKind::SamlSpKeypair, "certificate_chain_pem") => {
+                        "MAMCAQA".to_owned()
+                    }
+                    (CredentialKind::SamlSpKeypair, _) => "PRIVATE KEY".to_owned(),
+                    (_, name) => format!("given-{}", name.replace('_', "-")),
+                };
+                let applies = field.only_with.is_none_or(|(_, option)| option == chosen);
+                if applies && !matches!(field.input, PayloadInput::Choice(_)) {
+                    assert_eq!(
+                        shown.contains(&marked),
+                        !field.secret,
+                        "{} {}",
+                        kind.name(),
+                        field.name
+                    );
+                }
+            }
+        }
+    }
+}
 
 #[test]
 fn each_kind_parses_minimal_payload() {

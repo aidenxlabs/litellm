@@ -750,6 +750,10 @@ impl Backend for ScaleDown {
         PROVIDER_ID
     }
 
+    fn display_name(&self) -> &'static str {
+        "ScaleDown"
+    }
+
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {
         Some(header_credentials("x-api-key", key.expose().to_owned()))
     }

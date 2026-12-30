@@ -22,7 +22,8 @@ use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, DeploymentView,
     EmbeddingsProvider, FrozenRequest, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider,
-    ProviderId, ProviderPorts, ResolvedCredentials, UpstreamError, upstream_model_of,
+    ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials, UpstreamError,
+    upstream_model_of,
 };
 use litellm_protocol::generate_content::{
     Blob, Content, FunctionCall, GenerationConfig, Part, ThinkingConfig, Tool,
@@ -40,6 +41,8 @@ use crate::{
 };
 
 pub const PROVIDER_ID: &str = "gemini";
+/// The address every customer of the vendor calls.
+const API_BASE: &str = "https://generativelanguage.googleapis.com";
 /// The header that carries the API key.
 pub const API_KEY_HEADER: &str = "x-goog-api-key";
 /// What a Gemini thought signature leaves the adapter with; one without it is never replayed.
@@ -1422,6 +1425,13 @@ impl Provider for GeminiAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Google AI Studio (Gemini)".to_owned(),
+            base_url: Some(API_BASE.to_owned()),
+        }
     }
 
     /// A transcription model serves transcriptions (through the Interactions API) only.

@@ -175,6 +175,10 @@ impl Backend for Sap {
         PROVIDER_ID
     }
 
+    fn display_name(&self) -> &'static str {
+        "SAP Generative AI Hub"
+    }
+
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {
         Some(header_credentials(
             "authorization",

@@ -44,6 +44,8 @@ impl ProviderDirectory for Directory {
             .into_iter()
             .map(|id| ProviderEntry {
                 id: id.to_owned(),
+                display_name: id.to_owned(),
+                base_url: None,
                 aliases: Vec::new(),
             })
             .collect()

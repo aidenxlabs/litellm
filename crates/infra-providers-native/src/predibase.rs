@@ -37,6 +37,8 @@ use crate::rest::{
 };
 
 pub const PROVIDER_ID: &str = "predibase";
+/// The address every customer of the vendor calls.
+const API_BASE: &str = "https://serving.app.predibase.com";
 /// Deployment parameter: the Predibase tenant the model is served under.
 pub const PARAM_TENANT_ID: &str = "tenant_id";
 const JSON: &str = "application/json";
@@ -119,6 +121,14 @@ fn parameters(job: &Job<'_>, cap: u64) -> Result<Value, UpstreamError> {
 impl Backend for Predibase {
     fn id(&self) -> &'static str {
         PROVIDER_ID
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Predibase"
+    }
+
+    fn public_address(&self) -> Option<&'static str> {
+        Some(API_BASE)
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

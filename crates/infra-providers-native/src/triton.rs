@@ -128,6 +128,10 @@ impl Backend for Triton {
         PROVIDER_ID
     }
 
+    fn display_name(&self) -> &'static str {
+        "NVIDIA Triton"
+    }
+
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {
         Some(header_credentials(
             "authorization",

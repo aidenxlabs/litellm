@@ -96,6 +96,10 @@ impl Backend for Petals {
         PROVIDER_ID
     }
 
+    fn display_name(&self) -> &'static str {
+        "Petals"
+    }
+
     fn credentials_for(&self, _: &SecretValue) -> Option<ResolvedCredentials> {
         Some(ResolvedCredentials::None)
     }

@@ -29,9 +29,9 @@ use litellm_ports::provider::{
     AssistantsProvider, AudioProvider, BatchesProvider, Call, CancelAck, Capabilities,
     ContainersProvider, Created, DeleteOutcome, DeploymentView, EvalsProvider, FamilyPorts,
     FilesProvider, FineTuningProvider, ImagesProvider, JobPoll, ModerationsProvider, ParamMatrix,
-    PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderJobRef, ProviderPorts,
-    ProviderResourceRef, ResolvedCredentials, StreamItem, UpstreamError, VectorStoresProvider,
-    VideoProvider,
+    PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderJobRef, ProviderOffer,
+    ProviderPorts, ProviderResourceRef, ResolvedCredentials, StreamItem, UpstreamError,
+    VectorStoresProvider, VideoProvider,
 };
 use litellm_ports::session::{RealtimeProvider, SocketDialer};
 use litellm_util::secret::SecretValue;
@@ -91,6 +91,14 @@ impl Flavor {
             Flavor::OpenAi => crate::OPENAI_ID,
             Flavor::Azure => crate::AZURE_ID,
             Flavor::PgVector => crate::PG_VECTOR_ID,
+        }
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Flavor::OpenAi => "OpenAI",
+            Flavor::Azure => "Azure OpenAI",
+            Flavor::PgVector => "pgvector",
         }
     }
 }
@@ -174,6 +182,14 @@ impl OpenAiFamilies {
 impl Provider for OpenAiFamilies {
     fn id(&self) -> ProviderId {
         ProviderId(self.flavor.id().to_owned())
+    }
+
+    /// The address of OpenAI is offered by the adapter that holds its spec.
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: self.flavor.display_name().to_owned(),
+            base_url: None,
+        }
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

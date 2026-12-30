@@ -82,6 +82,190 @@ impl CredentialKind {
     }
 }
 
+/// How a field of a payload is filled in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadInput {
+    /// One line.
+    Text,
+    /// Several lines: a PEM block or a file.
+    Long,
+    /// A list of strings.
+    List,
+    /// Values by names the caller chooses.
+    Pairs,
+    /// One of these.
+    Choice(&'static [&'static str]),
+}
+
+/// One field of the payload of a credential kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PayloadField {
+    pub name: &'static str,
+    pub input: PayloadInput,
+    /// Whether a payload it applies to is refused without it.
+    pub required: bool,
+    pub secret: bool,
+    /// The choice, a field and its option, that the field applies to; a payload with another option
+    /// is refused with it.
+    pub only_with: Option<(&'static str, &'static str)>,
+}
+
+impl PayloadField {
+    const fn new(name: &'static str, input: PayloadInput) -> PayloadField {
+        PayloadField {
+            name,
+            input,
+            required: true,
+            secret: false,
+            only_with: None,
+        }
+    }
+
+    const fn optional(self) -> PayloadField {
+        PayloadField {
+            required: false,
+            ..self
+        }
+    }
+
+    const fn secret(self) -> PayloadField {
+        PayloadField {
+            secret: true,
+            ..self
+        }
+    }
+
+    const fn only_with(self, field: &'static str, option: &'static str) -> PayloadField {
+        PayloadField {
+            only_with: Some((field, option)),
+            ..self
+        }
+    }
+}
+
+const API_KEY_FIELDS: &[PayloadField] =
+    &[PayloadField::new("api_key", PayloadInput::Text).secret()];
+const AWS_FIELDS: &[PayloadField] = &[
+    PayloadField::new("access_key_id", PayloadInput::Text).optional(),
+    PayloadField::new("secret_access_key", PayloadInput::Text)
+        .secret()
+        .optional(),
+    PayloadField::new("session_token", PayloadInput::Text)
+        .secret()
+        .optional(),
+    PayloadField::new("role_arn", PayloadInput::Text).optional(),
+    PayloadField::new("external_id", PayloadInput::Text).optional(),
+];
+const GCP_SERVICE_ACCOUNT_FIELDS: &[PayloadField] =
+    &[
+        PayloadField::new("service_account_json", PayloadInput::Long)
+            .secret()
+            .optional(),
+    ];
+const AZURE_CLIENT_SECRET_FIELDS: &[PayloadField] = &[
+    PayloadField::new("tenant_id", PayloadInput::Text),
+    PayloadField::new("client_id", PayloadInput::Text),
+    PayloadField::new("client_secret", PayloadInput::Text).secret(),
+    PayloadField::new(
+        "cloud",
+        PayloadInput::Choice(&["public", "us_government", "china"]),
+    )
+    .optional(),
+];
+const OAUTH_DEVICE_FIELDS: &[PayloadField] = &[
+    PayloadField::new("client_id", PayloadInput::Text),
+    PayloadField::new("token_endpoint", PayloadInput::Text),
+    PayloadField::new("scopes", PayloadInput::List),
+];
+const OAUTH_CLIENT_CREDENTIALS_FIELDS: &[PayloadField] = &[
+    PayloadField::new("token_endpoint", PayloadInput::Text),
+    PayloadField::new("client_id", PayloadInput::Text),
+    PayloadField::new("client_secret", PayloadInput::Text).secret(),
+    PayloadField::new("scope", PayloadInput::Text).optional(),
+];
+const IBM_IAM_FIELDS: &[PayloadField] = &[
+    PayloadField::new("api_key", PayloadInput::Text).secret(),
+    PayloadField::new("iam_endpoint", PayloadInput::Text).optional(),
+];
+const OCI_API_KEY_FIELDS: &[PayloadField] = &[
+    PayloadField::new("tenancy_ocid", PayloadInput::Text),
+    PayloadField::new("user_ocid", PayloadInput::Text),
+    PayloadField::new("fingerprint", PayloadInput::Text),
+    PayloadField::new("private_key_pem", PayloadInput::Long).secret(),
+];
+const GDCH_SERVICE_ACCOUNT_FIELDS: &[PayloadField] = &[
+    PayloadField::new("service_account_json", PayloadInput::Long).secret(),
+    PayloadField::new("audience", PayloadInput::Text),
+];
+const WORKLOAD_IDENTITY_FIELDS: &[PayloadField] = &[
+    PayloadField::new("provider", PayloadInput::Choice(&["anthropic", "openai"])),
+    PayloadField::new("audience", PayloadInput::Text),
+    PayloadField::new("token_file", PayloadInput::Text),
+    PayloadField::new("federation_rule_id", PayloadInput::Text).only_with("provider", "anthropic"),
+    PayloadField::new("organization_id", PayloadInput::Text).only_with("provider", "anthropic"),
+    PayloadField::new("workspace_id", PayloadInput::Text)
+        .only_with("provider", "anthropic")
+        .optional(),
+    PayloadField::new("identity_provider_id", PayloadInput::Text).only_with("provider", "openai"),
+    PayloadField::new("service_account_id", PayloadInput::Text),
+];
+const INTEGRATION_SECRET_FIELDS: &[PayloadField] =
+    &[PayloadField::new("values", PayloadInput::Pairs).secret()];
+const TLS_CLIENT_FIELDS: &[PayloadField] = &[
+    PayloadField::new("certificate_pem", PayloadInput::Long),
+    PayloadField::new("private_key_pem", PayloadInput::Long).secret(),
+];
+const DATABRICKS_OAUTH_FIELDS: &[PayloadField] = &[
+    PayloadField::new("host", PayloadInput::Text),
+    PayloadField::new("client_id", PayloadInput::Text),
+    PayloadField::new("client_secret", PayloadInput::Text).secret(),
+];
+const IDENTITY_SECRET_FIELDS: &[PayloadField] =
+    &[PayloadField::new("secret", PayloadInput::Text).secret()];
+const SAML_SP_KEYPAIR_FIELDS: &[PayloadField] = &[
+    PayloadField::new("private_key_pem", PayloadInput::Long).secret(),
+    PayloadField::new("certificate_chain_pem", PayloadInput::Long),
+];
+const OAUTH_PRIVATE_KEY_FIELDS: &[PayloadField] = &[
+    PayloadField::new("private_key_pem", PayloadInput::Long).secret(),
+    PayloadField::new("key_id", PayloadInput::Text).optional(),
+];
+const WEBHOOK_URL_FIELDS: &[PayloadField] =
+    &[PayloadField::new("url", PayloadInput::Text).secret()];
+
+impl CredentialKind {
+    /// The fields of the kind's payload, in the order a form asks for them.
+    pub fn payload_fields(self) -> &'static [PayloadField] {
+        match self {
+            CredentialKind::ApiKey | CredentialKind::AzureApiKey => API_KEY_FIELDS,
+            CredentialKind::Aws => AWS_FIELDS,
+            CredentialKind::GcpServiceAccount => GCP_SERVICE_ACCOUNT_FIELDS,
+            CredentialKind::AzureClientSecret => AZURE_CLIENT_SECRET_FIELDS,
+            CredentialKind::OauthDevice => OAUTH_DEVICE_FIELDS,
+            CredentialKind::OauthClientCredentials => OAUTH_CLIENT_CREDENTIALS_FIELDS,
+            CredentialKind::IbmIam => IBM_IAM_FIELDS,
+            CredentialKind::OciApiKey => OCI_API_KEY_FIELDS,
+            CredentialKind::GdchServiceAccount => GDCH_SERVICE_ACCOUNT_FIELDS,
+            CredentialKind::WorkloadIdentity => WORKLOAD_IDENTITY_FIELDS,
+            CredentialKind::IntegrationSecret => INTEGRATION_SECRET_FIELDS,
+            CredentialKind::TlsClient => TLS_CLIENT_FIELDS,
+            CredentialKind::DatabricksOauth => DATABRICKS_OAUTH_FIELDS,
+            CredentialKind::IdentitySecret => IDENTITY_SECRET_FIELDS,
+            CredentialKind::SamlSpKeypair => SAML_SP_KEYPAIR_FIELDS,
+            CredentialKind::OauthPrivateKey => OAUTH_PRIVATE_KEY_FIELDS,
+            CredentialKind::WebhookUrl => WEBHOOK_URL_FIELDS,
+        }
+    }
+
+    /// Whether a credential of the kind has to name the origins it may be sent to.
+    pub fn needs_origins(self) -> bool {
+        matches!(
+            self,
+            CredentialKind::IntegrationSecret | CredentialKind::WebhookUrl
+        )
+    }
+}
+
 impl FromStr for CredentialKind {
     type Err = UnknownVariant;
 
@@ -422,10 +606,7 @@ pub fn validate_allowed_origins(
     kind: CredentialKind,
     origins: &[String],
 ) -> Result<(), CredentialError> {
-    let integration = matches!(
-        kind,
-        CredentialKind::IntegrationSecret | CredentialKind::WebhookUrl
-    );
+    let integration = kind.needs_origins();
     if integration && origins.is_empty() {
         return Err(CredentialError::OriginsRequired);
     }

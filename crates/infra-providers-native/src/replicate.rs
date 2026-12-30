@@ -151,6 +151,10 @@ impl Backend for Replicate {
         PROVIDER_ID
     }
 
+    fn display_name(&self) -> &'static str {
+        "Replicate"
+    }
+
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {
         Some(header_credentials(
             "authorization",

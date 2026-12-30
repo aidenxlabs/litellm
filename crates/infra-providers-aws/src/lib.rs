@@ -59,8 +59,8 @@ use litellm_ports::provider::{
     AudioProvider, BatchesProvider, BetaPlacements, Call, CallResult, Capabilities, ChatProvider,
     CountTokensProvider, DeploymentView, EmbeddingsProvider, FamilyPorts, FilesProvider,
     ImagesProvider, MessagesProvider, ModelListingProvider, NoBetaPlacements, ParamMatrix,
-    PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, RerankProvider,
-    ResolvedCredentials, ResponsesProvider, UnaryResult, Upload, UpstreamError,
+    PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
+    RerankProvider, ResolvedCredentials, ResponsesProvider, UnaryResult, Upload, UpstreamError,
     VectorStoresProvider, signature_family, upstream_model_of,
 };
 use litellm_ports::session::RealtimeProvider;
@@ -409,6 +409,13 @@ impl Provider for BedrockAdapter {
 
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER_ID.to_owned())
+    }
+
+    fn offer(&self) -> ProviderOffer {
+        ProviderOffer {
+            display_name: "Amazon Bedrock".to_owned(),
+            base_url: None,
+        }
     }
 
     fn capabilities(&self, d: &DeploymentView<'_>) -> Capabilities {

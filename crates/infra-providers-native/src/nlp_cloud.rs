@@ -34,6 +34,8 @@ use crate::rest::{
 };
 
 pub const PROVIDER_ID: &str = "nlp_cloud";
+/// The address every customer of the vendor calls.
+const API_BASE: &str = "https://api.nlpcloud.io/v1";
 const JSON: &str = "application/json";
 const SUPPORTED: [&str; 6] = [
     "max_tokens",
@@ -99,6 +101,14 @@ fn body(job: &Job<'_>) -> Result<Value, UpstreamError> {
 impl Backend for NlpCloud {
     fn id(&self) -> &'static str {
         PROVIDER_ID
+    }
+
+    fn display_name(&self) -> &'static str {
+        "NLP Cloud"
+    }
+
+    fn public_address(&self) -> Option<&'static str> {
+        Some(API_BASE)
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

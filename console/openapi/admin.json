@@ -13610,6 +13610,37 @@
         }
       }
     },
+    "/admin/v1/meta/credential-kinds": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "meta: credential kinds",
+        "operationId": "get_admin_v1_meta_credential_kinds",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialKindsReply"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/v1/meta/providers": {
       "get": {
         "tags": [
@@ -29519,6 +29550,114 @@
         },
         "additionalProperties": false
       },
+      "CredentialFieldChoice": {
+        "type": "object",
+        "description": "The option of another field of the payload.",
+        "required": [
+          "field",
+          "option"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "option": {
+            "type": "string"
+          }
+        }
+      },
+      "CredentialFieldInput": {
+        "type": "string",
+        "description": "How a field of a payload is filled in: one line, several lines, a list of strings, values by\nnames of the caller's, or one of its options.",
+        "enum": [
+          "text",
+          "long",
+          "list",
+          "pairs",
+          "choice"
+        ]
+      },
+      "CredentialFieldView": {
+        "type": "object",
+        "description": "A field of a credential's payload.",
+        "required": [
+          "name",
+          "input",
+          "required",
+          "secret",
+          "options"
+        ],
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/CredentialFieldInput"
+          },
+          "name": {
+            "type": "string"
+          },
+          "only_with": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CredentialFieldChoice",
+                "description": "The option the field applies to; a payload with another one is refused with it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Whether a payload it applies to is refused without it."
+          },
+          "secret": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CredentialKindView": {
+        "type": "object",
+        "description": "A kind of credential and the fields of its payload.",
+        "required": [
+          "kind",
+          "needs_origins",
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialFieldView"
+            }
+          },
+          "kind": {
+            "type": "string"
+          },
+          "needs_origins": {
+            "type": "boolean",
+            "description": "Whether a credential of the kind has to name the origins it may be sent to."
+          }
+        }
+      },
+      "CredentialKindsReply": {
+        "type": "object",
+        "required": [
+          "kinds"
+        ],
+        "properties": {
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialKindView"
+            }
+          }
+        }
+      },
       "CredentialPatchBody": {
         "type": "object",
         "properties": {
@@ -39683,6 +39822,7 @@
         "description": "A provider of the gateway and the names that stand for it.",
         "required": [
           "id",
+          "display_name",
           "aliases"
         ],
         "properties": {
@@ -39691,6 +39831,17 @@
             "items": {
               "type": "string"
             }
+          },
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address every customer of the vendor calls; none when each one has its own."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "The name its vendor goes by."
           },
           "id": {
             "type": "string"
