@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO spend_rollups (scope_type, scope_id, period_type, period_start, resource_kind, resource_id, provider,\n                                                cost, metered_only_cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, requests)\n                     SELECT scope_type, scope_id, period_type, period_start, resource_kind, $2, provider,\n                            cost, metered_only_cost, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, requests\n                       FROM spend_rollups WHERE scope_type = 'team' AND scope_id = $1 AND period_type = 'day'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2efe4f3b09bcbd6a612bd3dd287f3ebc54a2d73090cbe9d41cde3725e3a53706"
+}

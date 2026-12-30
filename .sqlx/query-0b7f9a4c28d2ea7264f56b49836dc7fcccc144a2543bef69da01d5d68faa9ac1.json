@@ -1,0 +1,141 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT request_id, (started_at AT TIME ZONE 'UTC')::date::text AS \"day!\", http_status,\n                  outcome, cost_display, duration_ms, usage_summary, team_id, key_id,\n                  provider, tool_name\n             FROM request_logs ORDER BY started_at, request_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "request_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "request_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "day!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "http_status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "http_status"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "outcome",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "cost_display",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "cost_display"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "duration_ms",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "duration_ms"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "usage_summary",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "usage_summary"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "team_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "team_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "key_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "key_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "tool_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "request_logs",
+            "name": "tool_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "0b7f9a4c28d2ea7264f56b49836dc7fcccc144a2543bef69da01d5d68faa9ac1"
+}

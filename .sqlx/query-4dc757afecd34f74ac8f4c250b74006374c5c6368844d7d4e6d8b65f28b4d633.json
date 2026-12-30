@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM spend_rollups WHERE scope_type = 'team' AND scope_id = $1 AND period_type = 'day'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4dc757afecd34f74ac8f4c250b74006374c5c6368844d7d4e6d8b65f28b4d633"
+}

@@ -1,0 +1,177 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT scope_type, scope_id, period_type, period_start::text AS \"start!\", resource_kind,\n                  resource_id, provider, cost, metered_only_cost, input_tokens, output_tokens,\n                  cache_read_tokens, cache_write_tokens, requests\n             FROM spend_rollups",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "scope_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "scope_type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "scope_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "scope_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "period_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "period_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "start!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "resource_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "resource_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "resource_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "resource_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "cost",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "cost"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "metered_only_cost",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "metered_only_cost"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "input_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "input_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "output_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "output_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "cache_read_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "cache_read_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "cache_write_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "cache_write_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "requests",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "spend_rollups",
+            "name": "requests"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "41e811ccabdc26e408aeeaf3e0b7e49f2e37199a8b0eaec9ae3c78c402a43235"
+}
