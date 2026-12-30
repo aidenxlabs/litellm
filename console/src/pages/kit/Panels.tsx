@@ -28,8 +28,8 @@ import { ColumnPicker, ListBar, PAGE_SIZES, PageBar, Shortcuts, isNarrowed, useH
 import type { PageSize } from './ListBar';
 import { openAddress, readAddress, writeAddress } from './listAddress';
 import type { Addressed, ListState } from './listAddress';
-import { ObjectPicker, WHOLE_ID, addsMember, fieldText, listNeeds, objectKindOf, useObjectNames, withValue } from './ObjectPicker';
-import type { ObjectKind } from './ObjectPicker';
+import { ObjectPicker, WHOLE_ID, addsMember, fieldText, listNeeds, objectKindOf, useObjectNames, useProviders, withValue } from './ObjectPicker';
+import type { ObjectKind, Provider } from './ObjectPicker';
 import { SecretOnce } from './SecretOnce';
 import { SectionScope, SettingForm, isConflict, useUnsaved } from './SettingForm';
 import { readAt } from './settingDraft';
@@ -37,6 +37,7 @@ import { useLoad } from './useLoad';
 import { blockTitle, isThere, leadPanel } from './types';
 import type {
   Field,
+  FieldType,
   Filter,
   FormPanel,
   LinkPanel,
@@ -53,7 +54,7 @@ import type {
   UploadPanel,
 } from './types';
 import { windowQuery } from './window';
-import { FieldError, applies, fillPath, isEmail, isSecret, pathParams, perform, prefill, rowBody, versionOf, withUsers } from './write';
+import { FieldError, applicable, applies, documentOf, fieldsIn, fillPath, isEmail, isSecret, pathParams, perform, prefill, rowBody, versionOf, withUsers } from './write';
 import type { Read, Values } from './write';
 import { WidgetView } from '../widgets/WidgetView';
 
@@ -213,6 +214,8 @@ function FieldInput({
   kind = objectKindOf(field.name),
   members = false,
   byEmail = false,
+  providers,
+  beside = {},
 }: {
   field: Field;
   value: string;
@@ -222,16 +225,20 @@ function FieldInput({
   perLine?: boolean;
   /** Said of the field, under it. */
   note?: string | undefined;
-  /** What it holds the id of, where more than its name says so. */
-  kind?: ObjectKind | undefined;
+  /** What it holds the id of, where more than its name says so; null for what is no id of the gateway. */
+  kind?: ObjectKind | null | undefined;
   /** Whether it is a team that somebody is to be added to. */
   members?: boolean;
   /** Whether the email of a user is taken too. */
   byEmail?: boolean;
-}) {
+  /** The providers a `provider` is one of, once they are read. */
+  providers?: readonly Provider[] | undefined;
+  /** What the form holds of its other fields. */
+  beside?: Values;
+}): ReactNode {
   const { t } = useTranslation();
   const id = useId();
-  const chosen = (field.type ?? 'text') === 'text' ? kind : undefined;
+  const chosen = (field.type ?? 'text') === 'text' ? (kind ?? undefined) : undefined;
   const label = t(fieldText(field.label ?? field.name, chosen));
   const said = byEmail ? t('kit.byEmail') : note;
   const hint = field.type === 'list' ? t(perLine ? 'kit.onePerLine' : 'kit.commaSeparated') : said;
@@ -240,6 +247,14 @@ function FieldInput({
     'aria-describedby': hint === undefined ? undefined : `${id}-hint`,
     required: field.required === true,
   };
+  if (field.type === 'endpoint') {
+    const provider = providers?.find((one) => one.id === beside['provider']);
+    return <EndpointInput label={label} value={value} onChange={onChange} provider={provider} />;
+  }
+  if (field.type === 'payload') {
+    return <PayloadInput field={field} label={label} value={value} onChange={onChange} invalid={invalid} kind={beside['kind'] ?? ''} />;
+  }
+  if (field.type === 'pairs') return <PairsInput value={value} onChange={onChange} />;
   let input: ReactNode;
   const lines = field.type === 'list' && perLine;
   switch (lines ? 'lines' : (field.type ?? 'text')) {
@@ -255,6 +270,7 @@ function FieldInput({
       );
       break;
     case 'lines':
+    case 'long':
       input = (
         <textarea id={id} className="lines" value={value} onChange={(event) => onChange(event.target.value)} {...common} />
       );
@@ -268,6 +284,19 @@ function FieldInput({
           required={common.required}
           describedBy={common['aria-describedby']}
           wrong={invalid ? t('kit.invalidField', { field: label }) : undefined}
+        />
+      );
+      break;
+    case 'secret_text':
+      input = (
+        <textarea
+          id={id}
+          className="masked"
+          autoComplete="off"
+          spellCheck={false}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          {...common}
         />
       );
       break;
@@ -306,6 +335,25 @@ function FieldInput({
       );
       break;
     }
+    case 'provider':
+      input = (
+        <ObjectPicker
+          kind="provider"
+          id={id}
+          value={value}
+          onChange={onChange}
+          known={
+            providers === undefined
+              ? undefined
+              : { items: providers.map((one) => ({ id: one.id, name: one.display_name, also: one.aliases })), only: true }
+          }
+          required={common.required}
+          invalid={invalid}
+          describedBy={common['aria-describedby']}
+          placeholder={t(field.required === true ? 'kit.chooseOne' : 'kit.notSet')}
+        />
+      );
+      break;
     default:
       input =
         chosen === undefined ? (
@@ -338,21 +386,276 @@ function FieldInput({
       {invalid && field.type !== 'json' ? (
         <p role="alert">
           {t('kit.invalidField', { field: label })}
-          {chosen === undefined ? null : ` ${t('kit.wholeId')}`}
+          {field.type === 'provider' ? ` ${t('kit.fromList')}` : chosen === undefined ? null : ` ${t('kit.wholeId')}`}
         </p>
       ) : null}
     </div>
   );
 }
 
-/** Refuses a name that is still being typed where one of `fields` asks for the id of an object. */
-function requireWholeIds(fields: readonly Field[], values: Values, path = ''): void {
+/** The `fields` of a document that is one value of a form. That value is the document as JSON, with `fixed` in
+ * it, and '' while none of them is filled in. */
+function DocumentFields({
+  fields,
+  fixed,
+  value,
+  onChange,
+  noteOf,
+}: {
+  fields: readonly Field[];
+  fixed?: Readonly<Record<string, unknown>>;
+  value: string;
+  onChange: (value: string) => void;
+  /** What is said of a field, under it. */
+  noteOf?: (field: Field) => string | undefined;
+}) {
+  // What is typed is kept as it is: the document has no half a list. A value that was not made here replaces it.
+  const [draft, setDraft] = useState(() => ({ value, values: fieldsIn(fields, value) }));
+  if (draft.value !== value) setDraft({ value, values: fieldsIn(fields, value) });
+  return applicable(fields, draft.values).map((field) => (
+    <FieldInput
+      key={field.name}
+      field={field}
+      value={draft.values[field.name] ?? ''}
+      onChange={(next) => {
+        const values = { ...draft.values, [field.name]: next };
+        const made = documentOf(fields, values, fixed);
+        setDraft({ value: made, values });
+        onChange(made);
+      }}
+      invalid={false}
+      note={noteOf?.(field)}
+      kind={null}
+    />
+  ));
+}
+
+const ADDRESS: readonly Field[] = [{ name: 'base_url', label: 'address', required: true }];
+const SERVICE: readonly Field[] = [
+  { name: 'scheme', type: 'choice', options: ['http', 'https'], required: true },
+  { name: 'service_host', required: true },
+  { name: 'port', type: 'number', required: true },
+  { name: 'allowed_cidrs', type: 'list', required: true },
+  { name: 'path_prefix' },
+  { name: 'selection', type: 'choice', options: ['round_robin', 'session_affinity'] },
+  { name: 'refresh_secs', type: 'number' },
+  { name: 'idle_evict_secs', type: 'number' },
+  { name: 'dns_timeout_ms', type: 'number' },
+];
+const ENDPOINT_KIND: Field = { name: 'endpoint_kind', type: 'choice', options: ['url', 'k8s_service'], required: true };
+const NO_SERVICE = JSON.stringify({ kind: 'k8s_service' });
+
+const addressOf = (url: string): string => documentOf(ADDRESS, { base_url: url }, { kind: 'url' });
+const isService = (endpoint: string): boolean => endpoint !== '' && readAt(JSON.parse(endpoint), 'kind') === 'k8s_service';
+
+/** Where a deployment is: at a URL, which most `provider`s have one of for everybody, or behind a service of the
+ * gateway's own cluster, which no organization can name. */
+function EndpointInput({
+  label,
+  value,
+  onChange,
+  provider,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  provider: Provider | undefined;
+}) {
+  const { t } = useTranslation();
+  const { organization } = useMe();
+  const service = isService(value);
+  return (
+    <fieldset>
+      <legend>{label}</legend>
+      {organization !== undefined && !service ? null : (
+        <FieldInput
+          field={ENDPOINT_KIND}
+          value={service ? 'k8s_service' : 'url'}
+          onChange={(kind) => onChange(kind === 'k8s_service' ? NO_SERVICE : addressOf(provider?.base_url ?? ''))}
+          invalid={false}
+        />
+      )}
+      {service ? (
+        <DocumentFields
+          key="service"
+          fields={SERVICE}
+          fixed={{ kind: 'k8s_service' }}
+          value={value}
+          onChange={(next) => onChange(next === '' ? NO_SERVICE : next)}
+        />
+      ) : (
+        <DocumentFields
+          key="address"
+          fields={ADDRESS}
+          fixed={{ kind: 'url' }}
+          value={value}
+          onChange={onChange}
+          noteOf={() => (provider?.base_url === null ? t('kit.ownAddress', { provider: provider.display_name }) : undefined)}
+        />
+      )}
+    </fieldset>
+  );
+}
+
+/** One field of the payload of a credential, as the gateway describes it. */
+interface PayloadField {
+  name: string;
+  input: 'text' | 'long' | 'list' | 'pairs' | 'choice';
+  required: boolean;
+  secret: boolean;
+  options: readonly string[];
+  /** The option of another field that it goes with. */
+  only_with: { field: string; option: string } | null;
+}
+
+/** What a credential of a kind holds. */
+interface PayloadKind {
+  kind: string;
+  /** Whether it is only sent to the origins it names. */
+  needs_origins: boolean;
+  fields: readonly PayloadField[];
+}
+
+const payloadInput = ({ name, input, required, secret, options, only_with }: PayloadField): Field => {
+  const type: FieldType = !secret ? input : input === 'text' ? 'password' : input === 'long' ? 'secret_text' : input;
+  return { name, label: `credential.${name}`, type, required, options, ...(only_with === null ? {} : { onlyWith: only_with }) };
+};
+
+/** The document of a payload with nothing in it: the credential is the identity of the gateway's own host,
+ * which no organization can have. */
+const OF_THE_HOST = '{}';
+
+/** What a credential holds, by the fields that the gateway names for its `kind`. When it does not say, the
+ * payload is written as JSON, as masked as its fields would be. */
+function PayloadInput({
+  field,
+  label,
+  value,
+  onChange,
+  invalid,
+  kind,
+}: {
+  field: Field;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  invalid: boolean;
+  kind: string;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  const { organization } = useMe();
+  const { state } = useLoad(async (signal) => {
+    const { data } = await request<{ kinds: PayloadKind[] }>('GET', '/admin/v1/meta/credential-kinds', { signal });
+    return data.kinds;
+  }, 'credential-kinds');
+  const known = state.status === 'ready' ? state.data.find((one) => one.kind === kind) : undefined;
+  const fields = useMemo(() => known?.fields.map(payloadInput) ?? [], [known]);
+  if (state.status === 'error' || (state.status === 'ready' && kind !== '' && known === undefined)) {
+    return <FieldInput field={{ ...field, type: 'secret_text' }} value={value} onChange={onChange} invalid={invalid} />;
+  }
+  return (
+    <fieldset>
+      <legend>{label}</legend>
+      {kind === '' ? <p className="hint">{t('kit.kindFirst')}</p> : null}
+      {kind !== '' && known === undefined ? <p className="hint">{t('shell.loading')}</p> : null}
+      {known === undefined || organization !== undefined || fields.some((one) => one.required === true) ? null : (
+        <div className="check">
+          <input
+            id={id}
+            type="checkbox"
+            checked={value === OF_THE_HOST}
+            onChange={(event) => onChange(event.target.checked ? OF_THE_HOST : '')}
+          />
+          <label htmlFor={id}>{t('kit.hostIdentity')}</label>
+        </div>
+      )}
+      {value === OF_THE_HOST ? null : <DocumentFields key={kind} fields={fields} value={value} onChange={onChange} />}
+      {known?.needs_origins === true ? <p className="hint">{t('kit.needsOrigins')}</p> : null}
+      {invalid ? <p role="alert">{t('kit.invalidField', { field: label })}</p> : null}
+    </fieldset>
+  );
+}
+
+const PAIR_NAME: Field = { name: 'name', label: 'secret_name', required: true };
+const PAIR_VALUE: Field = { name: 'value', label: 'secret_value', type: 'password', required: true };
+const NO_PAIR: readonly (readonly [string, string])[] = [['', '']];
+
+/** Secrets by their names. The value is their object as JSON, and '' while one of them is not whole or has the
+ * name of another. */
+function PairsInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState(() => ({ value, pairs: pairsIn(value) }));
+  if (draft.value !== value) setDraft({ value, pairs: pairsIn(value) });
+  const taken = (at: number) => draft.pairs.slice(0, at).some(([name]) => name !== '' && name === draft.pairs[at]?.[0]);
+  function change(pairs: readonly (readonly [string, string])[]) {
+    const whole = pairs.every(([name, held]) => name.trim() !== '' && held !== '') && new Set(pairs.map(([name]) => name)).size === pairs.length;
+    const made = whole ? JSON.stringify(Object.fromEntries(pairs)) : '';
+    setDraft({ value: made, pairs });
+    onChange(made);
+  }
+  return (
+    <div className="pairs">
+      {draft.pairs.map(([name, held], at) => (
+        <div key={at} role="group" aria-label={t('kit.secretAt', { at: at + 1 })}>
+          <FieldInput
+            field={PAIR_NAME}
+            value={name}
+            onChange={(next) => change(draft.pairs.with(at, [next, held]))}
+            invalid={taken(at)}
+            kind={null}
+          />
+          <FieldInput field={PAIR_VALUE} value={held} onChange={(next) => change(draft.pairs.with(at, [name, next]))} invalid={false} />
+          {draft.pairs.length === 1 ? null : (
+            <button type="button" onClick={() => change(draft.pairs.toSpliced(at, 1))}>
+              {t('actions.remove')}
+            </button>
+          )}
+        </div>
+      ))}
+      <button type="button" onClick={() => change([...draft.pairs, ...NO_PAIR])}>
+        {t('actions.add_another')}
+      </button>
+    </div>
+  );
+}
+
+const pairsIn = (text: string): readonly (readonly [string, string])[] =>
+  text === '' ? NO_PAIR : Object.entries(JSON.parse(text) as Record<string, string>);
+
+/** `values` after `changed` was, with what goes along with it. What a credential holds is of the kind it was
+ * filled in for. */
+function followed(fields: readonly Field[], changed: Field, values: Values, providers: readonly Provider[] | undefined): Values {
+  const payload = changed.name === 'kind' ? fields.find(({ type }) => type === 'payload')?.name : undefined;
+  return payload === undefined ? withAddress(fields, changed, values, providers) : { ...values, [payload]: '' };
+}
+
+/** `values` after `changed` was: with a provider comes its address, unless the reader wrote one that no provider
+ * has. The gateway writes a URL in its own way, so they are compared as URLs. */
+function withAddress(fields: readonly Field[], changed: Field, values: Values, providers: readonly Provider[] = []): Values {
+  const chosen = changed.type === 'provider' ? providers.find(({ id }) => id === values[changed.name]) : undefined;
+  const endpoint = fields.find(({ type }) => type === 'endpoint')?.name;
+  if (chosen === undefined || endpoint === undefined) return values;
+  const held = values[endpoint] ?? '';
+  const url = URL.parse(fieldsIn(ADDRESS, held)['base_url'] ?? '')?.href;
+  const given = held === '' || (url !== undefined && providers.some(({ base_url }) => base_url !== null && URL.parse(base_url)?.href === url));
+  return given ? { ...values, [endpoint]: addressOf(chosen.base_url ?? '') } : values;
+}
+
+/** Refuses a name that is still being typed where one of `fields` asks for the id of an object, or for one of
+ * the `providers`. */
+function requireWholeIds(fields: readonly Field[], values: Values, providers: readonly Provider[] | undefined, path = ''): void {
   for (const field of fields) {
     const value = values[field.name] ?? '';
+    if (field.type === 'provider' && value.trim() !== '' && providers?.some(({ id }) => id === value) === false) {
+      throw new FieldError(field.name);
+    }
     if ((field.type ?? 'text') !== 'text' || value.trim() === '' || WHOLE_ID.test(value)) continue;
     if (objectKindOf(field.name, path, values) !== undefined) throw new FieldError(field.name);
   }
 }
+
+const asksProvider = (fields: readonly Field[]): boolean => fields.some((field) => field.type === 'provider');
 
 /** A write form: its fields, one button, the failure in words, a returned secret shown once. */
 export function WriteForm({
@@ -391,6 +694,7 @@ export function WriteForm({
   const [secret, setShown] = useState<string | undefined>(undefined);
   const [done, setDone] = useState<unknown>(undefined);
   const [busy, setBusy] = useState(false);
+  const providers = useProviders(asksProvider(fields));
   useUnsaved(secret !== undefined);
 
   function setSecret(next: string | undefined) {
@@ -404,7 +708,7 @@ export function WriteForm({
     setInvalid(undefined);
     setBusy(true);
     try {
-      requireWholeIds(fields.filter((field) => !(byEmail(field) && isEmail(values[field.name] ?? ''))), values, submit.path);
+      requireWholeIds(fields.filter((field) => !(byEmail(field) && isEmail(values[field.name] ?? ''))), values, providers, submit.path);
       const sent = await withUsers(fields.filter(byEmail), values);
       // Whoever was made a user stays one, and is the one who is chosen, when the write itself is refused.
       setValues(sent);
@@ -430,12 +734,14 @@ export function WriteForm({
           value={values[field.name] ?? ''}
           onChange={(value) => {
             setInvalid((held) => (held === field.name ? undefined : held));
-            setValues((held) => withValue(held, field.name, value));
+            setValues((held) => followed(fields, field, withValue(held, field.name, value), providers));
           }}
           invalid={invalid === field.name}
           kind={objectKindOf(field.name, submit.path, values)}
           members={addsMember(submit.path)}
           byEmail={byEmail(field)}
+          providers={providers}
+          beside={values}
         />
       ))}
       <footer className="form-foot">
@@ -1019,11 +1325,12 @@ function RowFormView({
     if (drop) setFailure(undefined);
   }, [form, read]);
 
-  function change(name: string, value: string) {
+  function change(field: Field, value: string) {
+    const { name } = field;
     setSaid(undefined);
     setInvalid((held) => (held === name ? undefined : held));
     setKept((held) => held.filter((other) => other !== name));
-    setEdit((held) => ({ ...held, values: { ...held.values, [name]: value } }));
+    setEdit((held) => ({ ...held, values: followed(fields, field, { ...held.values, [name]: value }, providers) }));
   }
 
   function choose(name: string, replace: boolean) {
@@ -1032,8 +1339,11 @@ function RowFormView({
   }
 
   const fields = form.submit.fields ?? [];
+  const providers = useProviders(asksProvider(fields));
   const clears = form.confirmClear;
   const names = clears === undefined ? undefined : readAt(edit.read.doc, clears.held);
+  // What a row is does not change with its payload, so no form asks for it again.
+  const beside: Values = { kind: scalar(readAt(edit.read.doc, 'kind')), ...edit.values };
   const losing = Array.isArray(names) ? names.map(String).join(', ') : '';
 
   /** Saves what is typed; what that would remove is asked about first, unless it was `confirmed`. */
@@ -1044,7 +1354,7 @@ function RowFormView({
     setSaid(undefined);
     setBusy(true);
     try {
-      requireWholeIds(fields.filter(({ name }) => edit.values[name] !== edit.before[name]), edit.values);
+      requireWholeIds(fields.filter(({ name }) => edit.values[name] !== edit.before[name]), edit.values, providers);
       const { body, kept: left } = rowBody(form, edit.before, edit.values, replaced);
       if (clears !== undefined && losing !== '' && !confirmed && (edit.values[clears.field] ?? '').trim() === '') {
         setAsking(true);
@@ -1096,10 +1406,12 @@ function RowFormView({
             key={field.name}
             field={field}
             value={edit.values[field.name] ?? ''}
-            onChange={(value) => change(field.name, value)}
+            onChange={(value) => change(field, value)}
             invalid={invalid === field.name}
             perLine
             note={noteOf(field)}
+            providers={providers}
+            beside={beside}
           />
         );
         if (form.unread?.includes(field.name) !== true) return input;

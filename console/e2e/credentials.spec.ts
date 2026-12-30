@@ -14,14 +14,14 @@ test('credential_create_shows_no_secret_afterwards', async ({ page }) => {
   const panel = await openCreate(section);
   await panel.getByLabel('Name').fill('e2e-credential');
   await panel.getByLabel('Kind').selectOption('API key');
-  const payload = panel.getByLabel('Payload (JSON, never shown again)');
+  const payload = panel.getByLabel('API key', { exact: true });
   // The payload goes into a masked field.
   await expect(payload).toHaveAttribute('type', 'password');
-  await payload.fill(JSON.stringify({ api_key: CANARY }));
+  await payload.fill(CANARY);
   await panel.getByRole('button', { name: 'Create' }).click();
   await expect(section.getByRole('cell').getByText('e2e-credential', { exact: true })).toBeVisible();
   // Nothing on the page holds the secret: not the form, not the list, not the reply shown.
-  await expect(payload).toHaveValue('');
+  await expect(payload).toHaveCount(0);
   expect(await page.content()).not.toContain(CANARY);
   await page.reload();
   const reloaded = await openSection(page, 'models-and-endpoints', SECTION);

@@ -214,7 +214,8 @@ export const usageSpecs: Readonly<Record<string, PageSpec>> = {
           needs: 'subscription_accounts:write',
           fields: [
             text('name', true),
-            text('provider', true),
+            // The gateway has seats of no other provider.
+            choice('provider', ['chatgpt'], true),
             text('account_id', true),
             text('label'),
             text('monthly_fee', true),

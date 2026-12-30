@@ -58,6 +58,10 @@ export const text = (name: string, required = false): Field => ({ name, required
 /** A field that takes one of the values the gateway accepts. */
 export const choice = (name: string, options: readonly string[], required = false): Field => ({ name, type: 'choice', options, required });
 export const names = (name: string, required = false): Field => ({ name, type: 'list', required });
+/** A field that names a provider of the gateway. */
+export const provider = (name: string, required = false): Field => ({ name, type: 'provider', required });
+/** Where a deployment of the form's provider is. */
+export const endpoint: Field = { name: 'endpoint', type: 'endpoint', required: true };
 
 /** A narrowing row action every list of a deletable resource shows. */
 export const remove = (path: string, needs?: string): RowAction =>
@@ -78,3 +82,5 @@ export const widget = (name: WidgetName, readers?: Readers): WidgetPanel => ({
 export const num = (name: string, required = false): Field => ({ name, type: 'number', required });
 export const json = (name: string, required = false): Field => ({ name, type: 'json', required });
 export const secretJson = (name: string, required = false): Field => ({ name, type: 'secret_json', required });
+/** What a credential of the form's `kind` holds. */
+export const payload: Field = { name: 'payload', type: 'payload', required: true };

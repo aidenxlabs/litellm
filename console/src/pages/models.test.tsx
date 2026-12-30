@@ -74,22 +74,62 @@ describe('models', () => {
     await within(section).findByText('planted-credential');
     // The payload is typed into a masked field, sent once, and gone from the form and the page.
     const panel = await openCreate(section);
-    const payload = within(panel).getByLabelText(say('fields.payload'));
-    expect(payload).toHaveAttribute('type', 'password');
     const user = userEvent.setup();
     const typed = 'sk-typed-in-the-form-9876543210';
     await user.type(within(panel).getByLabelText(say('fields.name')), 'typed-credential');
     await user.selectOptions(within(panel).getByLabelText(say('fields.kind')), 'api_key');
-    await user.type(payload, JSON.stringify({ api_key: typed }).replaceAll('{', '{{'));
+    const payload = await within(panel).findByLabelText(say('fields.credential.api_key'));
+    expect(payload).toHaveAttribute('type', 'password');
+    await user.type(payload, typed);
     await user.click(within(panel).getByRole('button', { name: say('actions.create') }));
     await within(section).findByText('typed-credential', { selector: 'td button' });
-    expect(payload).toHaveValue('');
+    expect(payload).not.toBeInTheDocument();
     const text = document.body.textContent ?? '';
     for (const secret of [CANARY, typed, ...replies.secrets()]) expect(text).not.toContain(secret);
     // Nor does the gateway return it: a credential read by id carries metadata only.
     const created = (await items('/admin/v1/credentials')).find((c) => c.name === 'typed-credential');
     const read = await request<Record<string, unknown>>('GET', `/admin/v1/credentials/${created?.id ?? ''}`);
     expect(JSON.stringify(read.data)).not.toContain(typed);
+  });
+
+  it('pages_models::a_deployment_is_made_of_what_the_gateway_offers_of_its_provider', async () => {
+    const name = `served-${crypto.randomUUID()}`;
+    const upstream = `upstream-${crypto.randomUUID()}`;
+    await openAs('admin', 'models-and-endpoints', async () => {
+      await request('POST', '/admin/v1/model-groups', { body: { name }, idempotencyKey: crypto.randomUUID() });
+    });
+    const { data: known } = await request<{ providers: { id: string; display_name: string }[] }>('GET', '/admin/v1/meta/providers');
+    const user = userEvent.setup();
+    const section = await sectionOf('models-and-endpoints', 'group_and_deployment_crud_enable_disable');
+    // The first list is that of the groups.
+    const create = await waitFor(() => {
+      const [, button] = offeredIn(section, 'create');
+      if (button === undefined) throw new Error('nothing makes a deployment');
+      return button;
+    });
+    await user.click(create);
+    const panel = within(await within(section).findByRole('group', { name: say('actions.create') }));
+    const provider = await panel.findByRole('combobox', { name: say('fields.provider') });
+    await user.click(provider);
+    const listed = within(screen.getByRole('listbox', { name: say('pickers.provider') })).getAllByRole('option');
+    expect(listed.length).toBe(known.providers.length);
+    expect(listed.map((option) => option.textContent)).toContain('OpenAI openai');
+    await user.click(screen.getByRole('option', { name: /^OpenAI openai$/ }));
+    expect(panel.getByRole('textbox', { name: say('fields.address') })).toHaveValue('https://api.openai.com/v1');
+    const group = panel.getByRole('combobox', { name: say('fields.group_id') });
+    await user.type(group, name);
+    await user.click(await screen.findByRole('option', { name: new RegExp(`^${name}`) }));
+    await user.type(panel.getByLabelText(say('fields.upstream_model')), upstream);
+    await user.click(panel.getByRole('button', { name: say('actions.create') }));
+    await within(section).findByText(upstream, { selector: 'td' });
+    const { data: made } = await request<{ items: { provider: string; endpoint: unknown; upstream_model: string }[] }>(
+      'GET',
+      '/admin/v1/deployments?limit=200',
+    );
+    expect(made.items.find((one) => one.upstream_model === upstream)).toMatchObject({
+      provider: 'openai',
+      endpoint: { kind: 'url', base_url: 'https://api.openai.com/v1' },
+    });
   });
 
   it('pages_models::org_admin_sees_only_private_groups_and_global_read_only', async () => {

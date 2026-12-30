@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use litellm_domain::credential::{CredentialKind, PayloadInput};
 use litellm_test_suite::console::{console_dir, ensure_installed};
 use serde_json::Value;
 use xtask::console::{
@@ -159,6 +160,41 @@ fn pages_json_lists_the_14_top_and_39_dashboard_pages_exactly() {
     let mut broken = pages.clone();
     broken["pages"].as_array_mut().unwrap().pop();
     assert!(rules(&check_pages(&broken, &en)).contains(&Rule::PagesJsonInvalid));
+}
+
+/// The form of a credential is made of the fields the gateway names, so each needs a text: without one
+/// its key is shown in its place.
+#[test]
+fn every_field_and_option_of_a_credential_payload_has_a_text() {
+    let en: BTreeMap<String, Value> = serde_json::from_str(
+        &std::fs::read_to_string(console_dir().join("src/i18n/locales/en.json")).unwrap(),
+    )
+    .unwrap();
+    let mut wanted = BTreeSet::new();
+    for kind in CredentialKind::ALL {
+        wanted.insert(format!("options.kind.{}", kind.name()));
+        for field in kind.payload_fields() {
+            wanted.insert(format!("fields.credential.{}", field.name));
+            if let PayloadInput::Choice(options) = field.input {
+                wanted.extend(
+                    options
+                        .iter()
+                        .map(|o| format!("options.{}.{o}", field.name)),
+                );
+            }
+        }
+    }
+    let missing: Vec<&String> = wanted.iter().filter(|key| !en.contains_key(*key)).collect();
+    assert_eq!(missing, Vec::<&String>::new());
+    let texts: BTreeSet<&String> = en
+        .keys()
+        .filter(|key| key.starts_with("fields.credential."))
+        .collect();
+    let named: BTreeSet<&String> = wanted
+        .iter()
+        .filter(|key| key.starts_with("fields.credential."))
+        .collect();
+    assert_eq!(texts, named, "a text of a field that no payload has");
 }
 
 fn real_pages() -> Value {

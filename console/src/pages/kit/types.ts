@@ -5,9 +5,26 @@
 import type { Caller, Readers } from '../../auth/AuthProvider';
 import type { Values } from './write';
 
-/** `secret_json` is a JSON document typed into a masked input and sent once: a credential payload.
- * `choice` is one of the field's `options`. */
-export type FieldType = 'text' | 'choice' | 'number' | 'bool' | 'json' | 'list' | 'password' | 'secret_json';
+/** `secret_json` is a JSON document typed into a masked input and sent once. `long` is a text of several lines,
+ * `secret_text` one that is masked, and `pairs` are secrets by their names. `payload` is what a credential of the
+ * form's `kind` holds: the gateway says which fields that has.
+ * `choice` is one of the field's `options`; `provider` is one of the providers of the gateway, and `endpoint`
+ * the address a deployment of it calls. */
+export type FieldType =
+  | 'text'
+  | 'choice'
+  | 'number'
+  | 'bool'
+  | 'json'
+  | 'list'
+  | 'password'
+  | 'secret_json'
+  | 'provider'
+  | 'endpoint'
+  | 'long'
+  | 'secret_text'
+  | 'pairs'
+  | 'payload';
 
 /** The values the gateway accepts for the `{name}` segments of a path that take only some, by name. */
 export type PathOptions = Readonly<Record<string, readonly string[]>>;
@@ -20,6 +37,8 @@ export interface Field {
   /** What a `choice` offers; their texts are `options.<name>.<option>`. */
   options?: readonly string[];
   required?: boolean;
+  /** The option of another field of its document that it goes with: beside any other it is not asked for. */
+  onlyWith?: { field: string; option: string };
   /** Of a user: whoever may make users can give an email instead, which makes one if nobody has it yet. */
   byEmail?: true;
 }

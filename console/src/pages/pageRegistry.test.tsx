@@ -12,7 +12,7 @@ import { listPathOf, objectKindOf } from './kit/ObjectPicker';
 import type { ObjectKind } from './kit/ObjectPicker';
 import { flatten } from './kit/settingDraft';
 import { blockTitle, isOffered, panelsOf } from './kit/types';
-import type { Field, Filter, Submit } from './kit/types';
+import type { Field, FieldType, Filter, Submit } from './kit/types';
 import { presetFits, presetsOf } from './kit/window';
 import { pathParams } from './kit/write';
 import { adminPanelGroups } from './specs/adminPanel';
@@ -195,6 +195,7 @@ describe('page registry', () => {
       group_by: ['resource provider user tag'],
       granularity: ['day month'],
     },
+    'usage.subscription_accounts': { provider: ['chatgpt'] },
     'model-insights.daily_weekly_share_and_change': { granularity: ['day week'] },
     'logs.request_logs_filter_detail_session_body_permission': {
       outcome: [
@@ -328,6 +329,28 @@ describe('page registry', () => {
       for (const [fn, entry] of Object.entries(spec)) walk(entry, `${id}.${fn}`);
     }
     expect([...typed]).toEqual([]);
+  });
+
+  it('no form leaves a provider, an address or a payload to be typed as text or JSON', () => {
+    const own: Record<string, readonly FieldType[]> = {
+      provider: ['provider', 'choice'],
+      allowed_provider: ['provider', 'choice'],
+      endpoint: ['endpoint'],
+      payload: ['payload'],
+    };
+    const wrong: string[] = [];
+    const walk = (value: unknown, at: string): void => {
+      if (typeof value !== 'object' || value === null) return;
+      const { fields } = value as { fields?: unknown };
+      for (const { name, type = 'text' } of Array.isArray(fields) ? (fields as Field[]) : []) {
+        if (own[name]?.includes(type) === false) wrong.push(`${at}: ${name} (${type})`);
+      }
+      for (const one of Object.values(value)) walk(one, at);
+    };
+    for (const [id, spec] of Object.entries(specs)) {
+      for (const [fn, entry] of Object.entries(spec)) walk(entry, `${id}.${fn}`);
+    }
+    expect(wrong).toEqual([]);
   });
 
   it('what a caller is not offered of the pages it may open', async () => {

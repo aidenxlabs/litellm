@@ -461,6 +461,11 @@ textarea.lines {
   min-height: 4.5rem;
 }
 
+/* A secret of several lines, which no password field takes. */
+textarea.masked {
+  -webkit-text-security: disc;
+}
+
 form:has(> :is(textarea, .json-box)) {
   max-width: 48rem;
 }
@@ -559,6 +564,16 @@ fieldset {
   padding: 1rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);
+}
+
+/* Values by their names, each with what removes it. */
+.pairs {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.pairs > button {
+  justify-self: start;
 }
 
 /* Two views of one thing, side by side in one frame. */

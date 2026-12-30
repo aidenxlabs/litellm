@@ -1,5 +1,5 @@
 import type { Panel, PageSpec, When } from '../kit/types';
-import { VISIBILITY, choice, form, id, json, list, names, num, remove, report, row, secretJson, setting, text, widget } from './helpers';
+import { VISIBILITY, choice, endpoint, form, id, json, list, names, num, payload, provider, remove, report, row, setting, text, widget } from './helpers';
 import { settingFields } from './settingFields';
 import { SPEND_SCOPES } from './usage';
 
@@ -109,8 +109,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           needs: 'models:write',
           fields: [
             text('group_id', true),
-            text('provider', true),
-            json('endpoint', true),
+            provider('provider', true),
+            endpoint,
             text('upstream_model', true),
             text('credential_id'),
             num('weight'),
@@ -133,7 +133,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
               path: `${DEPLOYMENTS}/{id}`,
               needs: 'models:write',
               fields: [
-                text('provider'),
+                provider('provider'),
+                endpoint,
                 text('upstream_model'),
                 text('credential_id'),
                 num('weight'),
@@ -160,9 +161,9 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           fields: [
             text('name', true),
             choice('kind', CREDENTIAL_KINDS, true),
-            secretJson('payload', true),
+            payload,
             text('owner_org_id'),
-            text('allowed_provider'),
+            provider('allowed_provider'),
             names('allowed_origins'),
           ],
         },
@@ -184,7 +185,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
               method: 'PATCH',
               path: `${CREDENTIALS}/{id}`,
               needs: 'credentials:write',
-              fields: [secretJson('payload', true)],
+              fields: [payload],
             },
             version: 'etag',
           },
@@ -213,8 +214,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
         path: '/admin/v1/deployments:test-connection',
         needs: 'models:write',
         fields: [
-          text('provider', true),
-          json('endpoint', true),
+          provider('provider', true),
+          endpoint,
           { name: 'credential_secret', type: 'password' },
           text('owner_org_id'),
         ],
@@ -403,7 +404,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           method: 'POST',
           path: ADJUSTMENTS,
           needs: 'pricing:write',
-          fields: [text('provider'), text('model_group_id'), text('margin'), text('discount'), text('effective_from', true), text('effective_to')],
+          fields: [provider('provider'), text('model_group_id'), text('margin'), text('discount'), text('effective_from', true), text('effective_to')],
         },
         rowActions: [remove(`${ADJUSTMENTS}/{id}`, 'pricing:write')],
         rowForms: [
@@ -424,7 +425,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
       method: 'POST',
       path: '/admin/v1/pricing/estimate',
       needs: 'pricing:read',
-      fields: [text('model', true), text('provider'), text('model_group_id'), text('org_id'), json('usage', true), text('at'), json('price_version')],
+      fields: [text('model', true), provider('provider'), text('model_group_id'), text('org_id'), json('usage', true), text('at'), json('price_version')],
     }),
     price_overrides: [
       list(OVERRIDES, {

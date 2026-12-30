@@ -152,6 +152,8 @@ export const WHOLE_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
 export interface KnownObject {
   id: string;
   name: string;
+  /** What else it is found by. */
+  also?: readonly string[];
 }
 
 interface Named extends KnownObject {
@@ -228,6 +230,27 @@ export function useObjectNames(kinds: readonly ObjectKind[], round = 0): Readonl
 export const isComposing = ({ nativeEvent }: KeyboardEvent): boolean =>
   nativeEvent.isComposing || nativeEvent.keyCode === 229;
 
+/** A provider of the gateway. */
+export interface Provider {
+  id: string;
+  display_name: string;
+  /** The address every customer of it calls, when there is one. */
+  base_url: string | null;
+  /** The other names the gateway takes for it. */
+  aliases: readonly string[];
+}
+
+/** The providers of the gateway by their names, for a form that asks for one. There are none to choose from
+ * until they are read, nor when they cannot be. */
+export function useProviders(wanted: boolean): readonly Provider[] | undefined {
+  const { state } = useLoad(async (signal) => {
+    if (!wanted) return undefined;
+    const { data } = await request<{ providers: Provider[] }>('GET', '/admin/v1/meta/providers', { signal });
+    return data.providers.toSorted((one, other) => one.display_name.localeCompare(other.display_name));
+  }, String(wanted));
+  return state.status === 'ready' ? state.data : undefined;
+}
+
 /** `value` once it has stayed the same for a moment; it is not followed while `on` is false. */
 export function usePaused(value: string, on: boolean): string {
   const [held, setHeld] = useState(value);
@@ -256,7 +279,8 @@ export function keepInView(box: HTMLElement, entry: HTMLElement): void {
  * told of the entry or the whole id that was chosen, but not of a name the reader leaves behind.
  *
  * `known` are objects the page knows of by itself, which the gateway may not list to the caller: they stand
- * before those it lists or, with `only`, are all there is, and the gateway is not asked.
+ * before those it lists or, with `only`, are all there is, and the gateway is not asked. A provider is only
+ * ever one of those. An id of theirs can be the start of another, so none is taken for chosen while it is typed.
  *
  * With `members` the team is for somebody to be added to, and those that take nobody are not listed. With
  * `byEmail` the email of who is no user yet is as good as an entry. */
@@ -274,7 +298,7 @@ export function ObjectPicker({
   describedBy,
   placeholder,
 }: {
-  kind: ObjectKind;
+  kind: ObjectKind | 'provider';
   id: string;
   value: string;
   onChange: (value: string) => void;
@@ -289,7 +313,8 @@ export function ObjectPicker({
 }) {
   const { t } = useTranslation();
   const { can } = useMe();
-  const { needs, searched = false } = sourceOf(kind);
+  const source = kind === 'provider' ? undefined : sourceOf(kind);
+  const searched = source?.searched ?? false;
   const [open, setOpen] = useState(onChoose !== undefined);
   // The list is read when it is first opened, not with the form.
   const [opened, setOpened] = useState(open);
@@ -299,21 +324,22 @@ export function ObjectPicker({
   // Whether Enter waits for the answer to what was typed.
   const [entered, setEntered] = useState(false);
   const [chosen, setChosen] = useState<Named | undefined>(undefined);
+  const [typing, setTyping] = useState(false);
   const list = useRef<HTMLUListElement>(null);
   const field = useRef<HTMLInputElement>(null);
 
-  const whole = WHOLE_ID.test(value);
-  const names = useObjectNames(whole && chosen?.id !== value ? [kind] : []);
-  const name =
-    chosen?.id === value ? chosen.name : (known?.items.find(({ id: own }) => own === value)?.name ?? names.get(value));
+  const held = typing ? undefined : chosen?.id === value ? chosen : known?.items.find(({ id: own }) => own === value);
+  const whole = held !== undefined || WHOLE_ID.test(value);
+  const names = useObjectNames(whole && held === undefined && kind !== 'provider' ? [kind] : []);
+  const name = held?.name ?? names.get(value);
   // Of a secret that is pasted no more is searched for, here or by the gateway, than its start.
   const typed = whole ? '' : kind === 'key' ? keySearch(value) : withoutKeys(value.trim());
   const search = usePaused(searched ? typed : '', open);
-  const asks = known?.only !== true && can(needs) && !failed;
+  const asks = source !== undefined && known?.only !== true && can(source.needs) && !failed;
   const listed = asks || known !== undefined;
   const { state } = useLoad(
     async (signal) => {
-      if (!asks || !opened) return NOTHING;
+      if (kind === 'provider' || !asks || !opened) return NOTHING;
       try {
         return await readObjects(kind, search, signal);
       } catch (error) {
@@ -333,7 +359,7 @@ export function ObjectPicker({
     ...found.items.filter((item) => !(members && item.system)),
   ];
   const items = all.filter((item) =>
-    `${item.name}\n${item.detail}\n${item.id}\n${item.start}`.toLowerCase().includes(wanted),
+    [item.name, item.detail, item.id, item.start, ...(item.also ?? [])].join('\n').toLowerCase().includes(wanted),
   );
   const at = items.findIndex((item) => item.id === marked);
   const shown = listed && open;
@@ -358,14 +384,15 @@ export function ObjectPicker({
 
   function choose(item: Named) {
     setChosen(item);
+    setTyping(false);
     onChange(item.id);
     setOpen(false);
     setMarked(undefined);
   }
 
-  /** The one entry whose name is what was typed. */
+  /** The one entry that has what was typed for a name. */
   function meant(): Named | undefined {
-    const same = typed === '' ? [] : items.filter((item) => item.name.toLowerCase() === wanted);
+    const same = typed === '' ? [] : items.filter((item) => [item.name, item.id, ...(item.also ?? [])].some((own) => own.toLowerCase() === wanted));
     return same.length === 1 ? same[0] : undefined;
   }
 
@@ -414,6 +441,7 @@ export function ObjectPicker({
         onChange={(event) => {
           const text = event.target.value;
           const pasted = WHOLE_ID.test(text.trim());
+          setTyping(!pasted);
           onChange(pasted ? text.trim() : text);
           setMarked(undefined);
           setEntered(false);
@@ -427,6 +455,7 @@ export function ObjectPicker({
           if (alone) return;
           const item = shown ? meant() : undefined;
           if (item !== undefined) choose(item);
+          setTyping(false);
           setOpen(false);
         }}
         required={required}

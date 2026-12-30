@@ -260,7 +260,8 @@ describe('kit forms, gates and spend filters', () => {
 
   it('saves no name where the edit of a row asks for the id of an object', async () => {
     const DEPLOYMENT = '01ARZ3NDEKTSV4RRFFQ69G5FA8';
-    const held = { id: DEPLOYMENT, provider: 'openai', upstream_model: 'gpt-5', credential_id: null, version: 3 };
+    const endpoint = { kind: 'url', base_url: 'https://api.openai.com/v1' };
+    const held = { id: DEPLOYMENT, provider: 'openai', endpoint, upstream_model: 'gpt-5', credential_id: null, version: 3 };
     caller.permissions = [...(caller.permissions ?? []), 'models:write'];
     const prev = runtime.fetch;
     runtime.fetch = async (input, init) => {
@@ -409,5 +410,480 @@ describe('kit forms, gates and spend filters', () => {
     expect(scopeTeamField).toHaveAttribute('aria-invalid', 'true');
     expect(within(createForm).getByRole('alert')).toHaveTextContent('Team is not valid.');
     expect(asked.some((call) => call.path === '/admin/v1/integrations' && call.method === 'POST')).toBe(false);
+  });
+});
+
+/** What the gateway lists of its providers. */
+const PROVIDERS = [
+  { id: 'anthropic', display_name: 'Anthropic', base_url: 'https://api.anthropic.com', aliases: [] },
+  { id: 'azure', display_name: 'Azure OpenAI', base_url: null, aliases: ['azure_text'] },
+  { id: 'openai', display_name: 'OpenAI', base_url: 'https://api.openai.com/v1', aliases: ['aiohttp_openai'] },
+  { id: 'openai_like', display_name: 'Any compatible server', base_url: null, aliases: [] },
+];
+
+/** Answers `path` with what `reply` makes, and everything else as before. */
+function answer(path: string, reply: () => Response) {
+  const prev = runtime.fetch;
+  runtime.fetch = async (input, init) => {
+    const rest = await prev(input, init);
+    return new URL(String(input), 'http://gateway.test').pathname === path ? reply() : rest;
+  };
+}
+
+const sentTo = (method: string, path: string) =>
+  asked.filter((call) => call.method === method && call.path === path).map((call) => call.body);
+
+describe('a field that names a provider', () => {
+  const ADJUSTMENTS = '/admin/v1/cost-adjustments';
+
+  async function openForm(user: ReturnType<typeof userEvent.setup>) {
+    caller.permissions = [...(caller.permissions ?? []), 'pricing:read', 'pricing:write'];
+    renderApp('/cost-tracking?section=margin_and_discount');
+    await user.click(await screen.findByRole('button', { name: 'Create' }));
+    const form = within(screen.getByRole('form', { name: 'Create' }));
+    await user.type(form.getByLabelText('Effective from'), '2026-12-29T00:00:00Z');
+    return { form, send: form.getByRole('button', { name: 'Create' }) };
+  }
+  const offered = () =>
+    within(screen.getByRole('listbox', { name: 'Providers' })).queryAllByRole('option').map((option) => option.textContent);
+
+  it('offers every provider of the gateway by its name', async () => {
+    answer('/admin/v1/meta/providers', () => json({ providers: PROVIDERS }));
+    const user = userEvent.setup();
+    const { form, send } = await openForm(user);
+    await user.click(await form.findByRole('combobox', { name: 'Provider' }));
+    expect(offered()).toEqual(['Anthropic anthropic', 'Any compatible server openai_like', 'Azure OpenAI azure', 'OpenAI openai']);
+
+    await user.click(screen.getByRole('option', { name: /^Azure OpenAI/ }));
+    expect(form.getByLabelText('Provider')).toHaveValue('Azure OpenAI');
+    await user.click(send);
+    await waitFor(() => expect(sentTo('POST', ADJUSTMENTS)).toEqual([{ provider: 'azure', effective_from: '2026-12-29T00:00:00Z' }]));
+  });
+
+  it('is searched by the name, the ID and any other name of a provider', async () => {
+    answer('/admin/v1/meta/providers', () => json({ providers: PROVIDERS }));
+    const user = userEvent.setup();
+    const { form } = await openForm(user);
+    const field = await form.findByRole('combobox', { name: 'Provider' });
+    for (const [typed, found] of [
+      ['anthro', ['Anthropic anthropic']],
+      ['openai_l', ['Any compatible server openai_like']],
+      ['aiohttp', ['OpenAI openai']],
+    ] as const) {
+      await user.clear(field);
+      await user.type(field, typed);
+      expect(offered(), typed).toEqual(found);
+    }
+  });
+
+  it('takes nothing for chosen while it is typed, and what was meant when the reader goes on', async () => {
+    answer('/admin/v1/meta/providers', () => json({ providers: PROVIDERS }));
+    const user = userEvent.setup();
+    const { form, send } = await openForm(user);
+    const field = await form.findByRole('combobox', { name: 'Provider' });
+    await user.type(field, 'openai');
+    // The ID of one provider is the start of another's.
+    expect(field).toHaveValue('openai');
+    await user.type(field, '_like');
+    expect(field).toHaveValue('openai_like');
+    await user.tab();
+    expect(field).toHaveValue('Any compatible server');
+
+    await user.clear(field);
+    await user.type(field, 'azure_text');
+    await user.tab();
+    expect(field).toHaveValue('Azure OpenAI');
+    await user.click(send);
+    await waitFor(() => expect(sentTo('POST', ADJUSTMENTS)).toEqual([{ provider: 'azure', effective_from: '2026-12-29T00:00:00Z' }]));
+  });
+
+  it('shows all of them again when what is chosen is changed', async () => {
+    answer('/admin/v1/meta/providers', () => json({ providers: PROVIDERS }));
+    const user = userEvent.setup();
+    const { form } = await openForm(user);
+    const field = await form.findByRole('combobox', { name: 'Provider' });
+    await user.click(field);
+    await user.click(screen.getByRole('option', { name: /^Anthropic/ }));
+    await user.click(field);
+    expect(offered()).toHaveLength(PROVIDERS.length);
+  });
+
+  it('sends no provider the gateway does not have', async () => {
+    answer('/admin/v1/meta/providers', () => json({ providers: PROVIDERS }));
+    const user = userEvent.setup();
+    const { form, send } = await openForm(user);
+    await user.type(await form.findByRole('combobox', { name: 'Provider' }), 'opnai');
+    await user.click(send);
+    expect(await form.findByRole('alert')).toHaveTextContent('Provider is not valid. Choose one from the list.');
+    expect(sentTo('POST', ADJUSTMENTS)).toEqual([]);
+  });
+
+  it('is typed when the providers cannot be read', async () => {
+    answer('/admin/v1/meta/providers', () => json({ error: { code: 'internal', message: 'no', details: null } }, 500));
+    const user = userEvent.setup();
+    const { form, send } = await openForm(user);
+    await waitFor(() => expect(asked.some((call) => call.path === '/admin/v1/meta/providers')).toBe(true));
+    await user.type(form.getByRole('textbox', { name: 'Provider' }), 'openai');
+    await user.click(send);
+    await waitFor(() => expect(sentTo('POST', ADJUSTMENTS)).toEqual([{ provider: 'openai', effective_from: '2026-12-29T00:00:00Z' }]));
+  });
+});
+
+describe('the address of a deployment', () => {
+  const DEPLOYMENTS = '/admin/v1/deployments';
+  const GROUP = '01ARZ3NDEKTSV4RRFFQ69G5FC1';
+  const DEPLOYMENT = '01ARZ3NDEKTSV4RRFFQ69G5FC2';
+  const PAGE = '/models-and-endpoints?section=group_and_deployment_crud_enable_disable';
+  const held = {
+    id: DEPLOYMENT,
+    model_group_id: GROUP,
+    provider: 'anthropic',
+    upstream_model: 'claude-opus-5-6',
+    // As the gateway writes the address it was given.
+    endpoint: { kind: 'url', base_url: 'https://api.anthropic.com/' },
+    state: 'enabled',
+    tags: [],
+    version: 3,
+  };
+
+  beforeEach(() => {
+    caller.permissions = [...(caller.permissions ?? []), 'models:write'];
+    answer('/admin/v1/meta/providers', () => json({ providers: PROVIDERS }));
+    answer('/admin/v1/model-groups', () => json({ items: [{ id: GROUP, name: 'chat', kind: 'exact', version: 1 }], next_cursor: null }));
+    answer(DEPLOYMENTS, () => json({ items: [held], next_cursor: null }));
+    answer(`${DEPLOYMENTS}/${DEPLOYMENT}`, () => {
+      const reply = json(held);
+      reply.headers.set('etag', '"3"');
+      return reply;
+    });
+  });
+
+  type User = ReturnType<typeof userEvent.setup>;
+
+  async function openForm(user: User) {
+    renderApp(PAGE);
+    const buttons = await screen.findAllByRole('button', { name: 'Create' });
+    await user.click(buttons.at(-1) as HTMLElement);
+    return within(screen.getByRole('form', { name: 'Create' }));
+  }
+  type Form = Awaited<ReturnType<typeof openForm>>;
+
+  async function choose(user: User, form: Form, name: RegExp) {
+    const field = await form.findByRole('combobox', { name: 'Provider' });
+    await user.clear(field);
+    await user.click(field);
+    await user.click(await screen.findByRole('option', { name }));
+  }
+
+  async function fillRest(user: User, form: Form) {
+    await user.click(form.getByLabelText('Model group'));
+    await user.click(await screen.findByRole('option', { name: /^chat/ }));
+    await user.type(form.getByLabelText('Upstream model'), 'gpt-5');
+  }
+
+  it('comes with the provider until the reader writes another', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await choose(user, form, /^Anthropic/);
+    const address = form.getByRole('textbox', { name: 'Address' });
+    expect(address).toHaveValue('https://api.anthropic.com');
+    await choose(user, form, /^OpenAI/);
+    expect(address).toHaveValue('https://api.openai.com/v1');
+
+    await user.clear(address);
+    await user.type(address, 'https://proxy.example/v1');
+    await choose(user, form, /^Anthropic/);
+    expect(address).toHaveValue('https://proxy.example/v1');
+
+    await fillRest(user, form);
+    await user.click(form.getByRole('button', { name: 'Create' }));
+    await waitFor(() =>
+      expect(sentTo('POST', DEPLOYMENTS)).toEqual([
+        { group_id: GROUP, provider: 'anthropic', endpoint: { kind: 'url', base_url: 'https://proxy.example/v1' }, upstream_model: 'gpt-5' },
+      ]),
+    );
+  });
+
+  it('is asked for where a provider has none that everybody calls', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await choose(user, form, /^OpenAI/);
+    expect(form.queryByText(/has no address/)).toBeNull();
+    await choose(user, form, /^Azure OpenAI/);
+    const address = form.getByRole('textbox', { name: 'Address' });
+    expect(address).toHaveValue('');
+    expect(address).toBeRequired();
+    expect(address).toHaveAccessibleDescription('Azure OpenAI has no address that everybody calls: enter your own.');
+  });
+
+  it('can be a Kubernetes service, of which only what is filled in is sent', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await choose(user, form, /^Any compatible server/);
+    await user.selectOptions(form.getByLabelText('Address type'), 'Kubernetes service');
+    expect(form.queryByRole('textbox', { name: 'Address' })).toBeNull();
+    await user.selectOptions(form.getByLabelText('Protocol'), 'HTTP');
+    await user.type(form.getByLabelText('Service host'), 'vllm.models.svc.cluster.local');
+    await user.type(form.getByLabelText('Port'), '8000');
+    await user.type(form.getByLabelText('Allowed networks'), '10.0.0.0/8, 10.1.0.0/16');
+    expect(form.getByLabelText('Path prefix')).not.toBeRequired();
+    // Another provider takes nothing of it away.
+    await choose(user, form, /^OpenAI/);
+    await fillRest(user, form);
+    await user.click(form.getByRole('button', { name: 'Create' }));
+    await waitFor(() =>
+      expect(sentTo('POST', DEPLOYMENTS)).toEqual([
+        {
+          group_id: GROUP,
+          provider: 'openai',
+          endpoint: {
+            kind: 'k8s_service',
+            scheme: 'http',
+            service_host: 'vllm.models.svc.cluster.local',
+            port: 8000,
+            allowed_cidrs: ['10.0.0.0/8', '10.1.0.0/16'],
+          },
+          upstream_model: 'gpt-5',
+        },
+      ]),
+    );
+  });
+
+  it('is only a URL for the administrator of an organization, whose deployments cannot name a service', async () => {
+    caller.grants = [{ role: 'org_admin', scope: { type: 'org', id: ORG } }];
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    expect(await form.findByRole('textbox', { name: 'Address' })).toBeInTheDocument();
+    expect(form.queryByLabelText('Address type')).toBeNull();
+  });
+
+  async function openRow(user: User) {
+    renderApp(PAGE);
+    await user.click(await screen.findByRole('button', { name: `Details ${DEPLOYMENT}` }));
+    return within(await screen.findByRole('form', { name: 'Save changes' }));
+  }
+  const saved = () => sentTo('PATCH', `${DEPLOYMENTS}/${DEPLOYMENT}`);
+
+  it('can be changed later', async () => {
+    const user = userEvent.setup();
+    const form = await openRow(user);
+    const address = form.getByRole('textbox', { name: 'Address' });
+    expect(address).toHaveValue('https://api.anthropic.com/');
+    await user.clear(address);
+    await user.type(address, 'https://proxy.example');
+    await user.click(form.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saved()).toEqual([{ endpoint: { kind: 'url', base_url: 'https://proxy.example' } }]));
+  });
+
+  it('goes along when the provider is changed later, and is asked for where the new one has none', async () => {
+    const user = userEvent.setup();
+    const form = await openRow(user);
+    await choose(user, form, /^Azure OpenAI/);
+    expect(form.getByRole('textbox', { name: 'Address' })).toHaveValue('');
+    await user.click(form.getByRole('button', { name: 'Save changes' }));
+    expect(saved()).toEqual([]);
+    await choose(user, form, /^OpenAI/);
+    await user.click(form.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saved()).toEqual([{ provider: 'openai', endpoint: { kind: 'url', base_url: 'https://api.openai.com/v1' } }]));
+  });
+});
+
+describe('the payload of a credential', () => {
+  const CREDENTIALS = '/admin/v1/credentials';
+  const CREDENTIAL = '01ARZ3NDEKTSV4RRFFQ69G5FD1';
+  const PAGE = '/models-and-endpoints?section=credentials_without_payload_readback';
+  const field = (name: string, rest: object = {}) => ({ name, input: 'text', required: true, secret: false, options: [], only_with: null, ...rest });
+  const KINDS = [
+    { kind: 'api_key', needs_origins: false, fields: [field('api_key', { secret: true })] },
+    { kind: 'gcp_service_account', needs_origins: false, fields: [field('service_account_json', { input: 'long', required: false, secret: true })] },
+    {
+      kind: 'azure_client_secret',
+      needs_origins: false,
+      fields: [
+        field('tenant_id'),
+        field('client_id'),
+        field('client_secret', { secret: true }),
+        field('cloud', { input: 'choice', required: false, options: ['public', 'us_government', 'china'] }),
+      ],
+    },
+    {
+      kind: 'workload_identity',
+      needs_origins: false,
+      fields: [
+        field('provider', { input: 'choice', options: ['anthropic', 'openai'] }),
+        field('organization_id', { only_with: { field: 'provider', option: 'anthropic' } }),
+        field('identity_provider_id', { only_with: { field: 'provider', option: 'openai' } }),
+        field('key_id'),
+      ],
+    },
+    { kind: 'integration_secret', needs_origins: true, fields: [field('values', { input: 'pairs', secret: true })] },
+  ];
+
+  beforeEach(() => {
+    caller.permissions = [...(caller.permissions ?? []), 'credentials:write'];
+    answer('/admin/v1/meta/providers', () => json({ providers: PROVIDERS }));
+    answer('/admin/v1/meta/credential-kinds', () => json({ kinds: KINDS }));
+  });
+
+  type User = ReturnType<typeof userEvent.setup>;
+
+  async function openForm(user: User, kind?: string) {
+    renderApp(PAGE);
+    await user.click(await screen.findByRole('button', { name: 'Create' }));
+    const form = within(screen.getByRole('form', { name: 'Create' }));
+    await user.type(form.getByLabelText('Name'), 'main');
+    if (kind !== undefined) await user.selectOptions(form.getByLabelText('Kind'), kind);
+    return form;
+  }
+  const send = async (user: User, form: Awaited<ReturnType<typeof openForm>>) => user.click(form.getByRole('button', { name: 'Create' }));
+  const payloads = () => sentTo('POST', CREDENTIALS).map((body) => (body as { payload: unknown }).payload);
+
+  it('has the fields of the kind that is chosen, and hides what is secret', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    expect(form.getByText('Choose a kind first.')).toBeInTheDocument();
+    await user.selectOptions(form.getByLabelText('Kind'), 'azure_client_secret');
+    await user.type(await form.findByLabelText('Tenant ID'), 't-1');
+    await user.type(form.getByLabelText('Client ID'), 'c-1');
+    const secret = form.getByLabelText('Client secret');
+    expect(secret).toHaveAttribute('type', 'password');
+    expect(secret).toBeRequired();
+    expect(form.getByLabelText('Cloud')).not.toBeRequired();
+    await user.type(secret, 'shh');
+    await send(user, form);
+    await waitFor(() => expect(payloads()).toEqual([{ tenant_id: 't-1', client_id: 'c-1', client_secret: 'shh' }]));
+  });
+
+  it('keeps the lines of a secret that has several', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user, 'gcp_service_account');
+    const file = '{\n  "type": "service_account"\n}\n';
+    const box = await form.findByLabelText('Service account file (JSON)');
+    expect(box).toHaveClass('masked');
+    await user.click(box);
+    await user.paste(file);
+    await send(user, form);
+    await waitFor(() => expect(payloads()).toEqual([{ service_account_json: file }]));
+  });
+
+  it('can be empty where the gateway then goes by the identity of its host', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user, 'gcp_service_account');
+    const host = await form.findByRole('checkbox', { name: /identity of the host/ });
+    // Nothing filled in is no choice of that identity.
+    await send(user, form);
+    expect(await form.findByRole('alert')).toHaveTextContent('Payload (never shown again) is not valid.');
+    expect(payloads()).toEqual([]);
+    await user.click(host);
+    expect(form.queryByLabelText('Service account file (JSON)')).toBeNull();
+    await send(user, form);
+    await waitFor(() => expect(payloads()).toEqual([{}]));
+  });
+
+  it('forgets what was filled in for another kind', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user, 'api_key');
+    await user.type(await form.findByLabelText('API key'), 'sk-1');
+    await user.selectOptions(form.getByLabelText('Kind'), 'azure_client_secret');
+    await user.selectOptions(form.getByLabelText('Kind'), 'api_key');
+    expect(form.getByLabelText('API key')).toHaveValue('');
+    await send(user, form);
+    expect(payloads()).toEqual([]);
+  });
+
+  it('asks for what goes with a choice, and sends nothing of another', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user, 'workload_identity');
+    const provider = await form.findByLabelText('Identity for');
+    expect(form.queryByLabelText('Organization ID at the provider')).toBeNull();
+    await user.selectOptions(provider, 'anthropic');
+    await user.type(form.getByLabelText('Organization ID at the provider'), 'org-1');
+    expect(form.queryByLabelText('Identity provider ID')).toBeNull();
+    await user.selectOptions(provider, 'openai');
+    expect(form.queryByLabelText('Organization ID at the provider')).toBeNull();
+    await user.type(form.getByLabelText('Identity provider ID'), 'idp-1');
+    // It is no key of the gateway, for all that it is called so.
+    const key = form.getByRole('textbox', { name: 'Key ID' });
+    await user.type(key, 'k-1');
+    await send(user, form);
+    await waitFor(() => expect(payloads()).toEqual([{ provider: 'openai', identity_provider_id: 'idp-1', key_id: 'k-1' }]));
+  });
+
+  it('offers no identity of the host to the administrator of an organization', async () => {
+    caller.grants = [{ role: 'org_admin', scope: { type: 'org', id: ORG } }];
+    const user = userEvent.setup();
+    const form = await openForm(user, 'gcp_service_account');
+    expect(await form.findByLabelText('Service account file (JSON)')).toBeInTheDocument();
+    expect(form.queryByRole('checkbox', { name: /identity of the host/ })).toBeNull();
+  });
+
+  it('takes several secrets by their names, and says that they need an origin', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user, 'integration_secret');
+    await user.type(await form.findByLabelText('Secret name'), 'api_key');
+    await user.type(form.getByLabelText('Secret value'), 'one');
+    await user.click(form.getByRole('button', { name: 'Add another' }));
+    const second = within(form.getByRole('group', { name: 'Secret 2' }));
+    await user.type(second.getByLabelText('Secret name'), 'app_key');
+    await user.type(second.getByLabelText('Secret value'), 'two');
+    await user.click(form.getByRole('button', { name: 'Add another' }));
+    await user.click(within(form.getByRole('group', { name: 'Secret 3' })).getByRole('button', { name: 'Remove' }));
+    expect(form.getByText(/Allowed origins/, { selector: 'p' })).toBeInTheDocument();
+    await send(user, form);
+    await waitFor(() => expect(payloads()).toEqual([{ values: { api_key: 'one', app_key: 'two' } }]));
+  });
+
+  it('takes no two secrets by one name', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user, 'integration_secret');
+    await user.type(await form.findByLabelText('Secret name'), 'api_key');
+    await user.type(form.getByLabelText('Secret value'), 'one');
+    await user.click(form.getByRole('button', { name: 'Add another' }));
+    const second = within(form.getByRole('group', { name: 'Secret 2' }));
+    await user.type(second.getByLabelText('Secret name'), 'api_key');
+    await user.type(second.getByLabelText('Secret value'), 'two');
+    expect(second.getByLabelText('Secret name')).toHaveAttribute('aria-invalid', 'true');
+    await send(user, form);
+    expect(payloads()).toEqual([]);
+    await user.type(second.getByLabelText('Secret name'), '_2');
+    await send(user, form);
+    await waitFor(() => expect(payloads()).toEqual([{ values: { api_key: 'one', api_key_2: 'two' } }]));
+  });
+
+  it('is replaced by the fields of its kind', async () => {
+    const held = { id: CREDENTIAL, name: 'azure', kind: 'azure_client_secret', allowed_origins: [], version: 2 };
+    answer(CREDENTIALS, () => json({ items: [held], next_cursor: null }));
+    answer(`${CREDENTIALS}/${CREDENTIAL}`, () => json(held));
+    const user = userEvent.setup();
+    renderApp(PAGE);
+    await user.click(await screen.findByRole('button', { name: `Details azure ${CREDENTIAL}` }));
+    const form = within(await screen.findByRole('form', { name: 'Replace payload' }));
+    await user.type(await form.findByLabelText('Tenant ID'), 't-2');
+    await user.type(form.getByLabelText('Client ID'), 'c-2');
+    await user.type(form.getByLabelText('Client secret'), 'shh');
+    await user.selectOptions(form.getByLabelText('Cloud'), 'china');
+    await user.click(form.getByRole('button', { name: 'Replace payload' }));
+    await waitFor(() =>
+      expect(sentTo('PATCH', `${CREDENTIALS}/${CREDENTIAL}`)).toEqual([
+        { payload: { tenant_id: 't-2', client_id: 'c-2', client_secret: 'shh', cloud: 'china' } },
+      ]),
+    );
+    expect(form.getByLabelText('Client secret')).toHaveValue('');
+  });
+
+  it('is written as JSON, unseen, when the kinds cannot be read', async () => {
+    answer('/admin/v1/meta/credential-kinds', () => json({ error: { code: 'internal', message: 'no', details: null } }, 500));
+    const user = userEvent.setup();
+    const form = await openForm(user, 'api_key');
+    const box = await form.findByLabelText('Payload (never shown again)');
+    expect(box).toHaveClass('masked');
+    await user.click(box);
+    await user.paste('{"api_key":');
+    await send(user, form);
+    expect(await form.findByRole('alert')).toHaveTextContent('Payload (never shown again) is not valid.');
+    await user.click(box);
+    await user.paste('"sk-1"}');
+    await send(user, form);
+    await waitFor(() => expect(payloads()).toEqual([{ api_key: 'sk-1' }]));
   });
 });

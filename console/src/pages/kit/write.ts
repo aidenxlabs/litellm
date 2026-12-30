@@ -1,7 +1,7 @@
 import { request } from '../../api/request';
 import type { RequestOptions } from '../../api/request';
 import { readAt } from './settingDraft';
-import type { Field, RowForm, Submit, When } from './types';
+import type { Field, FieldType, RowForm, Submit, When } from './types';
 
 export type Values = Readonly<Record<string, string>>;
 
@@ -47,6 +47,9 @@ function typed(field: Field, raw: string): unknown {
         .filter((item) => item !== '');
     case 'json':
     case 'secret_json':
+    case 'endpoint':
+    case 'pairs':
+    case 'payload':
       try {
         return JSON.parse(raw) as unknown;
       } catch {
@@ -87,6 +90,31 @@ export function bodyOf(submit: Submit, values: Values): Record<string, unknown> 
     body[submit.prefix.field] = `${submit.prefix.value}${typeof held === 'string' ? held : ''}`;
   }
   return Object.keys(body).length === 0 && submit.method !== 'POST' ? undefined : body;
+}
+
+/** The `fields` that go with what `values` hold of the others. */
+export const applicable = (fields: readonly Field[], values: Values): readonly Field[] =>
+  fields.filter(({ onlyWith }) => onlyWith === undefined || values[onlyWith.field] === onlyWith.option);
+
+/** The document that the `fields` make of what `values` hold for them, as JSON with `fixed` in it; '' while
+ * nothing is filled in. */
+export function documentOf(fields: readonly Field[], values: Values, fixed: Readonly<Record<string, unknown>> = {}): string {
+  const filled = applicable(fields, values).filter((field) => (values[field.name] ?? '').trim() !== '');
+  if (filled.length === 0) return '';
+  return JSON.stringify({ ...fixed, ...Object.fromEntries(filled.map((field) => [field.name, typed(field, values[field.name] ?? '')])) });
+}
+
+/** What the `fields` hold of the document `text`. */
+export function fieldsIn(fields: readonly Field[], text: string): Values {
+  const doc = text === '' ? {} : (JSON.parse(text) as unknown);
+  return Object.fromEntries(
+    fields.flatMap((field) => {
+      const value = readAt(doc, field.name);
+      if (value === undefined || value === null) return [];
+      if (Array.isArray(value)) return [[field.name, value.map(String).join(', ')]];
+      return [[field.name, typeof value === 'object' ? JSON.stringify(value) : String(value)]];
+    }),
+  );
 }
 
 /** Whether `value` is an email, as far as that can be told by its look. */
@@ -131,7 +159,9 @@ export function applies(when: When | undefined, doc: unknown, filters: Values): 
   return when?.filter === undefined || ((filters[when.filter.name] ?? '').trim() !== '') === when.filter.present;
 }
 
-export const isSecret = (field: Field): boolean => field.type === 'password' || field.type === 'secret_json';
+const SECRETS: readonly FieldType[] = ['password', 'secret_json', 'secret_text', 'pairs', 'payload'];
+
+export const isSecret = (field: Field): boolean => field.type !== undefined && SECRETS.includes(field.type);
 
 /** What the fields of a row form hold of `doc`: a list has one entry per line, so an entry may
  * contain a comma. A secret is never filled in. */
@@ -142,6 +172,7 @@ export function prefill(form: RowForm, doc: unknown): Values {
     if (value === undefined || value === null || isSecret(field)) continue;
     if (field.type === 'list') values[field.name] = Array.isArray(value) ? value.map(String).join('\n') : '';
     else if (field.type === 'json') values[field.name] = JSON.stringify(value, null, 2);
+    else if (field.type === 'endpoint') values[field.name] = JSON.stringify(value);
     else values[field.name] = String(value);
   }
   return values;
