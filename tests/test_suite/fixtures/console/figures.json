@@ -1,0 +1,1215 @@
+{
+  "_about": "What figures.rs sends and imports, and what has to come of it. Every amount is worked out by hand from the prices and the usage beside it; the case the_fixture_adds_up works them out again with plain decimal sums. Objects are written as @names, which the run turns into ids.",
+  "prices": {
+    "o3-mini": {
+      "input": "0.000003",
+      "cache_read": "0.0000007",
+      "output": "0.000011"
+    },
+    "claude-haiku-4-5": {
+      "input": "0.000005",
+      "cache_read": "0.0000009",
+      "cache_write_5m": "0.0000061",
+      "cache_write_1h": "0.000013",
+      "output": "0.000017"
+    },
+    "embed-english-v3.0": {
+      "input": "0.0000013"
+    },
+    "gpt-4o-mini-transcribe": {
+      "input": "0.0000023",
+      "audio_in": "0.0000019",
+      "second": "0.00003",
+      "output": "0.0000071"
+    }
+  },
+  "units": {
+    "@mcp/echo": "0.0125",
+    "@agent": "0.003"
+  },
+  "broken_off_factor": "1.2",
+  "charges": {
+    "C": {
+      "of": "o3-mini",
+      "usage": {
+        "input": 1240,
+        "output": 4040
+      },
+      "amount": "0.04816",
+      "_source": "fixtures/usage/openai_chat_reasoning.json"
+    },
+    "R": {
+      "of": "o3-mini",
+      "usage": {
+        "input": 640,
+        "cache_read": 12288,
+        "output": 380
+      },
+      "amount": "0.0147016",
+      "_source": "fixtures/usage/openai_responses_cached.json"
+    },
+    "AR": {
+      "of": "claude-haiku-4-5",
+      "usage": {
+        "input": 640,
+        "cache_read": 12288,
+        "output": 380
+      },
+      "amount": "0.0207192",
+      "_source": "fixtures/usage/anthropic_cache_read.json"
+    },
+    "A5": {
+      "of": "claude-haiku-4-5",
+      "usage": {
+        "input": 512,
+        "cache_write_5m": 9216,
+        "output": 350
+      },
+      "amount": "0.0647276",
+      "_source": "fixtures/usage/anthropic_cache_write_5m.json"
+    },
+    "A1h": {
+      "of": "claude-haiku-4-5",
+      "usage": {
+        "input": 512,
+        "cache_write_5m": 2048,
+        "cache_write_1h": 7168,
+        "output": 350
+      },
+      "amount": "0.1141868",
+      "_source": "fixtures/usage/anthropic_cache_write_1h.json"
+    },
+    "V": {
+      "of": "embed-english-v3.0",
+      "usage": {
+        "input": 11
+      },
+      "amount": "0.0000143",
+      "_source": "fixtures/usage/cohere_embed_billed_units.json"
+    },
+    "T": {
+      "of": "gpt-4o-mini-transcribe",
+      "usage": {
+        "audio_in": 14,
+        "output": 45
+      },
+      "amount": "0.0003461",
+      "_source": "written by hand after the published answer of /v1/audio/transcriptions"
+    },
+    "E": {
+      "of": "o3-mini",
+      "usage": {
+        "input": 16
+      },
+      "amount": "0.000048",
+      "_source": "no answer: the input alone, as admission counts it: the 16 o200k tokens of the messages written as JSON, counted from the published rank table without the code of the gateway"
+    },
+    "P": {
+      "of": "o3-mini",
+      "usage": {
+        "input": 16,
+        "passed_on": 7
+      },
+      "amount": "0.000147",
+      "_source": "broken off after \"Hello, how are you today?\", 7 tokens in fixtures/tokenizer/o200k_texts.jsonl; the input as in E"
+    },
+    "zero": {
+      "of": "o3-mini",
+      "usage": {},
+      "amount": "0",
+      "_source": "a refusal the provider does not charge for, or an answer out of the cache of the gateway"
+    },
+    "tool": {
+      "of": "@mcp/echo",
+      "usage": {
+        "call": 1
+      },
+      "amount": "0.0125",
+      "_source": "one call of the tool"
+    },
+    "agent": {
+      "of": "@agent",
+      "usage": {
+        "call": 1
+      },
+      "amount": "0.003",
+      "_source": "one call of the agent; its tokens are a quarter of the characters, rounded up: 105 of the parameters and 122 of the answer"
+    },
+    "U": {
+      "of": "o3-mini",
+      "usage": {
+        "input": 16,
+        "output": 100000
+      },
+      "amount": "1.100048",
+      "_source": "the most a call can cost: the input as in E and the 100000 tokens the model may answer with"
+    }
+  },
+  "teams": {
+    "@a1": "@org-a",
+    "@a2": "@org-a",
+    "@b1": "@org-b"
+  },
+  "keys": {
+    "@k1": {
+      "team": "@a1",
+      "user": "@member",
+      "project": null
+    },
+    "@kp": {
+      "team": "@a1",
+      "user": "@member",
+      "project": "@p1"
+    },
+    "@kb": {
+      "team": "@a1",
+      "user": "@member",
+      "project": null,
+      "limit_policy": {
+        "budget": {
+          "hard_limit": "0.0000001",
+          "soft_limit": null,
+          "period": "month"
+        }
+      }
+    },
+    "@kr": {
+      "team": "@a1",
+      "user": "@member",
+      "project": null,
+      "limit_policy": {
+        "rate": {
+          "rpm": 1
+        }
+      }
+    },
+    "@k2": {
+      "team": "@a2",
+      "user": "@leaver",
+      "project": null
+    },
+    "@k2w": {
+      "team": "@a2",
+      "user": "@leaver",
+      "project": null
+    },
+    "@k3": {
+      "team": "@b1",
+      "user": "@dual",
+      "project": null
+    }
+  },
+  "live": [
+    {
+      "id": "L01",
+      "what": "a chat with two tags and an end user, from claude-cli",
+      "key": "@k1",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "C"
+        ]
+      ],
+      "log_cost": [
+        "0.04816"
+      ],
+      "requests": [
+        "chat_tagged"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "chat_slow"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L02",
+      "what": "a streamed chat of a project key",
+      "key": "@kp",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "C"
+        ]
+      ],
+      "log_cost": [
+        "0.04816"
+      ],
+      "requests": [
+        "chat_stream"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "chat_stream"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L03",
+      "what": "responses, most of the prompt out of the cache of the provider",
+      "key": "@k1",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "R"
+        ]
+      ],
+      "log_cost": [
+        "0.0147016"
+      ],
+      "requests": [
+        "responses"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "responses"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L04",
+      "what": "messages that read the prompt cache",
+      "key": "@k2",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "AR"
+        ]
+      ],
+      "log_cost": [
+        "0.0207192"
+      ],
+      "requests": [
+        "messages"
+      ],
+      "served_by": [
+        {
+          "provider": "anthropic",
+          "model": "claude-haiku-4-5",
+          "replies": [
+            "messages_read"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L05",
+      "what": "messages that write the prompt cache for five minutes",
+      "key": "@k2w",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "A5"
+        ]
+      ],
+      "log_cost": [
+        "0.0647276"
+      ],
+      "requests": [
+        "messages"
+      ],
+      "served_by": [
+        {
+          "provider": "anthropic",
+          "model": "claude-haiku-4-5",
+          "replies": [
+            "messages_5m"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L06",
+      "what": "messages that write the prompt cache for five minutes and for an hour",
+      "key": "@k2w",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "A1h"
+        ]
+      ],
+      "log_cost": [
+        "0.1141868"
+      ],
+      "requests": [
+        "messages"
+      ],
+      "served_by": [
+        {
+          "provider": "anthropic",
+          "model": "claude-haiku-4-5",
+          "replies": [
+            "messages_1h"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L07",
+      "what": "an embedding",
+      "key": "@k3",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "V"
+        ]
+      ],
+      "log_cost": [
+        "0.0000143"
+      ],
+      "requests": [
+        "embeddings"
+      ],
+      "served_by": [
+        {
+          "provider": "cohere",
+          "model": "embed-english-v3.0",
+          "replies": [
+            "embed"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L08",
+      "what": "a transcription",
+      "key": "@k3",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "T"
+        ]
+      ],
+      "log_cost": [
+        "0.0003461"
+      ],
+      "requests": [
+        "transcription"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "gpt-4o-mini-transcribe",
+          "replies": [
+            "transcript"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L09",
+      "what": "429 first, then an answer",
+      "key": "@k1",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "zero",
+          "C"
+        ]
+      ],
+      "log_cost": [
+        "0.04816"
+      ],
+      "requests": [
+        "chat"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "too_many",
+            "chat"
+          ]
+        }
+      ],
+      "received": [
+        2
+      ]
+    },
+    {
+      "id": "L10",
+      "what": "500 first, then an answer",
+      "key": "@k1",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "E",
+          "C"
+        ]
+      ],
+      "log_cost": [
+        "0.048208"
+      ],
+      "requests": [
+        "chat"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "broken",
+            "chat"
+          ]
+        }
+      ],
+      "received": [
+        2
+      ]
+    },
+    {
+      "id": "L11",
+      "what": "500 three times, then an answer of the group it falls back to",
+      "key": "@k1",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "E",
+          "E",
+          "E",
+          "AR"
+        ]
+      ],
+      "log_cost": [
+        "0.0208632"
+      ],
+      "requests": [
+        "chat"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "broken"
+          ]
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-haiku-4-5",
+          "replies": [
+            "messages_read"
+          ]
+        }
+      ],
+      "received": [
+        3,
+        1
+      ]
+    },
+    {
+      "id": "L12",
+      "what": "the provider refuses the request with 400",
+      "key": "@k1",
+      "statuses": [
+        400
+      ],
+      "settled": [
+        [
+          "zero"
+        ]
+      ],
+      "log_cost": [
+        "0"
+      ],
+      "requests": [
+        "chat"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "refused"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L13",
+      "what": "the same request twice, the second out of the cache of the gateway",
+      "key": "@k1",
+      "statuses": [
+        200,
+        200
+      ],
+      "settled": [
+        [
+          "C"
+        ],
+        [
+          "zero"
+        ]
+      ],
+      "log_cost": [
+        "0.04816",
+        "0"
+      ],
+      "requests": [
+        "chat",
+        "chat"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "chat"
+          ]
+        }
+      ],
+      "cached": true,
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L14",
+      "what": "a key that does not exist",
+      "key": null,
+      "statuses": [
+        401
+      ],
+      "settled": [
+        []
+      ],
+      "log_cost": [
+        null
+      ],
+      "requests": [
+        "chat"
+      ],
+      "served_by": [],
+      "received": []
+    },
+    {
+      "id": "L15",
+      "what": "a key whose hard budget holds nothing",
+      "key": "@kb",
+      "statuses": [
+        402
+      ],
+      "settled": [
+        []
+      ],
+      "log_cost": [
+        null
+      ],
+      "requests": [
+        "chat"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "chat"
+          ]
+        }
+      ],
+      "received": [
+        0
+      ]
+    },
+    {
+      "id": "L16",
+      "what": "a key of one request a minute, twice",
+      "key": "@kr",
+      "statuses": [
+        200,
+        429
+      ],
+      "settled": [
+        [
+          "C"
+        ],
+        []
+      ],
+      "log_cost": [
+        "0.04816",
+        null
+      ],
+      "requests": [
+        "chat",
+        "chat"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "chat"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L17",
+      "what": "500 three times and nothing to fall back to",
+      "key": "@k1",
+      "statuses": [
+        502
+      ],
+      "settled": [
+        [
+          "E",
+          "E",
+          "E"
+        ]
+      ],
+      "log_cost": [
+        "0.000144"
+      ],
+      "requests": [
+        "chat"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "broken"
+          ]
+        }
+      ],
+      "received": [
+        3
+      ]
+    },
+    {
+      "id": "L18",
+      "what": "five streams of one group: four answers, and one that breaks off after its first text",
+      "key": "@k1",
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "settled": [
+        [
+          "C"
+        ],
+        [
+          "C"
+        ],
+        [
+          "C"
+        ],
+        [
+          "C"
+        ],
+        [
+          "P"
+        ]
+      ],
+      "log_cost": [
+        "0.04816",
+        "0.04816",
+        "0.04816",
+        "0.04816",
+        "0.000147"
+      ],
+      "requests": [
+        "chat_stream",
+        "chat_stream",
+        "chat_stream",
+        "chat_stream",
+        "chat_stream"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "chat_stream",
+            "chat_stream",
+            "chat_stream",
+            "chat_stream",
+            "stream_that_fails"
+          ]
+        }
+      ],
+      "received": [
+        5
+      ]
+    },
+    {
+      "id": "L19",
+      "what": "a client that leaves after the first text",
+      "key": "@k1",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "P"
+        ]
+      ],
+      "log_cost": [
+        "0.000147"
+      ],
+      "requests": [
+        "chat_stream"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "stream_that_stalls"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L20",
+      "what": "an answer that cannot be read: nothing is settled and the reservation stays",
+      "key": "@k1",
+      "statuses": [
+        502
+      ],
+      "settled": [
+        []
+      ],
+      "log_cost": [
+        "0"
+      ],
+      "requests": [
+        "chat"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "unreadable"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ],
+      "held": "U"
+    },
+    {
+      "id": "L22",
+      "what": "a call of an MCP tool",
+      "key": "@k1",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "tool"
+        ]
+      ],
+      "log_cost": [
+        "0.0125"
+      ],
+      "requests": [
+        "tool"
+      ],
+      "served_by": [],
+      "received": []
+    },
+    {
+      "id": "L23",
+      "what": "a guardrail lets one request through and blocks the next",
+      "key": "@k1",
+      "statuses": [
+        200,
+        400
+      ],
+      "settled": [
+        [
+          "C"
+        ],
+        []
+      ],
+      "log_cost": [
+        "0.04816",
+        null
+      ],
+      "requests": [
+        "chat_checked",
+        "chat_checked_code"
+      ],
+      "served_by": [
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "replies": [
+            "chat"
+          ]
+        }
+      ],
+      "received": [
+        1
+      ]
+    },
+    {
+      "id": "L24",
+      "what": "a call of an agent",
+      "key": "@k1",
+      "statuses": [
+        200
+      ],
+      "settled": [
+        [
+          "agent"
+        ]
+      ],
+      "log_cost": [
+        "0.003"
+      ],
+      "requests": [
+        "agent"
+      ],
+      "served_by": [],
+      "received": []
+    }
+  ],
+  "history": [
+    {
+      "id": "H01",
+      "at": "2026-03-31T23:59:59.999999Z",
+      "team": "@a1",
+      "key": "@k1",
+      "user": "@member",
+      "model": "o3-mini",
+      "provider": "openai",
+      "origin": "user",
+      "tags": [],
+      "amount": "0.1000001"
+    },
+    {
+      "id": "H02",
+      "at": "2026-04-01T00:00:00Z",
+      "team": "@a1",
+      "key": "@k1",
+      "user": "@member",
+      "model": "o3-mini",
+      "provider": "openai",
+      "origin": "user",
+      "tags": [],
+      "amount": "0.0200003"
+    },
+    {
+      "id": "H03",
+      "at": "2026-04-05T23:59:59.999999Z",
+      "team": "@a1",
+      "key": "@k1",
+      "user": "@member",
+      "model": "o3-mini",
+      "provider": "openai",
+      "origin": "user",
+      "tags": [],
+      "amount": "0.0030007"
+    },
+    {
+      "id": "H04",
+      "at": "2026-04-06T00:00:00Z",
+      "team": "@a1",
+      "key": "@k1",
+      "user": "@member",
+      "model": "o3-mini",
+      "provider": "openai",
+      "origin": "user",
+      "tags": [],
+      "amount": "0.0004011"
+    },
+    {
+      "id": "H05",
+      "at": "2026-04-10T12:00:00Z",
+      "team": "@a1",
+      "key": "@k1",
+      "user": "@member",
+      "model": "o3-mini",
+      "provider": "openai",
+      "origin": "user",
+      "tags": [
+        "@t1",
+        "@t2"
+      ],
+      "amount": "1234.505"
+    },
+    {
+      "id": "H06",
+      "at": "2026-04-11T12:00:00Z",
+      "team": "@a1",
+      "key": "@k1",
+      "user": "@member",
+      "model": "claude-haiku-4-5",
+      "provider": "anthropic",
+      "origin": "user",
+      "tags": [],
+      "amount": "0.005"
+    },
+    {
+      "id": "H07",
+      "at": "2026-04-12T12:00:00Z",
+      "team": "@a1",
+      "key": "@k1",
+      "user": "@member",
+      "model": "claude-haiku-4-5",
+      "provider": "anthropic",
+      "origin": "user",
+      "tags": [],
+      "amount": "0.0049"
+    },
+    {
+      "id": "H08",
+      "at": "2026-04-13T12:00:00Z",
+      "team": "@a1",
+      "key": "@k1",
+      "user": null,
+      "model": "o3-mini",
+      "provider": "openai",
+      "origin": "user",
+      "tags": [],
+      "amount": "0"
+    },
+    {
+      "id": "H09",
+      "at": "2026-04-14T12:00:00Z",
+      "team": "@a2",
+      "key": null,
+      "user": null,
+      "model": "o3-mini",
+      "provider": null,
+      "origin": "system",
+      "tags": [],
+      "amount": "0.0600013"
+    },
+    {
+      "id": "H10",
+      "at": "2026-04-15T12:00:00Z",
+      "team": "@a2",
+      "key": "@k2",
+      "user": "@leaver",
+      "model": "o3-mini",
+      "provider": "openai",
+      "origin": "user",
+      "tags": [],
+      "amount": "0.0900023"
+    },
+    {
+      "id": "H11",
+      "at": "2026-04-16T12:00:00Z",
+      "team": "@b1",
+      "key": "@k3",
+      "user": "@dual",
+      "model": "o3-mini",
+      "provider": "openai",
+      "origin": "user",
+      "tags": [],
+      "amount": "0.0800019"
+    }
+  ],
+  "bulk": {
+    "from": "2026-05-01",
+    "days": 210,
+    "step": "0.0001",
+    "key": "@k3",
+    "model": "embed-english-v3.0",
+    "provider": "cohere"
+  },
+  "relative": [
+    {
+      "days_ago": 0,
+      "amount": "0.01"
+    },
+    {
+      "days_ago": 1,
+      "amount": "0.02"
+    },
+    {
+      "days_ago": 6,
+      "amount": "0.04"
+    },
+    {
+      "days_ago": 7,
+      "amount": "0.08"
+    },
+    {
+      "days_ago": 29,
+      "amount": "0.16"
+    },
+    {
+      "days_ago": 30,
+      "amount": "0.32"
+    }
+  ],
+  "totals": {
+    "live": {
+      "@k1": {
+        "cost": "0.4849908",
+        "requests": 25
+      },
+      "@k2": {
+        "cost": "0.0207192",
+        "requests": 1
+      },
+      "@k2w": {
+        "cost": "0.1789144",
+        "requests": 2
+      },
+      "@a1": {
+        "cost": "0.5813108",
+        "requests": 27
+      },
+      "@member": {
+        "cost": "0.5813108",
+        "requests": 27
+      },
+      "@a2": {
+        "cost": "0.1996336",
+        "requests": 3
+      },
+      "@leaver": {
+        "cost": "0.1996336",
+        "requests": 3
+      },
+      "@org-a": {
+        "cost": "0.7809444",
+        "requests": 30
+      },
+      "@org-b": {
+        "cost": "0.0003604",
+        "requests": 2
+      },
+      "@b1": {
+        "cost": "0.0003604",
+        "requests": 2
+      },
+      "*": {
+        "cost": "0.7813048",
+        "requests": 32
+      }
+    },
+    "live_sent": {
+      "@a1": 24,
+      "@a2": 3,
+      "@org-a": 27,
+      "@b1": 2,
+      "@org-b": 2,
+      "*": 30
+    },
+    "april": {
+      "@a1": {
+        "cost": "1234.5383021",
+        "requests": 7
+      },
+      "@member": {
+        "cost": "1234.5383021",
+        "requests": 6
+      },
+      "@a2": {
+        "cost": "0.1500036",
+        "requests": 1
+      },
+      "@org-a": {
+        "cost": "1234.6883057",
+        "requests": 8
+      },
+      "@b1": {
+        "cost": "0.0800019",
+        "requests": 1
+      },
+      "*": {
+        "cost": "1234.7683076",
+        "requests": 9
+      }
+    },
+    "bulk": {
+      "2026-05": "0.0496",
+      "2026-06": "0.1395",
+      "2026-07": "0.2387",
+      "2026-08": "0.3348",
+      "2026-09": "0.4155",
+      "2026-10": "0.5239",
+      "2026-11": "0.5135"
+    },
+    "recent": {
+      "7": {
+        "cost": "0.0703604",
+        "requests": 5
+      },
+      "30": {
+        "cost": "0.3103604",
+        "requests": 7
+      }
+    },
+    "week_of_30_march": "0.1230011"
+  }
+}

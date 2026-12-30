@@ -3,6 +3,7 @@
 
 mod aria;
 mod e2e;
+mod figures;
 mod gateway_seed;
 mod pages_admin_panel;
 mod pages_common;

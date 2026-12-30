@@ -1,0 +1,1660 @@
+{
+  "functions": {
+    "login/local_login": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "login/sso_redirect": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "login/bootstrap_wizard": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "login/login_error_codes": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "onboarding/get_token_and_set_password": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "onboarding/existing_account_accept": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "onboarding/sso_link_for_enforced_org": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat/model_select": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat/multi_turn_stream": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat/mcp_attach": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat/attachments": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat/playground_key_in_memory_only": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat-api-keys/list": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat-api-keys/create": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat-api-keys/revoke": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat-usage/my_usage": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat-usage/budget_remaining": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat-models/models_with_price_and_context": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat-integrations/setup_instructions": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat-integrations/one_click_key_with_integration_prefix": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat-logs/my_request_logs": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "chat-credentials/list_connections": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "connect/pick_server": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "connect/per_server_oauth_or_byok": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "connect/client_config": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp/state_checked_relay_to_gateway_callback": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp/provider_error_shown": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp/same_origin_return_only": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "model_hub/public_catalog_cards": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "model_hub/table_view": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "model_hub/works_without_login_when_enabled": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "model_hub_table/public_catalog_cards": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "model_hub_table/table_view": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "model_hub_table/works_without_login_when_enabled": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "moyai/not_applicable_notice": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "change-password/change_password": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "api-keys/list_filter_search": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "api-keys/create_incl_service_account_and_agent_key": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "api-keys/edit_models_tags_limits_object_permissions": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "api-keys/rotate_claim_block_unblock_revoke": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "api-keys/bulk_update": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "api-keys/period_spend": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "api-keys/reset_spend_via_adjustment": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "access-groups/crud": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "access-groups/grant_to_org_team_key": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "access-groups/group_budget": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "budgets/template_crud": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "budgets/referrers_update_together": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "organizations/crud": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "organizations/members_add_remove_role": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "organizations/models_limits_object_permissions": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "organizations/teams_under_org": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "projects/crud": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "projects/project_keys": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "projects/model_quota": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "tag-management/crud": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "tag-management/tag_usage": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/crud": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/members_incl_bulk": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/member_permissions_read_only": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/member_budget_adjustment": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/models_and_aliases": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/member_key_lifetime": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/team_callbacks": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/default_team_settings": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/joinable_teams": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/team_keys": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/spend_by_member": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "teams/deleted_teams_view": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "users/crud": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "users/bulk_create_and_update": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "users/roles": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "users/invite_and_resend": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "users/default_user_settings": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "users/user_detail": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/idp_crud_and_test": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/group_to_role_mapping": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/org_email_domains": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/platform_ip_allowlist_with_lockout_confirmation": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/login_throttle_and_password_policy": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/session_limits": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/scim_tokens_shown_once": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/scim_guard_approve_reset": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/nav_visibility_and_page_access": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/user_banner": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/default_language": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/body_mode_retention_redaction": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/org_and_team_overrides_only_tighten": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/read_only_status_and_test": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/plugin_list_and_enable": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "admin-panel/settings_read_write": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/group_and_deployment_crud_enable_disable": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/credentials_without_payload_readback": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/health_manual_latest_history": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/test_connection": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/catalog_source_and_reload": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/per_group_routing_policy_and_fallbacks": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/smart_router_config_test_validate": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/passthrough_endpoints": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/team_model_aliases": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/access_group_assignment": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/k8s_pods_poll_every_10s": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "models-and-endpoints/per_model_spend": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "router-settings/global_defaults": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "router-settings/fields_schema": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "cost-tracking/margin_and_discount": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "cost-tracking/cost_estimator": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "cost-tracking/price_overrides": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "cost-tracking/catalog_versions_activate_rollback": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "caching/per_group_ttl_and_switch": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "caching/hit_rate": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "caching/flush_namespace": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "caching/redis_status": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "api-reference/admin_and_data_plane_documents": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "transform-request/preview_transformed_request_with_redacted_credentials": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "home/overview_cards": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "home/recent_requests": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "home/bundled_release_notes_without_network": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "usage/cost_models_keys_users_mcp_endpoints_errors_tabs": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "usage/entity_views_team_org_tag_customer_agent": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "usage/user_agent_analytics": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "usage/subscription_accounts": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "usage/export_with_progress": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "model-insights/daily_weekly_share_and_change": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logs/request_logs_filter_detail_session_body_permission": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logs/audit_logs": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logs/deleted_keys": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logs/deleted_teams": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logs/sampled_data_notice": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "cost-optimization/usage_tab": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "cost-optimization/prompt_caching_leaks": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "cost-optimization/prompt_compression": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "cost-optimization/router_benchmarks": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "cost-optimization/shadow_eval": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails-monitor/overview": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails-monitor/detail_and_distribution": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails-monitor/log_drilldown": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails-monitor/evaluation_settings": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails-monitor/compliance_checks": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "tool-policies/registry_and_default_policy": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "tool-policies/per_key_team_overrides": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "tool-policies/detail_logs_and_spend": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "lens/basic_trace_browser_by_trace_id_and_session": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "lens/jump_to_own_otel_backend_via_template": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logging-and-alerts/callback_instances_crud_and_test": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logging-and-alerts/finops_exports": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logging-and-alerts/alert_type_routes": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logging-and-alerts/alert_settings_thresholds_dedup_silence": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logging-and-alerts/email_event_settings": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logging-and-alerts/ms_teams": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "logging-and-alerts/service_connectivity_test": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails/instance_crud": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails/provider_param_schema": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails/test_apply": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails/cel_rule_test": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails/blocked_words_validate": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails/submissions_approve_reject": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "guardrails/realtime_test": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "policies/policy_versions_draft_publish_archive": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "policies/attachments_and_impact_estimate": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "policies/resolve_and_pipeline_test": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "policies/templates_enrich_suggest_test": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "prompts/crud_versions_environments": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "prompts/dotprompt_convert": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "prompts/external_source_sync_status": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp-servers/server_crud_import_discover_openapi": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp-servers/health_status": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp-servers/submissions_and_toolsets": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp-servers/sessions_list_terminate": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp-servers/user_credentials_and_variables": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp-servers/semantic_filter_and_tool_search_settings": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp-servers/tool_test_list_call": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp-servers/gateway_egress_ip": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "mcp-servers/make_public": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "vector-stores/register_create_edit_delete": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "vector-stores/rag_ingest": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "vector-stores/retrieval_test": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "vector-stores/credentials_selector": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "agents/registry_crud": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "agents/agent_card_discovery": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "agents/identity_providers": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "agents/kill_switch": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "agents/make_public": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "agents/agent_keys": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "agents/agent_spend": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "memory/list_edit_delete_by_user_and_team": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "skills/plugin_marketplace_register_toggle_delete": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "skills/hosted_skills": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "workflows/runs_list_detail_events_messages": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "search-tools/crud": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "search-tools/providers_list": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "search-tools/connection_test": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "model-hub-table/visibility_toggles_for_groups_agents_servers": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "model-hub-table/useful_links_and_intro": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "model-hub-table/claude_code_plugin_toggle": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "telemetry/not_applicable_notice": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "ui-theme/theme_color_logo_favicon": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "playground/chat_compare_agent_builder_compliance_systemone": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "playground/endpoint_matrix_chat_responses_messages_images_audio_embeddings_realtime": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    },
+    "playground/attach_mcp_vector_guardrail_policy": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "second phase",
+      "defect": []
+    }
+  },
+  "figures": {
+    "F01": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F02": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F03": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F04": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F05": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F06": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F07": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F08": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F09": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F10": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F11": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F12": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F13": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F14": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F15": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F16": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F17": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F18": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F19": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    },
+    "F20": {
+      "status": "unproven",
+      "tests": [],
+      "limits": "not run yet",
+      "defect": []
+    }
+  },
+  "routes": {
+    "/admin/v1/access-groups": [],
+    "/admin/v1/access-groups/{id}": [],
+    "/admin/v1/access-groups/{id}/members": [],
+    "/admin/v1/agents": [],
+    "/admin/v1/agents/discover": [],
+    "/admin/v1/agents/{id}": [],
+    "/admin/v1/agents/{id}/keys": [],
+    "/admin/v1/agents/{id}/kill-switch": [],
+    "/admin/v1/agents/{id}/make-public": [],
+    "/admin/v1/alert-channels": [],
+    "/admin/v1/alert-channels/{id}": [],
+    "/admin/v1/alert-channels/{id}/test": [],
+    "/admin/v1/alert-detectors": [],
+    "/admin/v1/alert-detectors/{name}": [],
+    "/admin/v1/alert-routes": [],
+    "/admin/v1/alert-routes/{id}": [],
+    "/admin/v1/alert-silences": [],
+    "/admin/v1/alert-silences/{id}": [],
+    "/admin/v1/analytics/cache": [
+      "F13"
+    ],
+    "/admin/v1/analytics/errors": [
+      "F10"
+    ],
+    "/admin/v1/analytics/guardrails": [
+      "F15"
+    ],
+    "/admin/v1/analytics/guardrails/{id}": [
+      "F15"
+    ],
+    "/admin/v1/analytics/model-insights": [
+      "F06"
+    ],
+    "/admin/v1/analytics/overview": [
+      "F08"
+    ],
+    "/admin/v1/analytics/prompt-caching": [
+      "F14"
+    ],
+    "/admin/v1/analytics/prompt-caching/leaky-keys": [
+      "F14"
+    ],
+    "/admin/v1/analytics/requests": [
+      "F09"
+    ],
+    "/admin/v1/analytics/tags": [
+      "F07"
+    ],
+    "/admin/v1/analytics/tools": [
+      "F11"
+    ],
+    "/admin/v1/analytics/user-agents": [
+      "F12"
+    ],
+    "/admin/v1/audit-logs": [],
+    "/admin/v1/bootstrap": [],
+    "/admin/v1/budget-adjustments": [],
+    "/admin/v1/budget-balances": [
+      "F01",
+      "F04"
+    ],
+    "/admin/v1/cache/flush": [],
+    "/admin/v1/cache/info": [],
+    "/admin/v1/cache/ping": [],
+    "/admin/v1/catalog-versions": [],
+    "/admin/v1/catalog-versions/{id}/activate": [],
+    "/admin/v1/catalog-versions/{id}/rollback": [],
+    "/admin/v1/catalog-versions:refresh": [],
+    "/admin/v1/claude-code-plugins": [],
+    "/admin/v1/claude-code-plugins/{id}": [],
+    "/admin/v1/claude-code-plugins/{id}/disable": [],
+    "/admin/v1/claude-code-plugins/{id}/enable": [],
+    "/admin/v1/compliance/{regulation}": [],
+    "/admin/v1/content-filter-lists": [],
+    "/admin/v1/content-filter-lists/validate": [],
+    "/admin/v1/cost-adjustments": [],
+    "/admin/v1/cost-adjustments/{id}": [],
+    "/admin/v1/credentials": [],
+    "/admin/v1/credentials/{id}": [],
+    "/admin/v1/credentials/{id}/usage": [],
+    "/admin/v1/deployments": [],
+    "/admin/v1/deployments/{deployment_id}/health-checks": [],
+    "/admin/v1/deployments/{id}": [],
+    "/admin/v1/deployments/{id}/disable": [],
+    "/admin/v1/deployments/{id}/enable": [],
+    "/admin/v1/deployments/{id}/health-checks": [],
+    "/admin/v1/deployments/{id}/k8s-pods": [],
+    "/admin/v1/deployments/{id}/test-connection": [],
+    "/admin/v1/deployments:test-connection": [],
+    "/admin/v1/email-event-settings": [],
+    "/admin/v1/email-event-settings/reset": [],
+    "/admin/v1/exports": [],
+    "/admin/v1/exports/{integration_id}/run": [],
+    "/admin/v1/grants": [],
+    "/admin/v1/grants/{id}": [],
+    "/admin/v1/guardrail-drivers": [],
+    "/admin/v1/guardrails": [],
+    "/admin/v1/guardrails/test": [],
+    "/admin/v1/guardrails/{id}": [],
+    "/admin/v1/guardrails/{id}/approve": [],
+    "/admin/v1/guardrails/{id}/reject": [],
+    "/admin/v1/health/latest": [],
+    "/admin/v1/hub-settings": [],
+    "/admin/v1/identity-providers": [],
+    "/admin/v1/identity-providers/{idp_id}/role-mappings": [],
+    "/admin/v1/identity-providers/{idp_id}/role-mappings/{id}": [],
+    "/admin/v1/identity-providers/{idp_id}/scim-guard": [],
+    "/admin/v1/identity-providers/{idp_id}/scim-guard/approve": [],
+    "/admin/v1/identity-providers/{idp_id}/scim-guard/reset": [],
+    "/admin/v1/identity-providers/{idp_id}/scim-tokens": [],
+    "/admin/v1/identity-providers/{idp_id}/scim-tokens/{id}": [],
+    "/admin/v1/identity-providers/{idp_id}/scim-tokens/{id}/rotate": [],
+    "/admin/v1/identity-providers/{id}": [],
+    "/admin/v1/identity-providers/{id}/test": [],
+    "/admin/v1/integrations": [],
+    "/admin/v1/integrations/{id}": [],
+    "/admin/v1/integrations/{id}/pause": [],
+    "/admin/v1/integrations/{id}/resume": [],
+    "/admin/v1/integrations/{id}/test": [],
+    "/admin/v1/invitations": [],
+    "/admin/v1/invitations/{id}": [],
+    "/admin/v1/invitations/{id}/resend": [],
+    "/admin/v1/keys": [],
+    "/admin/v1/keys/bulk-update": [],
+    "/admin/v1/keys/{id}": [],
+    "/admin/v1/keys/{id}/block": [],
+    "/admin/v1/keys/{id}/claim": [],
+    "/admin/v1/keys/{id}/revoke": [],
+    "/admin/v1/keys/{id}/rotate": [],
+    "/admin/v1/keys/{id}/unblock": [],
+    "/admin/v1/limit-policy-templates": [],
+    "/admin/v1/limit-policy-templates/{id}": [],
+    "/admin/v1/limit-policy-templates/{id}/referrers": [],
+    "/admin/v1/mcp-catalog/discover": [],
+    "/admin/v1/mcp-openapi-specs": [],
+    "/admin/v1/mcp-openapi-specs/{id}/refresh": [],
+    "/admin/v1/mcp-openapi-specs/{spec_id}/tools": [],
+    "/admin/v1/mcp-server-submissions": [],
+    "/admin/v1/mcp-server-submissions/{id}/approve": [],
+    "/admin/v1/mcp-server-submissions/{id}/reject": [],
+    "/admin/v1/mcp-servers": [],
+    "/admin/v1/mcp-servers/{id}": [],
+    "/admin/v1/mcp-servers/{server_id}/health": [],
+    "/admin/v1/mcp-servers/{server_id}/tools": [],
+    "/admin/v1/mcp-servers/{server_id}/user-credentials": [],
+    "/admin/v1/mcp-servers/{server_id}/user-credentials/{user_id}": [],
+    "/admin/v1/mcp-servers:import": [],
+    "/admin/v1/mcp-servers:test-list-tools": [],
+    "/admin/v1/mcp-sessions": [],
+    "/admin/v1/mcp-settings/semantic-filter": [],
+    "/admin/v1/mcp-toolsets": [],
+    "/admin/v1/mcp-toolsets/{id}": [],
+    "/admin/v1/me/invitations/accept": [],
+    "/admin/v1/me/mcp-servers": [],
+    "/admin/v1/me/mcp-servers/{server_id}/credential": [],
+    "/admin/v1/me/mcp-servers/{server_id}/oauth-credential": [],
+    "/admin/v1/me/mcp-servers/{server_id}/variables": [],
+    "/admin/v1/me/password": [],
+    "/admin/v1/me/playground-keys": [],
+    "/admin/v1/me/provider-connections": [],
+    "/admin/v1/me/provider-connections/{credential_name}": [],
+    "/admin/v1/me/provider-connections/{credential_name}/poll": [],
+    "/admin/v1/me/provider-connections/{credential_name}/start": [],
+    "/admin/v1/memories": [],
+    "/admin/v1/memories/{id}": [],
+    "/admin/v1/meta/roles": [],
+    "/admin/v1/meta/routing-fields": [],
+    "/admin/v1/model-groups": [],
+    "/admin/v1/model-groups/{id}": [],
+    "/admin/v1/model-groups/{id}/aliases": [],
+    "/admin/v1/model-groups/{id}/cache-policy": [],
+    "/admin/v1/model-groups/{id}/fallbacks": [],
+    "/admin/v1/model-groups/{id}/routing-policy": [],
+    "/admin/v1/model-groups/{id}/visibility": [],
+    "/admin/v1/org-email-domains": [],
+    "/admin/v1/org-email-domains/{id}/approve": [],
+    "/admin/v1/org-email-domains/{id}/revoke": [],
+    "/admin/v1/org-email-domains/{id}/verify": [],
+    "/admin/v1/organizations": [],
+    "/admin/v1/organizations/{id}": [],
+    "/admin/v1/organizations/{id}/limit-policy": [],
+    "/admin/v1/organizations/{org_id}/members": [],
+    "/admin/v1/organizations/{org_id}/members/{id}": [],
+    "/admin/v1/organizations/{org_id}/members/{membership_id}": [],
+    "/admin/v1/orgs/{org_id}/logging-policy": [],
+    "/admin/v1/passthrough-endpoints": [],
+    "/admin/v1/passthrough-endpoints/{id}": [],
+    "/admin/v1/platform-settings/auth": [],
+    "/admin/v1/plugin-consents": [],
+    "/admin/v1/plugin-consents/{org_id}/{target_kind}/{target_id}": [],
+    "/admin/v1/plugins": [],
+    "/admin/v1/plugins/{id}": [],
+    "/admin/v1/policies": [],
+    "/admin/v1/policies/resolve": [],
+    "/admin/v1/policies/test-pipeline": [],
+    "/admin/v1/policies/{id}": [],
+    "/admin/v1/policies/{id}/status": [],
+    "/admin/v1/policies/{policy_id}/versions": [],
+    "/admin/v1/policy-attachments": [],
+    "/admin/v1/policy-attachments/estimate-impact": [
+      "F20"
+    ],
+    "/admin/v1/policy-attachments/{id}": [],
+    "/admin/v1/policy-templates": [],
+    "/admin/v1/policy-templates/enrich": [],
+    "/admin/v1/policy-templates/suggest": [],
+    "/admin/v1/policy-templates/test": [],
+    "/admin/v1/price-overrides": [],
+    "/admin/v1/price-overrides/{key}": [],
+    "/admin/v1/pricing/estimate": [
+      "F17"
+    ],
+    "/admin/v1/projects": [],
+    "/admin/v1/projects/{id}": [],
+    "/admin/v1/projects/{id}/limit-policy": [],
+    "/admin/v1/prompts": [],
+    "/admin/v1/prompts/convert-dotprompt": [],
+    "/admin/v1/prompts/sync-status": [],
+    "/admin/v1/prompts/{id}": [],
+    "/admin/v1/prompts/{prompt_id}/versions": [],
+    "/admin/v1/request-logs": [
+      "F16"
+    ],
+    "/admin/v1/request-logs/{request_id}": [
+      "F16"
+    ],
+    "/admin/v1/request-logs/{request_id}/body": [],
+    "/admin/v1/router-profiles": [],
+    "/admin/v1/router-profiles/validate": [],
+    "/admin/v1/router-profiles/{id}": [],
+    "/admin/v1/routing-defaults": [],
+    "/admin/v1/search-tools": [],
+    "/admin/v1/search-tools/providers": [],
+    "/admin/v1/search-tools/{id}": [],
+    "/admin/v1/search-tools/{id}/test-connection": [],
+    "/admin/v1/sessions/{session_id}/request-logs": [
+      "F16"
+    ],
+    "/admin/v1/settings/observability": [],
+    "/admin/v1/settings/request-logging": [],
+    "/admin/v1/settings/websearch-interception": [],
+    "/admin/v1/skills": [],
+    "/admin/v1/skills/{id}": [],
+    "/admin/v1/skills/{id}/visibility": [],
+    "/admin/v1/spend": [
+      "F01",
+      "F02"
+    ],
+    "/admin/v1/spend/exports": [
+      "F05"
+    ],
+    "/admin/v1/spend/exports/{id}": [
+      "F05"
+    ],
+    "/admin/v1/spend/exports/{id}/download": [
+      "F05"
+    ],
+    "/admin/v1/subscription-accounts": [],
+    "/admin/v1/subscription-accounts/usage": [
+      "F18"
+    ],
+    "/admin/v1/subscription-accounts/{id}": [],
+    "/admin/v1/system/egress-ips": [],
+    "/admin/v1/system/secret-backends": [],
+    "/admin/v1/system/secret-backends:test": [],
+    "/admin/v1/tags": [],
+    "/admin/v1/tags/{id}": [],
+    "/admin/v1/teams": [],
+    "/admin/v1/teams/{id}": [],
+    "/admin/v1/teams/{id}/block": [],
+    "/admin/v1/teams/{id}/join": [],
+    "/admin/v1/teams/{id}/limit-policy": [],
+    "/admin/v1/teams/{id}/unblock": [],
+    "/admin/v1/teams/{team_id}/logging-policy": [],
+    "/admin/v1/teams/{team_id}/member-permissions": [],
+    "/admin/v1/teams/{team_id}/members": [],
+    "/admin/v1/teams/{team_id}/members/bulk": [],
+    "/admin/v1/teams/{team_id}/members/{id}": [],
+    "/admin/v1/teams/{team_id}/members/{membership_id}": [],
+    "/admin/v1/tenant-defaults/team": [],
+    "/admin/v1/tenant-defaults/user": [],
+    "/admin/v1/tools": [],
+    "/admin/v1/tools/policy-options": [],
+    "/admin/v1/tools/{id}/policy": [],
+    "/admin/v1/tools/{tool_id}/overrides": [],
+    "/admin/v1/tools/{tool_id}/overrides/{id}": [],
+    "/admin/v1/ui-plugins": [],
+    "/admin/v1/ui-plugins/{id}": [],
+    "/admin/v1/ui-settings": [],
+    "/admin/v1/ui-settings/favicon": [],
+    "/admin/v1/ui-settings/logo": [],
+    "/admin/v1/users": [],
+    "/admin/v1/users/bulk-create": [],
+    "/admin/v1/users/bulk-update": [],
+    "/admin/v1/users/{id}": [],
+    "/admin/v1/users/{id}/block": [],
+    "/admin/v1/users/{id}/unblock": [],
+    "/admin/v1/users/{user_id}": [],
+    "/admin/v1/vector-stores": [],
+    "/admin/v1/vector-stores/{id}": [],
+    "/admin/v1/workflows/runs": [],
+    "/admin/v1/workflows/runs/{id}": [],
+    "/admin/v1/workflows/runs/{id}/events": [],
+    "/admin/v1/workflows/runs/{id}/messages": [],
+    "/api/plugins": [],
+    "/api/plugins/auth-token": [],
+    "/auth/v1/local/login": [],
+    "/callback": [],
+    "/onboarding/claim_token": [],
+    "/onboarding/get_token": [],
+    "/public/model_hub": [],
+    "/public/model_hub/info": [],
+    "/ui/v1/config": [],
+    "/v1/audio/speech": [],
+    "/v1/chat/completions": [],
+    "/v1/embeddings": [],
+    "/v1/images/generations": [],
+    "/v1/messages": [],
+    "/v1/models": [],
+    "/v1/responses": [],
+    "/v1/utils/transform_request": []
+  },
+  "undeclared": {
+    "/admin/v1/keys/usage": [
+      "F03"
+    ],
+    "/admin/v1/router-profiles/{id}/benchmarks": [
+      "F19"
+    ],
+    "/admin/v1/shadow-evals": [
+      "F19"
+    ]
+  }
+}
