@@ -77,8 +77,8 @@ describe('models', () => {
     const user = userEvent.setup();
     const typed = 'sk-typed-in-the-form-9876543210';
     await user.type(within(panel).getByLabelText(say('fields.name')), 'typed-credential');
-    await user.selectOptions(within(panel).getByLabelText(say('fields.kind')), 'api_key');
-    const payload = await within(panel).findByLabelText(say('fields.credential.api_key'));
+    await user.click(await within(panel).findByRole('radio', { name: say('options.kind.api_key') }));
+    const payload = await within(panel).findByLabelText(say('fields.credential.api_key'), { selector: 'input[type="password"]' });
     expect(payload).toHaveAttribute('type', 'password');
     await user.type(payload, typed);
     await user.click(within(panel).getByRole('button', { name: say('actions.create') }));

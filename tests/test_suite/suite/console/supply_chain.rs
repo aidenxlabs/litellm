@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use litellm_domain::credential::{CredentialKind, PayloadInput};
+use litellm_ports::provider::{Need, ParamInput};
 use litellm_test_suite::console::{console_dir, ensure_installed};
 use serde_json::Value;
 use xtask::console::{
@@ -13,6 +14,7 @@ use xtask::console::{
 
 use super::e2e::build_console;
 use super::fixture_json;
+use crate::infra_providers::p5_assembly::server_registry;
 
 fn rules(findings: &[xtask::console::Finding]) -> BTreeSet<Rule> {
     findings.iter().map(|finding| finding.rule).collect()
@@ -162,14 +164,12 @@ fn pages_json_lists_the_14_top_and_39_dashboard_pages_exactly() {
     assert!(rules(&check_pages(&broken, &en)).contains(&Rule::PagesJsonInvalid));
 }
 
-/// The form of a credential is made of the fields the gateway names, so each needs a text: without one
-/// its key is shown in its place.
-#[test]
-fn every_field_and_option_of_a_credential_payload_has_a_text() {
-    let en: BTreeMap<String, Value> = serde_json::from_str(
-        &std::fs::read_to_string(console_dir().join("src/i18n/locales/en.json")).unwrap(),
-    )
-    .unwrap();
+/// The texts that name what the gateway asks for by its own names, which are of nothing else.
+const DECLARED: [&str; 3] = ["fields.credential.", "fields.param.", "paramNotes."];
+
+/// The keys of the texts of the forms of a credential and a deployment, which are made of the fields
+/// the gateway and its providers name.
+fn declared_texts() -> BTreeSet<String> {
     let mut wanted = BTreeSet::new();
     for kind in CredentialKind::ALL {
         wanted.insert(format!("options.kind.{}", kind.name()));
@@ -184,17 +184,57 @@ fn every_field_and_option_of_a_credential_payload_has_a_text() {
             }
         }
     }
-    let missing: Vec<&String> = wanted.iter().filter(|key| !en.contains_key(*key)).collect();
-    assert_eq!(missing, Vec::<&String>::new());
-    let texts: BTreeSet<&String> = en
-        .keys()
-        .filter(|key| key.starts_with("fields.credential."))
-        .collect();
-    let named: BTreeSet<&String> = wanted
-        .iter()
-        .filter(|key| key.starts_with("fields.credential."))
-        .collect();
-    assert_eq!(texts, named, "a text of a field that no payload has");
+    let registry = server_registry();
+    for id in registry.ids() {
+        let adapter = registry.get(id).unwrap().provider();
+        for offer in adapter.credentials() {
+            // A single value is not asked for.
+            for (field, taken) in offer.choices.iter().filter(|(_, taken)| taken.len() > 1) {
+                wanted.extend(taken.iter().map(|o| format!("options.{field}.{o}")));
+            }
+        }
+        for field in adapter.deployment_fields() {
+            wanted.insert(format!("fields.param.{}", field.name));
+            if let ParamInput::Choice(options) = field.input {
+                wanted.extend(
+                    options
+                        .iter()
+                        .map(|o| format!("options.{}.{o}", field.name)),
+                );
+            }
+            if matches!(field.need, Need::Conditional | Need::Feature) {
+                wanted.insert(format!("paramNotes.{}", field.name));
+            }
+        }
+    }
+    wanted
+}
+
+/// Without a text its key is shown in its place.
+#[test]
+fn every_field_and_option_of_a_credential_and_a_deployment_has_a_text() {
+    let wanted = declared_texts();
+    let declared = |key: &&String| DECLARED.iter().any(|start| key.starts_with(start));
+    for language in ["en", "zh-CN"] {
+        let file = console_dir().join(format!("src/i18n/locales/{language}.json"));
+        let texts: BTreeMap<String, Value> =
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let missing: Vec<&String> = wanted
+            .iter()
+            .filter(|key| !texts.contains_key(*key))
+            .collect();
+        assert_eq!(missing, Vec::<&String>::new(), "{language}");
+        let unused: Vec<&String> = texts
+            .keys()
+            .filter(declared)
+            .filter(|key| !wanted.contains(*key))
+            .collect();
+        assert_eq!(
+            unused,
+            Vec::<&String>::new(),
+            "{language}: texts of no field"
+        );
+    }
 }
 
 fn real_pages() -> Value {

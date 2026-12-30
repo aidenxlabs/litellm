@@ -1,4 +1,4 @@
-import type { Panel, PageSpec, When } from '../kit/types';
+import type { Field, Panel, PageSpec, When } from '../kit/types';
 import { ONE_MODEL, ROUTERS, VISIBILITY, choice, endpoint, form, id, json, list, named, num, payload, provider, remove, report, row, setting, several, text, time, widget } from './helpers';
 import { settingFields } from './settingFields';
 import { SPEND_SCOPES } from './usage';
@@ -13,27 +13,8 @@ const ADJUSTMENTS = '/admin/v1/cost-adjustments';
 const OVERRIDES = '/admin/v1/price-overrides';
 const KEYS = '/admin/v1/keys';
 
-/** What a credential can be (`credentials.credential_kind`). */
-const CREDENTIAL_KINDS = [
-  'api_key',
-  'aws',
-  'gcp_service_account',
-  'azure_client_secret',
-  'azure_api_key',
-  'oauth_device',
-  'oauth_client_credentials',
-  'ibm_iam',
-  'oci_api_key',
-  'gdch_service_account',
-  'workload_identity',
-  'integration_secret',
-  'tls_client',
-  'databricks_oauth',
-  'identity_secret',
-  'saml_sp_keypair',
-  'oauth_private_key',
-  'webhook_url',
-];
+/** What a deployment tells its provider. */
+const providerParams: Field = { name: 'params', type: 'provider_params' };
 const ROUTER_KINDS = ['semantic', 'complexity', 'adaptive', 'quality'];
 const PASSTHROUGH_AUTH = ['required', 'none'];
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'];
@@ -113,6 +94,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
             provider('provider', true),
             endpoint,
             { name: 'upstream_model', type: 'model', ofProvider: true, required: true },
+            providerParams,
             text('credential_id'),
             num('weight'),
             text('region'),
@@ -137,6 +119,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
                 provider('provider'),
                 endpoint,
                 { name: 'upstream_model', type: 'model', ofProvider: true },
+                providerParams,
                 text('credential_id'),
                 num('weight'),
                 text('region'),
@@ -160,11 +143,11 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           path: CREDENTIALS,
           needs: 'credentials:write',
           fields: [
-            text('name', true),
-            choice('kind', CREDENTIAL_KINDS, true),
-            payload,
+            { ...provider('allowed_provider'), label: 'provider', unset: 'kit.otherUses' },
             text('owner_org_id'),
-            provider('allowed_provider'),
+            { name: 'kind', label: 'credential_kind', type: 'credential_kind', required: true },
+            payload,
+            text('name', true),
             several('allowed_origins', 'free'),
           ],
         },

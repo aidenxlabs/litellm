@@ -648,8 +648,8 @@ describe('what a list is narrowed by, in one row', () => {
           return new Response(
             JSON.stringify({
               providers: [
-                { id: 'anthropic', display_name: 'Anthropic', base_url: 'https://api.anthropic.com', aliases: [] },
-                { id: 'azure_openai', display_name: 'Azure OpenAI', base_url: null, aliases: ['azure'] },
+                { id: 'anthropic', display_name: 'Anthropic', base_url: 'https://api.anthropic.com', aliases: [], credentials: [], deployment_fields: [], caller_credential: 'deployment' },
+                { id: 'azure_openai', display_name: 'Azure OpenAI', base_url: null, aliases: ['azure'], credentials: [], deployment_fields: [], caller_credential: 'deployment' },
               ],
             }),
             { status: 200, headers: { 'content-type': 'application/json' } },

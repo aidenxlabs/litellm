@@ -175,10 +175,6 @@ describe('page registry', () => {
    * A name that occurs more than once in a function has one entry for each set of values. */
   const SCOPES = 'key project team membership org end_user tag model_group agent_session mcp_server shadow_eval_job';
   const SPEND_SCOPES = 'user team org key project end_user agent tag membership';
-  const CREDENTIAL_KINDS =
-    'api_key aws gcp_service_account azure_client_secret azure_api_key oauth_device oauth_client_credentials ibm_iam ' +
-    'oci_api_key gdch_service_account workload_identity integration_secret tls_client databricks_oauth identity_secret ' +
-    'saml_sp_keypair oauth_private_key webhook_url';
   const ROUTER_KINDS = 'semantic complexity adaptive quality';
   const PLATFORM_ROLES = 'platform_admin platform_viewer billing_admin';
   const MCP_SERVER = {
@@ -220,7 +216,6 @@ describe('page registry', () => {
       kind: ['exact wildcard'],
       visibility: ['public private'],
     },
-    'models-and-endpoints.credentials_without_payload_readback': { kind: [CREDENTIAL_KINDS] },
     'models-and-endpoints.health_manual_latest_history': { source: ['probe manual circuit'] },
     'models-and-endpoints.catalog_source_and_reload': { doc_kind: ['price_catalog beta_headers'] },
     'models-and-endpoints.smart_router_config_test_validate': { kind: [ROUTER_KINDS] },

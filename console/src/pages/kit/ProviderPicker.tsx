@@ -7,6 +7,24 @@ import type { NameOption } from './NamePicker';
 import { useLoad } from './useLoad';
 import type { Load } from './useLoad';
 
+/** One way of a credential to be one of a provider. */
+export interface CredentialOffer {
+  kind: string;
+  /** Whether its key is a token that is sent as it is, and not the key the provider hands out. */
+  access_token: boolean;
+  /** The values that some fields of its payload can have there, by the field. */
+  choices: Readonly<Record<string, readonly string[]>>;
+}
+
+/** One parameter that a deployment of a provider can set. */
+export interface DeploymentField {
+  name: string;
+  input: 'text' | 'long' | 'choice';
+  options: readonly string[];
+  /** Whether every deployment has to have it, some have to, only those that serve something, or none. */
+  need: 'required' | 'conditional' | 'feature' | 'optional';
+}
+
 /** A model provider of the gateway. */
 export interface Provider {
   id: string;
@@ -15,6 +33,10 @@ export interface Provider {
   base_url: string | null;
   /** The other names the gateway takes for it. */
   aliases: readonly string[];
+  credentials: readonly CredentialOffer[];
+  deployment_fields: readonly DeploymentField[];
+  /** Whose credential a call goes out with. */
+  caller_credential: 'deployment' | 'personal_connection' | 'delegated_oauth';
 }
 
 export interface ProviderPickerProps {

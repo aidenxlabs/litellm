@@ -9,7 +9,15 @@ import { ProviderPicker } from './ProviderPicker';
 import type { Provider } from './ProviderPicker';
 import type { Load } from './useLoad';
 
-const provider = (id: string, display_name: string, aliases: readonly string[] = []): Provider => ({ id, display_name, base_url: null, aliases });
+const provider = (id: string, display_name: string, aliases: readonly string[] = []): Provider => ({
+  id,
+  display_name,
+  base_url: null,
+  aliases,
+  credentials: [],
+  deployment_fields: [],
+  caller_credential: 'deployment',
+});
 
 const DEFAULT_PROVIDERS: readonly Provider[] = [
   provider('vertex_ai', 'Google Vertex AI', ['google_vertex']),

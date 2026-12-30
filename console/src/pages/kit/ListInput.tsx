@@ -206,7 +206,7 @@ export function ListInput({
     return (
       <div ref={box}>
         <fieldset>
-          <legend>{label}</legend>
+          <legend className={required ? 'required' : undefined}>{label}</legend>
           <Checks
             // A value the console does not know yet is shown and kept all the same.
             options={[...new Set([...known, ...entries])]}
