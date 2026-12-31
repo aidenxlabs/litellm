@@ -181,7 +181,47 @@ pub struct Usage {
     pub usage_source: UsageSource,
 }
 
+/// The token counts of a usage as the spend and request rollups keep them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TokenTotals {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
 impl Usage {
+    /// The rollup token counts: input = uncached text, audio, image and video input; output =
+    /// text, reasoning, audio and image output; cache read = text, audio and image reads; cache
+    /// write = every write TTL. A sum that does not fit is `u64::MAX`.
+    pub fn token_totals(&self) -> TokenTotals {
+        let sum = |parts: &[u64]| parts.iter().fold(0u64, |acc, n| acc.saturating_add(*n));
+        TokenTotals {
+            input: sum(&[
+                self.input_uncached,
+                self.audio_in,
+                self.image_in,
+                self.video_in,
+            ]),
+            output: sum(&[
+                self.output_text,
+                self.output_reasoning,
+                self.audio_out,
+                self.image_out,
+            ]),
+            cache_read: sum(&[
+                self.cache_read,
+                self.cache_read_audio,
+                self.cache_read_image,
+            ]),
+            cache_write: sum(&[
+                self.cache_write_5m,
+                self.cache_write_1h,
+                self.cache_write_12h,
+            ]),
+        }
+    }
+
     /// All-zero usage for a gateway-side estimate; no upstream figure backs it.
     pub fn estimated() -> Usage {
         Usage {

@@ -85,6 +85,7 @@ pub(super) fn record(outcome: Outcome, status: u16) -> RequestLogRecord {
         stream: false,
         usage_summary: None,
         cost_display: None,
+        billed_at: None,
         trace_id: None,
         mcp_server_id: None,
         tool_name: None,

@@ -311,7 +311,7 @@ async fn a_carried_log_keeps_the_record_open_until_the_work_has_ended() {
         "the client has left and the work has not ended"
     );
     tokio::spawn(carried.run(async {
-        RequestLogContext::with_current(|log| log.note_settlement(&[priced_item("3")]));
+        RequestLogContext::with_current(|log| log.note_ledger(None, &settled_at("3"), &[]));
     }))
     .await
     .expect("work");
@@ -340,7 +340,7 @@ async fn a_client_that_leaves_closes_the_record_once_the_work_has_ended() {
     );
     carried
         .run(async {
-            RequestLogContext::with_current(|log| log.note_settlement(&[priced_item("3")]));
+            RequestLogContext::with_current(|log| log.note_ledger(None, &settled_at("3"), &[]));
         })
         .await;
     let records = sink.0.lock().expect("records");
@@ -439,7 +439,7 @@ fn a_response_cost_never_overrides_the_settlements_and_fills_in_only_when_nothin
     let hook = hook(sink.clone(), 20);
 
     let settled = begin(&hook);
-    settled.note_settlement(&[priced_item("3")]);
+    settled.note_ledger(None, &settled_at("3"), &[]);
     settled.note_response(ResponseFacts {
         deployment: None,
         fallback: false,
@@ -461,7 +461,7 @@ fn a_response_cost_never_overrides_the_settlements_and_fills_in_only_when_nothin
         fallback: false,
         cost: Some(money("7")),
     });
-    answered_first.note_settlement(&[priced_item("3")]);
+    answered_first.note_ledger(None, &settled_at("3"), &[]);
     answered_first.finish(end(200, Some(id()), false));
 
     let records = sink.0.lock().expect("records");
@@ -486,15 +486,140 @@ fn a_response_cost_never_overrides_the_settlements_and_fills_in_only_when_nothin
 fn the_settlements_of_one_request_add_up() {
     let sink = Arc::new(Recorder::default());
     let ctx = begin(&hook(sink.clone(), 20));
-    ctx.note_settlement(&[priced_item("3")]);
-    ctx.note_settlement(&[]);
-    ctx.note_settlement(&[priced_item("4")]);
+    ctx.note_ledger(None, &settled_at("3"), &[]);
+    ctx.note_ledger(None, &ledger(&[]), &[]);
+    ctx.note_ledger(None, &settled_at("4"), &[]);
     ctx.finish(end(200, Some(id()), false));
     assert_eq!(
         sink.0.lock().expect("records")[0].0.cost_display,
         Some(litellm_domain::money::Money::new(
             "7".parse().expect("decimal")
         ))
+    );
+}
+
+/// The ledger's answer: one operation in each `state`, at its amount.
+fn ledger(
+    items: &[(litellm_domain::billing::BillingOpState, &str)],
+) -> litellm_ports::billing::Settled {
+    use litellm_ports::billing::{SettleOutcome, Settled, SettledItem};
+    Settled {
+        items: items
+            .iter()
+            .map(|(state, amount)| SettledItem {
+                op: litellm_domain::ids::OperationId::new(Ulid::new()),
+                outcome: SettleOutcome::Applied {
+                    state: *state,
+                    amount: litellm_domain::money::Money::new(amount.parse().expect("decimal")),
+                },
+            })
+            .collect(),
+    }
+}
+
+/// One operation the ledger settled at `amount`.
+fn settled_at(amount: &str) -> litellm_ports::billing::Settled {
+    ledger(&[(litellm_domain::billing::BillingOpState::Settled, amount)])
+}
+
+/// The record of a request of which `note` says what became of it.
+fn logged(note: impl FnOnce(&RequestLogContext)) -> RequestLogRecord {
+    let sink = Arc::new(Recorder::default());
+    let ctx = begin(&hook(sink.clone(), 20));
+    note(&ctx);
+    ctx.finish(end(200, Some(id()), false));
+    sink.0.lock().expect("records")[0].0.clone()
+}
+
+#[test]
+fn the_logged_cost_is_what_the_ledger_settled() {
+    use litellm_domain::billing::BillingOpState::{Cancelled, Settled, Uncertain};
+    use litellm_domain::money::Money;
+    let record = logged(|log| {
+        // The list price says 3; the ledger settled the call and what was attached to it.
+        log.note_settlement(&[priced_item("3")]);
+        log.note_ledger(
+            None,
+            &ledger(&[
+                (Settled, "0.03"),
+                (Settled, "0.01"),
+                (Uncertain, "0"),
+                (Cancelled, "0"),
+            ]),
+            &[],
+        );
+    });
+    assert_eq!(
+        record.cost_display,
+        Some(Money::new("0.04".parse().expect("decimal")))
+    );
+    assert_eq!(record.attempts, 1, "what was attached is no attempt");
+}
+
+#[test]
+fn a_request_with_nothing_settled_has_no_cost() {
+    use litellm_domain::billing::BillingOpState::Uncertain;
+    use litellm_domain::billing::{BillingEvent, SettlementBasis};
+    use litellm_domain::usage::Usage;
+    let unknown = litellm_ports::billing::SettleItem {
+        event: BillingEvent::Settle {
+            basis: SettlementBasis::Unknown,
+        },
+        ..metered_item(model_call(Usage {
+            input_uncached: 16,
+            ..Usage::default()
+        }))
+    };
+    let record = logged(|log| {
+        log.note_settlement(&[unknown]);
+        log.note_ledger(None, &ledger(&[(Uncertain, "0")]), &[]);
+    });
+    assert_eq!(record.cost_display, None, "it may still cost something");
+    assert_eq!(record.usage_summary, None, "nobody knows what it used");
+    assert_eq!(record.attempts, 1);
+}
+
+#[test]
+fn a_request_settled_at_nothing_costs_zero() {
+    let record = logged(|log| log.note_ledger(None, &settled_at("0"), &[]));
+    assert_eq!(
+        record.cost_display,
+        Some(litellm_domain::money::Money::ZERO)
+    );
+}
+
+#[test]
+fn a_request_counts_from_its_first_operation_that_was_not_cancelled() {
+    use litellm_domain::billing::BillingOpState::Cancelled;
+    let at = |second| Some(Timestamp::from_second(second).expect("timestamp"));
+    let left_open = litellm_domain::ids::OperationId::new(Ulid::new());
+    let cancelled = ledger(&[(Cancelled, "0")]);
+    let record = logged(|log| {
+        log.note_ledger(at(1), &cancelled, &[]);
+        log.note_ledger(at(2), &ledger(&[]), &[left_open]);
+        log.note_ledger(at(3), &settled_at("3"), &[]);
+    });
+    assert_eq!(record.billed_at, at(2));
+    let never = logged(|log| log.note_ledger(at(1), &cancelled, &[]));
+    assert_eq!(never.billed_at, None, "the ledger counts nothing of it");
+}
+
+#[test]
+fn a_free_tool_costs_zero_and_takes_nothing_from_what_was_settled() {
+    use litellm_domain::money::Money;
+    let at = Timestamp::from_second(5).expect("timestamp");
+    let free = logged(|log| log.note_free_tool(at));
+    assert_eq!(
+        (free.cost_display, free.billed_at),
+        (Some(Money::ZERO), Some(at))
+    );
+    let with_a_call = logged(|log| {
+        log.note_ledger(None, &settled_at("3"), &[]);
+        log.note_free_tool(at);
+    });
+    assert_eq!(
+        with_a_call.cost_display,
+        Some(Money::new("3".parse().expect("decimal")))
     );
 }
 

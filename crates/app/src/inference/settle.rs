@@ -349,6 +349,25 @@ pub async fn settle_with_retries(
     }
 }
 
+/// One settlement, and what the ledger made of it in the log of the current request.
+async fn settle_and_note(
+    admission: &dyn CallAdmission,
+    ticket: Ticket,
+    items: Vec<SettleItem>,
+    actual_tokens: u64,
+) -> Result<Settled, SettleError> {
+    let event_at = ticket.operations().first().map(|op| op.event_at);
+    let outcome = admission.settle(ticket, items, actual_tokens).await;
+    crate::request_log::RequestLogContext::with_current(|log| match &outcome {
+        Ok(settled) => log.note_ledger(event_at, settled, &[]),
+        Err(SettleError::Uncertain { settled, uncertain }) => {
+            log.note_ledger(event_at, settled, uncertain);
+        }
+        Err(SettleError::Retry(_) | SettleError::Failed(_)) => {}
+    });
+    outcome
+}
+
 /// What the shared retry loop ended with.
 enum Retried {
     /// The ledger answered.
@@ -374,7 +393,7 @@ async fn retry_settlement(
     let mut retry = retry;
     let mut deadline: Option<Instant> = None;
     loop {
-        match admission.settle(ticket, items, actual_tokens).await {
+        match settle_and_note(admission, ticket, items, actual_tokens).await {
             Ok(settled) => return Retried::Done(Ok(settled)),
             Err(SettleError::Uncertain { .. }) => {
                 return Retried::Done(Err(AppError::SettlementUncertain));

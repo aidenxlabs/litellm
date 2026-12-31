@@ -535,6 +535,7 @@ fn record(outcome: Outcome) -> RequestLogRecord {
         stream: false,
         usage_summary: None,
         cost_display: None,
+        billed_at: None,
         trace_id: None,
         mcp_server_id: None,
         tool_name: None,
@@ -661,6 +662,85 @@ fn retention_days_use_the_retention_cap_minimum() {
         layer(0).validate(14, &limits).is_err(),
         "zero days is no retention, not unlimited"
     );
+}
+
+#[test]
+fn a_request_counts_on_the_day_the_ledger_has_it() {
+    let stamp = |text: &str| text.parse::<Timestamp>().expect("timestamp");
+    let arrived = RequestLogRecord {
+        started_at: stamp("2026-12-30T23:59:59Z"),
+        ended_at: stamp("2026-12-31T00:00:05Z"),
+        ..record(Outcome::Success)
+    };
+    let day = |r: &RequestLogRecord| RollupKey::from_record(r).day.to_string();
+    assert_eq!(day(&arrived), "2026-12-30", "the ledger does not have it");
+    let billed = RequestLogRecord {
+        billed_at: Some(stamp("2026-12-31T00:00:01Z")),
+        ..arrived
+    };
+    assert_eq!(day(&billed), "2026-12-31");
+}
+
+/// Every count has a prime of its own, so a sum that leaves one out or takes one twice is another
+/// number.
+#[test]
+fn a_rollup_counts_audio_image_and_video_like_the_ledger() {
+    use litellm_domain::request_log::RollupCounts;
+    use litellm_domain::usage::{TokenTotals, Usage};
+    let usage = Usage {
+        input_uncached: 2,
+        audio_in: 3,
+        image_in: 5,
+        video_in: 7,
+        output_text: 11,
+        output_reasoning: 13,
+        audio_out: 17,
+        image_out: 19,
+        cache_read: 23,
+        cache_read_audio: 29,
+        cache_read_image: 31,
+        cache_write_5m: 37,
+        cache_write_1h: 41,
+        cache_write_12h: 43,
+        ..Usage::default()
+    };
+    assert_eq!(
+        usage.token_totals(),
+        TokenTotals {
+            input: 2 + 3 + 5 + 7,
+            output: 11 + 13 + 17 + 19,
+            cache_read: 23 + 29 + 31,
+            cache_write: 37 + 41 + 43,
+        }
+    );
+    let counts = RollupCounts::of(&RequestLogRecord {
+        usage_summary: Some(usage),
+        ..record(Outcome::Success)
+    });
+    assert_eq!(
+        (
+            counts.input_tokens,
+            counts.output_tokens,
+            counts.cache_read_tokens,
+            counts.cache_write_tokens,
+        ),
+        (17, 60, 83, 121)
+    );
+}
+
+#[test]
+fn a_rollup_count_that_does_not_fit_is_the_largest_that_does() {
+    use litellm_domain::request_log::RollupCounts;
+    use litellm_domain::usage::Usage;
+    let counts = RollupCounts::of(&RequestLogRecord {
+        usage_summary: Some(Usage {
+            input_uncached: u64::MAX,
+            audio_in: 1,
+            ..Usage::default()
+        }),
+        ..record(Outcome::Success)
+    });
+    assert_eq!(counts.input_tokens, i64::MAX);
 }
 
 #[test]

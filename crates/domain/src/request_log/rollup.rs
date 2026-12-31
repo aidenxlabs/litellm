@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use super::outcome::Outcome;
 use super::record::{RequestLogRecord, RollupKey};
 use crate::ids::{McpServerId, OrgId, TeamId};
+use crate::usage::Usage;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RollupCounts {
@@ -45,8 +46,11 @@ fn clamp(n: u64) -> i64 {
 impl RollupCounts {
     /// What one record adds.
     pub fn of(r: &RequestLogRecord) -> RollupCounts {
-        let usage = r.usage_summary.as_ref();
-        let sum = |parts: &[u64]| clamp(parts.iter().fold(0u64, |a, b| a.saturating_add(*b)));
+        let tokens = r
+            .usage_summary
+            .as_ref()
+            .map(Usage::token_totals)
+            .unwrap_or_default();
         RollupCounts {
             requests: 1,
             errors: i64::from(r.outcome != Outcome::Success),
@@ -54,12 +58,10 @@ impl RollupCounts {
             duration_ms_sum: i64::from(r.duration_ms()),
             ttft_ms_sum: r.ttft_ms.map_or(0, i64::from),
             ttft_count: i64::from(r.ttft_ms.is_some()),
-            input_tokens: usage.map_or(0, |u| clamp(u.input_uncached)),
-            output_tokens: usage.map_or(0, |u| sum(&[u.output_text, u.output_reasoning])),
-            cache_read_tokens: usage.map_or(0, |u| clamp(u.cache_read)),
-            cache_write_tokens: usage.map_or(0, |u| {
-                sum(&[u.cache_write_5m, u.cache_write_1h, u.cache_write_12h])
-            }),
+            input_tokens: clamp(tokens.input),
+            output_tokens: clamp(tokens.output),
+            cache_read_tokens: clamp(tokens.cache_read),
+            cache_write_tokens: clamp(tokens.cache_write),
         }
     }
 }
