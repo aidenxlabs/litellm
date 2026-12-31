@@ -9,6 +9,7 @@ use litellm_domain::router::UpstreamErrorClass;
 use litellm_infra_cloud_auth::CloudAuthError;
 use litellm_infra_cloud_auth::azure::AzureAuth;
 pub use litellm_infra_providers_core::azure_hosts::{COGNITIVE_SERVICES_SCOPE, ad_host_allowed};
+use litellm_infra_providers_core::azure_hosts::{openai_v1_root, resource_root};
 use litellm_ports::provider::{
     DeploymentView, ResolvedCredentials, UpstreamError, upstream_model_of,
 };
@@ -59,7 +60,8 @@ fn refused(class: UpstreamErrorClass) -> UpstreamError {
 }
 
 /// The base URL the compat adapter appends the protocol path to: the resource endpoint with the
-/// deployment or `/openai` route and the `api-version` query.
+/// deployment or `/openai` route and the `api-version` query. On an official host the endpoint is
+/// the resource's whatever path the deployment gives (`azure_hosts`); any other host keeps its path.
 pub(crate) fn base_url(
     d: &DeploymentView<'_>,
     target: Target,
@@ -82,7 +84,12 @@ pub(crate) fn base_url(
     };
     let version = resolve_api_version(default, client_version, &params.client_api_versions)
         .map_err(|_| refused(UpstreamErrorClass::BadRequest))?;
-    let root = d.base_url.path().trim_end_matches('/').to_owned();
+    let official = match target {
+        Target::Responses => openai_v1_root(d.base_url),
+        Target::Deployment | Target::Resource => resource_root(d.base_url),
+    };
+    let mut url = official.unwrap_or_else(|| d.base_url.clone());
+    let root = url.path().trim_end_matches('/').to_owned();
     let path = match target {
         Target::Deployment => {
             let model = upstream_model_of(d.row, d.captured_model);
@@ -95,7 +102,6 @@ pub(crate) fn base_url(
         Target::Responses => format!("{root}/openai/v1"),
         Target::Resource => format!("{root}/openai"),
     };
-    let mut url = d.base_url.clone();
     url.set_path(&path);
     url.set_query(None);
     url.query_pairs_mut()

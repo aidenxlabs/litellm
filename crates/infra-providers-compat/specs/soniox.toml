@@ -10,6 +10,26 @@ trust = "builtin"
 base_url = "https://api.soniox.com"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "us"
+name = "United States"
+base_url = "https://api.soniox.com"
+
+[[endpoint.regions]]
+id = "eu"
+name = "Europe"
+base_url = "https://api.eu.soniox.com"
+
+[[endpoint.regions]]
+id = "jp"
+name = "Japan"
+base_url = "https://api.jp.soniox.com"
+
+[[endpoint.regions]]
+id = "in"
+name = "India"
+base_url = "https://api.in.soniox.com"
+
 [endpoint.paths]
 audio_transcriptions = "/v1/transcriptions"
 

@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use utoipa::openapi::schema::Object;
 
+use super::deployments::nullable;
 use super::error::AdminError;
 use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
 use super::models::with_etag;
@@ -56,6 +57,7 @@ pub(crate) fn credential_json(c: &CredentialMeta) -> Value {
         kind: c.kind.name().to_owned(),
         allowed_provider: c.allowed_provider.clone(),
         allowed_origins: c.allowed_origins.clone(),
+        base_url: c.base_url.clone(),
         version: c.version,
         created_at: c.created_at.to_string(),
         updated_at: c.updated_at.to_string(),
@@ -109,6 +111,9 @@ pub(crate) struct CreateBody {
     allowed_provider: Option<String>,
     #[serde(default)]
     allowed_origins: Vec<String>,
+    /// The upstream address a new deployment with this credential is prefilled with; it needs
+    /// `allowed_provider`.
+    base_url: Option<String>,
 }
 
 async fn create<Au: AdminAuthority, C: CredentialsFlows>(
@@ -131,6 +136,7 @@ async fn create<Au: AdminAuthority, C: CredentialsFlows>(
         payload: SecretValue::new(body.payload.to_string()),
         allowed_provider: body.allowed_provider,
         allowed_origins: body.allowed_origins,
+        base_url: body.base_url,
     };
     let meta = st.service.create(&caller.actor, draft).await?;
     Ok(with_etag(created(&credential_json(&meta)), meta.version))
@@ -143,6 +149,10 @@ pub(crate) struct PatchBody {
     name: Option<String>,
     #[schema(schema_with = patch_payload_schema)]
     payload: Option<Value>,
+    /// The new upstream address; null clears it.
+    #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<String>)]
+    base_url: Option<Option<String>>,
 }
 
 /// The `payload` of a create body, a secret document (user ruling 155).
@@ -158,8 +168,8 @@ fn patch_payload_schema() -> Object {
     secret_document(true, "Replaces the payload; write-only.")
 }
 
-/// Renames a credential or replaces its payload (one of the two per request); the reply carries
-/// the new version and nothing else.
+/// Renames a credential, replaces its payload or changes its upstream address (one of the three
+/// per request); the reply carries the new version and nothing else.
 async fn update<Au: AdminAuthority, C: CredentialsFlows>(
     State(st): State<Group<Au, C>>,
     caller: AdminCaller,
@@ -171,9 +181,9 @@ async fn update<Au: AdminAuthority, C: CredentialsFlows>(
     let (parts, body) = req.into_parts();
     let body: PatchBody = json_body(&parts.headers, body).await?;
     let id: CredentialId = path_id(&id)?;
-    let new_version = match (body.name, body.payload) {
-        (Some(name), None) => st.service.rename(&caller.actor, id, version, &name).await?,
-        (None, Some(payload)) => {
+    let new_version = match (body.name, body.payload, body.base_url) {
+        (Some(name), None, None) => st.service.rename(&caller.actor, id, version, &name).await?,
+        (None, Some(payload), None) => {
             st.service
                 .update_payload(
                     &caller.actor,
@@ -183,9 +193,14 @@ async fn update<Au: AdminAuthority, C: CredentialsFlows>(
                 )
                 .await?
         }
+        (None, None, Some(base_url)) => {
+            st.service
+                .set_base_url(&caller.actor, id, version, base_url)
+                .await?
+        }
         _ => {
             return Err(AdminError::bad_request(
-                "send `name` or `payload`, one of the two",
+                "send `name`, `payload` or `base_url`, one of the three",
             ));
         }
     };
@@ -271,6 +286,7 @@ pub struct CredentialView {
     pub kind: String,
     pub allowed_provider: Option<String>,
     pub allowed_origins: Vec<String>,
+    pub base_url: Option<String>,
     pub version: u64,
     pub created_at: String,
     pub updated_at: String,

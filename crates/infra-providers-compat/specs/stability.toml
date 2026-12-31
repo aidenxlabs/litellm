@@ -6,6 +6,10 @@ display_name = "Stability AI"
 family = "compat_config"
 trust = "builtin"
 
+[retirement]
+kind = "announced"
+date = "2026-12-10"
+
 [endpoint]
 base_url = "https://api.stability.ai"
 base_url_override = "deployment"

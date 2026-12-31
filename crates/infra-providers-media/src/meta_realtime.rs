@@ -29,9 +29,9 @@
 //!
 //! The port is joined to the compat `meta_llama` adapter ([`joined`]), whose alias `meta` the
 //! Python reference names: that adapter keeps describing, crediting and bounding every other
-//! request. The session URL is the reference's default unless the deployment's base URL is a host
-//! of its own, in which case that host (`wss`, or `https` made `wss`, no credentials, no
-//! fragment) serves the fixed path `/v1/asr/realtime`.
+//! request. A deployment on the Llama API's host dials the reference's default session URL; any
+//! other host of a base URL (`wss`, or `https` made `wss`, no credentials, no fragment) serves the
+//! fixed path `/v1/asr/realtime`.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -74,8 +74,8 @@ pub const PROVIDER_ID: &str = "meta_llama";
 pub const MUSE_MODEL: &str = "muse-voice-transcribe-1.0";
 /// The reference's default session URL.
 pub const DEFAULT_URL: &str = "wss://api.meta.ai/v1/asr/realtime";
-/// The host of the compat spec's default base URL (the Llama API); a deployment on it dials
-/// [`DEFAULT_URL`].
+/// The host of the Llama API, the compat spec's default until the Model API replaced it; a
+/// deployment made then dials [`DEFAULT_URL`].
 const SPEC_HOST: &str = "api.llama.com";
 const REALTIME_PATH: &str = "/v1/asr/realtime";
 const MODEL_PREFIX: &str = "meta/";

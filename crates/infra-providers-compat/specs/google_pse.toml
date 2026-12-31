@@ -7,6 +7,10 @@ display_name = "Google Programmable Search Engine"
 family = "compat_config"
 trust = "builtin"
 
+[retirement]
+kind = "announced"
+date = "2027-01-01"
+
 [endpoint]
 base_url = "https://www.googleapis.com"
 base_url_override = "deployment"

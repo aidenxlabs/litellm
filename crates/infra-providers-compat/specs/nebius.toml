@@ -13,6 +13,21 @@ trust = "builtin"
 base_url = "https://api.tokenfactory.nebius.com/v1"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "eu-north1"
+name = "Serverless, and dedicated in eu-north1"
+base_url = "https://api.tokenfactory.nebius.com/v1"
+
+[[endpoint.regions]]
+id = "eu-west1"
+name = "Dedicated in eu-west1"
+base_url = "https://api.tokenfactory.eu-west1.nebius.com/v1"
+
+[[endpoint.regions]]
+id = "us-central1"
+name = "Dedicated in us-central1"
+base_url = "https://api.tokenfactory.us-central1.nebius.com/v1"
+
 [endpoint.paths]
 chat = "/chat/completions"
 text_completion = "/completions"

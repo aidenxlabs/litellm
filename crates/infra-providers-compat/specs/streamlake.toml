@@ -11,6 +11,16 @@ trust = "builtin"
 base_url = "https://vanchin.streamlake.ai/api/gateway/v1/endpoints"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "default"
+name = "Default"
+base_url = "https://vanchin.streamlake.ai/api/gateway/v1/endpoints"
+
+[[endpoint.regions]]
+id = "coding-plan"
+name = "Coding Plan"
+base_url = "https://vanchin.streamlake.ai/api/gateway/coding/v1"
+
 [endpoint.paths]
 chat = "/chat/completions"
 models = "/models"

@@ -18,8 +18,9 @@ use litellm_domain::secret_ref::SecretField;
 use litellm_ports::config::{CredentialRow, DeploymentRow};
 use litellm_ports::provider::{
     CallerCredential, Capabilities, CostBoundProvider, CredentialOffer, DeploymentField,
-    DeploymentView, FrozenRequest, Need, Provider, ProviderId, ProviderPorts, ProviderRegistry,
-    RegistryError, ResolvedCredentials, TokenSource, TokenSourceError,
+    DeploymentView, FrozenRequest, Need, Provider, ProviderId, ProviderPorts, ProviderRegion,
+    ProviderRegistry, RegistryError, ResolvedCredentials, Retirement, TokenSource,
+    TokenSourceError,
 };
 use litellm_ports::secrets::{KekId, SealedRecord};
 use litellm_util::secret::SecretValue;
@@ -553,6 +554,18 @@ impl Provider for Declares {
             None => Vec::new(),
         }
     }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        vec![ProviderRegion {
+            id: "north".to_owned(),
+            name: "North".to_owned(),
+            base_url: "https://north.example.com".to_owned(),
+        }]
+    }
+
+    fn retirement(&self) -> Option<Retirement> {
+        Some(Retirement::Announced { on: None })
+    }
 }
 
 impl CostBoundProvider for Declares {
@@ -608,10 +621,17 @@ fn a_joined_provider_declares_what_its_base_does() {
         ["asked_with_a_credential"]
     );
     assert!(provider.missing_fields(&view, None).is_empty());
+    assert_eq!(provider.regions(), Declares.regions());
+    assert_eq!(
+        provider.retirement(),
+        Some(Retirement::Announced { on: None })
+    );
 
     let other = ports(plain());
     assert!(other.provider().deployment_fields().is_empty());
     assert!(other.provider().missing_fields(&view, None).is_empty());
+    assert!(other.provider().regions().is_empty());
+    assert_eq!(other.provider().retirement(), None);
 }
 
 #[test]

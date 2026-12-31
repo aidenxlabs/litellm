@@ -49,7 +49,7 @@ use crate::rest::{
 
 pub const PROVIDER_ID: &str = "gigachat";
 /// The address every customer of the vendor calls.
-const API_BASE: &str = "https://gigachat.devices.sberbank.ru/api/v1";
+const API_BASE: &str = "https://api.giga.chat/v1";
 /// Deployment parameter: extra PEM trust roots for the deployment's origin, global deployments only.
 pub const PARAM_CA_PEM: &str = "ca_pem";
 /// The editions of the API a client of the vendor is made for: a person's, a company's on prepaid

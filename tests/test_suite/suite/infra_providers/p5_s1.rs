@@ -545,7 +545,7 @@ async fn catalog_with_seeded_overrides() -> CatalogDocument {
 }
 
 fn image_bound(adapter: &CompatAdapter, model: &str, n: u32) -> Result<UpperBound, Unboundable> {
-    let target = Target::new("xai", "https://api.x.ai/v1", model);
+    let target = Target::new("xai", "https://api.grok.com/v1", model);
     let request: images::GenerateRequest =
         serde_json::from_value(json!({"model": model, "prompt": "a cat", "n": n})).unwrap();
     adapter.bound(

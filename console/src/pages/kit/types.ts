@@ -12,7 +12,8 @@ import type { Values } from './write';
  * parameters of a deployment, of which the form asks for those of its provider. The gateway says what each has.
  * `list` holds several entries, which its `source` offers, and `name` is one name out of it or any other. `choice`
  * is one of the field's `options`; `provider` is one of the providers of the gateway, `endpoint` the address a
- * deployment of it calls, and `model` a model of the price catalog, or any other. `day` is a day of no time zone,
+ * deployment of it calls, and `model` a model of the price catalog, or any other. `address` is the address of the
+ * provider in `allowed_provider` that a credential keeps, as plain text. `day` is a day of no time zone,
  * `time` an instant. `limits` is a limit policy. */
 export type FieldType =
   | 'text'
@@ -25,6 +26,7 @@ export type FieldType =
   | 'secret_json'
   | 'provider'
   | 'endpoint'
+  | 'address'
   | 'long'
   | 'secret_text'
   | 'pairs'
@@ -120,13 +122,15 @@ export interface RowAction extends Omit<Submit, 'fields'> {
 }
 
 /** The span of days or instants a read covers. The form offers `from` and `to`, prefilled with the
- * last `days`, and refuses a span the gateway would refuse (`maxDays`) before sending anything. */
+ * last `days`, and refuses a span the gateway would refuse (`maxDays`) before sending anything. Of days
+ * the reader chooses the first and the last one, and both are part of it. */
 export interface WindowSpec {
   days: number;
   maxDays: number;
   /** `from` and `to` are RFC 3339 instants (request logs, audit logs), not `YYYY-MM-DD` days. */
   timestamps?: boolean;
-  /** `to` is a day that is part of the window (analytics); otherwise the window is `[from, to)`. */
+  /** The gateway counts the day `to` itself (analytics); otherwise it reads `[from, to)`, and `windowQuery`
+   * asks for the day after. */
   inclusive?: boolean;
   /** No form: the window is the default one (a home page card). */
   fixed?: boolean;

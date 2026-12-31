@@ -12,11 +12,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::ids::OrgId;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::policy::DeploymentParams;
 use litellm_domain::usage::{ServiceUnit, Usage};
-use litellm_infra_http::SystemResolver;
+use litellm_infra_http::{Lookup, NameResolver, SystemResolver};
 use litellm_infra_providers_media::proto::nvidia::riva::AudioEncoding;
 use litellm_infra_providers_media::proto::nvidia::riva::asr::riva_speech_recognition_server::{
     RivaSpeechRecognition, RivaSpeechRecognitionServer,
@@ -42,6 +43,7 @@ use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 use tonic::{Code, Request, Response, Status, Streaming};
 use ulid::Ulid;
+use url::Url;
 
 use super::p5_services::frozen;
 use super::wire::{FixedClock, RealCatalog, Target, bearer, call, loopback, price};
@@ -218,6 +220,16 @@ fn final_results() -> Answer {
     ])
 }
 
+fn deps(resolver: Arc<dyn NameResolver>) -> RivaDeps {
+    RivaDeps {
+        resolver,
+        global_policy: loopback(),
+        egress: litellm_infra_http::EgressRules::default(),
+        prices: Arc::new(RealCatalog),
+        clock: Arc::new(FixedClock),
+    }
+}
+
 impl Rig {
     async fn new(answer: Answer) -> Rig {
         let seen = Arc::new(Mutex::new(Seen::default()));
@@ -233,13 +245,7 @@ impl Rig {
                 .await
                 .unwrap();
         });
-        let adapter = RivaAdapter::new(RivaDeps {
-            resolver: Arc::new(SystemResolver),
-            global_policy: loopback(),
-            egress: litellm_infra_http::EgressRules::default(),
-            prices: Arc::new(RealCatalog),
-            clock: Arc::new(FixedClock),
-        });
+        let adapter = RivaAdapter::new(deps(Arc::new(SystemResolver)));
         Rig {
             seen,
             base,
@@ -681,4 +687,82 @@ async fn nvidia_riva_function_id_never_reaches_logs() {
 
     let text = format!("{} {error} {error:?}", logs.text());
     assert!(!text.contains(FUNCTION_ID), "{text}");
+}
+
+/// Records the names it is asked for and knows none of them.
+#[derive(Default)]
+struct NoNames {
+    asked: Mutex<Vec<String>>,
+}
+
+impl NameResolver for NoNames {
+    fn lookup(&self, host: &str) -> Lookup {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(host.to_owned());
+        Box::pin(std::future::ready(Err(std::io::Error::from(
+            std::io::ErrorKind::NotFound,
+        ))))
+    }
+}
+
+/// NVIDIA documents its hosted service at `grpc.nvcf.nvidia.com:443`, over TLS.
+#[tokio::test]
+async fn the_default_address_connects_to_the_hosted_service() {
+    let mut rig = Rig::new(final_results()).await;
+    let names = Arc::new(NoNames::default());
+    rig.adapter = RivaAdapter::new(deps(Arc::clone(&names) as Arc<dyn NameResolver>));
+    let offered = rig.adapter.offer().base_url.unwrap();
+    let address = Url::parse(&offered).unwrap();
+    assert_eq!(address.scheme(), "https");
+    assert_eq!(address.port_or_known_default(), Some(443));
+    let target = Target::new(PROVIDER_ID, &offered, MODEL);
+    let made = rig
+        .transcribe_with(&bearer(), &target, wav(RATE, 0.1), "clip.wav", json!({}))
+        .await;
+    let asked = names.asked.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(
+        asked.first().map(String::as_str),
+        Some("grpc.nvcf.nvidia.com"),
+        "{made:?}"
+    );
+}
+
+/// The hosted service runs the function a call names; a Riva of one's own has no functions.
+#[test]
+fn the_hosted_riva_needs_its_function() {
+    let adapter = RivaAdapter::new(deps(Arc::new(SystemResolver)));
+    let missing = |base: &str, function: Option<&str>| {
+        let provider = function
+            .map(|function| (PARAM_NVCF_FUNCTION_ID.to_owned(), function.to_owned()))
+            .into_iter()
+            .collect();
+        let params = DeploymentParams {
+            provider,
+            ..DeploymentParams::default()
+        };
+        let target = Target::owned(PROVIDER_ID, base, MODEL, None, params);
+        adapter.missing_fields(&target.view(), Some(CredentialKind::ApiKey))
+    };
+    let none = Vec::<&str>::new();
+    for hosted in [
+        "https://grpc.nvcf.nvidia.com",
+        "https://GRPC.NVCF.nvidia.com:443/",
+    ] {
+        assert_eq!(missing(hosted, None), [PARAM_NVCF_FUNCTION_ID], "{hosted}");
+        assert_eq!(
+            missing(hosted, Some(" ")),
+            [PARAM_NVCF_FUNCTION_ID],
+            "{hosted}"
+        );
+        assert_eq!(missing(hosted, Some("fn-1")), none, "{hosted}");
+    }
+    for own in [
+        "http://riva.internal.example:50051",
+        "https://riva.example.com",
+        "https://grpc.nvcf.nvidia.com.example.com",
+    ] {
+        assert_eq!(missing(own, None), none, "{own}");
+    }
 }

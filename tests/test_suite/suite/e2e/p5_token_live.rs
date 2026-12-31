@@ -35,8 +35,8 @@ pub(crate) const PROMPT: &str = "Reply with the single word: ok";
 const MAX_REPLY_BYTES: usize = 1024 * 1024;
 /// GigaChat's token endpoint (reference `gigachat/authenticator.py` `GIGACHAT_AUTH_URL`).
 const GIGACHAT_TOKEN_URL: &str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth";
-/// GigaChat's chat endpoint (reference `gigachat/utils.py` default api base).
-const GIGACHAT_CHAT_URL: &str = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions";
+/// GigaChat's chat endpoint, as the vendor documents it.
+const GIGACHAT_CHAT_URL: &str = "https://api.giga.chat/v1/chat/completions";
 const GIGACHAT_MODEL: &str = "GigaChat";
 /// The watsonx `version` query (reference `litellm.WATSONX_DEFAULT_API_VERSION`).
 const WATSONX_API_VERSION: &str = "2024-03-13";

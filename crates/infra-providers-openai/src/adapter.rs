@@ -18,8 +18,8 @@ use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CompletionProvider, CostBoundProvider,
     CredentialOffer, DeploymentField, DeploymentView, EmbeddingsProvider, FamilyPorts,
     FrozenRequest, ListedModel, ModelListingProvider, Need, Protocol, Provider, ProviderId,
-    ProviderOffer, ProviderPorts, ResolvedCredentials, ResponsesProvider, UpstreamError,
-    upstream_model_of,
+    ProviderOffer, ProviderPorts, ProviderRegion, ResolvedCredentials, ResponsesProvider,
+    Retirement, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{chat, completions, embeddings, responses};
 use litellm_util::secret::SecretValue;
@@ -258,6 +258,14 @@ impl<S: Scheme> Provider for Adapter<S> {
             base_url: of_spec.base_url.filter(|_| S::SHARED_ADDRESS),
             ..of_spec
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        self.inner.regions()
+    }
+
+    fn retirement(&self) -> Option<Retirement> {
+        self.inner.retirement()
     }
 
     fn capabilities(&self, d: &DeploymentView<'_>) -> Capabilities {

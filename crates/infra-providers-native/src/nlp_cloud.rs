@@ -23,7 +23,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use http::Method;
 use litellm_domain::router::UpstreamErrorClass;
-use litellm_ports::provider::{ResolvedCredentials, UpstreamError};
+use litellm_ports::provider::{ProviderRegion, ResolvedCredentials, UpstreamError};
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -109,6 +109,22 @@ impl Backend for NlpCloud {
 
     fn public_address(&self) -> Option<&'static str> {
         Some(API_BASE)
+    }
+
+    /// The models on a GPU are called below a path of their own.
+    fn regions(&self) -> Vec<ProviderRegion> {
+        vec![
+            ProviderRegion {
+                id: "default".to_owned(),
+                name: "Default".to_owned(),
+                base_url: API_BASE.to_owned(),
+            },
+            ProviderRegion {
+                id: "gpu".to_owned(),
+                name: "GPU".to_owned(),
+                base_url: format!("{API_BASE}/gpu"),
+            },
+        ]
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

@@ -1,4 +1,4 @@
-# Codestral FIM text completion (plan P5 follow-up to Task 32). Evidence is the reference gateway (litellm/llms/codestral/completion/handler.py and transformation.py, pre-rewrite gateway, read 2026-12-02, not recorded) and the vendor reference it cites, https://docs.mistral.ai/api/#operation/createFIMCompletion: POST https://codestral.mistral.ai/v1/fim/completions with model, prompt, suffix, temperature, top_p, max_tokens, stop, stream and random_seed (the seed field), Bearer auth. The endpoint answers a chat-shaped body, choices[].message.content (streamed: choices[].delta.content), which the hook reads as the completion text. min_tokens, a Codestral own parameter the reference forwards, is not declared. The chat part of the same host is the `codestral` spec.
+# Codestral FIM text completion (plan P5 follow-up to Task 32). Evidence is the reference gateway (litellm/llms/codestral/completion/handler.py and transformation.py, pre-rewrite gateway, read 2026-12-02, not recorded) and the vendor reference it cites, https://docs.mistral.ai/api/#operation/createFIMCompletion: POST {base}/fim/completions with model, prompt, suffix, temperature, top_p, max_tokens, stop, stream and random_seed (the seed field), Bearer auth. The endpoint answers a chat-shaped body, choices[].message.content (streamed: choices[].delta.content), which the hook reads as the completion text. min_tokens, a Codestral own parameter the reference forwards, is not declared. The default base is the vendor's API (https://docs.mistral.ai/api/endpoint/fim.md, read 2026-12-30); the dedicated host takes personal keys of its own and stays in the list. The chat part of the same hosts is the `codestral` spec.
 # Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence standard: true only where the vendor states generation stops at the cap (finish_reason "length" or a hard ceiling) and, when max_completion_tokens is renamed to max_tokens, that the cap also bounds reasoning; evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): M2 = https://docs.mistral.ai/openapi.yaml (FIMCompletionRequest): max_tokens "The maximum number of tokens to generate in the completion. The token count of your prompt plus `max_tokens` cannot exceed the model's context length." No text says generation stops at the cap, so output_cap_enforced stays false (matrix unverified).
 schema_version = 1
 id = "text-completion-codestral"
@@ -8,8 +8,18 @@ quirks = "text-completion-codestral"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://codestral.mistral.ai/v1"
+base_url = "https://api.mistral.ai/v1"
 base_url_override = "deployment"
+
+[[endpoint.regions]]
+id = "mistral"
+name = "Mistral API"
+base_url = "https://api.mistral.ai/v1"
+
+[[endpoint.regions]]
+id = "codestral"
+name = "Codestral"
+base_url = "https://codestral.mistral.ai/v1"
 
 [endpoint.paths]
 text_completion = "/fim/completions"

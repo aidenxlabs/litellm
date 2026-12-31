@@ -577,7 +577,7 @@ fn xai_server_side_tools_are_unboundable_under_hard_budget() {
             }
         }))),
     );
-    let target = Target::new("xai", "https://api.x.ai/v1", "grok-4");
+    let target = Target::new("xai", "https://api.grok.com/v1", "grok-4");
     let view = target.view();
     let bound = |body: FrozenBody| {
         adapter.bound(

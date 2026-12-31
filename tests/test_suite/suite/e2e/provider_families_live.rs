@@ -42,10 +42,10 @@ const AIML_BASE: &str = "https://api.aimlapi.com/v1";
 const FAL_QUEUE: &str = "https://queue.fal.run";
 const STABILITY_BASE: &str = "https://api.stability.ai";
 const RUNWAYML_BASE: &str = "https://api.dev.runwayml.com";
-/// GigaChat's token endpoint and embeddings route (reference `gigachat/authenticator.py`,
-/// `gigachat/utils.py`).
+/// GigaChat's token endpoint (reference `gigachat/authenticator.py`) and the embeddings route the
+/// vendor documents.
 const GIGACHAT_TOKEN_URL: &str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth";
-const GIGACHAT_EMBEDDINGS_URL: &str = "https://gigachat.devices.sberbank.ru/api/v1/embeddings";
+const GIGACHAT_EMBEDDINGS_URL: &str = "https://api.giga.chat/v1/embeddings";
 /// A 1x1 transparent PNG, the smallest image an edit endpoint takes.
 const PIXEL_PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -723,7 +723,7 @@ async fn xai_search() {
         "store": false,
     });
     let request = post_json(
-        "https://api.x.ai/v1/responses",
+        "https://api.grok.com/v1/responses",
         &[("authorization", auth.as_str())],
         &body,
     );
@@ -1112,7 +1112,7 @@ async fn dashscope_embeddings() {
 #[tokio::test]
 async fn qwen_ai_platform_embeddings() {
     let case = litellm_test_suite::test_id!();
-    let url = "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings";
+    let url = "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/embeddings";
     let Some((status, reply)) = keyed_post(
         &case,
         "QWEN_AI_PLATFORM",
@@ -1130,7 +1130,7 @@ async fn qwen_ai_platform_embeddings() {
 #[tokio::test]
 async fn qwencloud_embeddings() {
     let case = litellm_test_suite::test_id!();
-    let url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/embeddings";
+    let url = "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1/embeddings";
     let Some((status, reply)) =
         keyed_post(&case, "QWENCLOUD", "EMBEDDING_MODEL", url, embeddings_body).await
     else {
@@ -1232,7 +1232,7 @@ async fn lambda_ai_text_completion() {
 #[tokio::test]
 async fn meta_llama_text_completion() {
     let case = litellm_test_suite::test_id!();
-    let url = "https://api.llama.com/compat/v1/completions";
+    let url = "https://api.meta.ai/v1/completions";
     let Some((status, reply)) = keyed_post(
         &case,
         "META_LLAMA",
@@ -1358,7 +1358,7 @@ async fn xinference_image_generation() {
 #[tokio::test]
 async fn qwen_ai_platform_rerank() {
     let case = litellm_test_suite::test_id!();
-    let url = "https://dashscope.aliyuncs.com/compatible-api/v1/reranks";
+    let url = "https://cn-beijing.maas.qianwenaiapi.com/compatible-api/v1/reranks";
     let body = |model: &str| json!({"model": model, "query": PROMPT, "documents": ["ok", "no"]});
     let Some((status, reply)) =
         keyed_post(&case, "QWEN_AI_PLATFORM", "RERANK_MODEL", url, body).await
@@ -1378,8 +1378,7 @@ async fn qwen_ai_platform_rerank() {
 #[tokio::test]
 async fn qwen_ai_platform_image_generation() {
     let case = litellm_test_suite::test_id!();
-    let url =
-        "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
+    let url = "https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation";
     let body = |model: &str| {
         json!({
             "model": model,
@@ -1422,7 +1421,7 @@ async fn qwen_ai_platform_video() {
         "parameters": {"duration": 5},
     });
     let request = post_json(
-        "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+        "https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis",
         &[
             ("authorization", auth.as_str()),
             ("x-dashscope-async", "enable"),
@@ -1433,7 +1432,7 @@ async fn qwen_ai_platform_video() {
     assert_present(&case, status, &reply, "/output/task_id");
     let task = reply["output"]["task_id"].as_str().unwrap();
     let poll = http::Request::get(format!(
-        "https://dashscope.aliyuncs.com/api/v1/tasks/{task}"
+        "https://cn-beijing.maas.qianwenaiapi.com/api/v1/tasks/{task}"
     ))
     .header("authorization", auth.as_str())
     .body(Bytes::new())
@@ -1445,7 +1444,7 @@ async fn qwen_ai_platform_video() {
 #[tokio::test]
 async fn qwencloud_rerank() {
     let case = litellm_test_suite::test_id!();
-    let url = "https://dashscope-intl.aliyuncs.com/compatible-api/v1/reranks";
+    let url = "https://ap-southeast-1.maas.qwencloudapi.com/compatible-api/v1/reranks";
     let body = |model: &str| json!({"model": model, "query": PROMPT, "documents": ["ok", "no"]});
     let Some((status, reply)) = keyed_post(&case, "QWENCLOUD", "RERANK_MODEL", url, body).await
     else {
@@ -1464,8 +1463,7 @@ async fn qwencloud_rerank() {
 #[tokio::test]
 async fn qwencloud_image_generation() {
     let case = litellm_test_suite::test_id!();
-    let url =
-        "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
+    let url = "https://ap-southeast-1.maas.qwencloudapi.com/api/v1/services/aigc/multimodal-generation/generation";
     let body = |model: &str| {
         json!({
             "model": model,
@@ -1507,7 +1505,7 @@ async fn qwencloud_video() {
         "parameters": {"duration": 5},
     });
     let request = post_json(
-        "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+        "https://ap-southeast-1.maas.qwencloudapi.com/api/v1/services/aigc/video-generation/video-synthesis",
         &[
             ("authorization", auth.as_str()),
             ("x-dashscope-async", "enable"),
@@ -1518,7 +1516,7 @@ async fn qwencloud_video() {
     assert_present(&case, status, &reply, "/output/task_id");
     let task = reply["output"]["task_id"].as_str().unwrap();
     let poll = http::Request::get(format!(
-        "https://dashscope-intl.aliyuncs.com/api/v1/tasks/{task}"
+        "https://ap-southeast-1.maas.qwencloudapi.com/api/v1/tasks/{task}"
     ))
     .header("authorization", auth.as_str())
     .body(Bytes::new())

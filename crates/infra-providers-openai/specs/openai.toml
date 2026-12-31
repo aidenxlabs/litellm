@@ -33,6 +33,61 @@ trust = "builtin"
 base_url = "https://api.openai.com/v1"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "global"
+name = "Global"
+base_url = "https://api.openai.com/v1"
+
+[[endpoint.regions]]
+id = "us"
+name = "United States"
+base_url = "https://us.api.openai.com/v1"
+
+[[endpoint.regions]]
+id = "eu"
+name = "Europe (EEA + Switzerland)"
+base_url = "https://eu.api.openai.com/v1"
+
+[[endpoint.regions]]
+id = "au"
+name = "Australia"
+base_url = "https://au.api.openai.com/v1"
+
+[[endpoint.regions]]
+id = "ca"
+name = "Canada"
+base_url = "https://ca.api.openai.com/v1"
+
+[[endpoint.regions]]
+id = "jp"
+name = "Japan"
+base_url = "https://jp.api.openai.com/v1"
+
+[[endpoint.regions]]
+id = "in"
+name = "India"
+base_url = "https://in.api.openai.com/v1"
+
+[[endpoint.regions]]
+id = "sg"
+name = "Singapore"
+base_url = "https://sg.api.openai.com/v1"
+
+[[endpoint.regions]]
+id = "kr"
+name = "South Korea"
+base_url = "https://kr.api.openai.com/v1"
+
+[[endpoint.regions]]
+id = "gb"
+name = "United Kingdom"
+base_url = "https://gb.api.openai.com/v1"
+
+[[endpoint.regions]]
+id = "ae"
+name = "United Arab Emirates"
+base_url = "https://ae.api.openai.com/v1"
+
 [endpoint.paths]
 chat = "/chat/completions"
 responses = "/responses"

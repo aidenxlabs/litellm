@@ -779,7 +779,7 @@ fn policy_error_messages_name_the_offending_setting() {
         ),
         (
             PolicyError::InternalAddress,
-            "an organization deployment must not target an internal address or localhost",
+            "an organization must not target an internal address or localhost",
         ),
         (
             PolicyError::HeaderName("X-A".to_owned()),
@@ -819,7 +819,11 @@ fn policy_error_messages_name_the_offending_setting() {
         ),
         (
             PolicyError::EndpointUrl,
-            "endpoint base_url must be http(s) with a host and without userinfo, query or fragment",
+            "endpoint base_url must be http(s) or redis(s) with a host and without userinfo, query or fragment",
+        ),
+        (
+            PolicyError::EndpointScheme,
+            "endpoint base_url must be redis(s) for valkey and http(s) for any other provider",
         ),
     ];
     for (error, message) in table {
@@ -1109,6 +1113,86 @@ fn a_smart_router_group_has_no_upstream_model() {
             validate_upstream_model(ModelGroupKind::SmartRouter, model),
             Err(PolicyError::UpstreamModel),
             "{model}"
+        );
+    }
+}
+
+/// The `url` crate leaves the host of `redis` and `rediss` opaque, so an address literal is read
+/// only after the host is parsed again.
+#[test]
+fn a_cache_address_is_judged_by_its_host() {
+    let url = |s: &str| Endpoint::Url {
+        base_url: Url::parse(s).unwrap(),
+    };
+    for public in [
+        "redis://cache.example.com",
+        "rediss://cache.example.com:6379",
+        "redis://93.184.216.34",
+    ] {
+        for global in [true, false] {
+            assert_eq!(url(public).validate(global), Ok(()), "{public}");
+        }
+    }
+    for internal in [
+        "rediss://127.0.0.1",
+        "redis://10.0.0.1",
+        "rediss://localhost",
+        "rediss://LOCALHOST.",
+        "rediss://[::1]",
+        "redis://2130706433",
+        "redis://%31%32%37.0.0.1",
+    ] {
+        assert_eq!(
+            url(internal).validate(false),
+            Err(PolicyError::InternalAddress),
+            "{internal}"
+        );
+        assert_eq!(url(internal).validate(true), Ok(()), "{internal}");
+    }
+    for bad in [
+        "redis:cache",
+        "redis://user:pw@cache.example.com",
+        "rediss://cache.example.com?db=1",
+        "rediss://cache.example.com#frag",
+    ] {
+        assert_eq!(
+            url(bad).validate(true),
+            Err(PolicyError::EndpointUrl),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_scheme_belongs_to_its_provider() {
+    for (address, provider, taken) in [
+        ("redis://cache.example.com", "valkey", true),
+        ("rediss://cache.example.com", "valkey", true),
+        ("https://cache.example.com", "valkey", false),
+        ("http://cache.example.com", "valkey", false),
+        ("https://api.example.com", "openai", true),
+        ("http://api.example.com", "openai", true),
+        ("redis://api.example.com", "openai", false),
+        ("rediss://api.example.com", "openai", false),
+    ] {
+        let endpoint = Endpoint::Url {
+            base_url: Url::parse(address).unwrap(),
+        };
+        let expected = if taken {
+            Ok(())
+        } else {
+            Err(PolicyError::EndpointScheme)
+        };
+        assert_eq!(
+            endpoint.check_scheme(provider),
+            expected,
+            "{provider} {address}"
+        );
+    }
+    for provider in ["valkey", "openai"] {
+        assert_eq!(
+            Endpoint::K8sService(k8s_endpoint()).check_scheme(provider),
+            Ok(())
         );
     }
 }

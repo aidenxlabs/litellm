@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -25,6 +26,18 @@ export interface DeploymentField {
   need: 'required' | 'conditional' | 'feature' | 'optional';
 }
 
+/** An address of a provider: of one of its regions, or of one of its services. */
+export interface ProviderRegion {
+  id: string;
+  name: string;
+  /** In it `{name}` stands for a part that differs between the customers, and is filled in before it is saved. */
+  base_url: string;
+}
+
+/** The end of the service of a provider: what it said of it itself, with the day where it gave one, or that
+ * nobody answers there, as of the day that was checked. */
+export type ProviderRetirement = { kind: 'announced'; on: string | null } | { kind: 'unreachable'; checked: string };
+
 /** A model provider of the gateway. */
 export interface Provider {
   id: string;
@@ -37,6 +50,9 @@ export interface Provider {
   deployment_fields: readonly DeploymentField[];
   /** Whose credential a call goes out with. */
   caller_credential: 'deployment' | 'personal_connection' | 'delegated_oauth';
+  /** Its official addresses, where it has more than the one that everybody calls. */
+  regions: readonly ProviderRegion[];
+  retirement: ProviderRetirement | null;
 }
 
 export interface ProviderPickerProps {
@@ -88,7 +104,16 @@ export function ModelPicker({
   return <NamePicker {...field} label={t('pickers.model')} options={options} onOpen={() => setOpened(true)} free />;
 }
 
-/** The control of a field that holds the id of a provider, which is found by its name, its id and its aliases. */
+/** What is said of a provider whose service ends: of a day, that it is still to come or not, in UTC. */
+function endOf(t: TFunction, retirement: ProviderRetirement): string {
+  if (retirement.kind === 'unreachable') return t('kit.unreachable', { day: retirement.checked });
+  if (retirement.on === null) return t('kit.shutDownByProvider');
+  const today = new Date().toISOString().slice(0, 10);
+  return retirement.on > today ? t('kit.shutDownOn', { day: retirement.on }) : t('kit.shutDown');
+}
+
+/** The control of a field that holds the id of a provider, which is found by its name, its id and its aliases.
+ * Of one whose service ends that is said below it; it can be chosen all the same. */
 export function ProviderPicker({ providers, onChoose, ...field }: ProviderPickerProps) {
   const { t } = useTranslation();
   // They are read when the list is first opened, not with the form.
@@ -110,13 +135,24 @@ export function ProviderPicker({ providers, onChoose, ...field }: ProviderPicker
         : state,
     [state],
   );
+  const retirement = (state.status === 'ready' ? state.data.find(({ id }) => id === field.value)?.retirement : null) ?? null;
+  const end = `${field.id}-end`;
+  const described = [field.describedBy, retirement === null ? undefined : end].filter((id) => id !== undefined);
   return (
-    <NamePicker
-      {...field}
-      label={t('pickers.provider')}
-      options={options}
-      onChoose={onChoose}
-      onOpen={() => setOpened(true)}
-    />
+    <>
+      <NamePicker
+        {...field}
+        describedBy={described.length === 0 ? undefined : described.join(' ')}
+        label={t('pickers.provider')}
+        options={options}
+        onChoose={onChoose}
+        onOpen={() => setOpened(true)}
+      />
+      {retirement === null ? null : (
+        <p id={end} className="hint">
+          {endOf(t, retirement)}
+        </p>
+      )}
+    </>
   );
 }

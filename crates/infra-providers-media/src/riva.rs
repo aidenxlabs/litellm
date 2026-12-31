@@ -4,8 +4,9 @@
 //! `RivaSpeechRecognition.StreamingRecognize` in 50 ms slices (final results only), or sent whole
 //! to `Recognize` when the request sets `riva_offline`. The final transcripts are joined as the
 //! reference joins them. The deployment's URL names the endpoint (`https` is TLS with the platform
-//! roots, `http` is plaintext), its parameter `nvcf_function_id` adds the NVCF `function-id`
-//! metadata, and the credential, when there is one, travels as `authorization` metadata.
+//! roots, `http` is plaintext), its parameter `nvcf_function_id`, which NVIDIA's hosted service
+//! needs, adds the NVCF `function-id` metadata, and the credential, when there is one, travels as
+//! `authorization` metadata.
 //! The connection is made by `PolicyConnector`, so the outbound URL policy applies to every
 //! address (an organization's deployment never reaches a private one). Riva reports no usage:
 //! the billed seconds are the length of the audio sent.
@@ -22,6 +23,7 @@ use litellm_domain::cost::bound::{
     require_prices, unit_upper_bound,
 };
 use litellm_domain::cost::version::PriceVersion;
+use litellm_domain::credential::CredentialKind;
 use litellm_domain::money::Quantity;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::{ServiceUnit, Usage, UsageSource};
@@ -35,7 +37,8 @@ use litellm_ports::provider::{
     AudioProvider, Call, CallResult, Capabilities, CostBoundProvider, DeploymentField,
     DeploymentView, FamilyPorts, FrozenBody, FrozenRequest, Need, Outcome, ParamMatrix,
     PriceLookup, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
-    ResolvedCredentials, UnaryResult, Upload, UploadPart, UpstreamError, upstream_model_of,
+    ResolvedCredentials, UnaryResult, Upload, UploadPart, UpstreamError, blank_param,
+    upstream_model_of,
 };
 use litellm_protocol::audio;
 use litellm_util::secret::SecretValue;
@@ -59,6 +62,9 @@ use crate::proto::nvidia::riva::asr::{
 pub const PROVIDER_ID: &str = "nvidia_riva";
 /// The deployment parameter that names the NVCF function (`function-id` metadata).
 pub const PARAM_NVCF_FUNCTION_ID: &str = "nvcf_function_id";
+/// The host of NVIDIA's hosted service, which runs the function a call names
+/// (<https://docs.nvidia.com/nvcf/overview/g-rpc-function-invocation>, read 2026-12-30).
+const HOSTED: &str = "grpc.nvcf.nvidia.com";
 const FUNCTION_ID: &str = "function-id";
 const AUTHORIZATION: &str = "authorization";
 const FILE_FIELD: &str = "file";
@@ -742,8 +748,21 @@ impl Provider for RivaAdapter {
     fn deployment_fields(&self) -> Vec<DeploymentField> {
         vec![DeploymentField::text(
             PARAM_NVCF_FUNCTION_ID,
-            Need::Optional,
+            Need::Conditional,
         )]
+    }
+
+    /// The hosted service serves no call that names no function.
+    fn missing_fields(
+        &self,
+        d: &DeploymentView<'_>,
+        _: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        if d.base_url.host_str() == Some(HOSTED) && blank_param(d, PARAM_NVCF_FUNCTION_ID) {
+            vec![PARAM_NVCF_FUNCTION_ID]
+        } else {
+            Vec::new()
+        }
     }
 
     fn id(&self) -> ProviderId {
@@ -753,7 +772,7 @@ impl Provider for RivaAdapter {
     fn offer(&self) -> ProviderOffer {
         ProviderOffer {
             display_name: "NVIDIA Riva".to_owned(),
-            base_url: None,
+            base_url: Some(format!("https://{HOSTED}")),
         }
     }
 

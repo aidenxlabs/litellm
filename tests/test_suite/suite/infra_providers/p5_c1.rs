@@ -3180,9 +3180,10 @@ async fn heroku_forwards_its_own_parameters_and_refuses_the_ones_it_ignores() {
 }
 
 #[test]
-fn heroku_pins_no_address_and_a_deployment_without_one_is_refused() {
+fn heroku_defaults_to_its_us_address_and_takes_an_administrator_base() {
     let spec = validated("heroku");
-    assert!(spec.deployment_base_url(None).is_err());
+    let shared = Url::parse("https://us.inference.heroku.com").unwrap();
+    assert_eq!(spec.deployment_base_url(None).unwrap(), shared);
     let own = Url::parse("https://us.inference.example.test").unwrap();
     assert_eq!(spec.deployment_base_url(Some(&own)).unwrap(), own);
 }
@@ -4516,7 +4517,11 @@ fn the_dashscope_brands_share_one_chat_surface_and_differ_in_their_default_host(
         declared_base("qwencloud"),
         declared_base("qwen_ai_platform")
     );
-    assert_eq!(declared_base("dashscope"), declared_base("qwencloud"));
+    assert_ne!(
+        declared_base("dashscope"),
+        declared_base("qwen_ai_platform")
+    );
+    assert_ne!(declared_base("dashscope"), declared_base("qwencloud"));
 }
 
 #[tokio::test]

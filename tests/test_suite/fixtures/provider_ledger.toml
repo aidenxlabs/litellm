@@ -1337,7 +1337,7 @@ task = "Task 28（C5）"
 tier = "T1"
 status = "implemented"
 deferred_to = ""
-note = "realtime (2026-12-05, native-vector-leftovers): Muse Voice transcription session joined to this adapter per the Python reference meta/realtime, transcription-only, billed by processed audio seconds (ruling 30); 矩阵未核实（ruling 252，2026-12-11）：dev.meta.ai 的上限定义属于 api.meta.ai/v1，不覆盖本 spec 的 api.llama.com/compat/v1，output_cap_enforced = false（硬预算下 cost_unbounded）；证据见 spec 头部注释与 docs/parity/cost_bound_evidence/gap-costmatrix-3.md"
+note = "realtime (2026-12-05, native-vector-leftovers): Muse Voice transcription session joined to this adapter per the Python reference meta/realtime, transcription-only, billed by processed audio seconds (ruling 30); 矩阵未核实（ruling 252，2026-12-11）：dev.meta.ai 对上限只有定义，没有写到达上限即停止生成，也不覆盖仍用 api.llama.com/compat/v1 的部署，output_cap_enforced = false（硬预算下 cost_unbounded）；证据见 spec 头部注释与 docs/parity/cost_bound_evidence/gap-costmatrix-3.md"
 live = "exception: live acceptance pending until credentials are provided (Task 45)"
 
 [[row]]

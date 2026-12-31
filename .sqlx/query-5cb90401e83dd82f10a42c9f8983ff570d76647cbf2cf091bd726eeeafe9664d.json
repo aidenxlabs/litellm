@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT date_trunc($6::text, period_start::timestamp)::date::text AS \"period!\",\n                      resource_id, provider,\n                      COALESCE(sum(cost), 0) AS \"cost!\",\n                      COALESCE(sum(input_tokens), 0)::bigint AS \"input!\",\n                      COALESCE(sum(output_tokens), 0)::bigint AS \"output!\"\n                 FROM spend_rollups\n                WHERE scope_type = $1 AND ($2 OR scope_id = ANY($3))\n                  AND period_type = 'day' AND resource_kind = 'model_group'\n                  AND period_start >= $4::text::date AND period_start < $5::text::date\n                GROUP BY 1, 2, 3",
+  "query": "SELECT date_trunc($6::text, period_start::timestamp)::date::text AS \"period!\",\n                      resource_id, provider,\n                      COALESCE(sum(cost), 0) AS \"cost!\",\n                      COALESCE(sum(input_tokens), 0)::bigint AS \"input!\",\n                      COALESCE(sum(output_tokens), 0)::bigint AS \"output!\"\n                 FROM spend_rollups\n                WHERE ((scope_type = 'org' AND ($1 OR scope_id = ANY($2)))\n                       OR (scope_type = 'team' AND scope_id = ANY($3)))\n                  AND period_type = 'day' AND resource_kind = 'model_group'\n                  AND period_start >= $4::text::date AND period_start < $5::text::date\n                GROUP BY 1, 2, 3",
   "describe": {
     "columns": [
       {
@@ -52,8 +52,8 @@
     ],
     "parameters": {
       "Left": [
-        "Text",
         "Bool",
+        "TextArray",
         "TextArray",
         "Text",
         "Text",
@@ -69,5 +69,5 @@
       null
     ]
   },
-  "hash": "d3cb72bd30ba65a65468b2c717a50d0f2e02b1162005eb1374223158ab61c948"
+  "hash": "5cb90401e83dd82f10a42c9f8983ff570d76647cbf2cf091bd726eeeafe9664d"
 }

@@ -583,7 +583,11 @@ impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchCaller<R, G> {
             return Err(unavailable("search_tool_without_base_url").into());
         };
         let row = deployment_of(tool, base_url.clone(), &*port);
-        if row.endpoint.validate(tool.owner_org.is_none()).is_err() {
+        let checked = row
+            .endpoint
+            .check_scheme(&tool.provider)
+            .and_then(|()| row.endpoint.validate(tool.owner_org.is_none()));
+        if checked.is_err() {
             return Err(unavailable("search_tool_base_refused").into());
         }
         let version = price_version(&self.p.snapshot)?;

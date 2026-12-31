@@ -16,6 +16,21 @@ trust = "builtin"
 base_url = "https://api.mistral.ai/v1"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "global"
+name = "Global"
+base_url = "https://api.mistral.ai/v1"
+
+[[endpoint.regions]]
+id = "eu"
+name = "Europe"
+base_url = "https://api.eu.mistral.ai/v1"
+
+[[endpoint.regions]]
+id = "us"
+name = "United States"
+base_url = "https://api.us.mistral.ai/v1"
+
 [endpoint.paths]
 chat = "/chat/completions"
 embeddings = "/embeddings"

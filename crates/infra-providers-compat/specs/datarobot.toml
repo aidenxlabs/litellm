@@ -11,6 +11,21 @@ trust = "builtin"
 base_url = "https://app.datarobot.com/api/v2/genai/llmgw"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "us"
+name = "United States"
+base_url = "https://app.datarobot.com/api/v2/genai/llmgw"
+
+[[endpoint.regions]]
+id = "eu"
+name = "Europe"
+base_url = "https://app.eu.datarobot.com/api/v2/genai/llmgw"
+
+[[endpoint.regions]]
+id = "jp"
+name = "Japan"
+base_url = "https://app.jp.datarobot.com/api/v2/genai/llmgw"
+
 [endpoint.paths]
 chat = "/chat/completions"
 models = "/models"

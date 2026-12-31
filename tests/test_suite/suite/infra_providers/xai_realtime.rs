@@ -28,7 +28,7 @@ use super::p5_assembly::{builtin_specs, compat_deps};
 use super::wire::{SECRET, ScriptedDialer, Target, bearer, header, socket};
 
 const XAI: &str = "xai";
-const SPEC_BASE: &str = "https://api.x.ai/v1";
+const SPEC_BASE: &str = "https://api.grok.com/v1";
 const MODEL: &str = "grok-voice-3.0";
 
 fn ports(dialer: Arc<dyn SocketDialer>) -> Vec<ProviderPorts> {
@@ -94,7 +94,7 @@ async fn xai_realtime_dials_the_openai_wire_at_the_xai_base_with_the_bearer_key_
     let dialed = dialer.dialed();
     let request = dialed.first().unwrap();
     assert_eq!(request.url.scheme(), "wss");
-    assert_eq!(request.url.host_str(), Some("api.x.ai"));
+    assert_eq!(request.url.host_str(), Some("api.grok.com"));
     assert_eq!(request.url.path(), "/v1/realtime");
     let query: Vec<(String, String)> = request
         .url
@@ -153,7 +153,7 @@ async fn xai_realtime_on_a_plain_http_base_dials_ws_and_on_another_scheme_is_ref
     let dialed = dialer.dialed();
     assert_eq!(dialed[0].url.scheme(), "ws");
     assert_eq!(dialed[0].url.path(), "/v1/realtime");
-    let target = Target::new(XAI, "ftp://api.x.ai/v1", MODEL);
+    let target = Target::new(XAI, "ftp://api.grok.com/v1", MODEL);
     let dialer = ScriptedDialer::with(Ok(socket(Vec::new()).0));
     let Err(error) = realtime(dialer.clone())
         .connect(&target.view(), &bearer(), open())
