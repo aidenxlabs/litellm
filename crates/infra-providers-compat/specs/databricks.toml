@@ -11,6 +11,21 @@ trust = "builtin"
 [endpoint]
 base_url_override = "required"
 
+[[endpoint.regions]]
+id = "aws"
+name = "AWS"
+base_url = "https://{workspace}.cloud.databricks.com/serving-endpoints"
+
+[[endpoint.regions]]
+id = "azure"
+name = "Azure"
+base_url = "https://{workspace}.azuredatabricks.net/serving-endpoints"
+
+[[endpoint.regions]]
+id = "gcp"
+name = "Google Cloud"
+base_url = "https://{workspace}.gcp.databricks.com/serving-endpoints"
+
 [endpoint.paths]
 chat = "/chat/completions"
 responses = "/responses"

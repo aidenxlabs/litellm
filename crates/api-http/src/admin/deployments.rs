@@ -84,7 +84,7 @@ pub(crate) fn deployment_json(d: &DeploymentRow) -> Value {
 }
 
 /// A field that may be absent (leave it), null (clear it) or a value (set it).
-fn nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(super) fn nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,

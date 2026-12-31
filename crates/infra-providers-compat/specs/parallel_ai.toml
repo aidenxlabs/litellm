@@ -10,6 +10,16 @@ trust = "builtin"
 base_url = "https://api.parallel.ai"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "global"
+name = "Global"
+base_url = "https://api.parallel.ai"
+
+[[endpoint.regions]]
+id = "eu"
+name = "Europe"
+base_url = "https://eu.parallel.ai"
+
 [endpoint.paths]
 search = "/v1/search"
 

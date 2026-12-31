@@ -38,8 +38,8 @@ use litellm_ports::provider::{
     DeploymentView, EmbeddingsProvider, FamilyPorts, FilesProvider, FrozenBody, FrozenRequest,
     ImagesProvider, ListedModel, MessagesProvider, ModelFlags, ModelListingProvider,
     ModerationsProvider, Need, OcrProvider, Outcome, ParamMatrix, PriceLookup, Protocol, Provider,
-    ProviderId, ProviderOffer, ProviderPorts, RerankProvider, ResolvedCredentials,
-    ResponsesProvider, StreamItem, UpstreamError, VideoProvider,
+    ProviderId, ProviderOffer, ProviderPorts, ProviderRegion, RerankProvider, ResolvedCredentials,
+    ResponsesProvider, Retirement, StreamItem, UpstreamError, VideoProvider,
 };
 use litellm_ports::search::SearchProvider;
 use litellm_protocol::{Extra, Nullable, chat, completions, embeddings, messages, responses};
@@ -60,8 +60,8 @@ use crate::quirks::{
 };
 use crate::spec::{
     AuthKind, ContentMode, EmbeddingsInputSpec, KEY_PLACEHOLDER, ModelListingKind, ProtocolsSpec,
-    SpecProtocol, SpecService, StreamFormat, StreamUsage, UnreadableUsageSpec, UsageSourceSpec,
-    ValidatedSpec, model_of,
+    RetirementSpec, SpecProtocol, SpecService, StreamFormat, StreamUsage, UnreadableUsageSpec,
+    UsageSourceSpec, ValidatedSpec, model_of,
 };
 
 /// Largest successful non-streaming response body read unless `[providers] max_response_size_mb`
@@ -1255,6 +1255,8 @@ impl Upstream {
                 "input_uncached" => &mut usage.input_uncached,
                 "cache_read" => &mut usage.cache_read,
                 "output_reasoning" => &mut usage.output_reasoning,
+                "audio_in" => &mut usage.audio_in,
+                "cache_read_audio" => &mut usage.cache_read_audio,
                 _ => {
                     tracing::error!(quirk = hook.id(), meter = %name, "compat_usage_extra_is_not_a_meter");
                     return Err(malformed());
@@ -2075,12 +2077,43 @@ impl Provider for CompatAdapter {
         ProviderId(self.upstream.spec.spec().id.clone())
     }
 
+    /// An address the listed ones hold only as a template is not the one every customer calls, so
+    /// it is not offered.
     fn offer(&self) -> ProviderOffer {
         let compiled = &self.upstream.spec;
         let spec = compiled.spec();
+        let endpoint = &spec.endpoint;
+        let shared = endpoint.regions.is_empty()
+            || endpoint
+                .regions
+                .iter()
+                .any(|region| Some(&region.base_url) == endpoint.base_url.as_ref());
         ProviderOffer {
             display_name: spec.display_name.clone().unwrap_or_else(|| spec.id.clone()),
-            base_url: compiled.deployment_base_url(None).ok().map(String::from),
+            base_url: compiled
+                .deployment_base_url(None)
+                .ok()
+                .filter(|_| shared)
+                .map(String::from),
+        }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        let regions = &self.upstream.spec.spec().endpoint.regions;
+        regions
+            .iter()
+            .map(|region| ProviderRegion {
+                id: region.id.clone(),
+                name: region.name.clone(),
+                base_url: region.base_url.clone(),
+            })
+            .collect()
+    }
+
+    fn retirement(&self) -> Option<Retirement> {
+        match self.upstream.spec.spec().retirement? {
+            RetirementSpec::Announced { date } => Some(Retirement::Announced { on: date }),
+            RetirementSpec::Unreachable { date } => Some(Retirement::Unreachable { checked: date }),
         }
     }
 

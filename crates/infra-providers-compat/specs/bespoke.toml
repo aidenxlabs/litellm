@@ -1,8 +1,8 @@
-# Bespoke (plan P9 Task 15c, design §8.23.3): a decisions-only provider on the SystemOne wire. Evidence: reference litellm/llms/bespoke/decisions/transformation.py and litellm/llms/base_llm/decisions/transformation.py (pre-rewrite gateway), no vendor documentation was read, so the cost bound is the catalog context window in and the questions out.
-# The path is the base class default; a deployment base ending in /v1 is read as the server root.
+# Bespoke (plan P9 Task 15c, design §8.23.3): a decisions-only provider on the SystemOne wire. Evidence: reference litellm/llms/bespoke/decisions/transformation.py and litellm/llms/base_llm/decisions/transformation.py (pre-rewrite gateway), the vendor's pages were read for the address only, so the cost bound is the catalog context window in and the questions out.
+# The path is the base class default; a deployment base ending in /v1 is read as the server root. The default base is the vendor's (https://docs.bespokelabs.ai/api-reference/openapi.yaml, read 2026-12-30).
 # Cost-bound matrix (ruling 252, checked 2026-12-11). The output-cap cells do not apply (decisions bounded by the
-# questions out). No public Bespoke Labs reference of the SystemOne route was found (web search, 2026-12-11): every cell
-# stays conservative (matrix unverified).
+# questions out). A web search (2026-12-11) found no public statement about it: every cell stays conservative (matrix
+# unverified).
 schema_version = 1
 id = "bespoke"
 display_name = "Bespoke"
@@ -10,7 +10,8 @@ family = "compat_config"
 trust = "builtin"
 
 [endpoint]
-base_url_override = "required"
+base_url = "https://api.bespokelabs.ai"
+base_url_override = "deployment"
 
 [endpoint.paths]
 decisions = "/v1/systemone"

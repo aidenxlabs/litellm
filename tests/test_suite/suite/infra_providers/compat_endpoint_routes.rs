@@ -282,6 +282,13 @@ async fn messages_post_to_each_specs_anthropic_route_with_its_key_header_and_ver
             bearer(),
         ),
         ("sail", "/v1", "/v1/messages", "authorization", bearer()),
+        (
+            "byteplus",
+            "/api/v3",
+            "/api/compatible/v1/messages",
+            "x-api-key",
+            SECRET.to_owned(),
+        ),
     ] {
         let (result, server) = send_messages(id, base_path, json!({})).await;
         let Outcome::Complete(_, usage) = result.unwrap() else {
@@ -332,8 +339,13 @@ async fn sail_messages_refuse_metadata_before_sending() {
     assert!(server.requests().is_empty());
 }
 
-/// One Responses call of `id` on a deployment whose base path is `base_path`.
-async fn send_responses(id: &str, base_path: &str, extra: Value) -> (bool, RecordingServer) {
+/// One Responses call of `model` on a deployment of `id` whose base path is `base_path`.
+async fn send_responses(
+    id: &str,
+    model: &str,
+    base_path: &str,
+    extra: Value,
+) -> (bool, RecordingServer) {
     let server = RecordingServer::start().await.unwrap();
     server.queue(Reply::json(
         200,
@@ -342,11 +354,7 @@ async fn send_responses(id: &str, base_path: &str, extra: Value) -> (bool, Recor
             "output": [], "usage": {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7}
         }),
     ));
-    let target = Target::new(
-        id,
-        &format!("{}{base_path}", server.base_url()),
-        "upstream-model",
-    );
+    let target = Target::new(id, &format!("{}{base_path}", server.base_url()), model);
     let view = target.view();
     let adapter = adapter(spec_text(id));
     let creds = adapter
@@ -364,16 +372,35 @@ async fn send_responses(id: &str, base_path: &str, extra: Value) -> (bool, Recor
 
 #[tokio::test]
 async fn responses_post_below_each_specs_base_with_the_bearer_key_and_never_store() {
-    for (id, base_path, path) in [
-        ("edenai", "/v3", "/v3/responses"),
-        ("hosted_vllm", "", "/v1/responses"),
-        ("litellm_proxy", "/v1", "/v1/responses"),
-        ("openrouter", "/api/v1", "/api/v1/responses"),
-        ("sail", "/v1", "/v1/responses"),
-        ("volcengine", "/api/v3", "/api/v3/responses"),
+    for (id, model, base_path, path) in [
+        ("edenai", "upstream-model", "/v3", "/v3/responses"),
+        ("hosted_vllm", "upstream-model", "", "/v1/responses"),
+        ("litellm_proxy", "upstream-model", "/v1", "/v1/responses"),
+        (
+            "openrouter",
+            "upstream-model",
+            "/api/v1",
+            "/api/v1/responses",
+        ),
+        ("sail", "upstream-model", "/v1", "/v1/responses"),
+        (
+            "volcengine",
+            "upstream-model",
+            "/api/v3",
+            "/api/v3/responses",
+        ),
+        ("byteplus", "upstream-model", "/api/v3", "/api/v3/responses"),
+        (
+            "dashscope",
+            "qwen3.8-max",
+            "/compatible-mode/v1",
+            "/compatible-mode/v1/responses",
+        ),
+        ("tencent", "glm-5.4", "/v1", "/v1/responses"),
     ] {
         let (ok, server) = send_responses(
             id,
+            model,
             base_path,
             json!({"max_output_tokens": 16, "store": true}),
         )
@@ -391,7 +418,7 @@ async fn responses_post_below_each_specs_base_with_the_bearer_key_and_never_stor
             "{id}"
         );
         let body = sent[0].json();
-        assert_eq!(body["model"], "upstream-model", "{id}");
+        assert_eq!(body["model"], model, "{id}");
         assert_eq!(body["store"], false, "{id}");
         assert_eq!(body["max_output_tokens"], 16, "{id}");
     }
@@ -417,7 +444,7 @@ async fn responses_fields_a_spec_does_not_declare_are_refused_before_sending() {
             json!({"caching": {"type": "enabled"}}),
         ),
     ] {
-        let (ok, server) = send_responses(id, base_path, extra.clone()).await;
+        let (ok, server) = send_responses(id, "upstream-model", base_path, extra.clone()).await;
         assert!(!ok, "{id} {extra}");
         assert!(server.requests().is_empty(), "{id} {extra}");
     }

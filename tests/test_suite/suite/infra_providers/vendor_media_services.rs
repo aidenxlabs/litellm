@@ -4,26 +4,33 @@
 //! 2026-12-04), and the OpenAI-shaped image and audio services of CometAPI, ModelScope, Eden AI,
 //! LiteLLM Proxy and hosted vLLM (references `litellm/llms/{cometapi,modelscope,edenai,
 //! litellm_proxy,hosted_vllm}`, read 2026-12-05). The vendor answers are shaped from the
-//! references' parsing code, not recorded.
+//! references' parsing code, not recorded; those of BytePlus from its image page
+//! (https://ai.byteplus.com/ark/region:ap-southeast-1/docs/image-generation-api, read 2026-12-31).
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use litellm_domain::cost::bound::{PRICE_MISSING, Unboundable};
+use litellm_domain::cost::apply::{PricingContext, apply};
+use litellm_domain::cost::bound::{PRICE_MISSING, Unboundable, exceeds};
+use litellm_domain::money::Quantity;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::usage::{ServiceUnit, Usage};
 use litellm_infra_providers_core::services::MAX_BUFFERED_EDIT_BYTES;
-use litellm_ports::media::MediaBody;
+use litellm_ports::media::{MediaBody, image_unit};
 use litellm_ports::provider::{
-    AudioProvider, CostBoundProvider, FrozenBody, ImagesProvider, Outcome, RerankProvider, Upload,
-    UploadPart, UpstreamError,
+    AudioProvider, CostBoundProvider, FrozenBody, ImagesProvider, Outcome, PriceLookup, ProviderId,
+    RerankProvider, Upload, UploadPart, UpstreamError,
 };
 use litellm_protocol::{audio, images, rerank};
 use litellm_test_suite::recording_server::Reply;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
+use super::image_edit_natives::staged;
 use super::p5_services::frozen;
-use super::wire::{SECRET, ServiceRig, call, price};
+use super::wire::{RealCatalog, SECRET, ServiceRig, call, price};
+
+/// The BytePlus image model priced by the pixels it renders.
+const ARK_IMAGE: &str = "dola-seedream-5-5-261028";
 
 impl ServiceRig {
     async fn generate(&self, extra: Value) -> Result<(images::Response, Usage), UpstreamError> {
@@ -659,6 +666,310 @@ async fn tencent_edit_posts_the_images_beside_the_generation_body() {
     assert_eq!(refused(&error), (UpstreamErrorClass::BadRequest, false));
 }
 
+async fn byteplus_images() -> ServiceRig {
+    ServiceRig::new("byteplus", "/api/v3", ARK_IMAGE).await
+}
+
+fn one_image() -> Reply {
+    Reply::json(
+        200,
+        &json!({"created": 1, "data": [{"url": "https://cdn.example/i.png"}]}),
+    )
+}
+
+#[tokio::test]
+async fn byteplus_images_are_billed_by_the_pixels_they_render() {
+    let rig = byteplus_images().await;
+    rig.server.queue(one_image());
+    let billed = [
+        (Some("1K"), "1.5K"),
+        (Some("1.5K"), "1.5K"),
+        (Some("1024x1024"), "1.5K"),
+        (Some("1x2601123"), "1.5K"),
+        (None, "2K"),
+        (Some("auto"), "2K"),
+        (Some("2K"), "2K"),
+        (Some("1x2601124"), "2K"),
+        (Some("2048x2048"), "2K"),
+        (Some("1x4624220"), "2K"),
+        (Some("2880x2880"), "2880x2880"),
+        (Some("1x4624221"), "1x4624221"),
+        (Some("4K"), "4K"),
+        (Some("2k"), "2k"),
+        (Some("1024*1024"), "1024*1024"),
+        (Some("0x0"), "0x0"),
+        (Some("99999999999x99999999999"), "99999999999x99999999999"),
+    ];
+    for (size, label) in billed {
+        let extra = size.map_or(json!({}), |size| json!({ "size": size }));
+        let one = Some(Quantity::from_u64(1));
+        let unit = image_unit(Some(label), None);
+        let (_, usage) = rig.generate(extra.clone()).await.unwrap();
+        assert_eq!(usage.service.get(&unit).copied(), one, "{size:?}");
+        assert_eq!(usage.service.len(), 1, "{size:?}");
+        let png = vec![part("image", PNG_BYTES.to_vec())];
+        let (_, usage) = rig.edit(png, extra).await.unwrap();
+        assert_eq!(usage.service.get(&unit).copied(), one, "edit {size:?}");
+        assert_eq!(counted(&usage), Decimal::from(1), "edit {size:?}");
+    }
+}
+
+#[tokio::test]
+async fn byteplus_images_send_only_documented_fields() {
+    let rig = byteplus_images().await;
+    rig.server.queue(one_image());
+    let documented = json!({
+        "size": "2K", "response_format": "url", "output_format": "png", "background": "auto",
+        "safety_identifier": "end-user", "watermark": false
+    });
+    rig.generate(documented.clone()).await.unwrap();
+    rig.generate(json!({"size": "auto", "n": 1})).await.unwrap();
+    let requests = rig.server.requests();
+    let [full, bare] = requests.as_slice() else {
+        panic!("two requests, not {}", requests.len());
+    };
+    assert_eq!(
+        (full.method.as_str(), full.path.as_str()),
+        ("POST", "/api/v3/images/generations")
+    );
+    let bearer = format!("Bearer {SECRET}");
+    assert_eq!(full.header("authorization"), Some(bearer.as_str()));
+    let mut expected = documented;
+    expected.as_object_mut().unwrap().extend([
+        ("model".to_owned(), json!(ARK_IMAGE)),
+        ("prompt".to_owned(), json!("a cat")),
+    ]);
+    assert_eq!(full.json(), expected);
+    assert_eq!(bare.json(), json!({"model": ARK_IMAGE, "prompt": "a cat"}));
+    for extra in [
+        json!({"n": 2}),
+        json!({"stream": true}),
+        json!({"user": "u"}),
+        json!({"quality": "hd"}),
+        json!({"style": "vivid"}),
+        json!({"moderation": "low"}),
+        json!({"output_compression": 50}),
+        json!({"partial_images": 1}),
+        json!({"watermark": "no"}),
+        json!({"seed": 1}),
+    ] {
+        let error = rig.generate(extra.clone()).await.unwrap_err();
+        assert_eq!(
+            refused(&error),
+            (UpstreamErrorClass::BadRequest, false),
+            "{extra}"
+        );
+    }
+    assert_eq!(rig.server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn byteplus_image_edits_send_data_urls() {
+    let rig = byteplus_images().await;
+    rig.server.queue(one_image());
+    let second = [PNG_BYTES, b"-second"].concat();
+    let files = vec![
+        part("image", PNG_BYTES.to_vec()),
+        part("image", second.clone()),
+    ];
+    let (_, usage) = rig
+        .edit(files, json!({"size": "1K", "watermark": "false"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        usage.service.get(&ServiceUnit::ImageInCount),
+        Some(&Quantity::from_u64(2))
+    );
+    let sent = &rig.server.requests()[0];
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        ("POST", "/api/v3/images/generations")
+    );
+    assert_eq!(
+        sent.json(),
+        json!({
+            "model": ARK_IMAGE, "prompt": "make it blue", "size": "1K", "watermark": false,
+            "image": [data_url_of(PNG_BYTES), data_url_of(&second)]
+        })
+    );
+    let pngs = |count: usize| -> Vec<UploadPart> {
+        (0..count)
+            .map(|_| part("image", PNG_BYTES.to_vec()))
+            .collect()
+    };
+    rig.edit(pngs(14), json!({})).await.unwrap();
+    let masked = vec![
+        part("image", PNG_BYTES.to_vec()),
+        part("mask", PNG_BYTES.to_vec()),
+    ];
+    let attempts = [
+        (masked, json!({})),
+        (pngs(15), json!({})),
+        (pngs(1), json!({"n": 2})),
+        (pngs(1), json!({"input_fidelity": "high"})),
+        (pngs(1), json!({"quality": "high"})),
+        (pngs(1), json!({"watermark": "no"})),
+    ];
+    for (files, extra) in attempts {
+        let count = files.len();
+        let error = rig.edit(files, extra.clone()).await.unwrap_err();
+        assert_eq!(
+            refused(&error),
+            (UpstreamErrorClass::BadRequest, false),
+            "{count} files {extra}"
+        );
+    }
+    assert_eq!(rig.server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_byteplus_answer_bills_only_the_images_it_holds() {
+    let rig = byteplus_images().await;
+    let failed = json!({"code": "OutputImageSensitiveContentDetected", "message": "blocked"});
+    let tokens = json!({"generated_images": 1, "output_tokens": 16384, "total_tokens": 16384});
+    rig.server.queue(Reply::json(
+        200,
+        &json!({
+            "model": "upstream-name", "created": 7,
+            "data": [
+                {"error": failed},
+                {"b64_json": "aGk=", "size": "2048x2048", "output_format": "png"}
+            ],
+            "usage": tokens
+        }),
+    ));
+    let (response, usage) = rig.generate(json!({})).await.unwrap();
+    assert_eq!(counted(&usage), Decimal::from(1));
+    assert_eq!((usage.image_out, usage.input_uncached), (0, 0));
+    assert_eq!(
+        serde_json::to_value(&response).unwrap(),
+        json!({
+            "created": 7, "data": [{"b64_json": "aGk="}], "size": "2048x2048",
+            "output_format": "png"
+        })
+    );
+    for answer in [
+        json!({"created": 7, "data": [], "error": failed, "usage": tokens}),
+        json!({"created": 7, "error": failed}),
+        json!({"created": 7, "data": [{"error": failed}], "usage": tokens}),
+    ] {
+        rig.server.queue(Reply::json(200, &answer));
+        let error = rig.generate(json!({})).await.unwrap_err();
+        assert_eq!(
+            refused(&error),
+            (UpstreamErrorClass::Server, true),
+            "{answer}"
+        );
+    }
+}
+
+/// What `usage` comes to at the catalog's price of a BytePlus model.
+fn byteplus_cost(model: &str, usage: &Usage) -> Decimal {
+    let provider = ProviderId("byteplus".to_owned());
+    let entry = RealCatalog.model(&price(), &provider, model).unwrap();
+    let ctx = PricingContext {
+        at: jiff::Timestamp::UNIX_EPOCH,
+        explicit_cache: false,
+        price_version: price(),
+    };
+    let lowered = &entry.lowered;
+    let cost = apply(&lowered.prices, &lowered.adjustments, usage, &ctx).unwrap();
+    assert!(cost.is_complete(), "{model} {:?}", cost.price_missing);
+    cost.total.amount()
+}
+
+/// The reservation holds the dearest rate of the model whatever the size (design of 2026-12-30,
+/// §4.4), so no tier settles above it.
+#[tokio::test]
+async fn a_byteplus_image_never_settles_above_its_reservation() {
+    let rig = byteplus_images().await;
+    rig.server.queue(one_image());
+    for (size, settled) in [
+        (None, "0.035"),
+        (Some("auto"), "0.035"),
+        (Some("1024x1024"), "0.020"),
+        (Some("2K"), "0.035"),
+        (Some("2880x2880"), "0.079"),
+        (Some("1024*1024"), "0.079"),
+    ] {
+        let extra = size.map_or(json!({}), |size| json!({ "size": size }));
+        let mut body = json!({"model": "group", "prompt": "a cat"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let request: images::GenerateRequest = serde_json::from_value(body).unwrap();
+        let bound = rig
+            .adapter
+            .bound(
+                &rig.target.view(),
+                &frozen(FrozenBody::Media(MediaBody::ImageGeneration(request))),
+                &price(),
+            )
+            .unwrap();
+        assert_eq!(bound.amount.amount(), Decimal::new(79, 3), "{size:?}");
+        let (_, usage) = rig.generate(extra).await.unwrap();
+        assert_eq!(exceeds(&bound, &usage), [], "{size:?}");
+        assert_eq!(
+            byteplus_cost(ARK_IMAGE, &usage),
+            settled.parse::<Decimal>().unwrap(),
+            "{size:?}"
+        );
+    }
+}
+
+/// An edit bills each image it is given beside the one it draws. A model that takes them for free
+/// says so in the catalog: without a rate the edit is refused as unpriced.
+#[tokio::test]
+async fn a_byteplus_edit_bills_its_input_images_within_its_reservation() {
+    for (model, size, settled, reserved) in [
+        (ARK_IMAGE, None, "0.051", "0.095"),
+        (ARK_IMAGE, Some("1K"), "0.036", "0.095"),
+        (ARK_IMAGE, Some("2880x2880"), "0.095", "0.095"),
+        ("dola-seedream-5-0-pro-260628", None, "0.096", "0.096"),
+        ("dola-seedream-5-0-pro-260628", Some("1K"), "0.051", "0.096"),
+        ("dola-seedream-5-0-flash-260915", None, "0.018", "0.018"),
+        ("seedream-5-0-lite-260128", None, "0.035", "0.035"),
+        ("seedream-4-5-251128", None, "0.04", "0.04"),
+        ("seedream-4-0-250828", None, "0.03", "0.03"),
+        ("seededit-3-0-i2i-250628", None, "0.03", "0.03"),
+    ] {
+        let rig = ServiceRig::new("byteplus", "/api/v3", model).await;
+        rig.server.queue(one_image());
+        let extra = size.map_or(json!({}), |size| json!({ "size": size }));
+        let mut body = staged(extra.clone());
+        let FrozenBody::Media(MediaBody::ImageEdit(upload)) = &mut body else {
+            panic!("an edit");
+        };
+        upload.files.extend_from_within(..);
+        assert_eq!(upload.files.len(), 2);
+        let bound = rig
+            .adapter
+            .bound(&rig.target.view(), &frozen(body), &price())
+            .unwrap();
+        assert_eq!(
+            bound.amount.amount(),
+            reserved.parse::<Decimal>().unwrap(),
+            "{model} {size:?}"
+        );
+        let files = vec![
+            part("image", PNG_BYTES.to_vec()),
+            part("image", PNG_BYTES.to_vec()),
+        ];
+        let (_, usage) = rig.edit(files, extra).await.unwrap();
+        assert_eq!(
+            usage.service.get(&ServiceUnit::ImageInCount),
+            Some(&Quantity::from_u64(2)),
+            "{model} {size:?}"
+        );
+        assert_eq!(exceeds(&bound, &usage), [], "{model} {size:?}");
+        assert_eq!(
+            byteplus_cost(model, &usage),
+            settled.parse::<Decimal>().unwrap(),
+            "{model} {size:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn openrouter_edit_is_a_chat_call_with_image_url_parts_and_image_modalities() {
     let rig = ServiceRig::new("openrouter", "/api/v1", "google/gemini-2.5-flash-image").await;
@@ -1084,6 +1395,7 @@ async fn the_d_batch_services_of_an_organizations_deployment_never_reach_a_priva
             "seedream-image-v5.0-lite",
             json!({"n": 1, "size": "2048x2048"}),
         ),
+        ("byteplus", "/api/v3", ARK_IMAGE, json!({"size": "2K"})),
         (
             "openrouter",
             "/api/v1",
@@ -1140,6 +1452,7 @@ async fn the_d_batch_services_of_an_organizations_deployment_never_reach_a_priva
             "seedream-image-v5.0-lite",
             json!({"size": "1024x1024"}),
         ),
+        ("byteplus", "/api/v3", ARK_IMAGE, json!({"size": "2K"})),
         (
             "openrouter",
             "/api/v1",

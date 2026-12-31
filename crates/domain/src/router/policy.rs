@@ -191,9 +191,11 @@ pub enum PolicyError {
         error: TagNameError,
     },
     #[error(
-        "endpoint base_url must be http(s) with a host and without userinfo, query or fragment"
+        "endpoint base_url must be http(s) or redis(s) with a host and without userinfo, query or fragment"
     )]
     EndpointUrl,
+    #[error("endpoint base_url must be redis(s) for valkey and http(s) for any other provider")]
+    EndpointScheme,
     #[error("k8s service_host must be a lowercase DNS name")]
     K8sHost,
     #[error("k8s path_prefix must be empty or an absolute path")]
@@ -202,7 +204,7 @@ pub enum PolicyError {
     K8sNoCidrs,
     #[error("a k8s service endpoint is only allowed on a global deployment")]
     K8sPrivate,
-    #[error("an organization deployment must not target an internal address or localhost")]
+    #[error("an organization must not target an internal address or localhost")]
     InternalAddress,
     #[error("forward_headers entry `{0}` is not a lowercase header name")]
     HeaderName(String),
@@ -336,7 +338,7 @@ impl Endpoint {
     /// `global` is false for an organization's private deployment: it may not use a
     /// `K8sService` endpoint (§8.14.1) nor a `Url` naming an internal address literal or
     /// `localhost` (E-T9-1 ⑦). Names that resolve to internal addresses are refused after DNS,
-    /// at connect time.
+    /// at connect time. Which of the schemes a provider takes is [`Endpoint::check_scheme`]'s.
     pub fn validate(&self, global: bool) -> Result<(), PolicyError> {
         match self {
             Endpoint::Url { base_url } => {
@@ -351,9 +353,47 @@ impl Endpoint {
             Endpoint::K8sService(k8s) => k8s.validate(),
         }
     }
+
+    /// `provider` is the provider id. `valkey` takes only `redis` and `rediss`, any other provider
+    /// only `http` and `https`; a Kubernetes service is not judged.
+    pub fn check_scheme(&self, provider: &str) -> Result<(), PolicyError> {
+        match self {
+            Endpoint::Url { base_url } => {
+                let taken = if provider == CACHE_PROVIDER {
+                    CACHE_SCHEMES
+                } else {
+                    HTTP_SCHEMES
+                };
+                if taken.contains(&base_url.scheme()) {
+                    Ok(())
+                } else {
+                    Err(PolicyError::EndpointScheme)
+                }
+            }
+            Endpoint::K8sService(_) => Ok(()),
+        }
+    }
+}
+
+/// The provider whose deployments are of a cache the gateway speaks its own protocol to.
+const CACHE_PROVIDER: &str = "valkey";
+const CACHE_SCHEMES: [&str; 2] = ["redis", "rediss"];
+const HTTP_SCHEMES: [&str; 2] = ["http", "https"];
+
+/// Whether `url` is of a cache, which is not spoken to over HTTP.
+pub fn is_cache_address(url: &Url) -> bool {
+    CACHE_SCHEMES.contains(&url.scheme())
 }
 
 fn names_internal_host(url: &Url) -> bool {
+    // The `url` crate leaves the host of these schemes unread, address literals included: it is
+    // read again as the host of an HTTP URL, and one that cannot be is refused.
+    if is_cache_address(url) {
+        return url
+            .host_str()
+            .and_then(|host| Url::parse(&format!("http://{host}/")).ok())
+            .is_none_or(|judged| names_internal_host(&judged));
+    }
     match url.host() {
         Some(Host::Ipv4(ip)) => is_internal_ip(IpAddr::V4(ip)),
         Some(Host::Ipv6(ip)) => is_internal_ip(IpAddr::V6(ip)),
@@ -363,7 +403,7 @@ fn names_internal_host(url: &Url) -> bool {
 }
 
 fn validate_base_url(url: &Url) -> Result<(), PolicyError> {
-    let well_formed = matches!(url.scheme(), "http" | "https")
+    let well_formed = (HTTP_SCHEMES.contains(&url.scheme()) || is_cache_address(url))
         && url.host_str().is_some_and(|h| !h.is_empty())
         && url.username().is_empty()
         && url.password().is_none()

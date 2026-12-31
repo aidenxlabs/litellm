@@ -11,6 +11,16 @@ trust = "builtin"
 base_url = "https://api.xiaomimimo.com/v1"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "pay-as-you-go"
+name = "Pay-as-you-go"
+base_url = "https://api.xiaomimimo.com/v1"
+
+[[endpoint.regions]]
+id = "token-plan-cn"
+name = "Token Plan, China"
+base_url = "https://token-plan-cn.xiaomimimo.com/v1"
+
 [endpoint.paths]
 chat = "/chat/completions"
 models = "/models"

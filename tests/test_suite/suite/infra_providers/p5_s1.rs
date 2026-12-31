@@ -36,7 +36,11 @@ use serde_json::{Value, json};
 use super::p5_services::{adapter, adapter_priced, frozen};
 use super::wire::{SECRET, Target, call, price};
 
-const SERVICES: [(&str, &[&str]); 65] = [
+const SERVICES: [(&str, &[&str]); 66] = [
+    (
+        "byteplus",
+        &["images_edit", "images_generate", "video_create"],
+    ),
     ("aiml", &["images_generate"]),
     ("deepseek", &["search"]),
     ("groq", &["audio_speech", "audio_transcription"]),
@@ -157,7 +161,7 @@ const SERVICES: [(&str, &[&str]); 65] = [
     ("xinference", &["images_generate"]),
 ];
 
-fn spec_text(id: &str) -> &'static str {
+pub(super) fn spec_text(id: &str) -> &'static str {
     BUILTIN_SPECS
         .iter()
         .find(|(spec, _)| *spec == id)
@@ -541,7 +545,7 @@ async fn catalog_with_seeded_overrides() -> CatalogDocument {
 }
 
 fn image_bound(adapter: &CompatAdapter, model: &str, n: u32) -> Result<UpperBound, Unboundable> {
-    let target = Target::new("xai", "https://api.x.ai/v1", model);
+    let target = Target::new("xai", "https://api.grok.com/v1", model);
     let request: images::GenerateRequest =
         serde_json::from_value(json!({"model": model, "prompt": "a cat", "n": n})).unwrap();
     adapter.bound(

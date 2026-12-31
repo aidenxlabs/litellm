@@ -26,7 +26,9 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use http::Method;
 use litellm_domain::router::UpstreamErrorClass;
-use litellm_ports::provider::{DeploymentField, Need, ResolvedCredentials, UpstreamError};
+use litellm_ports::provider::{
+    DeploymentField, Need, ResolvedCredentials, Retirement, UpstreamError,
+};
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -133,6 +135,13 @@ impl Backend for Predibase {
 
     fn public_address(&self) -> Option<&'static str> {
         Some(API_BASE)
+    }
+
+    /// The host did not resolve on that day.
+    fn retirement(&self) -> Option<Retirement> {
+        Some(Retirement::Unreachable {
+            checked: jiff::civil::date(2026, 12, 30),
+        })
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

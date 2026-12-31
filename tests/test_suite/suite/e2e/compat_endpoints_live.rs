@@ -19,10 +19,11 @@ const CLARIFAI_BASE: &str = "https://api.clarifai.com/v2/ext/openai/v1";
 const EDENAI_BASE: &str = "https://api.edenai.run/v3";
 const FIREWORKS_BASE: &str = "https://api.fireworks.ai/inference/v1";
 const OPENROUTER_BASE: &str = "https://openrouter.ai/api/v1";
-const DASHSCOPE_ORIGIN: &str = "https://dashscope.aliyuncs.com";
+const BYTEPLUS_ORIGIN: &str = "https://ark.ap-southeast.bytepluses.com";
+const DASHSCOPE_ORIGIN: &str = "https://dashscope-intl.aliyuncs.com";
 const MINIMAX_ORIGIN: &str = "https://api.minimax.io";
 const SAIL_BASE: &str = "https://api.sailresearch.com/v1";
-const TENCENT_BASE: &str = "https://tokenhub-intl.tencentmaas.com/v1";
+const TENCENT_BASE: &str = "https://tokenhub-intl.tencentcloudmaas.com/v1";
 const VOLCENGINE_BASE: &str = "https://ark.cn-beijing.volces.com/api/v3";
 
 type Env = BTreeMap<String, String>;
@@ -125,6 +126,44 @@ async fn responses(
     let request = post_json(&url(&env), &headers, &responses_body(&env[model]));
     let (status, reply) = send(case, request, TlsProfile::Default).await;
     assert_listed(case, status, &reply, "/output");
+}
+
+/// POSTs `body` to `url`: a 200 with a non-empty list at `listed` that reports the input and
+/// output counts of the Messages and Responses shapes.
+async fn counted(
+    case: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+    listed: &str,
+) -> Value {
+    let request = post_json(url, headers, body);
+    let (status, reply) = send(case, request, TlsProfile::Default).await;
+    assert_listed(case, status, &reply, listed);
+    for count in ["/usage/input_tokens", "/usage/output_tokens"] {
+        assert!(
+            reply.pointer(count).and_then(Value::as_u64).is_some(),
+            "{case}: no token count at {count}: {reply}"
+        );
+    }
+    reply
+}
+
+/// A native Responses request with the fields the translated path accepted and dropped, which the
+/// vendor now receives.
+fn forwarded_fields_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "input": PROMPT,
+        "store": false,
+        "max_output_tokens": 1024,
+        "include": ["reasoning.encrypted_content"],
+        "truncation": "disabled",
+        "parallel_tool_calls": false,
+        "prompt_cache_key": "litellm-live",
+        "metadata": {"case": "litellm-live"},
+        "user": "litellm-live"
+    })
 }
 
 /// The base a self-hosted case names in `var`, without a trailing slash.
@@ -344,4 +383,94 @@ async fn hosted_vllm_files() {
         .unwrap();
     let (status, reply) = send(&case, request, TlsProfile::Default).await;
     assert_answered(&case, status, &reply, "/id");
+}
+
+#[tokio::test]
+async fn byteplus_messages() {
+    let case = litellm_test_suite::test_id!();
+    let key = "LITELLM_TEST_BYTEPLUS_API_KEY";
+    let model = "LITELLM_TEST_BYTEPLUS_MESSAGES_MODEL";
+    let Some(env) = live::require(&case, &[key, model]).unwrap() else {
+        return;
+    };
+    // Thinking is off so that the first content block is the answer text.
+    let body = json!({
+        "model": env[model],
+        "max_tokens": 64,
+        "thinking": {"type": "disabled"},
+        "messages": [{"role": "user", "content": PROMPT}]
+    });
+    let headers = [
+        ("x-api-key", env[key].as_str()),
+        ("anthropic-version", ANTHROPIC_VERSION),
+    ];
+    let url = format!("{BYTEPLUS_ORIGIN}/api/compatible/v1/messages");
+    let reply = counted(&case, &url, &headers, &body, "/content").await;
+    assert_answered(&case, http::StatusCode::OK, &reply, "/content/0/text");
+}
+
+#[tokio::test]
+async fn byteplus_responses() {
+    let case = litellm_test_suite::test_id!();
+    let key = "LITELLM_TEST_BYTEPLUS_API_KEY";
+    let model = "LITELLM_TEST_BYTEPLUS_RESPONSES_MODEL";
+    let Some(env) = live::require(&case, &[key, model]).unwrap() else {
+        return;
+    };
+    let auth = bearer(&env[key]);
+    let body = json!({
+        "model": env[model],
+        "input": PROMPT,
+        "store": false,
+        "max_output_tokens": 1024
+    });
+    let url = format!("{BYTEPLUS_ORIGIN}/api/v3/responses");
+    let headers = [("authorization", auth.as_str())];
+    let reply = counted(&case, &url, &headers, &body, "/output").await;
+    assert_eq!(reply["status"], "completed", "{case}: {reply}");
+}
+
+#[tokio::test]
+async fn dashscope_responses() {
+    let case = litellm_test_suite::test_id!();
+    let key = "LITELLM_TEST_DASHSCOPE_API_KEY";
+    // A `qwen3.8-*` or `qwen4-max` model: the ones the spec serves Responses natively for.
+    let model = "LITELLM_TEST_DASHSCOPE_RESPONSES_MODEL";
+    let Some(env) = live::require(&case, &[key, model]).unwrap() else {
+        return;
+    };
+    let auth = bearer(&env[key]);
+    let mut body = forwarded_fields_body(&env[model]);
+    body["safety_identifier"] = json!("litellm-live");
+    let url = format!("{DASHSCOPE_ORIGIN}/compatible-mode/v1/responses");
+    counted(
+        &case,
+        &url,
+        &[("authorization", auth.as_str())],
+        &body,
+        "/output",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn tencent_responses() {
+    let case = litellm_test_suite::test_id!();
+    let key = "LITELLM_TEST_TENCENT_API_KEY";
+    // A model the protocol table lists as native for Responses that takes a reasoning effort.
+    let model = "LITELLM_TEST_TENCENT_RESPONSES_MODEL";
+    let Some(env) = live::require(&case, &[key, model]).unwrap() else {
+        return;
+    };
+    let auth = bearer(&env[key]);
+    let headers = [("authorization", auth.as_str())];
+    let url = format!("{TENCENT_BASE}/responses");
+    let body = forwarded_fields_body(&env[model]);
+    counted(&case, &url, &headers, &body, "/output").await;
+    // The field table names none, low, medium and high only; these three are forwarded as sent.
+    for effort in ["minimal", "xhigh", "max"] {
+        let mut body = forwarded_fields_body(&env[model]);
+        body["reasoning"] = json!({"effort": effort});
+        counted(&case, &url, &headers, &body, "/output").await;
+    }
 }

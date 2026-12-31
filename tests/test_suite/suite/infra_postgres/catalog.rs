@@ -347,7 +347,8 @@ async fn catalog_activation_pins_specs() {
         assert_eq!(pinned, specs);
         for spec in &pinned {
             let parsed = ProviderSpec::from_toml(&spec.content).unwrap();
-            let registry = if builtin_registry().contains_key(spec.spec_id.as_str()) {
+            let hook = parsed.quirks.as_deref();
+            let registry = if hook.is_none_or(|hook| builtin_registry().contains_key(hook)) {
                 builtin_registry()
             } else {
                 &litellm_infra_providers_openai::QUIRKS

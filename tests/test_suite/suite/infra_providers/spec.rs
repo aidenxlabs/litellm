@@ -4,19 +4,23 @@ use std::sync::{Arc, OnceLock};
 use bytes::Bytes;
 use litellm_app::providers::attestation::alert_breached_attestations;
 use litellm_domain::alerting::AlertType;
-use litellm_domain::cost::bound::{Unboundable, UpperBound, apply_estimate_margin};
+use litellm_domain::cost::bound::{
+    PRICE_MISSING, Unboundable, UpperBound, apply_estimate_margin, exceeds,
+};
 use litellm_domain::cost::catalog::{CatalogDocument, CatalogEntry, parse_document};
-use litellm_domain::cost::meter::{Meter, OutputUnit};
+use litellm_domain::cost::meter::{CacheReadMode, InputUnit, Meter, OutputUnit, TokenKind};
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::ids::{CatalogVersionId, DeploymentId, ModelGroupId};
 use litellm_domain::money::Quantity;
 use litellm_domain::router::policy::{DeploymentParams, Endpoint, UnsupportedPolicy};
+use litellm_domain::usage::Usage;
+use litellm_infra_providers_compat::BUILTIN_SPECS;
 use litellm_infra_providers_compat::appended::AppendedSpecs;
 use litellm_infra_providers_compat::bound::{CapTrust, SpecCostBound};
 use litellm_infra_providers_compat::params::{
     ContentRefused, ParamReport, apply, apply_content, to_upstream_json,
 };
-use litellm_infra_providers_compat::quirks::{CompatQuirks, QuirkRegistry};
+use litellm_infra_providers_compat::quirks::{CompatQuirks, QuirkRegistry, builtin_registry};
 use litellm_infra_providers_compat::spec::{
     BaseUrlMissing, ContentMode, KnownIds, OverrideRefused, ProviderSpec, RuleOverlap, SpecError,
     SpecProtocol, ValidatedSpec, spec_hash,
@@ -395,6 +399,313 @@ base_url = "https://api.acme.test/v1"
     assert_ne!(base.hash(), changed.hash());
 }
 
+/// The address of `BASE` as one of `endpoint.regions`.
+const OWN: (&str, &str) = ("global", "https://api.acme.test/v1");
+
+/// `endpoint.regions` of these ids and addresses.
+fn regions(listed: &[(&str, &str)]) -> String {
+    listed
+        .iter()
+        .map(|(id, base_url)| {
+            format!(
+                "[[endpoint.regions]]\nid = \"{id}\"\nname = \"Acme {id}\"\nbase_url = \"{base_url}\"\n"
+            )
+        })
+        .collect()
+}
+
+/// `BASE` with another address of its own.
+fn based_on(address: &str) -> String {
+    edited(&[("https://api.acme.test/v1", address)])
+}
+
+/// What is saved from a listed address is where a deployment's key goes: each is a whole https
+/// address once its placeholders are filled, and none stands twice in the list.
+#[test]
+fn regions_are_checked() {
+    let field = || "endpoint.regions[1].base_url".to_owned();
+    for (address, expected) in [
+        (
+            "https://{Resource}.acme.test/v1",
+            SpecError::RegionPlaceholder(field()),
+        ),
+        (
+            "https://{a1}.acme.test/v1",
+            SpecError::RegionPlaceholder(field()),
+        ),
+        (
+            "https://{}.acme.test/v1",
+            SpecError::RegionPlaceholder(field()),
+        ),
+        (
+            "https://{a.acme.test/v1",
+            SpecError::RegionPlaceholder(field()),
+        ),
+        (
+            "https://a}.acme.test/v1",
+            SpecError::RegionPlaceholder(field()),
+        ),
+        (
+            "https://}a{.acme.test/v1",
+            SpecError::RegionPlaceholder(field()),
+        ),
+        (
+            "https://{a}}.acme.test/v1",
+            SpecError::RegionPlaceholder(field()),
+        ),
+        ("us.acme.test/v1", SpecError::InvalidUrl(field())),
+        (
+            "https://us.acme.test:{port}/v1",
+            SpecError::InvalidUrl(field()),
+        ),
+        (
+            "http://us.acme.test/v1",
+            SpecError::InvalidRegionAddress(field()),
+        ),
+        (
+            "https://us.acme.test/v1?version=1",
+            SpecError::InvalidRegionAddress(field()),
+        ),
+        (
+            "https://us.acme.test/v1#eu",
+            SpecError::InvalidRegionAddress(field()),
+        ),
+        (
+            "https://user@us.acme.test/v1",
+            SpecError::InvalidRegionAddress(field()),
+        ),
+        (
+            "https://:word@us.acme.test/v1",
+            SpecError::InvalidRegionAddress(field()),
+        ),
+    ] {
+        let errors = check(&appended(&regions(&[OWN, ("us", address)])));
+        assert_eq!(errors.err(), Some(vec![expected]), "{address}");
+    }
+
+    let us = "https://us.acme.test/v1";
+    for (text, expected) in [
+        (
+            appended(&regions(&[OWN, ("global", us)])),
+            SpecError::DuplicateRegionId("global".to_owned()),
+        ),
+        (
+            appended(&regions(&[OWN, ("us", OWN.1)])),
+            SpecError::DuplicateRegionAddress("us".to_owned()),
+        ),
+        // Two names for a placeholder do not make two addresses.
+        (
+            appended(&regions(&[
+                OWN,
+                ("us", "https://{account}.acme.test/v1"),
+                ("eu", "https://{resource}.acme.test/v1"),
+            ])),
+            SpecError::DuplicateRegionAddress("eu".to_owned()),
+        ),
+        (
+            appended(&regions(&[OWN, ("", us)])),
+            SpecError::UnnamedRegion(1),
+        ),
+        (
+            appended(&regions(&[OWN]).replace("Acme global", " ")),
+            SpecError::UnnamedRegion(0),
+        ),
+        // A deployment of such a provider has no address to choose.
+        (
+            format!(
+                "{}\n{}",
+                edited(&[(
+                    "base_url_override = \"deployment\"",
+                    "base_url_override = \"never\""
+                )]),
+                regions(&[OWN])
+            ),
+            SpecError::RegionsWithoutOverride,
+        ),
+    ] {
+        assert_eq!(check(&text).err(), Some(vec![expected]), "{text}");
+    }
+}
+
+/// The address a new deployment starts with is one the list has: as it stands there, or with a
+/// value for each placeholder.
+#[test]
+fn a_spec_with_regions_starts_with_one_of_them() {
+    let listed = |own: &str, region: &str| {
+        let text = format!("{}\n{}", based_on(own), regions(&[("one", region)]));
+        check(&text).err()
+    };
+    for (own, region) in [
+        ("https://api.acme.test/v1", "https://api.acme.test/v1"),
+        ("https://api.acme.test/v1", "https://{place}.acme.test/v1"),
+        (
+            "https://eu.api.acme.test/v1",
+            "https://{place}.acme.test/v1",
+        ),
+        (
+            "https://Ws-1_a.eu.acme.test/v1",
+            "https://{workspace_id}.{place}.acme.test/v1",
+        ),
+        (
+            "https://eu.acme.test/eu/v1",
+            "https://{place}.acme.test/{place}/v1",
+        ),
+    ] {
+        assert_eq!(listed(own, region), None, "{own} {region}");
+    }
+    for (own, region) in [
+        ("https://api.acme.test/v1", "https://us.acme.test/v1"),
+        ("https://api.acme.test/v1", "https://{place}.acme.test/v2"),
+        (
+            "https://api.acme.test/v1",
+            "https://api.acme.test/{version}/v1",
+        ),
+        // One placeholder has one value.
+        (
+            "https://eu.acme.test/us/v1",
+            "https://{place}.acme.test/{place}/v1",
+        ),
+        // A value is not empty, holds no `..` and nothing but letters, digits and `-_.`.
+        ("https://acme.test/v1/", "https://acme.test/v1/{path}"),
+        ("https://acme.test/v1..2", "https://acme.test/{path}"),
+        ("https://acme.test/v1/2", "https://acme.test/{path}"),
+        ("https://acme.test/v1~2", "https://acme.test/{path}"),
+    ] {
+        assert_eq!(
+            listed(own, region),
+            Some(vec![SpecError::BaseUrlNotInRegions]),
+            "{own} {region}"
+        );
+    }
+}
+
+/// An id is any name of the vendor's or of the spec's own: not every address has a region code. A
+/// spec that asks each deployment for its address may list some to choose from.
+#[test]
+fn a_required_address_may_be_chosen_from_regions_of_any_id() {
+    let listed = [
+        ("singapore", "https://sg.acme.test/v1"),
+        ("silicon-valley", "https://sv.acme.test/v1"),
+        (
+            "ap-southeast-1-workspace",
+            "https://{workspace_id}.{place}.acme.test/v1",
+        ),
+    ];
+    let required = edited(&[
+        ("base_url = \"https://api.acme.test/v1\"\n", ""),
+        (
+            "base_url_override = \"deployment\"",
+            "base_url_override = \"required\"",
+        ),
+    ]);
+    for text in [
+        format!("{required}\n{}", regions(&listed)),
+        appended(&regions(&[&[OWN], listed.as_slice()].concat())),
+    ] {
+        let spec = valid(&text);
+        let read: Vec<(&str, &str, &str)> = spec
+            .spec()
+            .endpoint
+            .regions
+            .iter()
+            .filter(|region| region.id != OWN.0)
+            .map(|region| {
+                (
+                    region.id.as_str(),
+                    region.name.as_str(),
+                    region.base_url.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("singapore", "Acme singapore", "https://sg.acme.test/v1"),
+                (
+                    "silicon-valley",
+                    "Acme silicon-valley",
+                    "https://sv.acme.test/v1"
+                ),
+                (
+                    "ap-southeast-1-workspace",
+                    "Acme ap-southeast-1-workspace",
+                    "https://{workspace_id}.{place}.acme.test/v1"
+                ),
+            ]
+        );
+    }
+}
+
+/// A provider is only ever said to answer no more as of a day; the vendor's own word needs none.
+#[test]
+fn unreachable_needs_the_day_it_was_checked() {
+    let retired =
+        |fields: &str| ProviderSpec::from_toml(&appended(&format!("[retirement]\n{fields}")));
+    for fields in [
+        "kind = \"announced\"",
+        "kind = \"announced\"\ndate = \"2026-07-30\"",
+        "kind = \"unreachable\"\ndate = \"2026-12-30\"",
+    ] {
+        assert!(retired(fields).is_ok(), "{fields}");
+    }
+    for (fields, missed) in [
+        ("kind = \"unreachable\"", "missing field `date`"),
+        ("date = \"2026-07-30\"", "missing field `kind`"),
+        ("kind = \"gone\"", "unknown variant `gone`"),
+        (
+            "kind = \"announced\"\ndate = \"2026-02-30\"",
+            "parameter 'day' for `2026-02` is invalid",
+        ),
+        (
+            "kind = \"announced\"\nchecked = \"2026-07-30\"",
+            "unknown field `checked`",
+        ),
+    ] {
+        match retired(fields) {
+            Err(SpecError::Parse(message)) => {
+                assert!(message.contains(missed), "{fields}: {message}");
+            }
+            other => panic!("{fields}: {other:?}"),
+        }
+    }
+}
+
+/// An attestation is of a hash, so what a spec says nothing of stays out of the text that is hashed.
+#[test]
+fn a_spec_without_regions_and_retirement_keeps_its_hash() {
+    let specs =
+        SpecSet::builtin(&builtin_names(), &litellm_infra_providers_openai::QUIRKS).unwrap();
+    let mut silent = 0;
+    for spec in specs.iter() {
+        let declared = spec.spec();
+        let text = declared.canonical_toml().unwrap();
+        assert_eq!(
+            text.contains("regions"),
+            !declared.endpoint.regions.is_empty(),
+            "{}",
+            declared.id
+        );
+        assert_eq!(
+            text.contains("retirement"),
+            declared.retirement.is_some(),
+            "{}",
+            declared.id
+        );
+        silent +=
+            usize::from(declared.endpoint.regions.is_empty() && declared.retirement.is_none());
+    }
+    assert!(silent > 0, "no spec was checked");
+
+    // One that says either is another spec.
+    let base = valid(BASE);
+    for extra in [
+        regions(&[OWN]),
+        "[retirement]\nkind = \"announced\"".to_owned(),
+    ] {
+        assert_ne!(valid(&appended(&extra)).hash(), base.hash(), "{extra}");
+    }
+}
+
 #[test]
 fn model_rules_last_match_wins_with_overlap_report() {
     let text = appended(
@@ -653,7 +964,7 @@ fn catalog() -> &'static CatalogDocument {
     })
 }
 
-fn entry_of(model: &str) -> Option<Arc<CatalogEntry>> {
+pub(super) fn entry_of(model: &str) -> Option<Arc<CatalogEntry>> {
     catalog().entry(model).cloned().map(Arc::new)
 }
 
@@ -1524,6 +1835,197 @@ fn function_call_output_files_and_unreadable_content_fail_closed() {
             reason: "unreadable_content",
         })
     );
+}
+
+/// Two BytePlus models of the catalog, one with an audio price and one without. Above 128K input
+/// tokens every rate of theirs doubles.
+pub(super) const ARK_AUDIO_PRICED: &str = "byteplus/seed-2-0-lite-260428";
+const ARK_AUDIO_UNPRICED: &str = "byteplus/seed-2-0-pro-260328";
+const AUDIO_INPUT: Meter = Meter::Input(InputUnit::Token(TokenKind::Audio));
+const CACHED_AUDIO: Meter = Meter::CacheRead {
+    kind: TokenKind::Audio,
+    mode: CacheReadMode::Implicit,
+};
+
+/// The bound of the built-in `byteplus` spec, or of the same spec without its `extras` line.
+fn byteplus_bound(meters_audio: bool) -> SpecCostBound {
+    let (_, text) = BUILTIN_SPECS
+        .iter()
+        .find(|(id, _)| *id == "byteplus")
+        .unwrap();
+    let text: String = text
+        .lines()
+        .filter(|line| meters_audio || !line.starts_with("extras = "))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let spec = validate(
+        ProviderSpec::from_toml(&text).unwrap(),
+        &KnownIds::default(),
+        TOKENIZERS,
+        builtin_registry(),
+    )
+    .unwrap();
+    SpecCostBound::new(
+        Arc::new(spec),
+        Arc::new(RealCatalog),
+        Arc::new(FixedClock),
+        100,
+    )
+}
+
+fn ark(model: &'static str, body: Option<FrozenBody>) -> Frozen {
+    Frozen {
+        model,
+        body,
+        ..Frozen::default()
+    }
+}
+
+/// A chat, a Responses request and a tool result, each with one content part of audio.
+fn audio_bodies() -> [Option<FrozenBody>; 3] {
+    [
+        chat_body(
+            r#"{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"x"},{"type":"input_audio","input_audio":{"data":"QQ==","format":"wav"}}]}]}"#,
+        ),
+        responses_body(
+            r#"{"model":"m","input":[{"role":"user","content":[{"type":"input_audio","audio_url":"data:audio/wav;base64,QQ=="}]}]}"#,
+        ),
+        responses_body(
+            r#"{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":[{"type":"input_audio","audio_url":"data:audio/wav;base64,QQ=="}]}]}"#,
+        ),
+    ]
+}
+
+fn video_bodies() -> [Option<FrozenBody>; 2] {
+    [
+        chat_body(
+            r#"{"model":"m","messages":[{"role":"user","content":[{"type":"video_url","video_url":{"url":"https://v.example.test/a.mp4"}}]}]}"#,
+        ),
+        responses_body(
+            r#"{"model":"m","input":[{"role":"user","content":[{"type":"input_video","video_url":"https://v.example.test/a.mp4"}]}]}"#,
+        ),
+    ]
+}
+
+/// Bodies without audio or video; the last ones only name the part type in their text.
+fn text_bodies() -> [Option<FrozenBody>; 4] {
+    [
+        chat_body(r#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#),
+        responses_body(r#"{"model":"m","input":"hi"}"#),
+        chat_body(
+            r#"{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"input_audio"}]}]}"#,
+        ),
+        responses_body(r#"{"model":"m","input":"{\"type\":\"input_audio\"}"}"#),
+    ]
+}
+
+/// What a bound reserves, without the price version, which every call of `bound_by` makes anew.
+fn reserved(bound: UpperBound) -> (Decimal, BTreeMap<Meter, Quantity>) {
+    (bound.amount.amount(), bound.units)
+}
+
+#[test]
+fn a_request_with_audio_is_bound_for_audio_too() {
+    let bound = byteplus_bound(true);
+    let window = 224_000;
+    let answers = [
+        Usage {
+            input_uncached: 100,
+            cache_read: 100,
+            audio_in: 800,
+            cache_read_audio: 200,
+            output_text: 13,
+            output_reasoning: 7,
+            requests: 1,
+            ..Usage::default()
+        },
+        Usage {
+            audio_in: window,
+            output_text: 65_536,
+            requests: 1,
+            ..Usage::default()
+        },
+        Usage {
+            cache_read_audio: window,
+            requests: 1,
+            ..Usage::default()
+        },
+    ];
+    for body in audio_bodies() {
+        let bound = bound_by(&bound, ark(ARK_AUDIO_PRICED, body)).unwrap();
+        for meter in [Meter::TEXT_INPUT, AUDIO_INPUT, CACHED_AUDIO] {
+            assert_eq!(
+                bound.units.get(&meter),
+                Some(&Quantity::from_u64(window)),
+                "{meter:?}"
+            );
+        }
+        for usage in &answers {
+            assert_eq!(exceeds(&bound, usage), [], "{usage:?}");
+        }
+        // 224K input at 0.50 + 7.50 + 1.50 and 65536 output at 4.00 a million: the band above 128K.
+        assert_eq!(bound.amount.amount(), Decimal::new(2_390_144, 6));
+    }
+}
+
+#[test]
+fn a_video_is_bound_for_audio_only_on_a_model_with_an_audio_price() {
+    let bound = byteplus_bound(true);
+    let [text, ..] = text_bodies();
+    let unpriced = reserved(bound_by(&bound, ark(ARK_AUDIO_UNPRICED, text)).unwrap());
+    for body in video_bodies() {
+        let priced = bound_by(&bound, ark(ARK_AUDIO_PRICED, body.clone())).unwrap();
+        assert_eq!(
+            priced.units.get(&AUDIO_INPUT),
+            Some(&Quantity::from_u64(224_000))
+        );
+        let video = bound_by(&bound, ark(ARK_AUDIO_UNPRICED, body)).unwrap();
+        assert_eq!(reserved(video), unpriced);
+    }
+}
+
+#[test]
+fn audio_on_a_model_without_an_audio_price_is_refused_as_unpriced() {
+    let bound = byteplus_bound(true);
+    let unpriced = Unboundable {
+        unit: "input_audio_tokens",
+        reason: PRICE_MISSING,
+    };
+    for body in audio_bodies() {
+        assert_eq!(
+            bound_by(&bound, ark(ARK_AUDIO_UNPRICED, body)),
+            Err(unpriced)
+        );
+    }
+    let softer = [
+        r#"{"model":"m","tools":[{"type":"web_search"}],"input":[{"role":"user","content":[{"type":"input_audio","audio_url":"u"}]}]}"#,
+        r#"{"model":"m","previous_response_id":"resp_1","input":[{"role":"user","content":[{"type":"input_audio","audio_url":"u"}]}]}"#,
+    ];
+    for body in softer {
+        assert_eq!(
+            bound_by(&bound, ark(ARK_AUDIO_UNPRICED, responses_body(body))),
+            Err(unpriced),
+            "a refusal under a hard budget only does not hide the missing price: {body}"
+        );
+    }
+}
+
+#[test]
+fn only_audio_on_a_spec_that_meters_it_changes_the_bound() {
+    let (metering, plain) = (byteplus_bound(true), byteplus_bound(false));
+    for model in [ARK_AUDIO_PRICED, ARK_AUDIO_UNPRICED] {
+        let [text, ..] = text_bodies();
+        let expected = reserved(bound_by(&plain, ark(model, text)).unwrap());
+        assert!(!expected.1.contains_key(&AUDIO_INPUT));
+        for body in text_bodies() {
+            let bound = bound_by(&metering, ark(model, body)).unwrap();
+            assert_eq!(reserved(bound), expected, "{model}");
+        }
+        for body in audio_bodies().into_iter().chain(video_bodies()) {
+            let bound = bound_by(&plain, ark(model, body)).unwrap();
+            assert_eq!(reserved(bound), expected, "{model}");
+        }
+    }
 }
 
 const WITH_CONTENT: (&str, &str) = (

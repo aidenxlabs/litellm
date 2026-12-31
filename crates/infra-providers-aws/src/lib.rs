@@ -61,7 +61,7 @@ use litellm_ports::provider::{
     CountTokensProvider, CredentialOffer, DeploymentField, DeploymentView, EmbeddingsProvider,
     FamilyPorts, FilesProvider, ImagesProvider, MessagesProvider, ModelListingProvider, Need,
     NoBetaPlacements, PARAM_PUBLISHER, ParamMatrix, PriceLookup, Protocol, ProtocolSet, Provider,
-    ProviderId, ProviderOffer, ProviderPorts, RerankProvider, ResolvedCredentials,
+    ProviderId, ProviderOffer, ProviderPorts, ProviderRegion, RerankProvider, ResolvedCredentials,
     ResponsesProvider, UnaryResult, Upload, UpstreamError, VectorStoresProvider, signature_family,
     upstream_model_of,
 };
@@ -211,6 +211,15 @@ impl BedrockAdapter {
     pub fn sigv4_credentials(auth: Arc<AwsAuth>) -> ResolvedCredentials {
         ResolvedCredentials::AwsSigV4(Arc::new(SigV4Signer::new(auth)))
     }
+}
+
+/// The addresses of a service AWS runs in every region at the same host pattern.
+pub(crate) fn regional(base_url: &str) -> Vec<ProviderRegion> {
+    vec![ProviderRegion {
+        id: "regional".to_owned(),
+        name: "Regional".to_owned(),
+        base_url: base_url.to_owned(),
+    }]
 }
 
 /// A failure before anything was sent.
@@ -436,6 +445,10 @@ impl Provider for BedrockAdapter {
             display_name: "Amazon Bedrock".to_owned(),
             base_url: None,
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        regional("https://bedrock-runtime.{region}.amazonaws.com")
     }
 
     fn capabilities(&self, d: &DeploymentView<'_>) -> Capabilities {

@@ -50,9 +50,11 @@ use litellm_ports::provider::{
     Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts,
     RerankProvider, StreamItem, UnaryResult, Upload, UpstreamError,
 };
+use litellm_ports::upload::UploadError;
 use litellm_protocol::audio::{self, TranscriptEvent};
 use litellm_protocol::images::{self, EditRequest, GenerateRequest, VariationRequest};
 use litellm_protocol::{moderations, ocr, rerank};
+use litellm_test_suite::recording_server::{RecordingServer, Reply};
 use serde_json::{Value, json};
 
 use super::rig::{Rig, STUB, closed_base};
@@ -1179,6 +1181,104 @@ async fn multipart_edit_is_staged_under_the_route_limits() {
         matches!(error, AppError::InvalidRequest { .. }),
         "{error:?}"
     );
+}
+
+/// The body of a form with `texts` and one image.
+fn one_image_form(texts: &[(&str, &str)]) -> BodyStream {
+    body_stream(multipart(
+        "B",
+        texts,
+        &[("image", "a.png", "image/png", &png(64, 32))],
+    ))
+}
+
+/// The upstream is not the stub but the real `byteplus` adapter, answered with the fields of
+/// https://ai.byteplus.com/ark/region:ap-southeast-1/docs/image-generation-api (read 2026-12-31,
+/// doc, not recorded). A form carries text only; the vendor documents a boolean.
+#[tokio::test]
+async fn an_edit_form_turns_the_byteplus_watermark_off() {
+    bounded(async {
+        let model = "dola-seedream-5-5-261028";
+        let upstream = RecordingServer::start().await.unwrap();
+        upstream.queue(Reply::json(
+            200,
+            &json!({
+                "model": model, "created": 1_793_084_842_u64,
+                "data": [{"b64_json": "aGk=", "size": "2048x2048", "output_format": "png"}]
+            }),
+        ));
+        let mut rig = Rig::open("img_watermark", Setup::default()).await;
+        let group = rig.group("ark", ModelGroupKind::Exact, quick(|_| {})).await;
+        let base = url::Url::parse(&upstream.base_url()).unwrap();
+        rig.deployment(group, "byteplus", base, model).await;
+        rig.publish().await;
+        rig.publish_price_content(json!({ "model_price_overrides": {
+            format!("byteplus/{model}"): {
+                "output_cost_per_image": 0.079,
+                "input_cost_per_image": 0.008
+            }
+        } }))
+        .await;
+        let form = one_image_form(&[
+            ("model", "ark"),
+            ("prompt", "make it blue"),
+            ("watermark", "false"),
+        ]);
+        let staged = uploads()
+            .image_edit(&upload_headers("B"), form, None)
+            .await
+            .unwrap();
+        run_staged::<ImageEditEndpoint>(&rig, staged).await.unwrap();
+        let sent = upstream.requests();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].json()["watermark"], json!(false));
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_variation_form_has_no_watermark() {
+    let uploads = uploads();
+    let headers = upload_headers("B");
+    uploads
+        .image_variation(&headers, one_image_form(&[("model", "img")]), None)
+        .await
+        .unwrap();
+    let marked = one_image_form(&[("model", "img"), ("watermark", "false")]);
+    let error = uploads
+        .image_variation(&headers, marked, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        AppError::from(UploadError::PartNotAllowed).to_string()
+    );
+}
+
+/// The form lets a watermark through for every provider; the one that does not declare it refuses
+/// it by name, and nothing is sent.
+#[tokio::test]
+async fn a_watermark_the_provider_does_not_take_is_refused_before_the_call() {
+    bounded(async {
+        let mut rig = Rig::open("img_no_watermark", Setup::default()).await;
+        media_group(&mut rig, "img", IMAGE_MODEL, 1).await;
+        let form = one_image_form(&[("model", "img"), ("prompt", "p"), ("watermark", "false")]);
+        let staged = uploads()
+            .image_edit(&upload_headers("B"), form, None)
+            .await
+            .unwrap();
+        let error = run_staged::<ImageEditEndpoint>(&rig, staged)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid request: the request field `watermark` is not accepted by the deployment"
+        );
+        assert_eq!(rig.stub_media.calls(), 0);
+        rig.close().await;
+    })
+    .await;
 }
 
 #[test]

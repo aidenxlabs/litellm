@@ -11,6 +11,11 @@ trust = "builtin"
 [endpoint]
 base_url_override = "required"
 
+[[endpoint.regions]]
+id = "account"
+name = "Account"
+base_url = "https://{account}.snowflakecomputing.com/api/v2/cortex/v1"
+
 [endpoint.paths]
 chat = "/chat/completions"
 messages = "/messages"

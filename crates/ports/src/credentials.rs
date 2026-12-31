@@ -22,6 +22,8 @@ pub struct NewCredential {
     pub kind: CredentialKind,
     pub allowed_provider: Option<String>,
     pub allowed_origins: Vec<String>,
+    /// The upstream address a new deployment with this credential is prefilled with; no call reads it.
+    pub base_url: Option<Url>,
     pub sealed: SealedRecord,
 }
 

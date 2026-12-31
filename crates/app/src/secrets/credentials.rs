@@ -14,6 +14,7 @@ use litellm_ports::credentials::{
 use litellm_ports::secrets::{Envelope, EnvelopeError, KekId};
 use litellm_ports::tenancy::AuditEntry;
 use ulid::Ulid;
+use url::Url;
 use zeroize::Zeroizing;
 
 use super::PlaintextCache;
@@ -114,6 +115,7 @@ impl<R: CredentialRepo, E: Envelope> CredentialService<R, E> {
             kind,
             allowed_provider,
             allowed_origins,
+            base_url: None,
             sealed,
         })
     }
@@ -191,18 +193,22 @@ impl<R: AuditedCredentialRepo, E: Envelope> CredentialService<R, E> {
         payload_json: &[u8],
         allowed_provider: Option<String>,
         allowed_origins: Vec<String>,
+        base_url: Option<Url>,
         active_kek: &KekId,
     ) -> Result<CredentialId, CredentialServiceError> {
-        let new = self.prepare_new(
-            scope,
-            None,
-            name,
-            kind,
-            payload_json,
-            allowed_provider,
-            allowed_origins,
-            active_kek,
-        )?;
+        let new = NewCredential {
+            base_url,
+            ..self.prepare_new(
+                scope,
+                None,
+                name,
+                kind,
+                payload_json,
+                allowed_provider,
+                allowed_origins,
+                active_kek,
+            )?
+        };
         self.repo.insert_audited(audit, &new).await?;
         Ok(new.id)
     }

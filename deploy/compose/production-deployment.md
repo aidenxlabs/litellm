@@ -652,7 +652,24 @@ PostgreSQL 的参数改动：标注为可 reload 的参数执行 `docker compose
 
    `db init` 在库里的 schema 哈希与新二进制相同时不执行任何语句并退出 0；不同时拒绝并以非 0 退出，不会修改数据库。
 3. 退出码为 0：按第 9.2 节逐个实例滚动（第 4 步的命令会用新镜像重建容器）。回滚是把 `litellm-server:rollback` 重新标回原 tag 后再滚动一遍。
-4. 退出码非 0：新版本改了 schema。本项目不做在线迁移，schema 变更走"备份、重建、恢复"的维护流程（`docs/release/cutover-runbook.md` 的 "Rollback inside the Rust system" 与设计文档第 9 节），是单独的维护事件，不能滚动完成。把镜像标回 `litellm-server:rollback`，另行安排窗口。
+4. 退出码非 0：新版本改了 schema。本项目不做在线迁移，schema 变更走"备份、重建、恢复"的维护流程（`docs/release/cutover-runbook.md` 的 "Rollback inside the Rust system" 与设计文档第 9 节），是单独的维护事件，不能滚动完成。先给新镜像留一个标签，再把运行用的标签指回旧镜像，另行安排窗口：
+
+   ```sh
+   docker image tag litellm-server:0.1.0 litellm-server:next
+   docker image tag litellm-server:rollback litellm-server:0.1.0
+   ```
+
+   从这里到窗口里启动新网关之前，`litellm-server:0.1.0` 与 `litellm-server:rollback` 是旧版本，`litellm-server:next` 是新版本。`db-init` 固定用 `litellm-server:0.1.0`，所以 `docker compose run … db-init` 执行的是旧程序；要用新程序执行的命令按下文写成 `docker run … litellm-server:next`。下面两次例外的升级，在窗口里脚本执行成功并核对完之后，才把新版本标回并启动（手册 "Schema upgrade that removes the license tables" 第 10 项，"Schema upgrade that adds the credential address" 第 11 项；两个脚本连跑时只在后者执行一次）。逐个实例启动，等它就绪之后再做下一个：`healthcheck --ready` 每次只查一遍，实例还在启动时输出非 0，隔 5 秒再执行同一条，直到输出 `exit=0`；最多等 5 分钟（与 `bootstrap.sh` 相同），仍未就绪就停下来看 `docker compose logs <实例>`，不要做下一个：
+
+   ```sh
+   docker image tag litellm-server:next litellm-server:0.1.0
+   docker compose up -d --no-deps --force-recreate gateway-1
+   docker compose exec gateway-1 /litellm-server --config /etc/litellm/litellm.toml healthcheck --ready; echo "exit=$?"
+   docker compose up -d --no-deps --force-recreate gateway-2
+   docker compose exec gateway-2 /litellm-server --config /etc/litellm/litellm.toml healthcheck --ready; echo "exit=$?"
+   ```
+
+   手册里退回时“启动原来的程序”，先执行 `docker image tag litellm-server:rollback litellm-server:0.1.0`，再执行上面从 `up` 开始的四条命令。
 
    例外：取消许可证系统的那次升级在原库上执行一个脚本，不重建。步骤以 `docs/release/cutover-runbook.md` 的 "Schema upgrade that removes the license tables" 为准，其中执行脚本的命令在本部署里写成：
 
@@ -660,6 +677,35 @@ PostgreSQL 的参数改动：标注为可 reload 的参数执行 `docker compose
    docker compose exec -T -u postgres pg-primary psql --no-psqlrc --dbname=litellm \
      < /opt/litellm/scripts/upgrades/2026-12-28-remove-license.sql; echo "exit=$?"
    ```
+
+   增加凭据地址（`credentials.base_url`）的那次升级同样在原库上执行一个脚本，不重建。步骤以 `docs/release/cutover-runbook.md` 的 "Schema upgrade that adds the credential address" 为准，其中执行脚本的命令在本部署里写成：
+
+   ```sh
+   docker compose exec -T -u postgres pg-primary psql --no-psqlrc --dbname=litellm \
+     < /opt/litellm/scripts/upgrades/2026-12-30-credential-address.sql; echo "exit=$?"
+   ```
+
+   该节第 2 项（新程序的 `schema-hash`）在本部署里写成：
+
+   ```sh
+   docker run --rm --network none --read-only --tmpfs /tmp --user 65532:65532 \
+     --cap-drop ALL --security-opt no-new-privileges:true \
+     litellm-server:next schema-hash; echo "exit=$?"
+   ```
+
+   第 3 项和第 10 项（新程序的 `check-config`）写成下面的命令。`check-config` 不连接任何服务，也不读取 secret，所以不挂 secret、不接网络：
+
+   ```sh
+   docker run --rm --network none --read-only --tmpfs /tmp --user 65532:65532 \
+     --cap-drop ALL --security-opt no-new-privileges:true \
+     -v /opt/litellm/deploy/compose/production/config:/etc/litellm:ro \
+     litellm-server:next check-config /etc/litellm/litellm.toml \
+     --seed /etc/litellm/<seed 文件名>; echo "exit=$?"
+   ```
+
+   本部署默认的 `config/litellm.toml` 没有 `[seed]`，没有时去掉 `--seed` 一行的参数。配置了的：第 3 项改好的副本放在 `config/` 下另一个文件名，`--seed` 指向副本；第 10 项换过文件之后，`--seed` 指向 `[seed] path` 的那个文件（路径是容器内路径，`config/` 挂载在 `/etc/litellm`）。取消许可证那次的第 3、4 项用同样的两条命令。
+
+   库还停在取消许可证之前的，在同一个窗口里按该节 "A database that still has the license tables" 的顺序执行这两个脚本。
 
 升级 PostgreSQL、Redis、Prometheus 的小版本或打基础层补丁：改对应 Dockerfile 里的版本号与 SHA-256（只打基础层补丁时删除 `digests.yaml`），执行 `./bootstrap.sh build`，然后对该服务执行 `docker compose up -d --no-deps --force-recreate <服务>`。删除 `digests.yaml` 后四个镜像都会基于新的基础层重建，包括网关，网关按第 9.2 节滚动。PostgreSQL 先换备库再换主库，主库重启期间网关未就绪，属于维护窗口操作；Redis 重启期间网关的 Redis 检查为 `degraded`。PostgreSQL 的大版本升级需要 `pg_upgrade` 或导出导入，不在本文范围内。
 

@@ -102,6 +102,8 @@ impl ProviderDirectory for Directory {
                 credentials: vec![CredentialOffer::of(CredentialKind::ApiKey)],
                 deployment_fields: Vec::new(),
                 caller_credential: CallerCredential::Deployment,
+                regions: Vec::new(),
+                retirement: None,
             },
             ProviderEntry {
                 id: "openai".to_owned(),
@@ -111,6 +113,8 @@ impl ProviderDirectory for Directory {
                 credentials: vec![CredentialOffer::of(CredentialKind::ApiKey)],
                 deployment_fields: Vec::new(),
                 caller_credential: CallerCredential::Deployment,
+                regions: Vec::new(),
+                retirement: None,
             },
         ]
     }
@@ -315,6 +319,7 @@ impl Rig {
                     payload: SecretValue::new(r#"{"api_key":"sk-test-canary-0123456789"}"#),
                     allowed_provider: provider.map(str::to_owned),
                     allowed_origins: origins.iter().map(|o| (*o).to_owned()).collect(),
+                    base_url: None,
                 },
             )
             .await

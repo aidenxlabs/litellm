@@ -34,7 +34,7 @@ use super::wire::{SECRET, ScriptedDialer, Target, bearer, header, socket};
 
 /// The deployment's upstream model as the catalog prices it.
 const MODEL: &str = "meta/muse-voice-transcribe-1.0";
-const SPEC_BASE: &str = "https://api.llama.com/compat/v1";
+const SPEC_BASE: &str = "https://api.meta.ai/v1";
 
 type Sent = Arc<Mutex<Vec<SocketMessage>>>;
 
@@ -243,6 +243,25 @@ async fn connect_on_the_spec_base_dials_the_default_url_with_no_header_or_query_
     assert!(request.credential_query.is_none());
     assert!(matches!(request.scope, UpstreamScope::Global));
     assert!(!request.url.as_str().contains("the-clients-group"));
+}
+
+/// The vendor moved its API to another host, and a deployment made before that keeps the old one.
+#[tokio::test]
+async fn meta_realtime_dials_the_same_address_from_both_hosts() {
+    for base in [SPEC_BASE, "https://api.llama.com/compat/v1"] {
+        let (upstream, _) = socket(Vec::new());
+        let dialer = ScriptedDialer::with(Ok(upstream));
+        let target = Target::new(PROVIDER_ID, base, MODEL);
+        realtime(dialer.clone())
+            .connect(&target.view(), &bearer(), open())
+            .await
+            .unwrap();
+        assert_eq!(
+            dialer.dialed()[0].url.as_str(),
+            "wss://api.meta.ai/v1/asr/realtime",
+            "{base}"
+        );
+    }
 }
 
 #[tokio::test]

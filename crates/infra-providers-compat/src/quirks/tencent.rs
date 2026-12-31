@@ -4,7 +4,7 @@
 //! values the models take differ per model. An explicit `thinking` object is sent as it is. A
 //! model the catalog marks adaptive-only takes `adaptive` where the request says `enabled`; a
 //! budget that is not an integer is dropped then, as the reference does. Anthropic messages
-//! ([协调方按推荐裁定 2026-12-07：ruling 189]) pass the hook unchanged.
+//! ([协调方按推荐裁定 2026-12-07：ruling 189]), Responses and embeddings pass the hook unchanged.
 
 use litellm_ports::provider::{Protocol, ProtocolSet};
 use serde_json::{Value, json};
@@ -27,6 +27,8 @@ impl CompatQuirks for Tencent {
         ProtocolSet::EMPTY
             .with(Protocol::Chat)
             .with(Protocol::Messages)
+            .with(Protocol::Responses)
+            .with(Protocol::Embeddings)
     }
 
     fn reads_flags(&self) -> bool {

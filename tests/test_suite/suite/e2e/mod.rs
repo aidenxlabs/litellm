@@ -2,6 +2,7 @@
 
 mod compat_endpoints_live;
 mod drills;
+mod intl_providers;
 pub(crate) mod ollama;
 mod p4_batches_live;
 mod p4_exit;

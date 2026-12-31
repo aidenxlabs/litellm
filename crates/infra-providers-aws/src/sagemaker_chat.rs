@@ -46,7 +46,7 @@ use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, CredentialOffer,
     DeploymentField, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest, Need, Outcome,
     ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
-    ResolvedCredentials, UpstreamError, upstream_model_of,
+    ProviderRegion, ResolvedCredentials, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::chat;
 use serde_json::{Map, Value, json};
@@ -58,7 +58,7 @@ use crate::transport::{
 };
 use crate::{
     BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, Meta, PARAM_REGION, TOKENIZER, check_params,
-    malformed, refused, sent_failure,
+    malformed, refused, regional, sent_failure,
 };
 
 pub const CHAT_ID: &str = "sagemaker_chat";
@@ -553,6 +553,10 @@ impl Provider for SagemakerChatAdapter {
             display_name: self.variant.display_name().to_owned(),
             base_url: None,
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        regional("https://runtime.sagemaker.{region}.amazonaws.com")
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

@@ -8,8 +8,8 @@ use litellm_app::providers::aliases::builtin_aliases;
 use litellm_infra_providers_compat::validate::SpecSet;
 use litellm_infra_tokenizer::builtin_names;
 
-const TOTAL: usize = 215;
-const SPECS_IN_COMPAT: usize = 158;
+const TOTAL: usize = 216;
+const SPECS_IN_COMPAT: usize = 159;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
@@ -112,7 +112,7 @@ fn unregistered_compat_rows(rows: &[Row], registered: &[String]) -> Vec<String> 
 }
 
 #[test]
-fn ledger_ids_are_unique_and_total_215() {
+fn ledger_ids_are_unique_and_total_216() {
     let rows = ledger();
     assert_eq!(rows.len(), TOTAL);
     let ids: BTreeSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();

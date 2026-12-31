@@ -20,6 +20,16 @@ trust = "builtin"
 base_url = "https://inference.baseten.co/v1"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "model-apis"
+name = "Model APIs"
+base_url = "https://inference.baseten.co/v1"
+
+[[endpoint.regions]]
+id = "dedicated"
+name = "Dedicated deployment"
+base_url = "https://model-{model_id}.api.baseten.co/environments/production/sync/v1"
+
 [endpoint.paths]
 chat = "/chat/completions"
 models = "/models"

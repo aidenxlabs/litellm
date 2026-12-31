@@ -230,6 +230,46 @@ async fn connect_dials_the_realtime_url_with_the_deployment_key_and_no_client_qu
     assert!(matches!(request.scope, UpstreamScope::Global));
 }
 
+/// Soniox runs its realtime sessions on another host than its asynchronous API, in every region. A
+/// deployment is left at an address of the asynchronous API, so each one the spec lists needs the
+/// session host of its region.
+#[tokio::test]
+async fn every_address_of_the_spec_dials_the_session_host_of_its_region() {
+    let specs = builtin_specs();
+    let mut sessions = Vec::new();
+    for region in &specs.get(PROVIDER_ID).unwrap().spec().endpoint.regions {
+        let (upstream, _) = socket(Vec::new());
+        let dialer = ScriptedDialer::with(Ok(upstream));
+        let target = Target::new(PROVIDER_ID, &region.base_url, MODEL);
+        realtime(dialer.clone())
+            .connect(&target.view(), &bearer(), open(&[]))
+            .await
+            .unwrap();
+        let dialed = dialer.dialed()[0].url.to_string();
+        sessions.push((region.base_url.clone(), dialed));
+    }
+    let documented = [
+        (
+            "https://api.soniox.com",
+            "wss://stt-rt.soniox.com/transcribe-websocket",
+        ),
+        (
+            "https://api.eu.soniox.com",
+            "wss://stt-rt.eu.soniox.com/transcribe-websocket",
+        ),
+        (
+            "https://api.jp.soniox.com",
+            "wss://stt-rt.jp.soniox.com/transcribe-websocket",
+        ),
+        (
+            "https://api.in.soniox.com",
+            "wss://stt-rt.in.soniox.com/transcribe-websocket",
+        ),
+    ]
+    .map(|(base, session)| (base.to_owned(), session.to_owned()));
+    assert_eq!(sessions, documented);
+}
+
 #[tokio::test]
 async fn connect_makes_an_explicit_base_url_a_websocket_url() {
     for (base, expected) in [
@@ -239,6 +279,12 @@ async fn connect_makes_an_explicit_base_url_a_websocket_url() {
         ),
         ("http://127.0.0.1:9/rt", "ws://127.0.0.1:9/rt"),
         ("wss://stt.example.test/ws", "wss://stt.example.test/ws"),
+        (
+            "https://stt-rt.eu.soniox.com/transcribe-websocket",
+            "wss://stt-rt.eu.soniox.com/transcribe-websocket",
+        ),
+        // A host the vendor does not document is not taken for a region.
+        ("https://api.us.soniox.com/rt", "wss://api.us.soniox.com/rt"),
     ] {
         let (upstream, _) = socket(Vec::new());
         let dialer = ScriptedDialer::with(Ok(upstream));

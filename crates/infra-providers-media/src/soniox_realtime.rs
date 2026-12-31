@@ -58,12 +58,29 @@ use crate::transcription::{
 /// The provider id the realtime port joins.
 pub const PROVIDER_ID: &str = "soniox";
 
-/// The reference's default session URL.
-const DEFAULT_URL: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
-/// The host of the compat spec's default base URL (the asynchronous API). A deployment on it has
-/// no realtime base of its own and dials [`DEFAULT_URL`]; any other base is the session URL with
-/// its scheme made a WebSocket scheme, as the reference treats an explicit `api_base`.
-const ASYNC_HOST: &str = "api.soniox.com";
+/// The session URL of each host of the asynchronous API, one per region
+/// (<https://docs.soniox.com/data-residency>, read 2026-12-31). A deployment on one of these hosts,
+/// which are the addresses of the compat spec, has no realtime base of its own; any other base is
+/// the session URL with its scheme made a WebSocket scheme, as the reference treats an explicit
+/// `api_base`.
+const SESSION_URLS: [(&str, &str); 4] = [
+    (
+        "api.soniox.com",
+        "wss://stt-rt.soniox.com/transcribe-websocket",
+    ),
+    (
+        "api.eu.soniox.com",
+        "wss://stt-rt.eu.soniox.com/transcribe-websocket",
+    ),
+    (
+        "api.jp.soniox.com",
+        "wss://stt-rt.jp.soniox.com/transcribe-websocket",
+    ),
+    (
+        "api.in.soniox.com",
+        "wss://stt-rt.in.soniox.com/transcribe-websocket",
+    ),
+];
 const DEFAULT_SAMPLE_RATE: u64 = 24_000;
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -206,8 +223,11 @@ impl RealtimeProvider for SonioxRealtime {
 
 /// The session URL of a deployment whose base URL is `base`.
 fn session_url(base: &Url) -> Result<Url, UpstreamError> {
-    if base.host_str() == Some(ASYNC_HOST) {
-        return Url::parse(DEFAULT_URL).map_err(|_| refused(UpstreamErrorClass::Server));
+    if let Some((_, session)) = SESSION_URLS
+        .iter()
+        .find(|(host, _)| base.host_str() == Some(*host))
+    {
+        return Url::parse(session).map_err(|_| refused(UpstreamErrorClass::Server));
     }
     let scheme = match base.scheme() {
         "wss" | "https" => "wss",

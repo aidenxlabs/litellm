@@ -9,6 +9,9 @@ display_name = "Lambda AI"
 family = "compat_config"
 trust = "builtin"
 
+[retirement]
+kind = "announced"
+
 [endpoint]
 base_url = "https://api.lambda.ai/v1"
 base_url_override = "deployment"

@@ -11,6 +11,16 @@ trust = "builtin"
 base_url = "https://api.edenai.run/v3"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "global"
+name = "Global"
+base_url = "https://api.edenai.run/v3"
+
+[[endpoint.regions]]
+id = "eu"
+name = "Europe"
+base_url = "https://api.eu.edenai.run/v3"
+
 [endpoint.paths]
 chat = "/chat/completions"
 responses = "/responses"

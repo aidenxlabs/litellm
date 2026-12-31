@@ -15,6 +15,21 @@ trust = "builtin"
 [endpoint]
 base_url_override = "required"
 
+[[endpoint.regions]]
+id = "v1"
+name = "Most models"
+base_url = "https://bedrock-mantle.{region}.api.aws/v1"
+
+[[endpoint.regions]]
+id = "openai-v1"
+name = "OpenAI GPT models"
+base_url = "https://bedrock-mantle.{region}.api.aws/openai/v1"
+
+[[endpoint.regions]]
+id = "anthropic-v1"
+name = "Claude models"
+base_url = "https://bedrock-mantle.{region}.api.aws/anthropic/v1"
+
 [endpoint.paths]
 chat = "/chat/completions"
 responses = "/responses"

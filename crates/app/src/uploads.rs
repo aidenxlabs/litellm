@@ -116,7 +116,23 @@ impl UploadRoute {
                 ],
                 &["file"],
             ),
-            UploadRoute::ImageEdit | UploadRoute::ImageVariation => (
+            // `watermark` is a vendor's field: an adapter that does not declare it refuses it by name.
+            UploadRoute::ImageEdit => (
+                &[
+                    "model",
+                    "prompt",
+                    "n",
+                    "size",
+                    "quality",
+                    "response_format",
+                    "background",
+                    "output_format",
+                    "user",
+                    "watermark",
+                ],
+                &["image", "image[]", "mask"],
+            ),
+            UploadRoute::ImageVariation => (
                 &[
                     "model",
                     "prompt",

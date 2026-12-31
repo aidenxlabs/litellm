@@ -1,20 +1,21 @@
-# Meta Llama API (plan P5 Task 28, batch C5, response_format restricted by E-P5E-5). Evidence: reference litellm/llms/meta_llama (pre-rewrite gateway). Meta's current documentation (https://dev.meta.ai/docs/, checked 2026-11-14) describes the Model API at https://api.meta.ai/v1 and does not mention api.llama.com/compat/v1, so this base may no longer serve and is a live case. Nothing else is vendor checked.
+# Meta Model API, the successor of the Llama API (plan P5 Task 28, batch C5, response_format restricted by E-P5E-5). Evidence: reference litellm/llms/meta_llama (pre-rewrite gateway). Meta's current documentation (https://dev.meta.ai/docs/, checked 2026-11-14) describes the Model API at https://api.meta.ai/v1, which is the default base. A deployment made for the Llama API keeps that API's host, with its own keys and models. Nothing else is vendor checked.
 # The reference keeps response_format only when its type is json_schema, so only that type is accepted and any other is refused.
 # Cost-bound matrix (ruling 252, checked 2026-12-11): sources checked https://dev.meta.ai/docs/api-reference/chat-completions/schemas.md
 # (max_completion_tokens: "Upper bound on the tokens the model may generate for a completion, counting both visible output
 # and reasoning tokens."; max_tokens: "The maximum number of tokens that can be generated in the chat completion.
 # Deprecated in favor of max_completion_tokens.") and https://dev.meta.ai/docs/quickstart.md, which names the base
-# https://api.meta.ai/v1. These pages describe that API, not api.llama.com/compat/v1 that this spec calls. Conclusion: no
-# public evidence for the declared base (2026-12-11); output_cap_enforced stays false (矩阵未核实).
+# https://api.meta.ai/v1. An upper bound is a definition, not a statement that generation stops there (coordinator
+# standard 2026-12-11), and the pages do not cover a deployment on the Llama API's host. Conclusion: no public evidence;
+# output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "meta_llama"
 aliases = ["meta"]
-display_name = "Meta Llama API"
+display_name = "Meta Model API"
 family = "compat_config"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://api.llama.com/compat/v1"
+base_url = "https://api.meta.ai/v1"
 base_url_override = "deployment"
 
 [endpoint.paths]

@@ -256,6 +256,8 @@ pub(super) fn tokens_of(usage: &Usage) -> u64 {
         usage.cache_write_5m,
         usage.cache_write_1h,
         usage.cache_write_12h,
+        usage.audio_in,
+        usage.cache_read_audio,
         usage.output_text,
         usage.output_reasoning,
     ]

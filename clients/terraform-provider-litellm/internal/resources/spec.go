@@ -54,6 +54,9 @@ type Attr struct {
 	NoBody bool
 	// NullableList lists have no empty default: absent and empty differ at the gateway.
 	NullableList bool
+	// Address attributes hold a URL: "" clears it (sent as null), a null answer is stored as "", and
+	// an answer naming the configured URL keeps the configured spelling.
+	Address bool
 	// Derive computes the value from the view when the view has no field of its own.
 	Derive func(view map[string]any) (Val, bool)
 }

@@ -4,8 +4,8 @@
 -- Everything happens in one transaction: a failed step leaves the database as it was, and psql exits
 -- with a code other than 0. The result is the schema of `scripts/schema.sql` with the hash below.
 \set ON_ERROR_STOP on
-\set old_sha256 '4f13ef8a8cd46faf1062bdf3a6f04a7bcfa43aac1d81f6c8d55f9a4e4a60183f'
-\set new_sha256 '04dad87727876a67f7bd17a1aefb8d7d4b67db0fa791c456d9259c449708ef4c'
+\set old_sha256 '0e503fb2f1f37636e2213d230f6ba198ca573a26818eca71fbe172b57e5e9941'
+\set new_sha256 '376f4f9cc2d71ae44fb474569acc3df6cef64876eb5ec0409ed772a492cd70ca'
 
 BEGIN;
 -- A report or a backup may still hold a lock on these tables: give up instead of queueing behind it.

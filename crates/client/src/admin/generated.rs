@@ -1088,6 +1088,9 @@ pub struct CredentialCreateBody {
     pub allowed_origins: ::std::vec::Vec<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub allowed_provider: ::std::option::Option<::std::string::String>,
+    #[doc = "The upstream address a new deployment with this credential is prefilled with; it needs\n`allowed_provider`."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub base_url: ::std::option::Option<::std::string::String>,
     pub kind: ::std::string::String,
     pub name: ::std::string::String,
     #[doc = "Absent: a platform credential."]
@@ -1253,6 +1256,9 @@ pub struct CredentialKindsReply {
 #[doc = "`CredentialPatchBody`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
 pub struct CredentialPatchBody {
+    #[doc = "The new upstream address; null clears it."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub base_url: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
     #[doc = "Replaces the payload; write-only."]
@@ -1280,6 +1286,8 @@ pub struct CredentialView {
     pub allowed_origins: ::std::vec::Vec<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub allowed_provider: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub base_url: ::std::option::Option<::std::string::String>,
     pub created_at: ::std::string::String,
     pub id: ::std::string::String,
     pub kind: ::std::string::String,
@@ -4833,6 +4841,29 @@ pub struct ProviderPatchBody {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub role_sync: ::std::option::Option<::std::string::String>,
 }
+#[doc = "One of the addresses a vendor publishes."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct ProviderRegionView {
+    #[doc = "A `{placeholder}` stands for what differs between the vendor's customers and is replaced\nbefore the address is saved."]
+    pub base_url: ::std::string::String,
+    #[doc = "The vendor's id for it, or one of the gateway's own where the vendor has none."]
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+}
+#[doc = "What is known of the end of a vendor's service."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(tag = "kind")]
+pub enum ProviderRetirementView {
+    #[doc = "The vendor said that it ends the service, on the day `on`; null where it named none."]
+    #[serde(rename = "announced")]
+    Announced {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        on: ::std::option::Option<::std::string::String>,
+    },
+    #[doc = "The service did not answer on the day it was `checked`; the vendor announced nothing."]
+    #[serde(rename = "unreachable")]
+    Unreachable { checked: ::std::string::String },
+}
 #[doc = "A provider of the gateway and the names that stand for it."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct ProviderView {
@@ -4848,6 +4879,10 @@ pub struct ProviderView {
     #[doc = "The name its vendor goes by."]
     pub display_name: ::std::string::String,
     pub id: ::std::string::String,
+    #[doc = "The addresses its vendor publishes, for a deployment to choose one of; none where it\npublishes a single one or none at all."]
+    pub regions: ::std::vec::Vec<ProviderRegionView>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub retirement: ::std::option::Option<ProviderRetirementView>,
 }
 #[doc = "`ProvidersReply`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

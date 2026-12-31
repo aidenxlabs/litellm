@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 type Entry = Map<String, Value>;
 type Edit = fn(&mut Entry);
 
-fn catalog() -> &'static Map<String, Value> {
+pub(super) fn catalog() -> &'static Map<String, Value> {
     static CATALOG: OnceLock<Value> = OnceLock::new();
     CATALOG
         .get_or_init(|| litellm_test_suite::read_json(&litellm_test_suite::catalog_path()).unwrap())
@@ -31,11 +31,11 @@ fn edited(name: &str, edit: impl FnOnce(&mut Entry)) -> Entry {
     entry
 }
 
-fn lowered(name: &str) -> LoweredEntry {
+pub(super) fn lowered(name: &str) -> LoweredEntry {
     lower_entry(catalog()[name].as_object().unwrap()).unwrap()
 }
 
-fn dec(text: &str) -> Decimal {
+pub(super) fn dec(text: &str) -> Decimal {
     Decimal::from_str_exact(text).unwrap()
 }
 
@@ -50,14 +50,14 @@ fn rate_of(p: &Prices, meter: Meter, tier: RateTier, band: Band) -> Option<Strin
         })
 }
 
-const TEXT_IN: Meter = Meter::Input(InputUnit::Token(TokenKind::Text));
-const TEXT_OUT: Meter = Meter::Output(OutputUnit::Token(TokenKind::Text));
-const CACHE_READ: Meter = Meter::CacheRead {
+pub(super) const TEXT_IN: Meter = Meter::Input(InputUnit::Token(TokenKind::Text));
+pub(super) const TEXT_OUT: Meter = Meter::Output(OutputUnit::Token(TokenKind::Text));
+pub(super) const CACHE_READ: Meter = Meter::CacheRead {
     kind: TokenKind::Text,
     mode: CacheReadMode::Implicit,
 };
 
-fn over(tokens: u64) -> Band {
+pub(super) fn over(tokens: u64) -> Band {
     Band::over_prompt_tokens(tokens)
 }
 

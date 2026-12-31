@@ -12,6 +12,21 @@ trust = "builtin"
 base_url = "https://api.bfl.ai"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "global"
+name = "Global"
+base_url = "https://api.bfl.ai"
+
+[[endpoint.regions]]
+id = "eu"
+name = "Europe"
+base_url = "https://api.eu.bfl.ai"
+
+[[endpoint.regions]]
+id = "us"
+name = "United States"
+base_url = "https://api.us.bfl.ai"
+
 [endpoint.paths]
 image_generations = "/v1"
 image_edits = "/v1"

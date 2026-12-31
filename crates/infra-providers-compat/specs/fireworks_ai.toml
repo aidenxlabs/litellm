@@ -30,6 +30,16 @@ trust = "builtin"
 base_url = "https://api.fireworks.ai/inference/v1"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "global"
+name = "Global"
+base_url = "https://api.fireworks.ai/inference/v1"
+
+[[endpoint.regions]]
+id = "us"
+name = "United States"
+base_url = "https://us.api.fireworks.ai/inference/v1"
+
 [endpoint.paths]
 chat = "/chat/completions"
 text_completion = "/completions"

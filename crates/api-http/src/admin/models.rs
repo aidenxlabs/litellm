@@ -13,7 +13,7 @@ use axum::routing::{get, put};
 use http::HeaderValue;
 use litellm_app::admin::models::{
     CallerCredential, CredentialOffer, DeploymentField, GroupDraft, GroupPatch, GroupRecord,
-    ModelInfo, ModelsFlows, Need, ParamInput, ProviderEntry,
+    ModelInfo, ModelsFlows, Need, ParamInput, ProviderEntry, ProviderRegion, Retirement,
 };
 use litellm_domain::admission::models::{ModelGroupKind, WildcardPolicy};
 use litellm_domain::admission::priority::GroupAdmission;
@@ -369,6 +369,27 @@ fn provider_view(p: &ProviderEntry) -> ProviderView {
             CallerCredential::PersonalConnection => ProviderCaller::PersonalConnection,
             CallerCredential::DelegatedOauth => ProviderCaller::DelegatedOauth,
         },
+        regions: p.regions.iter().map(region_view).collect(),
+        retirement: p.retirement.map(retirement_view),
+    }
+}
+
+fn region_view(region: &ProviderRegion) -> ProviderRegionView {
+    ProviderRegionView {
+        id: region.id.clone(),
+        name: region.name.clone(),
+        base_url: region.base_url.clone(),
+    }
+}
+
+fn retirement_view(retirement: Retirement) -> ProviderRetirementView {
+    match retirement {
+        Retirement::Announced { on } => ProviderRetirementView::Announced {
+            on: on.map(|day| day.to_string()),
+        },
+        Retirement::Unreachable { checked } => ProviderRetirementView::Unreachable {
+            checked: checked.to_string(),
+        },
     }
 }
 
@@ -479,6 +500,32 @@ pub struct ProviderView {
     /// What its adapter reads of `params.provider` of a deployment.
     pub deployment_fields: Vec<ProviderParameterView>,
     pub caller_credential: ProviderCaller,
+    /// The addresses its vendor publishes, for a deployment to choose one of; none where it
+    /// publishes a single one or none at all.
+    pub regions: Vec<ProviderRegionView>,
+    /// Null for a provider whose service is offered.
+    pub retirement: Option<ProviderRetirementView>,
+}
+
+/// One of the addresses a vendor publishes.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct ProviderRegionView {
+    /// The vendor's id for it, or one of the gateway's own where the vendor has none.
+    pub id: String,
+    pub name: String,
+    /// A `{placeholder}` stands for what differs between the vendor's customers and is replaced
+    /// before the address is saved.
+    pub base_url: String,
+}
+
+/// What is known of the end of a vendor's service.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProviderRetirementView {
+    /// The vendor said that it ends the service, on the day `on`; null where it named none.
+    Announced { on: Option<String> },
+    /// The service did not answer on the day it was `checked`; the vendor announced nothing.
+    Unreachable { checked: String },
 }
 
 /// Whose credential the calls to a provider are made with.
