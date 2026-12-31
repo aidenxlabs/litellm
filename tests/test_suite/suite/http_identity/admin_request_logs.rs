@@ -679,7 +679,7 @@ async fn model_insights_keep_what_only_the_ledger_has() {
             "/admin/v1/analytics/model-insights?from={day}&to={day}&granularity={granularity}"
         );
         let report = body_json(admin.get(&uri).send(&rig.app).await).await;
-        let mut rows: Vec<(String, Option<&str>, i64, i64, i64, &str)> = report["items"]
+        let mut rows: Vec<_> = report["items"]
             .as_array()
             .unwrap()
             .iter()
