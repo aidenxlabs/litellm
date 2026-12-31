@@ -328,6 +328,58 @@ fn prompt_total_sums_input_side_fields_and_fails_closed() {
     assert_eq!(overflow.prompt_total(), Err(UsageError::Overflow));
 }
 
+/// Every count of a usage at `n`; a field that is added has to be named here.
+fn counted(n: u64) -> Usage {
+    Usage {
+        input_uncached: n,
+        cache_read: n,
+        cache_write_5m: n,
+        cache_write_1h: n,
+        cache_write_12h: n,
+        output_text: n,
+        output_reasoning: n,
+        audio_in: n,
+        audio_out: n,
+        image_in: n,
+        image_out: n,
+        video_in: n,
+        cache_read_audio: n,
+        cache_read_image: n,
+        citation: n,
+        server_tool_calls: BTreeMap::from([(ServerToolKind::GoogleMaps, n)]),
+        requests: n,
+        service: BTreeMap::from([(ServiceUnit::OcrPages, Quantity::from_u64(n))]),
+        service_tier: ServiceTier::Batch,
+        region_class: Some(RegionClass::Eu),
+        usage_source: UsageSource::Upstream,
+    }
+}
+
+#[test]
+fn a_sum_takes_every_count_and_fails_when_one_does_not_fit() {
+    let mut sum = counted(2);
+    sum.checked_add(&counted(3)).unwrap();
+    assert_eq!(sum, counted(5));
+
+    // What only one of the two counted is in the sum as well; what a usage is stays.
+    let mut sum = Usage::default();
+    sum.checked_add(&counted(3)).unwrap();
+    assert_eq!(
+        sum,
+        Usage {
+            service_tier: ServiceTier::Standard,
+            region_class: None,
+            ..counted(3)
+        }
+    );
+
+    let mut full = u(|usage| usage.output_text = u64::MAX);
+    assert!(matches!(
+        full.checked_add(&counted(1)),
+        Err(UsageError::Overflow)
+    ));
+}
+
 #[test]
 fn defaults_and_vocabulary() {
     let d = Usage::default();
