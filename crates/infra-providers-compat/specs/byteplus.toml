@@ -21,6 +21,16 @@ videos = "/contents/generations/tasks"
 image_generations = "/images/generations"
 image_edits = "/images/generations"
 
+[[endpoint.regions]]
+id = "ap-southeast-1"
+name = "Asia Pacific (Johor)"
+base_url = "https://ark.ap-southeast.bytepluses.com/api/v3"
+
+[[endpoint.regions]]
+id = "eu-west-1"
+name = "Europe"
+base_url = "https://ark.eu-west.bytepluses.com/api/v3"
+
 [auth]
 kind = "header"
 header = "Authorization"

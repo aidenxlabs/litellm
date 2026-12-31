@@ -709,7 +709,16 @@ const REGIONS: &[(&str, Pairs)] = &[
             ("us", "https://api.us.bfl.ai"),
         ],
     ),
-    ("byteplus", &[]),
+    (
+        "byteplus",
+        &[
+            (
+                "ap-southeast-1",
+                "https://ark.ap-southeast.bytepluses.com/api/v3",
+            ),
+            ("eu-west-1", "https://ark.eu-west.bytepluses.com/api/v3"),
+        ],
+    ),
     (
         "cloudflare",
         &[(
@@ -724,7 +733,39 @@ const REGIONS: &[(&str, Pairs)] = &[
             ("codestral", "https://codestral.mistral.ai/v1"),
         ],
     ),
-    ("dashscope", &[]),
+    (
+        "dashscope",
+        &[
+            (
+                "ap-southeast-1",
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                "ap-southeast-1-workspace",
+                "https://{workspace_id}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                "us-east-1",
+                "https://{workspace_id}.us-east-1.maas.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                "eu-central-1",
+                "https://{workspace_id}.eu-central-1.maas.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                "ap-northeast-1",
+                "https://{workspace_id}.ap-northeast-1.maas.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                "cn-hongkong",
+                "https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                "cn-beijing",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+        ],
+    ),
     (
         "databricks",
         &[
@@ -1013,7 +1054,16 @@ const REGIONS: &[(&str, Pairs)] = &[
             ),
         ],
     ),
-    ("tencent", &[]),
+    (
+        "tencent",
+        &[
+            ("singapore", "https://tokenhub-intl.tencentcloudmaas.com/v1"),
+            (
+                "silicon-valley",
+                "https://tokenhub-us.tencentcloudmaas.com/v1",
+            ),
+        ],
+    ),
     (
         "text-completion-codestral",
         &[
@@ -1120,6 +1170,7 @@ const EXAMPLES: Pairs = &[
     ("region", "us-east-1"),
     ("resource", "contoso"),
     ("workspace", "adb-1234567890123456.7"),
+    ("workspace_id", "ws-0123abcd"),
 ];
 
 /// A form offers exactly the addresses the vendor publishes, and each is one a deployment may be
@@ -2548,6 +2599,8 @@ async fn a_call_is_made_without_a_parameter_whose_condition_does_not_hold() {
 
 /// A provider whose address moved or is new, a service it declares and the address its vendor
 /// documents for that service. `nvidia_riva` is called over gRPC and has a test of its own.
+/// `byteplus`, `dashscope` and `tencent` are not in it: [`ADDRESSES`] holds their host, and the tests
+/// of their routes the path of each service.
 const REQUESTS: &[(&str, &str, &str)] = &[
     (
         "apertis",

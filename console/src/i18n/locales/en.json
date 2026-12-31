@@ -952,6 +952,7 @@
   "fields.address_part.region": "Region in the address",
   "fields.address_part.resource": "Resource name",
   "fields.address_part.workspace": "Workspace",
+  "fields.address_part.workspace_id": "Workspace ID",
   "addressNotes.a2a": "The agent's own address. Format: https://<host>/<path>, for example with the host agent.example.com. It is written in the card of the agent, at /.well-known/agent-card.json of that host.",
   "addressNotes.agentcore": "Choose the official address and enter the AWS region the service is used in: with us-east-1 its host is bedrock-agentcore.us-east-1.amazonaws.com. In the China regions the host ends in .com.cn; enter that by hand, and also an address of your own, such as a VPC or FIPS endpoint. The runtime ARN goes into the model name.",
   "addressNotes.anyscale": "Each service has an address of its own; the shared one is closed. Format: https://<service>-<suffix>.<cloud-id>.s.anyscaleuserdata.com, followed by the path before /chat/completions, for example /v1. Copy it from the service in Anyscale.",

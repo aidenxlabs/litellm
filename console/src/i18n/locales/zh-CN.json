@@ -952,6 +952,7 @@
   "fields.address_part.region": "地址中的区域",
   "fields.address_part.resource": "资源名",
   "fields.address_part.workspace": "工作区",
+  "fields.address_part.workspace_id": "工作空间 ID",
   "addressNotes.a2a": "填写智能体自己的 https://<host>/<path> 格式的地址，例如 host 是 agent.example.com。它写在智能体的卡片里，卡片在该主机的 /.well-known/agent-card.json。",
   "addressNotes.agentcore": "选择官方地址，再填写使用该服务的 AWS 区域：填 us-east-1 时，主机是 bedrock-agentcore.us-east-1.amazonaws.com。中国区域的域名以 .com.cn 结尾，要手动填写；VPC、FIPS 等自有地址也手动填写。运行时 ARN 写在模型名里。",
   "addressNotes.anyscale": "每个服务有自己的地址，原来的共享地址已关闭。填写 https://<service>-<suffix>.<cloud-id>.s.anyscaleuserdata.com 格式的地址，后面接 /chat/completions 之前的路径，例如 /v1。从 Anyscale 中的该服务复制。",
