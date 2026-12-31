@@ -192,9 +192,12 @@ pub fn validate(doc: &SeedDocument) -> Result<(), SeedError> {
         if !groups.contains(deployment.model_group.as_str()) {
             return Err(unknown("model_group", &deployment.model_group));
         }
+        // The one provider that takes the cache schemes has no alias, so the name as written
+        // decides.
         deployment
             .endpoint
-            .validate(true)
+            .check_scheme(&deployment.provider)
+            .and_then(|()| deployment.endpoint.validate(true))
             .and_then(|()| {
                 validate_upstream_model(ModelGroupKind::Exact, &deployment.upstream_model)
             })

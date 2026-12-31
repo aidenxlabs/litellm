@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use litellm_app::UlidGen;
 use litellm_app::admin::credentials::{CredentialDraft, CredentialsAdmin};
-use litellm_app::admin::failure::AdminFailure;
+use litellm_app::admin::failure::{AdminFailure, FieldError};
 use litellm_app::admin::tenancy::Tenancy;
 use litellm_app::secrets::{CredentialService, PlaintextCache};
 use litellm_domain::credential::CredentialKind;
+use litellm_domain::ids::OrgId;
 use litellm_infra_postgres::admin_models::PgModelAdminRepo;
 use litellm_infra_postgres::credentials::PgCredentialRepo;
 use litellm_infra_postgres::ids::to_uuid;
@@ -768,6 +769,114 @@ async fn an_address_is_checked_where_it_is_given() {
             internal.id,
             1,
             Some("http://localhost:11434".to_owned()),
+        )
+        .await
+        .unwrap();
+}
+
+/// A credential of the organization bound to `provider`, with an address.
+fn addressed(
+    owner: OrgId,
+    name: &str,
+    provider: &str,
+    origins: &[&str],
+    address: &str,
+) -> CredentialDraft {
+    CredentialDraft {
+        owner_org: Some(owner),
+        name: name.to_owned(),
+        kind: CredentialKind::ApiKey,
+        payload: payload(),
+        allowed_provider: Some(provider.to_owned()),
+        allowed_origins: origins.iter().map(|o| (*o).to_owned()).collect(),
+        base_url: Some(address.to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn a_scheme_belongs_to_its_provider() {
+    let rig = Rig::of_the_server("credentials_scheme").await;
+    for (provider, address) in [
+        ("openai", "rediss://cache.example.com:6379"),
+        ("valkey", "https://cache.example.com"),
+    ] {
+        let failure = rig
+            .credentials
+            .create(
+                &rig.admin_a,
+                addressed(rig.org_a, "refused", provider, &[], address),
+            )
+            .await
+            .expect_err(address);
+        assert_eq!(refused(&failure), ["base_url"], "{provider} {address}");
+    }
+    let cache = rig
+        .credentials
+        .create(
+            &rig.admin_a,
+            addressed(
+                rig.org_a,
+                "cache",
+                "valkey",
+                &[],
+                "rediss://cache.example.com:6379",
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        cache.base_url.as_deref(),
+        Some("rediss://cache.example.com:6379")
+    );
+    let failure = rig
+        .credentials
+        .set_base_url(
+            &rig.admin_a,
+            cache.id,
+            cache.version,
+            Some("https://cache.example.com".to_owned()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused(&failure), ["base_url"]);
+    rig.credentials
+        .set_base_url(
+            &rig.admin_a,
+            cache.id,
+            cache.version,
+            Some("redis://cache.example.com".to_owned()),
+        )
+        .await
+        .unwrap();
+}
+
+/// The `url` crate gives `redis` and `rediss` no origin, so a full one never matches, on a write as
+/// on a call; a host suffix does.
+#[tokio::test]
+async fn an_allowed_origin_of_a_cache_is_a_host_suffix() {
+    let rig = Rig::of_the_server("credentials_cache_origin").await;
+    let address = "rediss://cache.example.com:6379";
+    let failure = rig
+        .credentials
+        .create(
+            &rig.admin_a,
+            addressed(rig.org_a, "full", "valkey", &[address], address),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure,
+        AdminFailure::Validation {
+            fields: vec![FieldError {
+                path: "base_url".to_owned(),
+                reason: "the address is outside the origins the credential allows".to_owned(),
+            }]
+        }
+    );
+    rig.credentials
+        .create(
+            &rig.admin_a,
+            addressed(rig.org_a, "suffix", "valkey", &[".example.com"], address),
         )
         .await
         .unwrap();

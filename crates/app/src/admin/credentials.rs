@@ -50,19 +50,26 @@ fn fail_blank(fields: &mut Fields, kind: CredentialKind, payload: &SecretValue) 
 
 /// The rules of a credential's upstream address; `Err` is why `base_url` is refused. The braces
 /// are looked for in `raw` because `Url` percent-encodes them.
-fn check_address(raw: &str, bound: bool, global: bool, origins: &[String]) -> Result<Url, String> {
-    if !bound {
+fn check_address(
+    raw: &str,
+    provider: Option<&str>,
+    global: bool,
+    origins: &[String],
+) -> Result<Url, String> {
+    let Some(provider) = provider else {
         return Err("an address needs `allowed_provider`".to_owned());
-    }
+    };
     if raw.contains(['{', '}']) {
         return Err("a placeholder of the address is not filled in".to_owned());
     }
     let url = Url::parse(raw).map_err(|e| format!("invalid base_url: {e}"))?;
-    Endpoint::Url {
+    let endpoint = Endpoint::Url {
         base_url: url.clone(),
-    }
-    .validate(global)
-    .map_err(|e| e.to_string())?;
+    };
+    endpoint
+        .check_scheme(provider)
+        .and_then(|()| endpoint.validate(global))
+        .map_err(|e| e.to_string())?;
     if !origins.is_empty() && !origins.iter().any(|entry| origin_matches(entry, &url)) {
         return Err("the address is outside the origins the credential allows".to_owned());
     }
@@ -292,7 +299,8 @@ where
         let base_url = draft.base_url.as_deref().and_then(|raw| {
             check_address(
                 raw,
-                draft.allowed_provider.is_some(),
+                // An unknown name is refused above; its address is judged under the name given.
+                provider.as_deref().or(draft.allowed_provider.as_deref()),
                 draft.owner_org.is_none(),
                 &draft.allowed_origins,
             )
@@ -366,11 +374,17 @@ where
         if meta.version != expected_version {
             return Err(AdminFailure::VersionConflict);
         }
+        // A stored credential may name its provider by an alias.
+        let provider = meta.allowed_provider.as_deref().map(|name| {
+            self.providers
+                .canonical(name)
+                .unwrap_or_else(|| name.to_owned())
+        });
         let base_url = base_url
             .map(|raw| {
                 check_address(
                     &raw,
-                    meta.allowed_provider.is_some(),
+                    provider.as_deref(),
                     meta.owner_org.is_none(),
                     &meta.allowed_origins,
                 )

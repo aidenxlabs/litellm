@@ -573,3 +573,31 @@ fn seed_video_deployment_without_failed_job_billing_is_refused() {
         })
     );
 }
+
+#[test]
+fn a_scheme_belongs_to_its_provider() {
+    let seed = |provider: &str, address: &str| {
+        format!(
+            "[[model_groups]]\nname = \"g\"\n[[deployments]]\nmodel_group = \"g\"\nprovider = \"{provider}\"\nendpoint = {{ kind = \"url\", base_url = \"{address}\" }}\nupstream_model = \"m\"\n"
+        )
+    };
+    for (provider, address) in [
+        ("openai", "rediss://cache.example.com:6379"),
+        ("valkey", "https://cache.example.com"),
+    ] {
+        assert_eq!(
+            rejected(&seed(provider, address)),
+            SeedError::InvalidDeployment {
+                model_group: "g".to_owned(),
+                error: PolicyError::EndpointScheme
+            },
+            "{provider} {address}"
+        );
+    }
+    for address in [
+        "rediss://cache.example.com:6379",
+        "redis://cache.example.com",
+    ] {
+        validate(&parsed(&seed("valkey", address))).unwrap();
+    }
+}

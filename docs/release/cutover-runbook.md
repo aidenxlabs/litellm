@@ -90,7 +90,7 @@ Before the window, with the gateways running:
 
 1. Confirm that every instance runs the first step. Action is `litellm-server openapi admin` with the program of every instance. Expected result is no path that starts with `/admin/v1/license`. The schema hash cannot tell: the version before the first step has the same one.
 2. Confirm the database. Action is `SELECT schema_sha256 FROM schema_meta`. Expected result is `3091d1f830931c8bf611fccbd21bb6b254af54855f81bd002e78cf96f80e55f6`.
-3. Confirm the program of the second step. Action is `litellm-server schema-hash`. Expected result is `4f13ef8a8cd46faf1062bdf3a6f04a7bcfa43aac1d81f6c8d55f9a4e4a60183f`, the `new_sha256` of the upgrade script. With another value do not open the window: no instance would start after the upgrade.
+3. Confirm the program of the second step. Action is `litellm-server schema-hash`. Expected result is `4f13ef8a8cd46faf1062bdf3a6f04a7bcfa43aac1d81f6c8d55f9a4e4a60183f`, the `new_sha256` of the upgrade script. With another value do not open the window: no instance would start after the upgrade. A database still at `3091d1f8…` that goes to a version with the credential address runs two scripts in the same window, this one and then that of "Schema upgrade that adds the credential address" below; the program it starts then has the hash of the second script, not the one above.
 4. Check the configuration of every instance with that program. Action is `litellm-server check-config <file>`. Expected result is exit code 0.
 5. Look for destinations that subscribe to license events only. Action is `SELECT id, name FROM integrations WHERE event_kinds <> '{}' AND event_kinds <@ ARRAY['license']`. Expected result is no row. Delete the listed destinations or give them other events in the console now: the upgrade stops while there is one.
 
@@ -103,6 +103,45 @@ In the window:
 10. Start the second step on one instance, then on the others. Expected result is `GET /health/ready` 200 on every instance.
 
 The first step does not start on the upgraded database, and the second step does not start on the old one. After item 8 the only way back is to restore the backup of item 7 and start the first step again.
+
+## Schema upgrade that adds the credential address
+
+A credential can now store an upstream address. The version that does this adds one nullable column and one check constraint to `credentials`, so it upgrades the database in place, in one transaction, instead of the backup, rebuild and restore flow of design section 9. It is a maintenance event: the new gateway refuses to start on the old schema, and the previous one on the new schema.
+
+A database still at `3091d1f830931c8bf611fccbd21bb6b254af54855f81bd002e78cf96f80e55f6` runs both scripts in one window, first that of "Schema upgrade that removes the license tables" above with its checks, then this one. The program checked and started is that of this version, so item 3 and the hash in item 9 of that section do not apply, and item 10 there is done with this program.
+
+Before the window, with the gateways running:
+
+1. Confirm the database. Action is `SELECT schema_sha256 FROM schema_meta`. Expected result is `4f13ef8a8cd46faf1062bdf3a6f04a7bcfa43aac1d81f6c8d55f9a4e4a60183f`, or the older value above.
+2. Confirm the new program. Action is `litellm-server schema-hash`. Expected result is `0e503fb2f1f37636e2213d230f6ba198ca573a26818eca71fbe172b57e5e9941`, the `new_sha256` of the upgrade script. With another value do not open the window: no instance would start after the upgrade.
+3. Check the configuration of every instance with that program. Action is `litellm-server check-config <file>`. Expected result is exit code 0. A seed file with a `valkey` deployment on an `http` or `https` address fails here, and would stop the new gateway from starting: give it a `redis` or `rediss` address first.
+4. Find the search tools that will use a new address, and note the result. Action is the query below; see "What changes for what is already stored" for what to do with each row.
+
+```sql
+SELECT t.id, t.owner_org, t.name, t.provider, c.name AS credential, c.allowed_origins
+  FROM search_tools t
+  LEFT JOIN credentials c ON c.id = t.credential_id
+ WHERE t.deleted_at IS NULL AND t.provider IN ('nimble', 'xai') AND NOT t.params ? 'api_base'
+ ORDER BY t.provider, t.name, t.id;
+```
+
+In the window:
+
+5. Drain and stop every gateway. Expected result is no gateway process and no session named `litellm_...` in `pg_stat_activity`.
+6. Take a full backup and check that it can be listed with `pg_restore --list`. Record the row counts of `credentials` and `deployments`.
+7. Run `psql -X "<database URL>" -f scripts/upgrades/2026-12-30-credential-address.sql`, with `psql` and as this one command only. Expected result is exit code 0. On any error the transaction is rolled back and the database is as it was. The script stops by itself when a gateway is still connected, when the database is at another schema version (a second run included), and when a table stays locked for 10 seconds.
+8. Verify. Expected result is `schema_meta.schema_sha256` equal to the hash of item 2, the row counts of item 6 unchanged, and no row from `SELECT id FROM credentials WHERE base_url IS NOT NULL`.
+9. Start the new program on every instance. Expected result is `GET /health/ready` 200 on every instance.
+
+The way back, with every gateway stopped, is to restore the backup of item 6, or to run the statements in the header comment of the script, which drop the column and put the old hash back: the stored credential addresses are lost. With the statements, first delete every `valkey` deployment that was saved with a `redis` or `rediss` address after the upgrade: the previous gateway does not load it, and its deployment list fails on it.
+
+### What changes for what is already stored
+
+- Credentials get an empty address. Nothing else of them changes.
+- Deployments keep the address they have, and a request URL that works today stays the same. Two that did not work are corrected. On the official Azure hosts (`.services.ai.azure.com`, `.openai.azure.com`, `.cognitiveservices.azure.com`) an address with a path such as `/openai/v1` or `/models` was joined to the request path as it stood for some endpoints; they now start from the resource (design section 8.14). A `soniox` realtime session of a deployment on a regional host now goes to the session host of that region.
+- A deployment on the old GigaChat address (`https://gigachat.devices.sberbank.ru/api/v1`) is not changed, and the vendor has retired that address: set it to `https://api.giga.chat/v1` by hand.
+- A `valkey` deployment on an `http` or `https` address still loads and still cannot be called: change it to `rediss://<host>:<port>`, or `redis://`. Until then a change of its upstream model, credential or parameters is refused.
+- A `nimble` or `xai` search tool without `params.api_base` uses the new address at once, `https://api.nimbleway.com/v2` or `https://api.grok.com/v1`: it takes the default address at each call. The old hosts still answered when this was written. The gateway does not check the `allowed_origins` of a search tool's credential, neither when the tool is saved nor when it is called, so the call is not refused and the key goes to the new host even when the list names only the old one. Where the key may only go to the old host, set `params.api_base` of the tool to it (`https://sdk.nimbleway.com/v2`, `https://api.x.ai/v1`) before the window.
 
 ## After the cut-over
 

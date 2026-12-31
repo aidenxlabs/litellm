@@ -11,9 +11,12 @@ use litellm_app::admin::models::{
 use litellm_domain::admission::models::{ModelGroupKind, WildcardPolicy};
 use litellm_domain::admission::priority::{GroupAdmission, RequiredCapacity};
 use litellm_domain::credential::CredentialKind;
-use litellm_domain::ids::{CredentialId, ModelGroupId};
+use litellm_domain::ids::{CredentialId, EventId, ModelGroupId};
 use litellm_domain::router::policy::{DeploymentParams, Endpoint, FailedJobBilling};
 use litellm_domain::usage::detail::EndpointFamily;
+use litellm_infra_postgres::admin_models::PgModelAdminRepo;
+use litellm_ports::admin::ModelAdminRepo;
+use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
 use litellm_test_suite::http_fixture::HttpFixture;
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
@@ -1688,4 +1691,290 @@ async fn a_signed_provider_behind_a_cluster_service_needs_a_region() {
         .create_deployment(&rig.root, draft(&[("region", "eu-west-1")]))
         .await
         .unwrap();
+}
+
+/// The parameters every call of a Valkey deployment needs.
+const VALKEY_PARAMS: &[(&str, &str)] = &[
+    ("vector_store_id", "docs"),
+    ("embedding_model", "text-embedding-3-small"),
+];
+const CACHE: &str = "rediss://cache.example.com:6379";
+
+fn valkey(group: ModelGroupId, base: &str) -> DeploymentDraft {
+    draft_of(group, "valkey", "docs", base, VALKEY_PARAMS)
+}
+
+fn reasons(failure: &AdminFailure) -> Vec<&str> {
+    match failure {
+        AdminFailure::Validation { fields } => fields.iter().map(|f| f.reason.as_str()).collect(),
+        other => panic!("not a validation failure: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_valkey_deployment_can_be_stored() {
+    let rig = Rig::of_the_server("models_valkey").await;
+    let global = rig.group(&rig.root, None, "cache").await;
+    let private = rig.group(&rig.admin_a, Some(rig.org_a), "private").await;
+    let shared = rig
+        .models
+        .create_deployment(&rig.root, valkey(global.id, CACHE))
+        .await
+        .unwrap();
+    rig.models
+        .create_deployment(
+            &rig.root,
+            valkey(global.id, "redis://cache.example.com:6379"),
+        )
+        .await
+        .unwrap();
+    let own = rig
+        .models
+        .create_deployment(&rig.admin_a, valkey(private.id, CACHE))
+        .await
+        .unwrap();
+    // The data plane loads them.
+    let snapshot = rig.snapshot().await;
+    assert!(
+        snapshot
+            .global
+            .deployments
+            .iter()
+            .any(|d| d.id == shared.id)
+    );
+    assert!(
+        snapshot.orgs[&rig.org_a]
+            .deployments
+            .iter()
+            .any(|d| d.id == own.id)
+    );
+}
+
+#[tokio::test]
+async fn a_scheme_belongs_to_its_provider() {
+    let rig = Rig::of_the_server("models_scheme").await;
+    let group = rig.group(&rig.root, None, "schemes").await;
+    for draft in [
+        draft_of(group.id, "openai", "gpt-test", CACHE, &[]),
+        draft_of(
+            group.id,
+            "openai",
+            "gpt-test",
+            "redis://cache.example.com",
+            &[],
+        ),
+        valkey(group.id, "https://cache.example.com"),
+        valkey(group.id, "http://cache.example.com"),
+    ] {
+        let failure = rig
+            .models
+            .create_deployment(&rig.root, draft)
+            .await
+            .unwrap_err();
+        assert_eq!(paths(&failure), ["endpoint"], "{failure:?}");
+    }
+    // A scheme that no provider takes is answered with the schemes of this one.
+    let failure = rig
+        .models
+        .create_deployment(
+            &rig.root,
+            draft_of(
+                group.id,
+                "openai",
+                "gpt-test",
+                "ftp://files.example.com",
+                &[],
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        reasons(&failure),
+        ["endpoint base_url must be redis(s) for valkey and http(s) for any other provider"]
+    );
+    let http = rig
+        .models
+        .create_deployment(&rig.root, deployment_draft(group.id, OWN))
+        .await
+        .unwrap();
+    let cache = rig
+        .models
+        .create_deployment(&rig.root, valkey(group.id, CACHE))
+        .await
+        .unwrap();
+    // A change of the address, or of the provider under an unchanged address.
+    for (row, patch) in [
+        (
+            &http,
+            DeploymentPatch {
+                endpoint: Some(url(CACHE)),
+                ..DeploymentPatch::default()
+            },
+        ),
+        (
+            &cache,
+            DeploymentPatch {
+                endpoint: Some(url("https://cache.example.com")),
+                ..DeploymentPatch::default()
+            },
+        ),
+        (
+            &cache,
+            DeploymentPatch {
+                provider: Some("openai".to_owned()),
+                ..DeploymentPatch::default()
+            },
+        ),
+    ] {
+        let failure = rig
+            .models
+            .update_deployment(&rig.root, row.id, row.version, patch)
+            .await
+            .unwrap_err();
+        assert_eq!(paths(&failure), ["endpoint"], "{failure:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_organization_cannot_name_an_internal_cache() {
+    let rig = Rig::of_the_server("models_internal_cache").await;
+    let private = rig.group(&rig.admin_a, Some(rig.org_a), "private").await;
+    for refused in [
+        "rediss://127.0.0.1",
+        "redis://10.0.0.1",
+        "rediss://localhost",
+        "rediss://[::1]",
+    ] {
+        let failure = rig
+            .models
+            .create_deployment(&rig.admin_a, valkey(private.id, refused))
+            .await
+            .unwrap_err();
+        assert_eq!(paths(&failure), ["endpoint"], "{refused}");
+        assert_eq!(
+            reasons(&failure),
+            ["an organization deployment must not target an internal address or localhost"],
+            "{refused}"
+        );
+    }
+}
+
+/// A Valkey deployment could once only be stored with an HTTP address, which no call reaches.
+#[tokio::test]
+async fn a_stored_valkey_deployment_over_https_can_still_be_repaired() {
+    let rig = Rig::of_the_server("models_valkey_legacy").await;
+    let group = rig.group(&rig.root, None, "legacy").await;
+    let created = rig
+        .models
+        .create_deployment(&rig.root, valkey(group.id, CACHE))
+        .await
+        .unwrap();
+    // Written past the service, which no longer takes such an address.
+    let mut stored = created.clone();
+    stored.endpoint = url("https://cache.example.com");
+    let audit = AuditEntry {
+        id: EventId::new(Ulid::new()),
+        actor_kind: AuditActorKind::System,
+        actor_id: "test".to_owned(),
+        jwt_subject: None,
+    };
+    stored.version = PgModelAdminRepo::new(&rig.pools)
+        .update_deployment(&audit, &stored, created.version, "deployment.update")
+        .await
+        .unwrap();
+
+    let snapshot = rig.snapshot().await;
+    assert!(
+        snapshot
+            .global
+            .deployments
+            .iter()
+            .any(|d| d.id == stored.id && d.endpoint == stored.endpoint)
+    );
+    let listed = rig
+        .models
+        .list_deployments(&rig.root, Some(group.id), None, 10)
+        .await
+        .unwrap();
+    assert_eq!(listed, std::slice::from_ref(&stored));
+    let disabled = rig
+        .models
+        .set_enabled(&rig.root, stored.id, Some(stored.version), false)
+        .await
+        .unwrap();
+    let weighted = rig
+        .models
+        .update_deployment(
+            &rig.root,
+            stored.id,
+            disabled.version,
+            DeploymentPatch {
+                weight: Some(5),
+                ..DeploymentPatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    // What reaches the call asks for an address the call can use.
+    let failure = rig
+        .models
+        .update_deployment(
+            &rig.root,
+            stored.id,
+            weighted.version,
+            DeploymentPatch {
+                upstream_model: Some("other".to_owned()),
+                ..DeploymentPatch::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(paths(&failure), ["endpoint"]);
+    let repaired = rig
+        .models
+        .update_deployment(
+            &rig.root,
+            stored.id,
+            weighted.version,
+            DeploymentPatch {
+                endpoint: Some(url(CACHE)),
+                ..DeploymentPatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(repaired.endpoint, url(CACHE));
+}
+
+#[tokio::test]
+async fn a_cache_address_has_no_connection_test() {
+    let rig = Rig::of_the_server("models_probe_cache").await;
+    let group = rig.group(&rig.root, None, "cache").await;
+    let saved = rig
+        .models
+        .create_deployment(&rig.root, valkey(group.id, CACHE))
+        .await
+        .unwrap();
+    let draft = |address: &str| ProbeTarget::Draft {
+        owner_org: None,
+        provider: "valkey".to_owned(),
+        endpoint: url(address),
+        credential_secret: None,
+    };
+    for target in [
+        draft(CACHE),
+        draft("redis://cache.example.com"),
+        ProbeTarget::Saved(saved.id),
+    ] {
+        let failure = rig
+            .models
+            .test_connection(&rig.root, target)
+            .await
+            .unwrap_err();
+        assert_eq!(paths(&failure), ["endpoint"]);
+        assert_eq!(
+            reasons(&failure),
+            ["the deployment has no address to check"]
+        );
+    }
 }

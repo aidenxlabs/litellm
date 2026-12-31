@@ -661,6 +661,15 @@ PostgreSQL 的参数改动：标注为可 reload 的参数执行 `docker compose
      < /opt/litellm/scripts/upgrades/2026-12-28-remove-license.sql; echo "exit=$?"
    ```
 
+   增加凭据地址（`credentials.base_url`）的那次升级同样在原库上执行一个脚本，不重建。步骤以 `docs/release/cutover-runbook.md` 的 "Schema upgrade that adds the credential address" 为准，其中执行脚本的命令在本部署里写成：
+
+   ```sh
+   docker compose exec -T -u postgres pg-primary psql --no-psqlrc --dbname=litellm \
+     < /opt/litellm/scripts/upgrades/2026-12-30-credential-address.sql; echo "exit=$?"
+   ```
+
+   库还停在取消许可证之前的，在同一个窗口里按上面的顺序执行这两个脚本。
+
 升级 PostgreSQL、Redis、Prometheus 的小版本或打基础层补丁：改对应 Dockerfile 里的版本号与 SHA-256（只打基础层补丁时删除 `digests.yaml`），执行 `./bootstrap.sh build`，然后对该服务执行 `docker compose up -d --no-deps --force-recreate <服务>`。删除 `digests.yaml` 后四个镜像都会基于新的基础层重建，包括网关，网关按第 9.2 节滚动。PostgreSQL 先换备库再换主库，主库重启期间网关未就绪，属于维护窗口操作；Redis 重启期间网关的 Redis 检查为 `degraded`。PostgreSQL 的大版本升级需要 `pg_upgrade` 或导出导入，不在本文范围内。
 
 ### 9.4 重建备库
