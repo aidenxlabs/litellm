@@ -165,7 +165,11 @@ const teamsListed = () =>
   within(screen.getByRole('listbox'))
     .queryAllByRole('option')
     .map((option) => option.firstChild?.textContent);
-const modelsCome = () => waitFor(() => expect(screen.getByLabelText(say('fields.model'))).toHaveValue('model-a'));
+/** The models of the page itself: the assistant beside it names its choice of a model the same. */
+const modelsCome = () =>
+  waitFor(() =>
+    expect(within(screen.getByRole('main')).getByLabelText(say('fields.model'))).toHaveValue('model-a'),
+  );
 
 /** The form at the foot of the conversation. */
 const composer = () => screen.getByRole('form', { name: say('actions.send') });
