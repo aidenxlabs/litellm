@@ -12,6 +12,7 @@ use litellm_ports::request_log::{
     RequestLogError, Requester, RequesterKind, SlowCount, StatusCount, TagActivity, ToolStat,
     TopEntry, UserOwner, UserSpend,
 };
+use rust_decimal::Decimal;
 use sqlx::PgPool;
 
 use super::query::{ScopeParams, query_error, scope_params};
@@ -83,6 +84,35 @@ async fn spend_scope(
     })
 }
 
+/// The counted rows with what the ledger billed for the same period, model group and provider. What
+/// it billed beside them (a request in flight, one whose log was dropped) keeps a row of its own
+/// with no requests, so the money of the report is the money of the ledger.
+fn with_spend(mut rows: Vec<Insight>, billed: impl Iterator<Item = Insight>) -> Vec<Insight> {
+    for b in billed {
+        let counted = rows.iter_mut().find(|row| {
+            row.period == b.period
+                && row.model_group_id == b.model_group_id
+                && row.provider == b.provider
+        });
+        match counted {
+            Some(row) => {
+                row.spend = b.spend;
+                row.prompt_tokens = b.prompt_tokens;
+                row.completion_tokens = b.completion_tokens;
+            }
+            None => rows.push(b),
+        }
+    }
+    rows.sort_by_cached_key(|row| {
+        (
+            row.period.clone(),
+            (row.model_group_id.is_none(), row.model_group_id),
+            (row.provider.is_none(), row.provider.clone()),
+        )
+    });
+    rows
+}
+
 impl AnalyticsQuery for PgAnalytics {
     async fn requests(
         &self,
@@ -147,7 +177,7 @@ impl AnalyticsQuery for PgAnalytics {
         };
         let mut tx = self.begin().await?;
         let by_status = sqlx::query!(
-            r#"SELECT http_status, sum(requests)::bigint AS "requests!"
+            r#"SELECT http_status, sum(errors)::bigint AS "errors!"
                  FROM request_rollups
                 WHERE day >= $1::text::date AND day < $2::text::date AND errors > 0
                   AND ($3 OR org_id = ANY($4) OR team_id = ANY($5) OR project_id = ANY($6)
@@ -168,7 +198,7 @@ impl AnalyticsQuery for PgAnalytics {
         .into_iter()
         .map(|r| StatusCount {
             http_status: r.http_status,
-            requests: r.requests,
+            requests: r.errors,
         })
         .collect();
         // The rankings take connections of their own: this one is given back first, so the report never
@@ -291,7 +321,7 @@ impl AnalyticsQuery for PgAnalytics {
         let counts = sqlx::query!(
             r#"SELECT date_trunc($9::text, day::timestamp)::date::text AS "period!", served_group_id, provider,
                       sum(requests)::bigint AS "requests!",
-                      sum(requests) FILTER (WHERE errors = 0)::bigint AS "ok",
+                      (sum(requests) - sum(errors))::bigint AS "ok!",
                       sum(errors)::bigint AS "failed!"
                  FROM request_rollups
                 WHERE day >= $1::text::date AND day < $2::text::date
@@ -333,27 +363,29 @@ impl AnalyticsQuery for PgAnalytics {
         .fetch_all(&mut *tx)
         .await
         .map_err(query_error)?;
-        Ok(counts
-            .into_iter()
-            .map(|c| {
-                let m = money.iter().find(|m| {
-                    m.period == c.period
-                        && Some(m.resource_id) == c.served_group_id
-                        && Some(&m.provider) == c.provider.as_ref()
-                });
-                Insight {
-                    period: c.period,
-                    model_group_id: c.served_group_id.map(from_uuid),
-                    provider: c.provider,
-                    requests: c.requests,
-                    successful_requests: c.ok.unwrap_or(0),
-                    failed_requests: c.failed,
-                    spend: m.map(|m| m.cost).unwrap_or_default(),
-                    prompt_tokens: m.map_or(0, |m| m.input),
-                    completion_tokens: m.map_or(0, |m| m.output),
-                }
-            })
-            .collect())
+        let counted = counts.into_iter().map(|c| Insight {
+            period: c.period,
+            model_group_id: c.served_group_id.map(from_uuid),
+            provider: c.provider,
+            requests: c.requests,
+            successful_requests: c.ok,
+            failed_requests: c.failed,
+            spend: Decimal::ZERO,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+        });
+        let billed = money.into_iter().map(|m| Insight {
+            period: m.period,
+            model_group_id: Some(from_uuid(m.resource_id)),
+            provider: Some(m.provider),
+            requests: 0,
+            successful_requests: 0,
+            failed_requests: 0,
+            spend: m.cost,
+            prompt_tokens: m.input,
+            completion_tokens: m.output,
+        });
+        Ok(with_spend(counted.collect(), billed))
     }
 
     async fn user_agents(
@@ -371,7 +403,8 @@ impl AnalyticsQuery for PgAnalytics {
                       count(DISTINCT user_id) FILTER (WHERE day >= $2::text::date - 7)::bigint AS "wau!",
                       count(DISTINCT user_id) FILTER (WHERE day >= $2::text::date - 30)::bigint AS "mau!"
                  FROM request_rollups
-                WHERE day >= $1::text::date AND day < $2::text::date AND user_id IS NOT NULL
+                WHERE day >= LEAST($1::text::date, $2::text::date - 30) AND day < $2::text::date
+                  AND user_id IS NOT NULL
                   AND ($3 OR org_id = ANY($4) OR team_id = ANY($5) OR project_id = ANY($6)
                        OR (user_id = $7 AND team_id = ANY($8)))
                 GROUP BY 1 ORDER BY 1"#,
