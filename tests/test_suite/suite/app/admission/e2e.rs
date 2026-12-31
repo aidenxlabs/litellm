@@ -5238,7 +5238,7 @@ async fn an_exhausted_membership_budget_refuses_the_members_team_key_and_not_a_p
 }
 
 /// The record of a request that did `work`.
-async fn logged_request(work: impl Future<Output = ()>) -> RequestLogRecord {
+pub(in crate::app) async fn logged_request(work: impl Future<Output = ()>) -> RequestLogRecord {
     let sink = Arc::new(Recorder::default());
     let log = begin(&hook(Arc::clone(&sink), 20));
     log.scope(work).await;
@@ -5284,7 +5284,7 @@ async fn settled_amount(s: &Stack, op: OperationId) -> Option<Decimal> {
     .unwrap()
 }
 
-fn logged_cost(record: &RequestLogRecord) -> Option<Decimal> {
+pub(in crate::app) fn logged_cost(record: &RequestLogRecord) -> Option<Decimal> {
     record.cost_display.map(|cost| cost.amount())
 }
 

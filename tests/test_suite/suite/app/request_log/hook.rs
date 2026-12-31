@@ -600,6 +600,13 @@ fn a_request_counts_from_its_first_operation_that_was_not_cancelled() {
         log.note_ledger(at(3), &settled_at("3"), &[]);
     });
     assert_eq!(record.billed_at, at(2));
+    // The embedding of a cache lookup is admitted after the call it serves and settles before it.
+    let settled_out_of_order = logged(|log| {
+        log.note_ledger(at(9), &settled_at("1"), &[]);
+        log.note_ledger(at(4), &settled_at("3"), &[]);
+        log.note_free_tool(Timestamp::from_second(7).expect("timestamp"));
+    });
+    assert_eq!(settled_out_of_order.billed_at, at(4));
     let never = logged(|log| log.note_ledger(at(1), &cancelled, &[]));
     assert_eq!(never.billed_at, None, "the ledger counts nothing of it");
 }
@@ -624,6 +631,66 @@ fn a_free_tool_costs_zero_and_takes_nothing_from_what_was_settled() {
 }
 
 /// A settlement of what `detail` holds.
+/// What the ledger did not settle may still cost something: neither what the answer named nor a free
+/// tool beside it may make it look settled.
+#[test]
+fn a_call_the_ledger_left_open_shows_no_cost_whatever_else_is_known() {
+    use litellm_app::request_log::ResponseFacts;
+    use litellm_domain::billing::BillingOpState::Uncertain;
+    use litellm_domain::money::Money;
+    let answered = ResponseFacts {
+        deployment: None,
+        fallback: false,
+        cost: Some(Money::new("7".parse().expect("decimal"))),
+    };
+    let at = Timestamp::from_second(5).expect("timestamp");
+    let left_open = litellm_domain::ids::OperationId::new(Ulid::new());
+
+    let answer = logged(|log| {
+        log.note_settlement(&[priced_item("7")]);
+        log.note_ledger(None, &ledger(&[(Uncertain, "0")]), &[]);
+        log.note_response(answered);
+    });
+    assert_eq!(answer.cost_display, None, "the answer named a part of it");
+    let free_tool_first = logged(|log| {
+        log.note_free_tool(at);
+        log.note_settlement(&[priced_item("7")]);
+        log.note_ledger(None, &ledger(&[]), &[left_open]);
+    });
+    assert_eq!(free_tool_first.cost_display, None, "only the tool was free");
+    let handed_to_the_background = logged(|log| {
+        log.note_settlement(&[priced_item("7")]);
+        log.note_free_tool(at);
+    });
+    assert_eq!(
+        handed_to_the_background.cost_display, None,
+        "the ledger has not answered yet"
+    );
+}
+
+/// A settlement whose confirmation was lost is tried again and finds the operation final.
+#[test]
+fn a_settlement_the_ledger_already_had_is_part_of_the_logged_cost() {
+    use litellm_domain::billing::BillingOpState;
+    use litellm_domain::money::Money;
+    use litellm_ports::billing::{SettleOutcome, Settled, SettledItem};
+    let three = Money::new("3".parse().expect("decimal"));
+    let record = logged(|log| {
+        log.note_settlement(&[priced_item("5")]);
+        let settled = Settled {
+            items: vec![SettledItem {
+                op: litellm_domain::ids::OperationId::new(Ulid::new()),
+                outcome: SettleOutcome::Existing {
+                    state: BillingOpState::Settled,
+                    amount: Some(three),
+                },
+            }],
+        };
+        log.note_ledger(None, &settled, &[]);
+    });
+    assert_eq!(record.cost_display, Some(three));
+}
+
 fn metered_item(
     detail: litellm_domain::usage::detail::UsageDetail,
 ) -> litellm_ports::billing::SettleItem {

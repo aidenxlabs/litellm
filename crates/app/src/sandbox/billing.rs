@@ -37,6 +37,7 @@ use litellm_ports::provider::{PriceLookup, ProviderId};
 
 use super::session::SessionCaller;
 use crate::config::SnapshotHandle;
+use crate::request_log::RequestLogContext;
 
 const PRICE_PROVIDER: &str = "sandbox_profile";
 const LEASE_GENERATION: u64 = 1;
@@ -766,7 +767,7 @@ impl<B: BillingRepo, C: Clock> SandboxBilling<B, C> {
     }
 
     /// Settles the reservation of [`Self::reserve_execution`] on what the execution cost, clamped
-    /// to what was reserved.
+    /// to what was reserved; it is part of what the current request cost.
     pub async fn settle_execution(
         &self,
         target: &ExecutionScope,
@@ -788,7 +789,8 @@ impl<B: BillingRepo, C: Clock> SandboxBilling<B, C> {
             ExecutionCharge::NotRun => (BillingEvent::SettleNotInvoked, Usage::default()),
         };
         let item = self.item(&terms, state, event, usage, None)?;
-        self.ledger
+        let settled = self
+            .ledger
             .settle(SettlementBatch {
                 lease: Some(execution_lease(target.request)),
                 items: vec![item],
@@ -796,7 +798,10 @@ impl<B: BillingRepo, C: Clock> SandboxBilling<B, C> {
                 effects: Vec::new(),
             })
             .await
-            .map(|_| ())
-            .map_err(|error| ledger_failure(&error))
+            .map_err(|error| ledger_failure(&error))?;
+        RequestLogContext::with_current(|log| {
+            log.note_ledger(Some(state.event_at), &settled, &[]);
+        });
+        Ok(())
     }
 }

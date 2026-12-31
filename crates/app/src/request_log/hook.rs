@@ -88,9 +88,13 @@ struct Facts {
     usage: Option<Usage>,
     /// What the ledger settled of the request.
     cost: Option<Money>,
+    /// The ledger was asked to settle something: what it did not settle may still cost something.
+    billed: bool,
+    /// The request used a tool that is free.
+    free_tool: bool,
     /// When the ledger first counts the request.
     billed_at: Option<Timestamp>,
-    /// The cost the answer named, shown when nothing settled.
+    /// The cost the answer named, shown when the ledger had nothing to settle.
     response_cost: Option<Money>,
     guardrails: Vec<GuardrailDecision>,
     /// Guardrail edits applied to the request so far, and how many of them the body handed over with
@@ -114,6 +118,26 @@ struct Facts {
     tool: Option<String>,
     project: Option<ProjectId>,
     class: Option<(Surface, RouteFamily)>,
+}
+
+impl Facts {
+    /// What the request cost: what the ledger settled. Only a request that asked it for nothing is
+    /// free for a free tool, or costs what its answer named.
+    fn cost_display(&self) -> Option<Money> {
+        if self.billed {
+            return self.cost;
+        }
+        self.free_tool.then_some(Money::ZERO).or(self.response_cost)
+    }
+
+    /// The request counts from `at` when nothing of it counts earlier: operations do not settle in
+    /// the order they were admitted in.
+    fn count_from(&mut self, at: Option<Timestamp>) {
+        self.billed_at = match (self.billed_at, at) {
+            (Some(known), Some(at)) => Some(known.min(at)),
+            (known, at) => known.or(at),
+        };
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -677,7 +701,7 @@ impl RequestLogContext {
             cache_hit: facts.cache_hit,
             stream: facts.stream,
             usage_summary: facts.usage.clone(),
-            cost_display: facts.cost.or(facts.response_cost),
+            cost_display: facts.cost_display(),
             billed_at: facts.billed_at,
             trace_id: facts.trace_id.clone(),
             mcp_server_id: facts.mcp_server,
@@ -803,6 +827,7 @@ impl RequestLogContext {
     /// ([`crate::admission::Ticket::record`]) is not among the items.
     pub fn note_settlement(&self, items: &[SettleItem]) {
         self.with(|f| {
+            f.billed |= !items.is_empty();
             for item in items {
                 let unknown = item.event
                     == BillingEvent::Settle {
@@ -840,8 +865,8 @@ impl RequestLogContext {
 
     /// What the ledger made of a settlement: the cost is the sum of what it settled, with everything
     /// recorded beside the call, at the amounts it settled them at. An operation it cancelled or
-    /// left `uncertain` costs nothing yet. The request counts on the day of `event_at`, the instant
-    /// of its first operation, unless all of them were cancelled.
+    /// left `uncertain` costs nothing yet. The request counts on the day of the earliest `event_at`,
+    /// the instant of the first operation of a settlement, that did not have all of them cancelled.
     pub fn note_ledger(
         &self,
         event_at: Option<Timestamp>,
@@ -849,6 +874,7 @@ impl RequestLogContext {
         uncertain: &[OperationId],
     ) {
         self.with(|f| {
+            f.billed = true;
             let mut counted = !uncertain.is_empty();
             for item in &settled.items {
                 let (state, amount) = match item.outcome {
@@ -864,16 +890,16 @@ impl RequestLogContext {
                 }
             }
             if counted {
-                f.billed_at = f.billed_at.or(event_at);
+                f.count_from(event_at);
             }
         });
     }
 
-    /// A tool that is free has no operation the ledger could settle: it cost nothing.
+    /// A tool that is free has no operation the ledger could settle: it adds nothing to the cost.
     pub fn note_free_tool(&self, event_at: Timestamp) {
         self.with(|f| {
-            f.cost = f.cost.or(Some(Money::ZERO));
-            f.billed_at = f.billed_at.or(Some(event_at));
+            f.free_tool = true;
+            f.count_from(Some(event_at));
         });
     }
 
