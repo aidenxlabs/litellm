@@ -147,10 +147,10 @@ export async function openSection(page: Page, id: string, fn: string): Promise<L
   return section;
 }
 
-/** Opens the form of a new entry of the list in `section`; its panel. The leading list of a section
- * offers it beside the title of the page. */
-export async function openCreate(section: Locator): Promise<Locator> {
-  const name = text('actions.create');
+/** Opens the form of a new entry of the list in `section`, or the one of its action `key`; its panel. The
+ * leading list of a section offers it beside the title of the page. */
+export async function openCreate(section: Locator, key = 'create'): Promise<Locator> {
+  const name = text(`actions.${key}`);
   const titled = section.page().locator('.title-actions').getByRole('button', { name, exact: true });
   // A section that is not shown keeps its buttons.
   await titled.or(section.getByRole('button', { name, exact: true })).filter({ visible: true }).first().click();
@@ -170,6 +170,77 @@ export async function rowAction(section: Locator, key: string, id: string): Prom
   const of = (words: string) => new RegExp(`^${words} (.* )?${id}$`);
   await section.getByRole('button', { name: of(text('kit.actions')) }).click();
   return section.getByRole('menuitem', { name: of(text(`actions.${key}`)) });
+}
+
+/** Presses the action `key` in the menu of row `id`, and says yes where it is asked about. */
+export async function act(section: Locator, key: string, id: string, asks = true): Promise<void> {
+  await (await rowAction(section, key, id)).click();
+  if (asks) await confirm(section.page());
+}
+
+export async function confirm(page: Page): Promise<void> {
+  await page.getByRole('button', { name: text('dialog.confirm'), exact: true }).click();
+}
+
+/** The secret that is shown this once in `place`, and put away. */
+export async function secretShown(place: Locator | Page): Promise<string> {
+  const notice = place.getByRole('status', { name: 'Secret shown once' });
+  await expect(notice).toBeVisible();
+  const secret = (await notice.locator('code').textContent()) ?? '';
+  expect(secret.length).toBeGreaterThan(8);
+  await notice.getByRole('button', { name: 'I have copied it' }).click();
+  await expect(notice).toBeHidden();
+  return secret;
+}
+
+/** Adds `names`, which the gateway lists, to the entries of the field `label`. */
+export async function addNames(form: Locator, label: string, ...names: string[]): Promise<void> {
+  for (const name of names) {
+    await form.getByRole('combobox', { name: label, exact: true }).fill(name);
+    await form.page().getByRole('option', { name, exact: true }).click();
+    await expect(form.getByRole('button', { name: `Remove ${name}`, exact: true })).toBeVisible();
+  }
+}
+
+/** Narrows the list in `section` by its filter `name`: to one of a few values, or to a whole id. */
+export async function filterBy(section: Locator, name: string, value: string): Promise<void> {
+  const bar = section.getByRole('search');
+  const label = text(`fields.${name}`);
+  await bar.getByRole('button', { name: new RegExp(`^${label}(: .*)?$`) }).click();
+  const option = texts[`options.${name}.${value}`];
+  if (option !== undefined) await bar.getByRole('menuitemradio', { name: option, exact: true }).click();
+  else await bar.getByLabel(label, { exact: true }).fill(value);
+}
+
+/** Looks for `words` in the list in `section`. */
+export async function searchFor(section: Locator, words: string): Promise<void> {
+  const field = section.getByRole('search').getByLabel(text('fields.q'), { exact: true });
+  await field.fill(words);
+  await field.press('Enter');
+}
+
+/** The ids of the rows of the list in `section`, in their order. */
+async function rowIds(section: Locator): Promise<string[]> {
+  const opens = await section.getByRole('table').getByRole('button', { name: new RegExp(`^${text('actions.details')} `) }).all();
+  const names = await Promise.all(opens.map((button) => button.getAttribute('aria-label')));
+  return names.map((name) => name?.split(' ').at(-1) ?? '');
+}
+
+/** The ids of every row of the list in `section`, page after page, once `asks` has it read from `path`.
+ * Each page shows what the gateway answered it with. */
+export async function everyRow(section: Locator, path: string, asks: () => Promise<unknown>): Promise<string[]> {
+  const read = async (press: () => Promise<unknown>) => {
+    const answered = section.page().waitForResponse((reply) => reply.request().method() === 'GET' && new URL(reply.url()).pathname === path);
+    await press();
+    const { items } = (await (await answered).json()) as { items: { id: string }[] };
+    const ids = items.map(({ id }) => id);
+    await expect.poll(() => rowIds(section)).toEqual(ids);
+    return ids;
+  };
+  const ids = await read(asks);
+  const next = section.getByRole('button', { name: text('kit.nextPage'), exact: true });
+  while ((await next.count()) > 0 && (await next.isEnabled())) ids.push(...(await read(() => next.click())));
+  return ids;
 }
 
 /** One value a page shows, as it is written there. */

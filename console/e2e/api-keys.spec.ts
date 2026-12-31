@@ -1,22 +1,11 @@
 import { expect, test } from '@playwright/test';
-import type { Locator, Page } from '@playwright/test';
 
 import { consoleUrl, seed } from './support/gateway';
 import { signIn } from './support/login';
-import { openSection, rowAction } from './support/pages';
+import { openSection, rowAction, secretShown } from './support/pages';
 
 const CREATE = 'create_incl_service_account_and_agent_key';
 const ROTATE = 'rotate_claim_block_unblock_revoke';
-
-async function secretShown(scope: Locator | Page): Promise<string> {
-  const notice = scope.getByRole('status', { name: 'Secret shown once' });
-  await expect(notice).toBeVisible();
-  const secret = (await notice.locator('code').textContent()) ?? '';
-  expect(secret.length).toBeGreaterThan(8);
-  await notice.getByRole('button', { name: 'I have copied it' }).click();
-  await expect(notice).toBeHidden();
-  return secret;
-}
 
 // A key's owner must be a member of its team: the keys are made by the organization administrator,
 // who is one; the platform administrator holds no membership.

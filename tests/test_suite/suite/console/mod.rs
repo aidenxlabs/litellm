@@ -2,8 +2,10 @@
 //! Tasks 34 to 36 and 44).
 
 mod aria;
+mod desk;
 mod e2e;
 mod figures;
+mod functions;
 mod gateway_seed;
 mod pages_admin_panel;
 mod pages_common;

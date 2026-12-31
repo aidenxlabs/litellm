@@ -255,28 +255,28 @@ fn in_window(day: Date, from: Date, to: Date) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Status {
+pub(super) enum Status {
     Proven,
     Defective,
     Unproven,
 }
 
-/// What is known of one function or one figure.
+/// What is known of one function or one figure; `D` is how its defects are written down.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Claim {
-    status: Status,
+pub(super) struct Claim<D> {
+    pub(super) status: Status,
     /// The cases that prove it.
-    tests: Vec<String>,
+    pub(super) tests: Vec<String>,
     /// What the proof does not cover, and why something is unproven.
-    limits: String,
-    /// What is wrong, to the last value.
-    defect: Vec<Difference>,
+    pub(super) limits: String,
+    /// What is wrong.
+    pub(super) defect: Vec<D>,
 }
 
-impl Claim {
+impl<D> Claim<D> {
     /// What a claim of this status has to say and does not.
-    fn lacks(&self) -> Option<&'static str> {
+    pub(super) fn lacks(&self) -> Option<&'static str> {
         match self.status {
             Status::Unproven if self.limits.is_empty() => Some("needs a reason"),
             Status::Proven | Status::Defective if self.tests.is_empty() => Some("names no case"),
@@ -289,30 +289,36 @@ impl Claim {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Proof {
-    /// By `<page>/<function>`.
-    functions: BTreeMap<String, Claim>,
-    /// By `F01` to `F20`.
-    figures: BTreeMap<String, Claim>,
+pub(super) struct Proof {
+    /// By `<page>/<function>`; a defect is the number it is registered under.
+    pub(super) functions: BTreeMap<String, Claim<String>>,
+    /// By `F01` to `F20`; a defect is what differs, to the last value.
+    figures: BTreeMap<String, Claim<Difference>>,
     /// The figures of every route `pages.json` declares; empty for a route without one.
     routes: BTreeMap<String, Vec<String>>,
     /// The same of the routes the console reads and `pages.json` does not declare.
     undeclared: BTreeMap<String, Vec<String>>,
 }
 
-fn proof() -> Proof {
+pub(super) fn proof() -> Proof {
     serde_json::from_value(fixture_json("proof.json")).unwrap()
 }
 
 /// What the run found of each figure; `None` for one it did not read on a page.
 type Findings = BTreeMap<String, Option<Vec<Difference>>>;
 
+/// The claims that do not say what their status needs.
+pub(super) fn wanting<D>(claims: &BTreeMap<String, Claim<D>>) -> Vec<String> {
+    let claims = claims.iter();
+    claims
+        .filter_map(|(name, claim)| claim.lacks().map(|what| format!("{name} {what}")))
+        .collect()
+}
+
 /// Where the claims of `proof` and what the run found part; empty when they agree.
 fn verdicts(proof: &Proof, findings: &Findings) -> Vec<String> {
-    let claims = proof.functions.iter().chain(&proof.figures);
-    let mut said: Vec<String> = claims
-        .filter_map(|(name, claim)| claim.lacks().map(|what| format!("{name} {what}")))
-        .collect();
+    let mut said = wanting(&proof.functions);
+    said.extend(wanting(&proof.figures));
     for (name, claim) in &proof.figures {
         let found = match (claim.status, findings.get(name).and_then(Option::as_ref)) {
             (Status::Unproven, None) => continue,
@@ -344,22 +350,25 @@ fn verdicts(proof: &Proof, findings: &Findings) -> Vec<String> {
 
 /// How many claims of `proof` stand where, and the names of those that are not proven.
 fn standing(proof: &Proof) -> Vec<String> {
-    let kinds = [("functions", &proof.functions), ("figures", &proof.figures)];
-    let lines = kinds.map(|(kind, claims)| {
-        let of = |status: Status| -> Vec<&str> {
-            let claims = claims.iter().filter(|(_, claim)| claim.status == status);
-            claims.map(|(name, _)| name.as_str()).collect()
-        };
-        let (proven, defective) = (of(Status::Proven).len(), of(Status::Defective).len());
-        let unproven = of(Status::Unproven);
-        let names = match unproven.is_empty() {
-            true => String::new(),
-            false => format!(": {}", unproven.join(", ")),
-        };
-        let unproven = unproven.len();
-        format!("{kind}: {proven} proven, {defective} defective, {unproven} unproven{names}")
-    });
-    lines.to_vec()
+    vec![
+        line_of("functions", &proof.functions),
+        line_of("figures", &proof.figures),
+    ]
+}
+
+fn line_of<D>(kind: &str, claims: &BTreeMap<String, Claim<D>>) -> String {
+    let of = |status: Status| -> Vec<&str> {
+        let claims = claims.iter().filter(|(_, claim)| claim.status == status);
+        claims.map(|(name, _)| name.as_str()).collect()
+    };
+    let (proven, defective) = (of(Status::Proven).len(), of(Status::Defective).len());
+    let unproven = of(Status::Unproven);
+    let names = match unproven.is_empty() {
+        true => String::new(),
+        false => format!(": {}", unproven.join(", ")),
+    };
+    let unproven = unproven.len();
+    format!("{kind}: {proven} proven, {defective} defective, {unproven} unproven{names}")
 }
 
 /// How much of what one settled call used, by what it is priced as.
@@ -976,8 +985,12 @@ fn a_claim_says_what_its_status_needs() {
         "more than registered",
     );
     let mut silent = claimed("proven", "", &[]);
-    let mut function = silent.figures["F01"].clone();
-    function.status = Status::Unproven;
+    let function = Claim {
+        status: Status::Unproven,
+        tests: Vec::new(),
+        limits: String::new(),
+        defect: Vec::new(),
+    };
     silent
         .functions
         .insert("home/overview".to_owned(), function);
@@ -1299,7 +1312,7 @@ async fn signed_in(server: &ServerProcess, who: &Value) -> Session {
 }
 
 /// The settings of the gateway. Its own address is among them: without one it serves no agents.
-fn configured(fx: &Fixture) -> toml::Table {
+pub(super) fn configured(fx: &Fixture) -> toml::Table {
     let mut config = with_master_key(fx);
     let own = format!("127.0.0.1:{}", free_port().unwrap());
     let text = |text: &str| toml::Value::String(text.to_owned());
@@ -1324,6 +1337,27 @@ fn configured(fx: &Fixture) -> toml::Table {
         set(&mut config, path, value);
     }
     config
+}
+
+/// Waits until the gateway on `database` goes by everything that has been changed so far. It is not
+/// asked for its models: that would be one more request in its log each time.
+pub(super) async fn applied(database: &str) {
+    let mut conn = PgConnection::connect(database).await.unwrap();
+    let until = Instant::now() + STARTUP;
+    loop {
+        let changed = read_all(&mut conn).await.unwrap();
+        let applied = sqlx::query_scalar!(
+            "SELECT applied_revisions FROM instance_heartbeats ORDER BY started_at DESC LIMIT 1"
+        )
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        if serde_json::from_value::<RevisionVector>(applied).unwrap() == changed {
+            return;
+        }
+        assert!(Instant::now() < until, "{changed:?} is not applied");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 async fn open_world(test: &str, live: Vec<Live>) -> World {
@@ -1675,25 +1709,8 @@ impl World {
         (group, upstream)
     }
 
-    /// Waits until the gateway goes by everything that has been changed so far. It is not asked
-    /// for its models: that would be one more request in its log each time.
     async fn wait_until_applied(&self) {
-        let mut conn = PgConnection::connect(&self.fx.db.url()).await.unwrap();
-        let until = Instant::now() + STARTUP;
-        loop {
-            let changed = read_all(&mut conn).await.unwrap();
-            let applied = sqlx::query_scalar!(
-                "SELECT applied_revisions FROM instance_heartbeats ORDER BY started_at DESC LIMIT 1"
-            )
-            .fetch_one(&mut conn)
-            .await
-            .unwrap();
-            if serde_json::from_value::<RevisionVector>(applied).unwrap() == changed {
-                return;
-            }
-            assert!(Instant::now() < until, "{changed:?} is not applied");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        applied(&self.fx.db.url()).await;
     }
 
     /// Sends one request of `entry` and gives the status and the id it was answered with.

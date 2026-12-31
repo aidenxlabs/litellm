@@ -217,45 +217,82 @@
       "defect": []
     },
     "api-keys/list_filter_search": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "each_filter_lists_the_keys_the_database_has_for_it",
+        "everyone_lists_the_keys_they_may_see"
+      ],
+      "limits": "One gateway and one browser. The keys that wait to be claimed are in no list: see D34.",
       "defect": []
     },
     "api-keys/create_incl_service_account_and_agent_key": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_key_is_what_was_filled_in_and_calls_what_it_may",
+        "the_limits_of_a_new_key_hold",
+        "a_key_of_a_service_account_is_its_own",
+        "a_key_of_an_agent_acts_as_it",
+        "nobody_makes_a_key_they_may_not_make",
+        "who_may_not_make_keys_is_not_offered_to"
+      ],
+      "limits": "Against a stand-in for the provider. The key of an agent is made on the page of agents, not on this one. What the page has no field for (rotation, address ranges, routes) is not worked here.",
       "defect": []
     },
     "api-keys/edit_models_tags_limits_object_permissions": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_models_of_a_key_narrow_what_it_calls_until_they_are_taken_off",
+        "the_tags_of_a_key_are_the_only_ones_it_sends",
+        "lists_that_are_not_shown_are_kept_until_they_are_replaced",
+        "a_save_over_a_later_one_is_refused_and_keeps_what_was_typed",
+        "nobody_edits_a_key_they_may_not_edit",
+        "the_limits_of_a_key_are_shown_and_changed"
+      ],
+      "limits": "Against a stand-in for the provider. The policies, prompts and search tools a key names are proven to be kept, not to be applied. The limits of a key cannot be seen or changed once it is made (D28).",
+      "defect": [
+        "D28"
+      ]
     },
     "api-keys/rotate_claim_block_unblock_revoke": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_block_stops_a_key_until_it_is_taken_off",
+        "a_rotated_key_works_beside_its_successor_until_its_grace_is_over",
+        "a_revoked_key_never_works_again",
+        "keys_that_are_selected_are_blocked_and_revoked_together",
+        "a_key_that_is_due_is_claimed_by_its_owner",
+        "nobody_acts_on_a_key_they_may_not_change"
+      ],
+      "limits": "Against a stand-in for the provider, with a grace of 20 seconds. A key that waits to be claimed is in no list, so it is claimed through the interface behind the page (D34).",
+      "defect": [
+        "D34"
+      ]
     },
     "api-keys/bulk_update": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "each_key_is_changed_alone",
+        "a_list_that_is_none_changes_nothing"
+      ],
+      "limits": "Against a stand-in for the provider. Of what can be changed in bulk, the models are proven to be applied.",
       "defect": []
     },
     "api-keys/period_spend": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_spend_of_a_key_is_what_its_requests_cost",
+        "nobody_reads_the_spend_of_what_they_may_not_see"
+      ],
+      "limits": "Against a stand-in for the provider: the sums are proven, not the bill of a provider.",
       "defect": []
     },
     "api-keys/reset_spend_via_adjustment": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "an_adjustment_lets_a_key_that_is_out_of_budget_call_again",
+        "an_adjustment_that_is_none_changes_nothing"
+      ],
+      "limits": "Against a stand-in for the provider. An adjustment adds to what may be spent; what was spent stays recorded.",
       "defect": []
     },
     "access-groups/crud": {
