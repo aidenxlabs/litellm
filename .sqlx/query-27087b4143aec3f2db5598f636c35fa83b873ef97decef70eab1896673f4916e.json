@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, org_id, team_id, project_id FROM memberships WHERE user_id = $1 ORDER BY id",
+  "query": "SELECT user_id, org_id, team_id, project_id FROM past_memberships WHERE id = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
+        "name": "user_id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "memberships",
-            "name": "id"
+            "table": "past_memberships",
+            "name": "user_id"
           }
         }
       },
@@ -20,7 +20,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "memberships",
+            "table": "past_memberships",
             "name": "org_id"
           }
         }
@@ -31,7 +31,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "memberships",
+            "table": "past_memberships",
             "name": "team_id"
           }
         }
@@ -42,7 +42,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "memberships",
+            "table": "past_memberships",
             "name": "project_id"
           }
         }
@@ -60,5 +60,5 @@
       true
     ]
   },
-  "hash": "2256fcb3aefd189cfde64d757f368a0d28e6eb92523c7504521dd7234a38f6c8"
+  "hash": "27087b4143aec3f2db5598f636c35fa83b873ef97decef70eab1896673f4916e"
 }

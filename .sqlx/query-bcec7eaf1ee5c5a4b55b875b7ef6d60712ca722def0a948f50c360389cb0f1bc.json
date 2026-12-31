@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT day::text AS \"day!\", team_id, key_id, provider, http_status,\n                  sum(requests)::numeric AS \"requests!\", sum(errors)::numeric AS \"errors!\",\n                  sum(duration_ms_sum)::numeric AS \"duration!\", sum(output_tokens)::numeric AS \"output!\"\n             FROM request_rollups GROUP BY 1, 2, 3, 4, 5",
+  "query": "SELECT day::text AS \"day!\", team_id, key_id, provider, http_status,\n                  sum(requests)::numeric AS \"requests!\", sum(errors)::numeric AS \"errors!\",\n                  sum(duration_ms_sum)::numeric AS \"duration!\", sum(input_tokens)::numeric AS \"input!\",\n                  sum(output_tokens)::numeric AS \"output!\"\n             FROM request_rollups GROUP BY 1, 2, 3, 4, 5",
   "describe": {
     "columns": [
       {
@@ -73,6 +73,12 @@
       },
       {
         "ordinal": 8,
+        "name": "input!",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
         "name": "output!",
         "type_info": "Numeric",
         "origin": "Expression"
@@ -90,8 +96,9 @@
       null,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "573f76c1205916ea9d70a7508ac0d70a117e76cefb32327e4a2cf44dade61944"
+  "hash": "bcec7eaf1ee5c5a4b55b875b7ef6d60712ca722def0a948f50c360389cb0f1bc"
 }
