@@ -24,8 +24,18 @@ quirks = "together_ai"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://api.together.xyz/v1"
+base_url = "https://api.together.ai/v1"
 base_url_override = "deployment"
+
+[[endpoint.regions]]
+id = "global"
+name = "Global"
+base_url = "https://api.together.ai/v1"
+
+[[endpoint.regions]]
+id = "us"
+name = "United States"
+base_url = "https://us-api.together.ai/v1"
 
 [endpoint.paths]
 chat = "/chat/completions"

@@ -1,4 +1,4 @@
-# Codestral chat (plan P5 follow-up to Task 32). Evidence: litellm/litellm_core_utils/get_llm_provider_logic.py and litellm/llms/codestral (reference gateway, read 2026-11-25, not recorded) for the dedicated host https://codestral.mistral.ai/v1, /chat/completions, Bearer auth, and random_seed as the seed field of the FIM request. The FIM endpoint is the `text-completion-codestral` spec.
+# Codestral chat (plan P5 follow-up to Task 32). Evidence: litellm/litellm_core_utils/get_llm_provider_logic.py and litellm/llms/codestral (reference gateway, read 2026-11-25, not recorded) for /chat/completions, Bearer auth, and random_seed as the seed field of the FIM request. The default base is the vendor's API (https://docs.mistral.ai/api/endpoint/fim.md, read 2026-12-30); the dedicated host takes personal keys of its own and stays in the list. The FIM endpoint is the `text-completion-codestral` spec.
 # Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://docs.mistral.ai/api/endpoint/chat, https://docs.mistral.ai/capabilities/code_generation/, https://docs.mistral.ai/llms.txt. Conclusion: 无公开证据 (2026-12-11): the Mistral chat reference documents max_tokens for api.mistral.ai, but no official page found ties the dedicated host codestral.mistral.ai to that reference, and another host's value is not borrowed. output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 schema_version = 1
 id = "codestral"
@@ -7,8 +7,18 @@ family = "compat_config"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://codestral.mistral.ai/v1"
+base_url = "https://api.mistral.ai/v1"
 base_url_override = "deployment"
+
+[[endpoint.regions]]
+id = "mistral"
+name = "Mistral API"
+base_url = "https://api.mistral.ai/v1"
+
+[[endpoint.regions]]
+id = "codestral"
+name = "Codestral"
+base_url = "https://codestral.mistral.ai/v1"
 
 [endpoint.paths]
 chat = "/chat/completions"

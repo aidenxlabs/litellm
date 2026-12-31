@@ -920,6 +920,7 @@
   "paramNotes.project_id": "项目 ID 与部署空间 ID 填一个即可；模型名以 deployment/ 开头时都不用填。",
   "paramNotes.space_id": "项目 ID 与部署空间 ID 填一个即可；模型名以 deployment/ 开头时都不用填。",
   "paramNotes.region": "使用 AWS 凭据，且地址不是 AWS 官方域名时必填。模型名是带区域的 ARN 时，Bedrock 和 AgentCore 不用填。",
+  "paramNotes.nvcf_function_id": "使用 NVIDIA 托管地址 grpc.nvcf.nvidia.com 时必填。",
   "paramNotes.vector_bucket_name": "向量库 ID 没有写成“桶名:索引名”时必填。",
   "paramNotes.gcs_bucket": "使用文件、批处理或微调时必填。",
   "paramNotes.vector_store_id": "登记向量库或知识库时必填。",

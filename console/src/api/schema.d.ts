@@ -10368,6 +10368,27 @@ export interface components {
             name?: string | null;
             role_sync?: string | null;
         };
+        /** @description One of the addresses a vendor publishes. */
+        ProviderRegionView: {
+            /**
+             * @description A `{placeholder}` stands for what differs between the vendor's customers and is replaced
+             *     before the address is saved.
+             */
+            base_url: string;
+            /** @description The vendor's id for it, or one of the gateway's own where the vendor has none. */
+            id: string;
+            name: string;
+        };
+        /** @description What is known of the end of a vendor's service. */
+        ProviderRetirementView: {
+            /** @enum {string} */
+            kind: "announced";
+            on?: string | null;
+        } | {
+            checked: string;
+            /** @enum {string} */
+            kind: "unreachable";
+        };
         /** @description A provider of the gateway and the names that stand for it. */
         ProviderView: {
             aliases: string[];
@@ -10384,6 +10405,12 @@ export interface components {
             /** @description The name its vendor goes by. */
             display_name: string;
             id: string;
+            /**
+             * @description The addresses its vendor publishes, for a deployment to choose one of; none where it
+             *     publishes a single one or none at all.
+             */
+            regions: components["schemas"]["ProviderRegionView"][];
+            retirement?: components["schemas"]["ProviderRetirementView"] | null;
         };
         ProvidersReply: {
             providers: components["schemas"]["ProviderView"][];

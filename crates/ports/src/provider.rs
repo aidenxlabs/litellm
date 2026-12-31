@@ -659,6 +659,27 @@ pub struct ProviderOffer {
     pub base_url: Option<String>,
 }
 
+/// One of the addresses a vendor publishes for its API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderRegion {
+    /// The vendor's id for it, or one of the gateway's own where the vendor has none.
+    pub id: String,
+    /// The vendor's name for it.
+    pub name: String,
+    /// As the adapter joins its paths to it. A `{placeholder}` stands for what differs between the
+    /// vendor's customers.
+    pub base_url: String,
+}
+
+/// What is known of the end of a vendor's service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retirement {
+    /// The vendor said that it ends the service, `on` a day it may not have named.
+    Announced { on: Option<jiff::civil::Date> },
+    /// The service did not answer when it was `checked`; the vendor announced nothing.
+    Unreachable { checked: jiff::civil::Date },
+}
+
 /// The values a vendor takes for fields of a credential payload, by the name of the field.
 pub type PayloadChoices = &'static [(&'static str, &'static [&'static str])];
 
@@ -783,6 +804,17 @@ pub trait Provider: Send + Sync {
             display_name: self.id().0,
             base_url: None,
         }
+    }
+
+    /// The addresses the vendor publishes, for a deployment to choose one of; empty where it
+    /// publishes a single one or none at all.
+    fn regions(&self) -> Vec<ProviderRegion> {
+        Vec::new()
+    }
+
+    /// What is known of the end of the service; `None` for one that is offered.
+    fn retirement(&self) -> Option<Retirement> {
+        None
     }
 
     /// The client keys outside a protocol type's own fields that this adapter takes in a
@@ -2002,6 +2034,14 @@ impl Provider for JoinedProvider {
 
     fn offer(&self) -> ProviderOffer {
         self.base.offer()
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        self.base.regions()
+    }
+
+    fn retirement(&self) -> Option<Retirement> {
+        self.base.retirement()
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

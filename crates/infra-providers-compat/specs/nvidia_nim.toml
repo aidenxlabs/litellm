@@ -11,6 +11,16 @@ trust = "builtin"
 base_url = "https://integrate.api.nvidia.com/v1"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "default"
+name = "Default"
+base_url = "https://integrate.api.nvidia.com/v1"
+
+[[endpoint.regions]]
+id = "rerank"
+name = "Hosted reranking"
+base_url = "https://ai.api.nvidia.com"
+
 [endpoint.paths]
 chat = "/chat/completions"
 embeddings = "/embeddings"

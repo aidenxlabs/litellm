@@ -61,6 +61,8 @@ use crate::rest::{
 };
 
 pub const PROVIDER_ID: &str = "scaledown";
+/// The address every customer of the vendor calls.
+const API_BASE: &str = "https://api.scaledown.ai";
 /// The most entities one extraction schema expands to.
 pub const MAX_ENTITIES: usize = 1000;
 /// The most `$ref`s and nullable branches followed in a row.
@@ -752,6 +754,10 @@ impl Backend for ScaleDown {
 
     fn display_name(&self) -> &'static str {
         "ScaleDown"
+    }
+
+    fn public_address(&self) -> Option<&'static str> {
+        Some(API_BASE)
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

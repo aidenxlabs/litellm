@@ -19,7 +19,9 @@ use litellm_util::secret::SecretValue;
 use url::Url;
 
 use crate::config::DeploymentRow;
-use crate::provider::{CallerCredential, CredentialOffer, DeploymentField};
+use crate::provider::{
+    CallerCredential, CredentialOffer, DeploymentField, ProviderRegion, Retirement,
+};
 use crate::tenancy::AuditEntry;
 
 /// A stored, non-deleted model group with every setting decoded into its domain type.
@@ -341,6 +343,9 @@ pub struct ProviderEntry {
     pub deployment_fields: Vec<DeploymentField>,
     /// Whose credential its calls are made with.
     pub caller_credential: CallerCredential,
+    /// The addresses its vendor publishes, for a deployment to choose one of.
+    pub regions: Vec<ProviderRegion>,
+    pub retirement: Option<Retirement>,
 }
 
 /// What the management API knows of the adapters: which provider a name stands for, what its

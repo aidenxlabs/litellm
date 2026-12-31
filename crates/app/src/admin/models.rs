@@ -40,7 +40,8 @@ use litellm_ports::clock::IdGen;
 pub use litellm_ports::config::DeploymentRow;
 use litellm_ports::platform::{AgentOutbound, NetworkScope, OutboundCall, OutboundFailure};
 pub use litellm_ports::provider::{
-    CallerCredential, CredentialOffer, DeploymentField, Need, ParamInput,
+    CallerCredential, CredentialOffer, DeploymentField, Need, ParamInput, ProviderRegion,
+    Retirement,
 };
 use litellm_ports::provider::{DeploymentView, ProviderId, ProviderPorts, ProviderRegistry};
 use litellm_ports::tenancy::{Actor, TenancyRepo};
@@ -1481,6 +1482,8 @@ impl ProviderDirectory for RegistryDirectory {
                     credentials: provider.credentials(),
                     deployment_fields: provider.deployment_fields(),
                     caller_credential: provider.caller_credential(),
+                    regions: provider.regions(),
+                    retirement: provider.retirement(),
                 })
             })
             .collect()

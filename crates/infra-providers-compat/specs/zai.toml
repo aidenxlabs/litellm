@@ -13,6 +13,16 @@ trust = "builtin"
 base_url = "https://api.z.ai/api/paas/v4"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "general"
+name = "General"
+base_url = "https://api.z.ai/api/paas/v4"
+
+[[endpoint.regions]]
+id = "coding-plan"
+name = "GLM Coding Plan"
+base_url = "https://api.z.ai/api/coding/paas/v4"
+
 [endpoint.paths]
 chat = "/chat/completions"
 

@@ -29,8 +29,8 @@ use http::Method;
 use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_ports::provider::{
-    CredentialOffer, DeploymentField, DeploymentView, Need, ResolvedCredentials, UpstreamError,
-    blank_param,
+    CredentialOffer, DeploymentField, DeploymentView, Need, ProviderRegion, ResolvedCredentials,
+    UpstreamError, blank_param,
 };
 use litellm_util::secret::SecretValue;
 use serde_json::{Map, Value, json};
@@ -192,6 +192,14 @@ impl Backend for Sagemaker {
 
     fn display_name(&self) -> &'static str {
         "Amazon SageMaker"
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        vec![ProviderRegion {
+            id: "regional".to_owned(),
+            name: "Regional".to_owned(),
+            base_url: "https://runtime.sagemaker.{region}.amazonaws.com".to_owned(),
+        }]
     }
 
     fn credentials_for(&self, _: &SecretValue) -> Option<ResolvedCredentials> {

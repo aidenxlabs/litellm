@@ -80,12 +80,15 @@ use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, CredentialOffer,
     DeploymentField, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest, Need, Outcome,
     ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
-    ResolvedCredentials, ResponsesProvider, TokenSourceError, UpstreamError, upstream_model_of,
+    ProviderRegion, ResolvedCredentials, ResponsesProvider, TokenSourceError, UpstreamError,
+    upstream_model_of,
 };
 use litellm_protocol::{Extra, chat, responses};
 use litellm_util::secret::SecretValue;
 use serde_json::{Map, Value, json};
 use url::Url;
+
+use crate::{FOUNDRY_SUFFIX, PROJECT_ROUTE};
 
 pub const PROVIDER_ID: &str = "azure_ai_agents";
 /// The name the reference and the provider ledger give the provider.
@@ -642,6 +645,15 @@ fn responses_credentials(
     })
 }
 
+/// The address of a Foundry project, which the agents and the grounding search are called in.
+pub(crate) fn projects() -> Vec<ProviderRegion> {
+    vec![ProviderRegion {
+        id: "project".to_owned(),
+        name: "Foundry project".to_owned(),
+        base_url: format!("https://{{resource}}{FOUNDRY_SUFFIX}{PROJECT_ROUTE}{{project}}"),
+    }]
+}
+
 impl Provider for AzureAiAgentsAdapter {
     fn credentials(&self) -> Vec<CredentialOffer> {
         vec![
@@ -663,6 +675,10 @@ impl Provider for AzureAiAgentsAdapter {
             display_name: "Azure AI Foundry agents".to_owned(),
             base_url: None,
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        projects()
     }
 
     /// A key is the Azure AD token the reference takes as `api_key`, sent as a bearer token.

@@ -36,8 +36,8 @@ use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CompletionProvider, CostBoundProvider,
     CredentialOffer, DeploymentField, DeploymentView, EmbeddingsProvider, FrozenBody,
     FrozenRequest, Outcome, ParamMatrix, PriceLookup, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderOffer, ProviderPorts, ResolvedCredentials, UpstreamError, blank_required,
-    upstream_model_of,
+    ProviderOffer, ProviderPorts, ProviderRegion, ResolvedCredentials, Retirement, UpstreamError,
+    blank_required, upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, chat, completions, embeddings};
 use litellm_util::secret::SecretValue;
@@ -531,6 +531,16 @@ pub trait Backend: Send + Sync {
 
     /// The address every customer of the vendor calls; `None` when each one has its own.
     fn public_address(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// [`Provider::regions`].
+    fn regions(&self) -> Vec<ProviderRegion> {
+        Vec::new()
+    }
+
+    /// [`Provider::retirement`].
+    fn retirement(&self) -> Option<Retirement> {
         None
     }
 
@@ -1262,6 +1272,14 @@ impl Provider for PromptAdapter {
             display_name: self.backend.display_name().to_owned(),
             base_url: self.backend.public_address().map(str::to_owned),
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        self.backend.regions()
+    }
+
+    fn retirement(&self) -> Option<Retirement> {
+        self.backend.retirement()
     }
 
     /// An embeddings call takes the keys the backend declares for the model (user ruling 122);

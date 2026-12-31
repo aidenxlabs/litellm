@@ -11,6 +11,16 @@ trust = "builtin"
 base_url = "https://api.typesafe.ai"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "automatic"
+name = "Automatic"
+base_url = "https://api.typesafe.ai"
+
+[[endpoint.regions]]
+id = "us"
+name = "United States only"
+base_url = "https://api.us.typesafe.ai"
+
 [endpoint.paths]
 decisions = "/v1/systemone"
 

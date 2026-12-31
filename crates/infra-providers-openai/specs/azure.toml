@@ -32,6 +32,11 @@ trust = "builtin"
 base_url = "https://resource-name.openai.azure.com"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "resource"
+name = "Azure OpenAI resource"
+base_url = "https://{resource}.openai.azure.com"
+
 [endpoint.paths]
 chat = "/chat/completions"
 responses = "/responses"

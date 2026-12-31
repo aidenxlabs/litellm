@@ -6,6 +6,7 @@ use std::fmt;
 
 use crate::error::ErrorRule;
 use globset::GlobMatcher;
+use jiff::civil::Date;
 use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::policy::DeploymentParams;
 use litellm_domain::usage::UsageSource;
@@ -58,6 +59,8 @@ pub struct ProviderSpec {
     pub model_listing: ModelListingSpec,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub services: BTreeMap<SpecService, ServiceSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement: Option<RetirementSpec>,
 }
 
 impl ProviderSpec {
@@ -121,6 +124,34 @@ pub struct EndpointSpec {
     pub query: BTreeMap<String, String>,
     #[serde(default)]
     pub paths: EndpointPaths,
+    /// The addresses the vendor publishes, for a deployment to choose one of. `base_url`, where the
+    /// spec has one, is among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<RegionSpec>,
+}
+
+/// One of `endpoint.regions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionSpec {
+    /// The vendor's id for it, or one of the spec's own where the vendor has none.
+    pub id: String,
+    pub name: String,
+    /// A `{placeholder}` stands for what differs between the vendor's customers.
+    pub base_url: String,
+}
+
+/// What is known of the end of the vendor's service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RetirementSpec {
+    /// The vendor said that it ends the service, on `date` if it named the day.
+    Announced {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<Date>,
+    },
+    /// The service did not answer on `date`; the vendor announced nothing.
+    Unreachable { date: Date },
 }
 
 /// Paths relative to `base_url`; an undeclared protocol uses the OpenAI default path.
@@ -1654,6 +1685,20 @@ pub enum SpecError {
     HostRootWithoutProtocol(SpecProtocol),
     #[error("`{0}` has a placeholder other than `{{key}}` in auth.format")]
     Placeholder(String),
+    #[error("endpoint.regions needs base_url_override `deployment` or `required`")]
+    RegionsWithoutOverride,
+    #[error("endpoint.regions[{0}] has an empty id or name")]
+    UnnamedRegion(usize),
+    #[error("endpoint.regions has the id `{0}` twice")]
+    DuplicateRegionId(String),
+    #[error("endpoint.regions has the address of `{0}` twice")]
+    DuplicateRegionAddress(String),
+    #[error("`{0}` has a brace that is not of a `{{placeholder}}` of lower-case letters and `_`")]
+    RegionPlaceholder(String),
+    #[error("`{0}` must be an https address without an account, a query or a fragment")]
+    InvalidRegionAddress(String),
+    #[error("endpoint.base_url is none of endpoint.regions")]
+    BaseUrlNotInRegions,
     // Rule 3: auth.
     #[error("header `{0}` is set twice")]
     DuplicateHeader(String),

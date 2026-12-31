@@ -102,6 +102,8 @@ impl ProviderDirectory for Directory {
                 credentials: vec![CredentialOffer::of(CredentialKind::ApiKey)],
                 deployment_fields: Vec::new(),
                 caller_credential: CallerCredential::Deployment,
+                regions: Vec::new(),
+                retirement: None,
             },
             ProviderEntry {
                 id: "openai".to_owned(),
@@ -111,6 +113,8 @@ impl ProviderDirectory for Directory {
                 credentials: vec![CredentialOffer::of(CredentialKind::ApiKey)],
                 deployment_fields: Vec::new(),
                 caller_credential: CallerCredential::Deployment,
+                regions: Vec::new(),
+                retirement: None,
             },
         ]
     }

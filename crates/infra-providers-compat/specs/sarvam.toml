@@ -1,4 +1,4 @@
-# Sarvam (plan P5 Task 29, n restricted by E-P5E-5). Evidence: https://docs.sarvam.ai/api-reference-docs/chat/completions (checked 2026-11-14, doc, not recorded) for the path, the parameters and the n limit, and the reference litellm/llms/openai_like/providers.json for the base URL, the api-subscription-key header and the max_completion_tokens rename.
+# Sarvam (plan P5 Task 29, n restricted by E-P5E-5). Evidence: https://docs.sarvam.ai/api-reference-docs/chat/completions (checked 2026-11-14, doc, not recorded) for the path, the parameters and the n limit, and the reference litellm/llms/openai_like/providers.json for the api-subscription-key header and the max_completion_tokens rename. The default base is /v2, the current chat API (https://docs.sarvam.ai/api-reference/chat/chat-completions-v2.md, read 2026-12-31, which lists every parameter declared here); the vendor marks /v1 as legacy.
 # The page lists Authorization: Bearer and api-subscription-key and marks the second optional: the declared one is the reference's api-subscription-key. n is documented as 1 only, a larger value is a 400 upstream, so only 1 is accepted here. The page does not say whether streamed responses carry usage: estimated until recorded. No model listing path is documented.
 # Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence standard: true only where the vendor states generation stops at the cap (finish_reason "length" or a hard ceiling) and, when max_completion_tokens is renamed to max_tokens, that the cap also bounds reasoning; evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): R2 = https://docs.sarvam.ai/api-reference/chat/chat-completions-v1.md. max_tokens: "The maximum number of tokens that can be generated in the chat completion."; finish_reason: "`length` if the maximum number of tokens specified in the request was reached" [R2]. The v1 page does not say reasoning tokens count toward max_tokens (only the v2 endpoint does) and this spec renames max_completion_tokens to max_tokens, so output_cap_enforced stays false (matrix unverified for reasoning).
 schema_version = 1
@@ -8,8 +8,18 @@ family = "compat_config"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://api.sarvam.ai/v1"
+base_url = "https://api.sarvam.ai/v2"
 base_url_override = "deployment"
+
+[[endpoint.regions]]
+id = "v2"
+name = "API v2"
+base_url = "https://api.sarvam.ai/v2"
+
+[[endpoint.regions]]
+id = "v1"
+name = "API v1"
+base_url = "https://api.sarvam.ai/v1"
 
 [endpoint.paths]
 chat = "/chat/completions"

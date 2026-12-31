@@ -9,7 +9,8 @@ use std::time::Duration;
 use axum::Router;
 use base64::Engine;
 use http::{Method, StatusCode};
-use litellm_api_http::admin::extract::AdminAuthority;
+use litellm_api_http::admin::error::AdminError;
+use litellm_api_http::admin::extract::{AdminAuthority, AdminCaller};
 use litellm_api_http::session::PublicEdge;
 use litellm_app::UlidGen;
 use litellm_app::admin::credentials::CredentialsAdmin;
@@ -20,9 +21,10 @@ use litellm_app::admin::routing::RoutingAdmin;
 use litellm_app::admin::settings::SettingsAdmin;
 use litellm_app::admin::tenancy::Tenancy;
 use litellm_app::secrets::{CredentialService, PlaintextCache};
-use litellm_domain::authz::Role;
+use litellm_domain::authz::{Caller, Role, Subject};
 use litellm_domain::cost::catalog::parse_document;
 use litellm_domain::credential::CredentialKind;
+use litellm_domain::ids::UserId;
 use litellm_infra_http::{HttpAgentOutbound, HttpClients, HttpConfig};
 use litellm_infra_postgres::admin_models::PgModelAdminRepo;
 use litellm_infra_postgres::credentials::PgCredentialRepo;
@@ -31,19 +33,22 @@ use litellm_infra_postgres::settings::PgSettingsRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_secrets::KeyRing;
 use litellm_ports::admin::{CatalogModels, ProviderDirectory};
-use litellm_ports::provider::{CredentialOffer, ProviderId};
+use litellm_ports::provider::{
+    CallerCredential, CredentialOffer, ProviderId, ProviderRegion, Retirement,
+};
 use litellm_ports::secrets::{KekId, KekStore};
-use litellm_ports::tenancy::NewOrg;
+use litellm_ports::tenancy::{Actor, NewOrg};
 use litellm_test_suite::http_fixture::HttpFixture;
 use litellm_test_suite::workspace_root;
 use litellm_util::secret::SecretValue;
 use rand::RngCore;
 use rand::rngs::OsRng;
 use serde_json::{Value, json};
+use ulid::Ulid;
 use zeroize::Zeroizing;
 
 use super::admin_identity::{AdminRig, Browser, code};
-use super::{Base, body_bytes};
+use super::{Base, body_bytes, body_json, ctx, edge};
 
 pub(super) mod legacy_routes;
 
@@ -129,6 +134,16 @@ fn key_ring() -> KeyRing {
 
 /// The routes of the model resources over the services of `base`.
 pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge) -> Router {
+    routes_over(base, auth, edge, Arc::new(Directory))
+}
+
+/// [`routes`] with the providers of `directory`.
+fn routes_over<Au: AdminAuthority>(
+    base: &Base,
+    auth: Au,
+    edge: PublicEdge,
+    directory: Arc<dyn ProviderDirectory>,
+) -> Router {
     let tenancy = || Tenancy::new(PgTenancyRepo::new(&base.pools), UlidGen);
     let outbound = Arc::new(HttpAgentOutbound::new(
         Arc::new(HttpClients::new(HttpConfig::default()).unwrap()),
@@ -139,7 +154,7 @@ pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge
             PgModelAdminRepo::new(&base.pools),
             tenancy(),
             UlidGen,
-            Arc::new(Directory),
+            Arc::clone(&directory),
             Arc::new(
                 |_owner: Option<litellm_domain::ids::OrgId>,
                  provider: &str,
@@ -181,7 +196,7 @@ pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge
         PgKekStore::new(&base.pools),
         tenancy(),
         UlidGen,
-        Arc::new(Directory),
+        directory,
     ));
     let routing = Arc::new(RoutingAdmin::new(
         PgModelAdminRepo::new(&base.pools),
@@ -1239,6 +1254,150 @@ async fn meta_providers_say_what_each_ones_credentials_and_deployments_hold() {
             ],
             "delegated_oauth",
         ])
+    );
+}
+
+/// A provider of each kind a form tells apart: one with addresses to choose from, three that end or
+/// have ended and one with nothing to say.
+struct Declared;
+
+impl ProviderDirectory for Declared {
+    fn canonical(&self, _name: &str) -> Option<String> {
+        None
+    }
+
+    fn adapter_max_batch(&self, _deployment: &DeploymentRow) -> Option<u32> {
+        None
+    }
+
+    fn serves_video(&self, _deployment: &DeploymentRow) -> bool {
+        false
+    }
+
+    fn credentials(&self, _provider: &str) -> Vec<CredentialOffer> {
+        Vec::new()
+    }
+
+    fn missing_fields(
+        &self,
+        _deployment: &DeploymentRow,
+        _credential: Option<CredentialKind>,
+    ) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    fn providers(&self) -> Vec<ProviderEntry> {
+        let entry = |id: &str, regions: Vec<ProviderRegion>, retirement| ProviderEntry {
+            id: id.to_owned(),
+            display_name: id.to_uppercase(),
+            base_url: None,
+            aliases: Vec::new(),
+            credentials: Vec::new(),
+            deployment_fields: Vec::new(),
+            caller_credential: CallerCredential::Deployment,
+            regions,
+            retirement,
+        };
+        let region = |id: &str, name: &str, base_url: &str| ProviderRegion {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            base_url: base_url.to_owned(),
+        };
+        let day = jiff::civil::date;
+        vec![
+            entry(
+                "placed",
+                vec![
+                    region(
+                        "us-east-1",
+                        "US (Virginia)",
+                        "https://{workspace_id}.us-east-1.placed.test/v1",
+                    ),
+                    region("singapore", "Singapore", "https://sg.placed.test/v1"),
+                ],
+                None,
+            ),
+            entry(
+                "ended",
+                Vec::new(),
+                Some(Retirement::Announced {
+                    on: Some(day(2026, 7, 30)),
+                }),
+            ),
+            entry(
+                "ending",
+                Vec::new(),
+                Some(Retirement::Announced { on: None }),
+            ),
+            entry(
+                "silent",
+                Vec::new(),
+                Some(Retirement::Unreachable {
+                    checked: day(2026, 12, 30),
+                }),
+            ),
+            entry("plain", Vec::new(), None),
+        ]
+    }
+}
+
+#[derive(Clone)]
+struct SignedIn;
+
+impl AdminAuthority for SignedIn {
+    async fn authenticate(&self, _: &http::request::Parts) -> Result<AdminCaller, AdminError> {
+        Ok(AdminCaller {
+            actor: Actor {
+                subject: Subject {
+                    caller: Caller::Session {
+                        user: UserId::new(Ulid::new()),
+                    },
+                    grants: Vec::new(),
+                },
+                audit_id: "test".to_owned(),
+            },
+            ctx: ctx(),
+        })
+    }
+}
+
+/// A form has the addresses to choose from and what to warn of without asking anywhere else.
+#[tokio::test]
+async fn meta_providers_say_where_each_one_is_and_whether_it_ends() {
+    let base = Base::new("models_http_regions").await;
+    let app = routes_over(&base, SignedIn, edge(&[], false, None), Arc::new(Declared));
+    let reply = super::Req::get("/admin/v1/meta/providers").send(&app).await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let provider = |id: &str, regions: Value, retirement: Value| {
+        json!({
+            "id": id,
+            "display_name": id.to_uppercase(),
+            "base_url": null,
+            "aliases": [],
+            "credentials": [],
+            "deployment_fields": [],
+            "caller_credential": "deployment",
+            "regions": regions,
+            "retirement": retirement,
+        })
+    };
+    let placed = json!([
+        {
+            "id": "us-east-1",
+            "name": "US (Virginia)",
+            "base_url": "https://{workspace_id}.us-east-1.placed.test/v1",
+        },
+        {"id": "singapore", "name": "Singapore", "base_url": "https://sg.placed.test/v1"},
+    ]);
+    assert_eq!(
+        body_json(reply).await,
+        json!({"providers": [
+            provider("placed", placed, Value::Null),
+            provider("ended", json!([]), json!({"kind": "announced", "on": "2026-07-30"})),
+            provider("ending", json!([]), json!({"kind": "announced", "on": null})),
+            provider("silent", json!([]), json!({"kind": "unreachable", "checked": "2026-12-30"})),
+            provider("plain", json!([]), Value::Null),
+        ]})
     );
 }
 

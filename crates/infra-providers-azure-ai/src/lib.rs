@@ -33,8 +33,9 @@ use litellm_ports::provider::{
     CountTokensProvider, CredentialOffer, DeploymentField, DeploymentView, EmbeddingsProvider,
     FamilyPorts, FrozenRequest, ImageStreamEvent, ImagesProvider, MessagesProvider,
     ModelListingProvider, Need, OcrProvider, PARAM_EMBEDDING_MODEL, Protocol, ProtocolSet,
-    Provider, ProviderId, ProviderOffer, ProviderPorts, RerankProvider, ResolvedCredentials,
-    ResponsesProvider, UnaryResult, Upload, UpstreamError, VectorStoresProvider, upstream_model_of,
+    Provider, ProviderId, ProviderOffer, ProviderPorts, ProviderRegion, RerankProvider,
+    ResolvedCredentials, ResponsesProvider, UnaryResult, Upload, UpstreamError,
+    VectorStoresProvider, upstream_model_of,
 };
 use litellm_protocol::{chat, embeddings, images, messages, ocr, rerank, responses};
 use litellm_util::secret::SecretValue;
@@ -549,6 +550,14 @@ impl Provider for AzureAiAdapter {
             display_name: "Azure AI Foundry".to_owned(),
             base_url: None,
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        vec![ProviderRegion {
+            id: "resource".to_owned(),
+            name: "Microsoft Foundry resource".to_owned(),
+            base_url: format!("https://{{resource}}{FOUNDRY_SUFFIX}"),
+        }]
     }
 
     /// The keys of a protocol are the ones the spec that serves it on this deployment takes

@@ -10,6 +10,31 @@ trust = "builtin"
 base_url = "https://api.voyageai.com/v1"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "voyage"
+name = "Voyage AI"
+base_url = "https://api.voyageai.com/v1"
+
+[[endpoint.regions]]
+id = "atlas"
+name = "MongoDB Atlas"
+base_url = "https://ai.mongodb.com/v1"
+
+[[endpoint.regions]]
+id = "atlas-eu"
+name = "MongoDB Atlas, Europe"
+base_url = "https://eu.ai.mongodb.com/v1"
+
+[[endpoint.regions]]
+id = "atlas-us"
+name = "MongoDB Atlas, United States"
+base_url = "https://us.ai.mongodb.com/v1"
+
+[[endpoint.regions]]
+id = "atlas-aws"
+name = "MongoDB Atlas, AWS"
+base_url = "https://aws.ai.mongodb.com/v1"
+
 [endpoint.paths]
 embeddings = "/embeddings"
 rerank = "/rerank"

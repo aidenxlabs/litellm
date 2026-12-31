@@ -920,6 +920,7 @@
   "paramNotes.project_id": "Enter this or the deployment space ID. Neither is needed for a model whose name starts with deployment/.",
   "paramNotes.space_id": "Enter this or the project ID. Neither is needed for a model whose name starts with deployment/.",
   "paramNotes.region": "Needed with an AWS credential when the address is not one of AWS itself. Bedrock and AgentCore take it from a model named by an ARN with a region.",
+  "paramNotes.nvcf_function_id": "Needed at NVIDIA's hosted address, grpc.nvcf.nvidia.com.",
   "paramNotes.vector_bucket_name": "Needed unless the vector store ID is written as bucket:index.",
   "paramNotes.gcs_bucket": "Needed for files, batches and fine-tuning.",
   "paramNotes.vector_store_id": "Needed to register a vector store or a knowledge base.",
