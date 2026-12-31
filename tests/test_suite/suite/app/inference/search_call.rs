@@ -845,7 +845,7 @@ async fn probing_a_cache_address(case: &str) -> Probing {
     let p = probing(case, Arc::new(NoCredentials)).await;
     p.w.tool("web", PRICED).await;
     // Written past the service, which takes only https addresses.
-    sqlx::query(
+    sqlx::query!(
         "UPDATE search_tools \
          SET params = jsonb_set(params, '{api_base}', '\"redis://cache.example.com\"') \
          WHERE name = 'web'",
