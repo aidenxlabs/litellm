@@ -7,7 +7,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use litellm_domain::authz::{Action, AdminResource};
-use litellm_domain::credential::{CredentialError, CredentialKind};
+use litellm_domain::credential::{CredentialError, CredentialKind, validate_allowed_origins};
 use litellm_domain::ids::{CredentialId, EventId, OrgId};
 use litellm_domain::integrations::binding::origin_matches;
 use litellm_domain::router::policy::Endpoint;
@@ -297,12 +297,21 @@ where
             }
         };
         let base_url = draft.base_url.as_deref().and_then(|raw| {
+            // An address is not held to origins that are refused themselves.
+            let origins: &[String] =
+                match validate_allowed_origins(draft.kind, &draft.allowed_origins) {
+                    Ok(()) => &draft.allowed_origins,
+                    Err(error) => {
+                        fields.fail("allowed_origins", &error.to_string());
+                        &[]
+                    }
+                };
             check_address(
                 raw,
                 // An unknown name is refused above; its address is judged under the name given.
                 provider.as_deref().or(draft.allowed_provider.as_deref()),
                 draft.owner_org.is_none(),
-                &draft.allowed_origins,
+                origins,
             )
             .map_err(|reason| fields.fail("base_url", &reason))
             .ok()

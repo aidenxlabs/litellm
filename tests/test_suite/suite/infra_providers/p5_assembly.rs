@@ -2853,10 +2853,13 @@ async fn a_default_address_makes_the_documented_request_url() {
             })
             .ports();
         }
-        let (model, params): (&str, Pairs) = match *id {
-            "reducto" => ("m", &[("settings_model", "r-1")]),
+        let (model, params): (&str, Pairs) = match (*id, *service) {
+            // These serve no model but the ones they name.
+            ("bespoke", _) => ("nimble", &[]),
+            ("meta_llama", "realtime") => (meta_realtime::MUSE_MODEL, &[]),
+            ("reducto", _) => ("m", &[("settings_model", "r-1")]),
             // The model names the operation.
-            "scaledown" => ("compress", &[]),
+            ("scaledown", _) => ("compress", &[]),
             _ => ("m", &[]),
         };
         let dialed = *service == "realtime";

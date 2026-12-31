@@ -68,7 +68,8 @@ const GPT_IMAGE_PREFIX: &str = "gpt-image";
 const COHERE_RERANK_PREFIX: &str = "cohere-rerank";
 const MISTRAL_OCR_PREFIX: &str = "mistral-document-ai";
 const MICROSOFT_DECISION_PREFIX: &str = "microsoft-decision";
-/// The routes a Foundry base URL may end in; decisions are called at the resource root.
+/// The routes an address may end in where its host is not an official one; decisions are called
+/// without them.
 const DECISIONS_ROUTES: [&str; 4] = ["/openai/v1", "/openai", "/models", "/v1"];
 const VERSION_KEY: &str = "api_version";
 const API_VERSION_PARAM: &str = "api-version";
@@ -239,9 +240,9 @@ pub fn claude_credentials(credentials: &ResolvedCredentials) -> Option<ResolvedC
 
 /// Where the OpenAI shape is called at `base`, and the `api-version` it is sent with when the
 /// deployment names none. A Foundry resource takes it at `/models`, or at `/openai/v1` when the
-/// address ends there; that route needs no version. The other official hosts take it at
-/// `/openai/v1`, or at the address itself when it is their `/models` or one of their deployments.
-/// Any other host takes it at the address itself.
+/// address ends there or names a path below it; that route needs no version. The other official
+/// hosts take it at `/openai/v1`, or at the address itself when it is their `/models` or one of
+/// their deployments. Any other host takes it at the address itself.
 fn chat_route(base: &Url) -> (Url, Option<&'static str>) {
     let Some(mut url) = openai_v1_root(base) else {
         return (base.clone(), None);
@@ -251,7 +252,8 @@ fn chat_route(base: &Url) -> (Url, Option<&'static str>) {
     let names_deployment = path
         .strip_prefix(DEPLOYMENTS_ROUTE)
         .is_some_and(|name| !name.is_empty() && !name.contains('/'));
-    if foundry && !path.ends_with(OPENAI_V1_ROUTE) {
+    let names_v1 = path.ends_with(OPENAI_V1_ROUTE) || path.contains(&format!("{OPENAI_V1_ROUTE}/"));
+    if foundry && !names_v1 {
         url.set_path(MODELS_ROUTE);
         (url, Some(DEFAULT_API_VERSION))
     } else if !foundry && (path == MODELS_ROUTE || names_deployment) {

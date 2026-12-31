@@ -779,7 +779,7 @@ fn policy_error_messages_name_the_offending_setting() {
         ),
         (
             PolicyError::InternalAddress,
-            "an organization deployment must not target an internal address or localhost",
+            "an organization must not target an internal address or localhost",
         ),
         (
             PolicyError::HeaderName("X-A".to_owned()),

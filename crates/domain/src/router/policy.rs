@@ -204,7 +204,7 @@ pub enum PolicyError {
     K8sNoCidrs,
     #[error("a k8s service endpoint is only allowed on a global deployment")]
     K8sPrivate,
-    #[error("an organization deployment must not target an internal address or localhost")]
+    #[error("an organization must not target an internal address or localhost")]
     InternalAddress,
     #[error("forward_headers entry `{0}` is not a lowercase header name")]
     HeaderName(String),

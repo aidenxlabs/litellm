@@ -839,6 +839,52 @@ async fn an_org_private_tool_that_falls_back_to_an_internal_default_base_fails_t
     p.w.rig.close().await;
 }
 
+/// [`probing`] with the tool `web`, whose stored address is one of a cache: well formed for a
+/// deployment, but no search provider is reached at one.
+async fn probing_a_cache_address(case: &str) -> Probing {
+    let p = probing(case, Arc::new(NoCredentials)).await;
+    p.w.tool("web", PRICED).await;
+    // Written past the service, which takes only https addresses.
+    sqlx::query(
+        "UPDATE search_tools \
+         SET params = jsonb_set(params, '{api_base}', '\"redis://cache.example.com\"') \
+         WHERE name = 'web'",
+    )
+    .execute(p.w.rig.pg())
+    .await
+    .unwrap();
+    p
+}
+
+#[tokio::test]
+async fn a_tool_at_the_address_of_a_cache_fails_the_base_url_check() {
+    let p = probing_a_cache_address("search_probe_cache").await;
+    let id = tool_id(&p.w, "web").await;
+    let report = p.probe.probe(&p.w.org_admin, id).await.unwrap();
+    assert_eq!(
+        report,
+        ProbeReport::Failed {
+            check: ProbeCheck::BaseUrl
+        }
+    );
+    p.w.rig.close().await;
+}
+
+#[tokio::test]
+async fn a_tool_at_the_address_of_a_cache_is_not_called() {
+    let p = probing_a_cache_address("search_call_cache").await;
+    let refused =
+        p.w.search(Some("web"), json!({"query": "a"}), &p.w.principal)
+            .await
+            .unwrap_err();
+    assert!(
+        matches!(refused, AppError::Internal("search is unavailable")),
+        "{refused:?}"
+    );
+    assert!(p.w.settled().is_empty(), "nothing was reserved or settled");
+    p.w.rig.close().await;
+}
+
 #[tokio::test]
 async fn a_provider_margin_prices_the_search_bound_and_settlement() {
     let w = world("search_margin", Some(2)).await;

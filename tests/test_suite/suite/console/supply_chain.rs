@@ -422,10 +422,8 @@ fn build_output_has_no_inline_script_and_no_absolute_external_url() {
         let bytes = std::fs::read(&path).unwrap();
         let text = String::from_utf8_lossy(&bytes);
         for (at, _) in text.match_indices("://") {
-            let start = text[..at]
-                .rfind(|c: char| !c.is_ascii_alphabetic())
-                .map_or(0, |i| i + 1);
-            let scheme = &text[start..at];
+            let before = text[..at].trim_end_matches(|c: char| c.is_ascii_alphabetic());
+            let scheme = &text[before.len()..at];
             if scheme != "http" && scheme != "https" {
                 continue;
             }

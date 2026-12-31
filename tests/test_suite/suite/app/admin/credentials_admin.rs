@@ -793,6 +793,57 @@ fn addressed(
     }
 }
 
+/// Origins that are wrong themselves are what the caller has to correct first; the address is not
+/// blamed for standing outside them, and one that is wrong on its own is still named.
+#[tokio::test]
+async fn origins_that_are_wrong_are_named_before_the_address() {
+    let rig = Rig::of_the_server("credentials_origins_first").await;
+    let cases: [(&str, &[&str]); 2] = [
+        ("https://api.example.com/v1", &["allowed_origins"]),
+        ("ftp://api.example.com", &["allowed_origins", "base_url"]),
+    ];
+    for (address, named) in cases {
+        let failure = rig
+            .credentials
+            .create(
+                &rig.admin_a,
+                addressed(
+                    rig.org_a,
+                    "refused",
+                    "openai",
+                    &["https://api.example.com/v1"],
+                    address,
+                ),
+            )
+            .await
+            .expect_err(address);
+        assert_eq!(refused(&failure), named, "{address}");
+    }
+}
+
+#[tokio::test]
+async fn an_internal_address_is_refused_in_the_words_of_an_organization() {
+    let rig = Rig::of_the_server("credentials_internal_address").await;
+    let failure = rig
+        .credentials
+        .create(
+            &rig.admin_a,
+            addressed(rig.org_a, "internal", "openai", &[], "http://10.0.0.1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure,
+        AdminFailure::Validation {
+            fields: vec![FieldError {
+                path: "base_url".to_owned(),
+                reason: "an organization must not target an internal address or localhost"
+                    .to_owned(),
+            }]
+        }
+    );
+}
+
 #[tokio::test]
 async fn a_scheme_belongs_to_its_provider() {
     let rig = Rig::of_the_server("credentials_scheme").await;

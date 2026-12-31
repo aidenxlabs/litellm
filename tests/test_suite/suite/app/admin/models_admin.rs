@@ -1853,7 +1853,7 @@ async fn an_organization_cannot_name_an_internal_cache() {
         assert_eq!(paths(&failure), ["endpoint"], "{refused}");
         assert_eq!(
             reasons(&failure),
-            ["an organization deployment must not target an internal address or localhost"],
+            ["an organization must not target an internal address or localhost"],
             "{refused}"
         );
     }

@@ -2075,8 +2075,8 @@ impl Provider for CompatAdapter {
         ProviderId(self.upstream.spec.spec().id.clone())
     }
 
-    /// An address the listed ones hold only as a template is of a single customer, so it is not
-    /// offered to the others.
+    /// An address the listed ones hold only as a template is not the one every customer calls, so
+    /// it is not offered.
     fn offer(&self) -> ProviderOffer {
         let compiled = &self.upstream.spec;
         let spec = compiled.spec();

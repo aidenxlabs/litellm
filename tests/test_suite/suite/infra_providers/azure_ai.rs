@@ -631,6 +631,26 @@ fn foundry_hosts_get_the_models_route_the_api_version_and_the_api_key_header() {
     assert_eq!(base.path(), "/models");
     assert_eq!(base.query(), Some("api-version=2025-01-01"));
 
+    // `/openai/v1` is told wherever the path has it, whole.
+    for (path, route) in [
+        ("team/openai/v1", "/openai/v1"),
+        ("team/openai/v1/chat/completions", "/openai/v1"),
+        ("openai/v1beta", "/models"),
+    ] {
+        let pasted = foundry.join(path).unwrap();
+        let row = deployment_row(
+            "azure_ai",
+            pasted.as_str(),
+            GPT,
+            DeploymentParams::default(),
+        );
+        assert_eq!(
+            chat_base(&deployment_view(&row, &pasted)).path(),
+            route,
+            "{path}"
+        );
+    }
+
     let serverless = Url::parse("https://x.eastus2.models.ai.azure.com").unwrap();
     let row = deployment_row(
         "azure_ai",
@@ -700,6 +720,8 @@ fn an_azure_ad_token_is_pinned_to_azure_hosts_over_https() {
     for refused in [
         "http://res.services.ai.azure.com",
         "https://services.ai.azure.com.evil.example",
+        "https://res.services.ai.azure.com.evil.example",
+        "https://res.openai.azure.com.evil.example/openai",
         "https://evil.example/.services.ai.azure.com",
         "https://res.blob.core.windows.net",
         "https://127.0.0.1",

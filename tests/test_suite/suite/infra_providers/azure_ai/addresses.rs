@@ -33,18 +33,20 @@ const OFFICIAL: &[&str] = &[FOUNDRY, OPENAI, COGNITIVE];
 const NOT_FOUNDRY: &[&str] = &[OPENAI, COGNITIVE];
 const EVERY_HOST: &[&str] = &[FOUNDRY, OPENAI, COGNITIVE, GATEWAY];
 
-const PASTED: [&str; 11] = [
+const PASTED: [&str; 13] = [
     "",
     "/",
     "/openai",
     "/openai/v1",
     "/openai/v1/",
+    "/openai/v1/chat/completions",
     "/openai/deployments/gpt-5",
     "/openai/deployments/gpt-5/chat/completions",
     "/models",
     "/anthropic",
     "/api/projects/demo",
     "/api/projects/demo/openai/v1",
+    "/api/projects/demo/openai/v1/chat/completions",
 ];
 const API_VERSION: &str = "2024-10-21";
 
@@ -180,6 +182,7 @@ const AT_THE_ROOT: &[Start] = &[
     ("/openai", ""),
     ("/openai/v1", ""),
     ("/openai/v1/", ""),
+    ("/openai/v1/chat/completions", ""),
     ("/openai/deployments/gpt-5", ""),
     ("/openai/deployments/gpt-5/chat/completions", ""),
     ("/models", ""),
@@ -188,10 +191,15 @@ const AT_THE_ROOT: &[Start] = &[
 const PROJECT_AT_THE_ROOT: &[Start] = &[
     ("/api/projects/demo", ""),
     ("/api/projects/demo/openai/v1", ""),
+    ("/api/projects/demo/openai/v1/chat/completions", ""),
 ];
 const AT_THE_PROJECT: &[Start] = &[
     ("/api/projects/demo", "/api/projects/demo"),
     ("/api/projects/demo/openai/v1", "/api/projects/demo"),
+    (
+        "/api/projects/demo/openai/v1/chat/completions",
+        "/api/projects/demo",
+    ),
 ];
 const AS_PASTED: &[Start] = &[
     ("", ""),
@@ -199,6 +207,7 @@ const AS_PASTED: &[Start] = &[
     ("/openai", "/openai"),
     ("/openai/v1", "/openai/v1"),
     ("/openai/v1/", "/openai/v1"),
+    ("/openai/v1/chat/completions", "/openai/v1/chat/completions"),
     ("/openai/deployments/gpt-5", "/openai/deployments/gpt-5"),
     (
         "/openai/deployments/gpt-5/chat/completions",
@@ -210,6 +219,10 @@ const AS_PASTED: &[Start] = &[
     (
         "/api/projects/demo/openai/v1",
         "/api/projects/demo/openai/v1",
+    ),
+    (
+        "/api/projects/demo/openai/v1/chat/completions",
+        "/api/projects/demo/openai/v1/chat/completions",
     ),
 ];
 
@@ -274,7 +287,12 @@ const GROUPS: &[Group] = &[
         pasted: &[&[
             ("/openai/v1", ""),
             ("/openai/v1/", ""),
+            ("/openai/v1/chat/completions", ""),
             ("/api/projects/demo/openai/v1", "/api/projects/demo"),
+            (
+                "/api/projects/demo/openai/v1/chat/completions",
+                "/api/projects/demo",
+            ),
         ]],
         rows: &[OPENAI_V1],
     },
@@ -288,6 +306,7 @@ const GROUPS: &[Group] = &[
                 ("/openai", ""),
                 ("/openai/v1", ""),
                 ("/openai/v1/", ""),
+                ("/openai/v1/chat/completions", ""),
                 ("/openai/deployments/gpt-5/chat/completions", ""),
                 ("/anthropic", ""),
             ],
@@ -350,6 +369,7 @@ const GROUPS: &[Group] = &[
             ("/openai", "/openai"),
             ("/openai/v1", "/openai/v1"),
             ("/openai/v1/", "/openai/v1"),
+            ("/openai/v1/chat/completions", "/openai/v1/chat/completions"),
             ("/openai/deployments/gpt-5", "/openai/deployments/gpt-5"),
             (
                 "/openai/deployments/gpt-5/chat/completions",
@@ -361,6 +381,10 @@ const GROUPS: &[Group] = &[
             (
                 "/api/projects/demo/openai/v1",
                 "/api/projects/demo/openai/v1",
+            ),
+            (
+                "/api/projects/demo/openai/v1/chat/completions",
+                "/api/projects/demo/openai/v1/chat/completions",
             ),
         ]],
         rows: &[CLAUDE_MESSAGES],
@@ -374,6 +398,7 @@ const GROUPS: &[Group] = &[
             ("/openai", "/openai"),
             ("/openai/v1", "/openai/v1"),
             ("/openai/v1/", "/openai/v1"),
+            ("/openai/v1/chat/completions", "/openai/v1/chat/completions"),
             ("/openai/deployments/gpt-5", "/openai/deployments/gpt-5"),
             (
                 "/openai/deployments/gpt-5/chat/completions",
@@ -385,6 +410,10 @@ const GROUPS: &[Group] = &[
             (
                 "/api/projects/demo/openai/v1",
                 "/api/projects/demo/openai/v1",
+            ),
+            (
+                "/api/projects/demo/openai/v1/chat/completions",
+                "/api/projects/demo/openai/v1/chat/completions",
             ),
         ]],
         rows: &[AI_V1, RESOURCE],
@@ -398,6 +427,7 @@ const GROUPS: &[Group] = &[
             ("/openai", ""),
             ("/openai/v1", ""),
             ("/openai/v1/", ""),
+            ("/openai/v1/chat/completions", "/openai/v1/chat/completions"),
             ("/openai/deployments/gpt-5", "/openai/deployments/gpt-5"),
             (
                 "/openai/deployments/gpt-5/chat/completions",
@@ -407,6 +437,10 @@ const GROUPS: &[Group] = &[
             ("/anthropic", "/anthropic"),
             ("/api/projects/demo", ""),
             ("/api/projects/demo/openai/v1", ""),
+            (
+                "/api/projects/demo/openai/v1/chat/completions",
+                "/api/projects/demo/openai/v1/chat/completions",
+            ),
         ]],
         rows: &[DECISIONS],
     },
@@ -860,11 +894,13 @@ fn an_official_address_is_cut_to_its_resource_or_to_its_project() {
     for address in [
         "https://gw.example.com/azure/api/projects/demo",
         "https://openai.azure.com.example.com/openai",
+        "https://contoso.openai.azure.com.example.com/openai",
         "https://example.com/.openai.azure.com",
         "https://contoso.search.windows.net/indexes",
         "http://127.0.0.1/openai",
     ] {
         assert_eq!(cut(resource_root, address), None, "{address}");
         assert_eq!(cut(openai_v1_root, address), None, "{address}");
+        assert!(!ad_host_allowed(&Url::parse(address).unwrap()), "{address}");
     }
 }

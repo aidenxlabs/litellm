@@ -655,7 +655,7 @@ pub struct ProviderOffer {
     /// The vendor's name for it.
     pub display_name: String,
     /// The address every customer of the vendor calls, as the adapter joins its paths to it. `None`
-    /// where each customer has an address of its own.
+    /// where not every customer calls the same one.
     pub base_url: Option<String>,
 }
 
