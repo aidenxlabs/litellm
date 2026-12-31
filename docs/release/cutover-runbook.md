@@ -123,6 +123,8 @@ In the window:
 
 What the upgrade cannot restore: a membership whose operations were all archived before it stays unknown, and so does its spend by user. The memberships of an account that was merged into another before the upgrade stay with the merged account.
 
+What the upgrade does not work out again: the summaries of the request log that were written before it. In them a request that was let through after midnight is on the day it arrived, audio tokens are missing from the input and the output, and a request does not have the cost of what was charged beside the call itself. The ledger is not affected.
+
 The previous version does not start on the upgraded database. After item 5 the only way back is to restore the backup of item 4 and start the previous version again.
 
 ## After the cut-over

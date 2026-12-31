@@ -2332,9 +2332,15 @@ async fn wait_for_logs(world: &World, sent: &[Sent]) -> Result<(), Vec<String>> 
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
-/// What a page reads of the summary of requests. It has columns for the other tokens too, which none
-/// does.
-const LOG_COLUMNS: [&str; 4] = ["requests", "errors", "duration_ms_sum", "output_tokens"];
+/// What a page reads of the summary of requests, and the input of them, audio and all. It has columns
+/// for the tokens of the cache too, which no page reads.
+const LOG_COLUMNS: [&str; 5] = [
+    "requests",
+    "errors",
+    "duration_ms_sum",
+    "input_tokens",
+    "output_tokens",
+];
 const CALL_COLUMNS: [&str; 3] = ["calls", "errors", "duration_ms_sum"];
 
 /// The summary of requests by day, team, key, provider and status.
@@ -2346,7 +2352,8 @@ async fn request_rollups(conn: &mut PgConnection, names: &Names) -> Vec<Figure> 
     let rows = sqlx::query!(
         r#"SELECT day::text AS "day!", team_id, key_id, provider, http_status,
                   sum(requests)::numeric AS "requests!", sum(errors)::numeric AS "errors!",
-                  sum(duration_ms_sum)::numeric AS "duration!", sum(output_tokens)::numeric AS "output!"
+                  sum(duration_ms_sum)::numeric AS "duration!", sum(input_tokens)::numeric AS "input!",
+                  sum(output_tokens)::numeric AS "output!"
              FROM request_rollups GROUP BY 1, 2, 3, 4, 5"#
     )
     .fetch_all(conn)
@@ -2362,7 +2369,13 @@ async fn request_rollups(conn: &mut PgConnection, names: &Names) -> Vec<Figure> 
             provider,
             status,
         ];
-        let values = [row.requests, row.errors, row.duration, row.output];
+        let values = [
+            row.requests,
+            row.errors,
+            row.duration,
+            row.input,
+            row.output,
+        ];
         cells("F09/request_rollups", &at, &LOG_COLUMNS, &values)
     });
     cells.flatten().collect()
@@ -2420,7 +2433,7 @@ async fn log_rollups(conn: &mut PgConnection, names: &Names) -> Vec<Figure> {
 
 /// What the summaries of requests and of tool calls have to hold for `rows`.
 fn log_rolled_up(rows: &[LogRow]) -> Vec<Figure> {
-    let mut requests: BTreeMap<[String; 5], [Decimal; 4]> = BTreeMap::new();
+    let mut requests: BTreeMap<[String; 5], [Decimal; 5]> = BTreeMap::new();
     let mut calls: BTreeMap<[String; 3], [Decimal; 3]> = BTreeMap::new();
     for row in rows {
         let failed = Decimal::from(u8::from(row.outcome != "success"));
@@ -2434,8 +2447,8 @@ fn log_rolled_up(rows: &[LogRow]) -> Vec<Figure> {
             row.provider.clone().unwrap_or_default(),
             row.status.unwrap_or_default().to_string(),
         ];
-        let [_, output, _, _] = row.tokens.map(Decimal::from);
-        let adds = [Decimal::ONE, failed, took, output];
+        let [input, output, _, _] = row.tokens.map(Decimal::from);
+        let adds = [Decimal::ONE, failed, took, input, output];
         let sum = requests.entry(at).or_default();
         sum.iter_mut().zip(adds).for_each(|(sum, add)| *sum += add);
         if let Some(tool) = &row.tool {
@@ -3529,8 +3542,8 @@ async fn read_pages(
     unaccounted
 }
 
-/// Whoever opens a page asks no model for anything: that leaves no request in the log, whatever
-/// it would have been answered with.
+/// The requests in the log that nobody sent but the pages that were opened, by what they were answered
+/// with. The chat of a member asks the gateway for its models, which is a request like any other.
 fn left_behind(world: &World, log: &Times) -> Vec<Difference> {
     let place = "F16/page/admin/opening every page";
     let [status, column] = ["HTTP status", "Requests left in the log"].map(str::to_owned);
@@ -4232,7 +4245,8 @@ async fn insights(analytics: &PgAnalytics, weekly: bool) -> Vec<Figure> {
     figures.collect()
 }
 
-/// A call that arrives before midnight and is let through after it is one call of one day.
+/// A call that arrives before midnight and is let through after it is one call of one day, the one it
+/// is charged on.
 #[tokio::test]
 async fn a_request_across_midnight_is_on_one_day() {
     let store = Store::open("figures_midnight").await;
@@ -4249,13 +4263,16 @@ async fn a_request_across_midnight_is_on_one_day() {
     let (importer, repo) = (audit(), &store.ledger.repo);
     let done = repo.import_operation(&importer, &settled).await.unwrap();
     assert_eq!(done, ImportOutcome::Imported);
-    let logged = store.call("2026-04-01T23:59:59.9Z", tenant.user);
+    let logged = RequestLogRecord {
+        billed_at: Some(at),
+        ..store.call("2026-04-01T23:59:59.9Z", tenant.user)
+    };
     let (ledger, analytics) = store.log(vec![logged]).await;
 
     let of = |day: &str, column: &str, value: &str| Figure::new("F06/store", &[day], column, value);
     let due = [
-        of("2026-04-01", "requests", "1"),
-        of("2026-04-01", "spend", "0.05"),
+        of("2026-04-02", "requests", "1"),
+        of("2026-04-02", "spend", "0.05"),
     ];
     let found = insights(&analytics, false).await;
     assert_eq!(differences(&due, &found), registered_in_store("F06"));
