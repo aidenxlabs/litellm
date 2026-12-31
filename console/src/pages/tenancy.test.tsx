@@ -1060,8 +1060,8 @@ describe('tenancy', () => {
     await confirm();
     const said = (await within(section).findByText('6 blocked')).closest<HTMLElement>('[role="status"]');
     expect(most).toBe(4);
-    // The button that was used is off now: the focus is at what came of it.
-    expect(said).toHaveFocus();
+    // The button that was used is off now: the focus is at what came of it, a moment after that is there.
+    await waitFor(() => expect(said).toHaveFocus());
     await waitFor(() => expect(within(section).getAllByText(words('blocked'))).toHaveLength(6));
     expect(all).not.toBeChecked();
     expect(together('block')).toBeDisabled();

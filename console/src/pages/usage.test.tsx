@@ -1070,7 +1070,8 @@ describe('usage', () => {
     expect(cellsOf(within(scope).getByRole('table', { name: 'Spend by team' })).map(([name]) => name)).not.toContain('zebra');
     await userEvent.selectOptions(within(scope).getByLabelText('Team'), 'zebra');
     await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$5.00'));
-    expect(cellsOf(within(scope).getByRole('table', { name: 'Spend by model' })).at(-1)?.[0]).toBe('zebra');
+    await userEvent.selectOptions(within(scope).getByLabelText('Split by'), 'Member');
+    expect(cellsOf(await within(scope).findByRole('table', { name: 'Spend by member' })).at(-1)?.[0]).toBe('zebra');
   });
 
   it('pages_usage::a_member_sees_their_own_use', async () => {
