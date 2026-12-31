@@ -108,39 +108,90 @@ The first step does not start on the upgraded database, and the second step does
 
 A credential can now store an upstream address. The version that does this adds one nullable column and one check constraint to `credentials`, so it upgrades the database in place, in one transaction, instead of the backup, rebuild and restore flow of design section 9. It is a maintenance event: the new gateway refuses to start on the old schema, and the previous one on the new schema.
 
-A database still at `3091d1f830931c8bf611fccbd21bb6b254af54855f81bd002e78cf96f80e55f6` runs both scripts in one window, first that of "Schema upgrade that removes the license tables" above with its checks, then this one. The program checked and started is that of this version, so item 3 and the hash in item 9 of that section do not apply, and item 10 there is done with this program.
-
 Before the window, with the gateways running:
 
-1. Confirm the database. Action is `SELECT schema_sha256 FROM schema_meta`. Expected result is `4f13ef8a8cd46faf1062bdf3a6f04a7bcfa43aac1d81f6c8d55f9a4e4a60183f`, or the older value above.
+1. Confirm the database. Action is `SELECT schema_sha256 FROM schema_meta`. Expected result is `4f13ef8a8cd46faf1062bdf3a6f04a7bcfa43aac1d81f6c8d55f9a4e4a60183f`. A database at the older value of "Schema upgrade that removes the license tables" follows "A database that still has the license tables" below.
 2. Confirm the new program. Action is `litellm-server schema-hash`. Expected result is `0e503fb2f1f37636e2213d230f6ba198ca573a26818eca71fbe172b57e5e9941`, the `new_sha256` of the upgrade script. With another value do not open the window: no instance would start after the upgrade.
-3. Check the configuration of every instance with that program. Action is `litellm-server check-config <file>`. Expected result is exit code 0. A seed file with a `valkey` deployment on an `http` or `https` address fails here, and would stop the new gateway from starting: give it a `redis` or `rediss` address first.
-4. Find the search tools that will use a new address, and note the result. Action is the query below; see "What changes for what is already stored" for what to do with each row.
+3. Check the configuration of every instance with that program. Action is `litellm-server check-config <file> --seed <seed file>`, the seed file being the one `[seed] path` of that configuration names; leave `--seed` out only where there is no `[seed] path`. Without `--seed` the seed file is not read, although the program reads and checks it at every start. Expected result is exit code 0. A `valkey` deployment of the seed file on an `http` or `https` address fails here and would stop the new gateway from starting: correct it in a copy, check the copy with `--seed`, and leave the file the instance reads as it is. The previous program does not accept `redis` or `rediss` there, so an instance that restarts before the window, or after going back, would not start.
+4. Find the search tools that will use a new address. Action is the query below. Expected result is a list, noted down and possibly empty; see "What changes for what is already stored" for what to do with each row.
 
 ```sql
 SELECT t.id, t.owner_org, t.name, t.provider, c.name AS credential, c.allowed_origins
   FROM search_tools t
   LEFT JOIN credentials c ON c.id = t.credential_id
- WHERE t.deleted_at IS NULL AND t.provider IN ('nimble', 'xai') AND NOT t.params ? 'api_base'
+ WHERE t.deleted_at IS NULL AND t.provider IN ('nimble', 'xai') AND t.params->>'api_base' IS NULL
  ORDER BY t.provider, t.name, t.id;
+```
+
+5. Find the deployments that have to be corrected by hand. Action is the query below. Expected result is a list, noted down and possibly empty; see "What changes for what is already stored" for what to do with each row.
+
+```sql
+SELECT id, owner_org, provider, upstream_model, endpoint->>'base_url' AS base_url
+  FROM deployments
+ WHERE deleted_at IS NULL
+   AND ((provider = 'gigachat' AND endpoint->>'base_url' LIKE 'https://gigachat.devices.sberbank.ru/%')
+     OR (provider = 'valkey' AND endpoint->>'base_url' ~ '^https?://'))
+ ORDER BY provider, id;
 ```
 
 In the window:
 
-5. Drain and stop every gateway. Expected result is no gateway process and no session named `litellm_...` in `pg_stat_activity`.
-6. Take a full backup and check that it can be listed with `pg_restore --list`. Record the row counts of `credentials` and `deployments`.
-7. Run `psql -X "<database URL>" -f scripts/upgrades/2026-12-30-credential-address.sql`, with `psql` and as this one command only. Expected result is exit code 0. On any error the transaction is rolled back and the database is as it was. The script stops by itself when a gateway is still connected, when the database is at another schema version (a second run included), and when a table stays locked for 10 seconds.
-8. Verify. Expected result is `schema_meta.schema_sha256` equal to the hash of item 2, the row counts of item 6 unchanged, and no row from `SELECT id FROM credentials WHERE base_url IS NOT NULL`.
-9. Start the new program on every instance. Expected result is `GET /health/ready` 200 on every instance.
+6. Drain and stop every gateway. Expected result is no gateway process and no session named `litellm_...` in `pg_stat_activity`.
+7. Take a full backup and check that it can be listed with `pg_restore --list`. Record the row counts of `credentials` and `deployments`.
+8. Run `psql -X "<database URL>" -f scripts/upgrades/2026-12-30-credential-address.sql`, with `psql` and as this one command only. Expected result is exit code 0. On any error the transaction is rolled back and the database is as it was. The script stops by itself when a gateway is still connected, when the database is at another schema version (a second run included), and when a table stays locked for 10 seconds.
+9. Verify. Expected result is `schema_meta.schema_sha256` equal to the hash of item 2, the row counts of item 7 unchanged, and no row from `SELECT id FROM credentials WHERE base_url IS NOT NULL`.
+10. Where item 3 needed a corrected copy of the seed file, keep the original aside and put the copy at `[seed] path`. Expected result is `litellm-server check-config <file> --seed <seed file>` exiting 0 on every instance. A seed file is imported only once: this changes no deployment the database already holds (those are the rows of item 5), and at start the new program logs `seed_ignored_db_initialized` because the file is not the imported one.
+11. Start the new program on every instance. Expected result is `GET /health/ready` 200 on every instance.
 
-The way back, with every gateway stopped, is to restore the backup of item 6, or to run the statements in the header comment of the script, which drop the column and put the old hash back: the stored credential addresses are lost. With the statements, first delete every `valkey` deployment that was saved with a `redis` or `rediss` address after the upgrade: the previous gateway does not load it, and its deployment list fails on it.
+### A database that still has the license tables
+
+A database still at `3091d1f830931c8bf611fccbd21bb6b254af54855f81bd002e78cf96f80e55f6` runs both scripts in one window. The only program started is that of this version, and only one backup is taken, before any script. In this order:
+
+1. Before the window: items 1, 2 and 5 of "Schema upgrade that removes the license tables", then items 2 to 5 above. Item 3 of that section does not apply, and its item 4 is item 3 above.
+2. In the window: items 6 and 7 of that section, recording at item 7 also the row counts of `credentials` and `deployments`.
+3. Item 8 of that section (the first script), then its item 9; the schema hash expected there is `4f13ef8a8cd46faf1062bdf3a6f04a7bcfa43aac1d81f6c8d55f9a4e4a60183f`.
+4. Items 8 to 11 above. Item 10 of that section does not apply.
+
+### Going back
+
+Stop every gateway before any of this.
+
+A database that was at `4f13ef8a…` has two ways back. Take the first one once the new gateway has served traffic: usage, spend records, keys and deployments written since the upgrade stay. Lost are the stored credential addresses and every `valkey` deployment on a `redis` or `rediss` address: those created since the upgrade, and also those that existed before it and were corrected from `http` or `https` afterwards. Create them again after going back, with an `http` or `https` address: the previous program takes no other there, and cannot call such a deployment.
+
+1. Delete the `valkey` deployments saved with a `redis` or `rediss` address. The previous program does not load them, and its deployment list fails on them. Action is the statements below (they write no audit row; before the gateways are stopped the same deployments can instead be deleted in the console). Expected result is one row for each such deployment from the query and the same ids from the update, possibly none; keep the rows of the query to create the deployments again.
+
+```sql
+BEGIN;
+SELECT id, owner_org, model_group_id, upstream_model, credential_id, endpoint->>'base_url' AS base_url
+  FROM deployments
+ WHERE deleted_at IS NULL AND provider = 'valkey' AND endpoint->>'base_url' ~ '^rediss?://'
+ ORDER BY id;
+UPDATE deployments
+   SET deleted_at = now(), updated_at = now(), version = version + 1, credential_id = NULL
+ WHERE deleted_at IS NULL AND provider = 'valkey' AND endpoint->>'base_url' ~ '^rediss?://'
+RETURNING id, owner_org, upstream_model, endpoint->>'base_url' AS base_url;
+UPDATE config_revision SET revision = revision + 1, updated_at = now();
+COMMIT;
+```
+
+2. Run the statements in the header comment of `scripts/upgrades/2026-12-30-credential-address.sql`. Expected result is `schema_meta.schema_sha256` equal to `4f13ef8a…` and no `base_url` column in `credentials`.
+3. Where item 10 replaced the seed file, put the original back. Expected result is the file the previous program started with.
+4. Start the previous program. Expected result is `GET /health/ready` 200 on every instance.
+
+The second way restores the backup. It loses everything written after the backup was taken (usage and spend records, new keys, deployments and every other change), so take it only when the new gateway has taken no traffic or that loss is accepted.
+
+1. Restore the backup of item 7 into an empty database. Expected result is `schema_meta.schema_sha256` and the row counts as before the window.
+2. Put the original seed file back, as in item 3 of the first way.
+3. Start the program that ran before the window. Expected result is `GET /health/ready` 200 on every instance.
+
+A database that still had the license tables has only the second way, with the backup of item 7 of "Schema upgrade that removes the license tables" and the first step of that upgrade as the program. The statements in the header comment of the script do not apply to it: they lead to the schema between the two scripts, which that program does not start on.
 
 ### What changes for what is already stored
 
 - Credentials get an empty address. Nothing else of them changes.
-- Deployments keep the address they have, and a request URL that works today stays the same. Two that did not work are corrected. On the official Azure hosts (`.services.ai.azure.com`, `.openai.azure.com`, `.cognitiveservices.azure.com`) an address with a path such as `/openai/v1` or `/models` was joined to the request path as it stood for some endpoints; they now start from the resource (design section 8.14). A `soniox` realtime session of a deployment on a regional host now goes to the session host of that region.
-- A deployment on the old GigaChat address (`https://gigachat.devices.sberbank.ru/api/v1`) is not changed, and the vendor has retired that address: set it to `https://api.giga.chat/v1` by hand.
-- A `valkey` deployment on an `http` or `https` address still loads and still cannot be called: change it to `rediss://<host>:<port>`, or `redis://`. Until then a change of its upstream model, credential or parameters is refused.
+- Deployments keep the address they have, and a request URL that works today stays the same. Two that did not work are corrected. On the official Azure hosts (`.services.ai.azure.com`, `.openai.azure.com`, `.cognitiveservices.azure.com`) some addresses were turned into request URLs the vendor does not serve: a pasted path such as `/openai`, `/openai/v1`, `/models` or `/anthropic` stayed in front of the endpoint's own path, and `azure_ai` chat and embeddings on the root of an `.openai.azure.com` or `.cognitiveservices.azure.com` resource went to a path it does not have. They are now built as design section 7.4.7 describes. A `soniox` realtime session of a deployment on a regional host now goes to the session host of that region.
+- A deployment on the old GigaChat address (`https://gigachat.devices.sberbank.ru/api/v1`) is not changed, and the vendor has retired that address: set it to `https://api.giga.chat/v1` by hand (item 5 lists it).
+- A `valkey` deployment on an `http` or `https` address still loads and still cannot be called (item 5 lists it): once the new program runs, change it to `rediss://<host>:<port>`, without a path (`redis://` is called only for a gateway-wide deployment on a loopback address or a private network the outbound policy allows). Until then a change of its upstream model, credential or parameters is refused.
 - A `nimble` or `xai` search tool without `params.api_base` uses the new address at once, `https://api.nimbleway.com/v2` or `https://api.grok.com/v1`: it takes the default address at each call. The old hosts still answered when this was written. The gateway does not check the `allowed_origins` of a search tool's credential, neither when the tool is saved nor when it is called, so the call is not refused and the key goes to the new host even when the list names only the old one. Where the key may only go to the old host, set `params.api_base` of the tool to it (`https://sdk.nimbleway.com/v2`, `https://api.x.ai/v1`) before the window.
 
 ## After the cut-over
