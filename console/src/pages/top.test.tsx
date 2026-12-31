@@ -7,6 +7,7 @@ import { request, runtime } from '../api/request';
 import { issuePlaygroundKey } from '../api/client';
 import type { Me } from '../api/client';
 import { ApiError } from '../api/errors';
+import { getFullUiConfig } from './custom/uiConfig';
 import type { FullUiConfig } from './custom/uiConfig';
 import { browser, rememberPending } from './kit/oauthPending';
 import { clearBrowserCookies, connectGateway } from '../test/gateway';
@@ -97,6 +98,8 @@ function withSignInConfig(patch: Partial<Pick<FullUiConfig, 'login' | 'bootstrap
  * administrator, so its heading says the config arrived. */
 async function openSignIn(patch: Partial<Pick<FullUiConfig, 'login'>>) {
   connectGateway();
+  // A page an earlier case left may still be reading the config, and whoever asks meanwhile gets that answer.
+  await getFullUiConfig();
   withSignInConfig({ ...patch, bootstrap: { initialized: false } });
   const view = renderApp('/login');
   await sectionOf('login', 'bootstrap_wizard');

@@ -1287,9 +1287,16 @@ describe('tenancy', () => {
       const typedIn = list === undefined || required.length > 0 ? required : fields.slice(0, 1);
       for (const field of typedIn) {
         const kind = objectKindOf(field.name, edit.submit.path);
+        const label = say(fieldText(field.label ?? field.name, kind));
+        if (field.type === 'limits') {
+          // A policy is a group of controls.
+          const policy = within(form).getByRole('group', { name: label });
+          await user.type(within(policy).getByLabelText(say('create_key.limits.hard_limit')), '1');
+          continue;
+        }
         const text = kind === undefined ? 'x' : SOME_ID;
         const value = field.type === 'json' || field.type === 'secret_json' ? '{{}' : field.type === 'number' ? '1' : text;
-        const control = within(form).getByLabelText(say(fieldText(field.label ?? field.name, kind)));
+        const control = within(form).getByLabelText(label);
         if (field.type === 'choice') await user.selectOptions(control, field.options?.[0] ?? '');
         else await user.type(control, value);
       }

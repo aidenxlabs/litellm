@@ -528,28 +528,45 @@ mod i18n_gate_tests {
     #[test]
     fn hardcoded_cjk_text_and_attributes_are_flagged() {
         let rules_of = |src: &str| -> BTreeSet<Rule> {
-            check_source("Sample.tsx", src).into_iter().map(|f| f.rule).collect()
+            check_source("Sample.tsx", src)
+                .into_iter()
+                .map(|f| f.rule)
+                .collect()
         };
-        assert!(rules_of("export const A = () => <p>确认提交</p>;").contains(&Rule::HardcodedVisibleText));
-        assert!(rules_of("export const A = () => <input placeholder=\"请输入名称\" />;").contains(&Rule::HardcodedVisibleText));
+        assert!(
+            rules_of("export const A = () => <p>确认提交</p>;")
+                .contains(&Rule::HardcodedVisibleText)
+        );
+        assert!(
+            rules_of("export const A = () => <input placeholder=\"请输入名称\" />;")
+                .contains(&Rule::HardcodedVisibleText)
+        );
         assert!(rules_of("export const A = () => <p>{t('actions.save')}</p>;").is_empty());
     }
 
     #[test]
     fn locales_anchor_on_english_and_verify_placeholders() {
-        let keys = |names: &[&str]| -> BTreeSet<String> { names.iter().map(|s| (*s).to_owned()).collect() };
+        let keys = |names: &[&str]| -> BTreeSet<String> {
+            names.iter().map(|s| (*s).to_owned()).collect()
+        };
         let missing_en = BTreeMap::from([("de.json".to_owned(), keys(&["a"]))]);
         assert!(!check_locales(&missing_en).is_empty());
 
         let en = json!({ "hello": "Hello {{name}}", "plain": "Save" });
         let zh_ok = json!({ "hello": "你好，{{name}}", "plain": "保存" });
         let zh_bad = json!({ "hello": "你好，{{user}}", "plain": "保存" });
-        let ok_docs = BTreeMap::from([("en.json".to_owned(), en.clone()), ("zh-CN.json".to_owned(), zh_ok)]);
+        let ok_docs = BTreeMap::from([
+            ("en.json".to_owned(), en.clone()),
+            ("zh-CN.json".to_owned(), zh_ok),
+        ]);
         assert!(check_locale_placeholders(&ok_docs).is_empty());
-        let bad_docs = BTreeMap::from([("en.json".to_owned(), en), ("zh-CN.json".to_owned(), zh_bad)]);
+        let bad_docs = BTreeMap::from([
+            ("en.json".to_owned(), en),
+            ("zh-CN.json".to_owned(), zh_bad),
+        ]);
         let findings = check_locale_placeholders(&bad_docs);
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].rule, Rule::LocaleKeyMismatch);
-        assert!(findings[0].detail.contains("hello"));
+        let rules: Vec<Rule> = findings.iter().map(|f| f.rule).collect();
+        assert_eq!(rules, [Rule::LocaleKeyMismatch]);
+        assert!(findings.iter().all(|f| f.detail.contains("hello")));
     }
 }

@@ -127,6 +127,9 @@ test.describe('in a time zone of its own', () => {
     await page.goto(consoleUrl('/cost-tracking'));
     const section = await openSection(page, 'cost-tracking', 'margin_and_discount');
     const form = await openCreate(section);
+    // An adjustment is of a provider or of a model group.
+    await form.getByRole('combobox', { name: 'Provider' }).fill('anthropic');
+    await page.getByRole('option', { name: /^Anthropic anthropic/ }).click();
     await form.getByLabel('Margin', { exact: true }).fill('0.0421');
     await form.getByLabel('Effective from', { exact: true }).fill('2027-03-01T08:00');
     await form.getByLabel('Effective to', { exact: true }).fill('2027-04-01T08:00');

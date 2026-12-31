@@ -928,12 +928,14 @@ describe('shell', () => {
       return result.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id);
     };
     expect(await blocking()).toEqual([]);
-    // With what the bar opens: the account, what the search finds, the menu with the pages of a group.
+    // With what the bar opens: the account, what the search finds, the menu with every page and by groups.
     await openAccount();
     expect(await blocking()).toEqual([]);
     await userEvent.type(screen.getByRole('combobox', { name: SEARCH }), 'my');
     expect(await blocking()).toEqual([]);
     const nav = await openMenu();
+    expect(await blocking()).toEqual([]);
+    await userEvent.click(within(nav).getByRole('button', { name: 'View all pages' }));
     await userEvent.click(within(nav).getByRole('button', { name: 'Access' }));
     expect(await blocking()).toEqual([]);
   });
