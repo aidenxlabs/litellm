@@ -128,6 +128,36 @@ function columnsOf(rows: readonly Row[], wanted: readonly string[] | undefined):
   return [...names.filter((name) => !isNumber(name)), ...names.filter(isNumber)].slice(0, 8);
 }
 
+/** The name of a field, unlike an id, a day or a model that a value is kept by. */
+const FIELD = /^[a-z][a-z0-9_]*$/;
+
+/** The table of the `rows` of a report. They have no details to open, so all that they hold is in it, what
+ * they are of before how much it is: an object that has the same fields in every row as a column of each.
+ * A column that is empty in every row is left out. */
+function reportTable(rows: readonly Row[]): { rows: Row[]; columns: string[] } {
+  const held = [...new Set(rows.flatMap(Object.keys))];
+  const alike = (name: string): readonly string[] | undefined => {
+    const fields = rows.map((row) => (isRow(row[name]) ? Object.keys(row[name]) : []));
+    const [first = []] = fields;
+    const isSame = (of: readonly string[]) => of.length === first.length && of.every((field) => first.includes(field));
+    return first.length > 0 && first.every((field) => FIELD.test(field)) && fields.every(isSame) ? first : undefined;
+  };
+  const parts = held.map((name) => ({ name, fields: alike(name) }));
+  const taken = parts.flatMap(({ name, fields }) => fields ?? [name]);
+  const columns = parts.flatMap(({ name, fields }) => {
+    if (fields === undefined) return [{ name, of: (row: Row) => row[name] }];
+    return fields.map((field) => ({
+      name: taken.filter((other) => other === field).length > 1 ? `${name}_${field}` : field,
+      of: (row: Row) => (isRow(row[name]) ? row[name][field] : undefined),
+    }));
+  });
+  const flat = rows.map((row): Row => Object.fromEntries(columns.map(({ name, of }) => [name, of(row)])));
+  const isFilled = (value: unknown) => (isPlain(value) ? scalar(value) !== '' : Object.keys(value as object).length > 0);
+  const isNumber = (name: string) => flat.every((row) => /^(-?\d+(\.\d+)?)?$/.test(scalar(row[name])));
+  const names = columns.map(({ name }) => name).filter((name) => flat.some((row) => isFilled(row[name])));
+  return { rows: flat, columns: [...names.filter((name) => !isNumber(name)), ...names.filter(isNumber)] };
+}
+
 /** What someone may do, by what they may do it to: `names` are permissions, each a resource and an action. */
 function PermissionTable({ label, names }: { label: string; names: readonly string[] }) {
   const { t, i18n } = useTranslation();
@@ -1439,6 +1469,7 @@ function RowsTable({
   words = {},
   below = [],
   pick,
+  whole = false,
 }: {
   caption: string;
   rows: readonly Row[];
@@ -1463,6 +1494,8 @@ function RowsTable({
   below?: readonly string[] | undefined;
   /** The rows that are selected, and what to do when that changes: a box before each row. */
   pick?: { ids: ReadonlySet<string>; onPick: (ids: ReadonlySet<string>) => void; nameOf: (row: Row) => string } | undefined;
+  /** Whether a cell holds every entry of a list, where no details do. */
+  whole?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const heading = useHeading();
@@ -1495,7 +1528,7 @@ function RowsTable({
   };
   const shownIn = (row: Row, name: string): ReactNode => {
     const held = shownAs(row)[name];
-    const isJson = Array.isArray(held) ? !held.every(isPlain) : !isPlain(held) && Object.keys(held as object).length > 0;
+    const isJson = Array.isArray(held) ? held.length > 0 && (whole || !held.every(isPlain)) : !isPlain(held) && Object.keys(held as object).length > 0;
     return isJson ? <JsonInline text={scalar(held)} /> : <Cell name={name} value={valueOf(row, name)} />;
   };
   const called = (does: string, row: Row): string => {
@@ -1626,7 +1659,8 @@ function RowsTable({
   );
 }
 
-const BY_ID = ['id'] as const;
+/** What tells the rows of a report apart: nothing they hold, as several can be of one object. */
+const BY_PLACE: readonly string[] = [];
 
 /** What the ids in the field `name` of `rows` are of: some are of the same in every row, of others the row
  * says it, or the `path` it was read from. */
@@ -1652,7 +1686,8 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
           const rows = seriesOf(value);
           return rows === undefined ? [] : [[heading(name), rows] as const];
         });
-  const all = series.flatMap(([, rows]) => rows);
+  const tables = series.map(([name, rows]) => [name, reportTable(rows)] as const);
+  const all = tables.flatMap(([, table]) => table.rows);
   const titled = [...new Set(all.flatMap(Object.keys))].filter((name) => kindsIn(all, name).length > 0);
   const titles = useObjectNames([...new Set(titled.flatMap((name) => kindsIn(all, name)))].sort());
   if (whole === undefined && !isRow(data)) return <ReplyDocument data={data} />;
@@ -1660,15 +1695,8 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
   return (
     <>
       {Object.keys(scalars).length === 0 ? null : <ReplyDocument data={scalars} />}
-      {series.map(([name, rows]) => (
-        <RowsTable
-          key={name}
-          caption={name}
-          rows={rows}
-          columns={columnsOf(rows, undefined)}
-          idFields={BY_ID}
-          names={{ columns: titled, of: titles }}
-        />
+      {tables.map(([name, { rows, columns }]) => (
+        <RowsTable key={name} caption={name} rows={rows} columns={columns} idFields={BY_PLACE} names={{ columns: titled, of: titles }} whole />
       ))}
     </>
   );

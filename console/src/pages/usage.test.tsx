@@ -113,7 +113,7 @@ function stubSpending({
       case '/admin/v1/organizations':
         return items(named(orgs));
       case '/admin/v1/teams':
-        return items(orgs.filter((org) => query('org_id') === null || query('org_id') === idOf(org)).flatMap((org) => named(teams[org] ?? [])));
+        return items(Object.entries(teams).flatMap(([org, of]) => (query('org_id') === null || query('org_id') === idOf(org) ? named(of) : [])));
       case '/admin/v1/users':
         return items(users.map((email) => ({ id: idOf(email), email })));
       case '/admin/v1/model-groups':
@@ -1050,6 +1050,27 @@ describe('usage', () => {
     await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$4.00'));
     expect(optionsOf(scope, 'Team')).toEqual(['bee', 'cat']);
     expect(asked.every((url) => url.searchParams.get('scope_id') === idOf('bee'))).toBe(true);
+  });
+
+  it('pages_usage::an_organization_administrator_can_choose_a_team_it_has_a_role_in_elsewhere', async () => {
+    const at = (role: string, type: string, name: string) => ({ role, scope: { type, id: idOf(name) } });
+    const { asked, scope } = await openSpending({
+      orgs: ['Acme'],
+      teams: { Acme: ['ant', 'bee'], Zed: ['zebra', 'yak'] },
+      me: {
+        grants: [at('org_admin', 'org', 'Acme'), at('team_admin', 'team', 'zebra'), at('viewer', 'team', 'ant'), at('member', 'team', 'yak')],
+        permissions: ['spend:read', 'teams:read'],
+      },
+      spent: (of) => [{ provider: 'a', cost: of === `team:${idOf('zebra')}` ? '5' : of.startsWith('org:') ? '3' : '1' }],
+    });
+    // The team is no part of the organization that is shown, nor of its total.
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$3.00'));
+    expect(optionsOf(scope, 'Team')).toEqual(['All teams', 'ant', 'bee', 'zebra']);
+    expect(asked.some((url) => url.searchParams.get('scope_id') === idOf('zebra'))).toBe(false);
+    expect(cellsOf(within(scope).getByRole('table', { name: 'Spend by team' })).map(([name]) => name)).not.toContain('zebra');
+    await userEvent.selectOptions(within(scope).getByLabelText('Team'), 'zebra');
+    await waitFor(() => expect(figuresOf(scope)['Spend']).toBe('$5.00'));
+    expect(cellsOf(within(scope).getByRole('table', { name: 'Spend by model' })).at(-1)?.[0]).toBe('zebra');
   });
 
   it('pages_usage::a_member_sees_their_own_use', async () => {

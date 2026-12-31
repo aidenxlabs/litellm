@@ -28,6 +28,7 @@ import {
   OTHER,
   byDay,
   daysOf,
+  grantedTeams,
   listedId,
   perThousand,
   periodOf,
@@ -430,12 +431,12 @@ function Overview({ me }: { me: Me }) {
   const [org, setOrg] = useState<string | undefined>(undefined);
   const orgId = org ?? (orgs.status === 'ready' ? orgs.data[0]?.id : undefined);
   const { state: read } = useLoad(async (signal) => {
-    if (reach === 'ids' || reach === 'me' || (reach === 'org' && orgId === undefined)) return { of: orgId, items: [] };
-    if (orgId !== undefined) return { of: orgId, items: await readTeams({ org_id: orgId }, signal) };
-    const own = me.grants.flatMap(({ role, scope }) =>
-      (role === 'team_admin' || role === 'viewer') && scope.type === 'team' ? [scope.id] : [],
-    );
-    return { of: orgId, items: (await readTeams({}, signal)).filter(({ id }) => own.includes(id)) };
+    const none: Place[] = [];
+    if (reach === 'ids' || reach === 'me' || (reach === 'org' && orgId === undefined)) return { of: orgId, items: none, beside: none };
+    const items = orgId === undefined ? none : await readTeams({ org_id: orgId }, signal);
+    const own = grantedTeams(me.grants, items.map(({ id }) => id));
+    const granted = own.length === 0 ? none : (await readTeams({}, signal)).filter(({ id }) => own.includes(id));
+    return orgId === undefined ? { of: orgId, items: granted, beside: none } : { of: orgId, items, beside: granted };
   }, `${reach} ${orgId ?? ''}`);
   // Right after another organization is chosen, what was read is still of the one before.
   const teams = read.status === 'ready' && read.data.of !== orgId ? ({ status: 'loading' } as const) : read;
@@ -449,6 +450,8 @@ function Overview({ me }: { me: Me }) {
   // Without a list to choose from, the reader says which by its id.
   const unlisted = reach === 'ids' || orgs.status === 'error' || teams.status === 'error';
   const listed = teams.status === 'ready' ? teams.data.items : [];
+  // Those of a role of their own, in another organization than the one that is shown: they are no part of it.
+  const offered = teams.status === 'ready' ? [...listed, ...teams.data.beside] : [];
   const chosen = team === '' && reach === 'teams' ? listed[0]?.id : team === '' ? undefined : team;
   const scopeNow = (): Scope | undefined => {
     if (reach === 'me') return { type: 'user', id: 'me' };
@@ -527,7 +530,7 @@ function Overview({ me }: { me: Me }) {
             {(id) => (
               <select id={id} value={chosen ?? ''} onChange={(event) => setTeam(event.target.value)}>
                 {reach === 'org' ? <option value="">{t('spend.allTeams')}</option> : null}
-                {listed.map((one) => (
+                {offered.map((one) => (
                   <option key={one.id} value={one.id}>
                     {one.name}
                   </option>
@@ -595,7 +598,7 @@ function Overview({ me }: { me: Me }) {
         <SpendOf
           key={JSON.stringify([scope, period, compared.map(({ id }) => id)])}
           scope={scope}
-          name={whole ? t('spend.allTeams') : (listed.find(({ id }) => id === scope.id)?.name ?? scope.id)}
+          name={whole ? t('spend.allTeams') : (offered.find(({ id }) => id === scope.id)?.name ?? scope.id)}
           period={period}
           split={split}
           teams={compared}

@@ -14,7 +14,8 @@
       "api": [
         "/ui/v1/config",
         "/auth/v1/local/login",
-        "/admin/v1/bootstrap"
+        "/admin/v1/bootstrap",
+        "/admin/v1/me"
       ],
       "depends": [
         "P6"
@@ -75,7 +76,8 @@
       ],
       "api": [
         "/admin/v1/keys",
-        "/admin/v1/keys/{id}/revoke"
+        "/admin/v1/keys/{id}/revoke",
+        "/admin/v1/keys/usage"
       ],
       "depends": []
     },
@@ -206,7 +208,10 @@
       ],
       "api": [
         "/public/model_hub",
-        "/public/model_hub/info"
+        "/public/model_hub/info",
+        "/public/agent_hub",
+        "/public/mcp_hub",
+        "/public/skill_hub"
       ],
       "depends": []
     },
@@ -222,7 +227,10 @@
       ],
       "api": [
         "/public/model_hub",
-        "/public/model_hub/info"
+        "/public/model_hub/info",
+        "/public/agent_hub",
+        "/public/mcp_hub",
+        "/public/skill_hub"
       ],
       "depends": []
     },
@@ -280,7 +288,8 @@
         "/admin/v1/keys/{id}/revoke",
         "/admin/v1/keys/bulk-update",
         "/admin/v1/budget-balances",
-        "/admin/v1/budget-adjustments"
+        "/admin/v1/budget-adjustments",
+        "/admin/v1/keys/usage"
       ],
       "depends": []
     },
@@ -566,7 +575,8 @@
         "/admin/v1/access-groups",
         "/admin/v1/access-groups/{id}",
         "/admin/v1/access-groups/{id}/members",
-        "/admin/v1/spend"
+        "/admin/v1/spend",
+        "/admin/v1/meta/providers"
       ],
       "depends": [
         "P9"
@@ -611,7 +621,8 @@
         "/admin/v1/catalog-versions",
         "/admin/v1/catalog-versions/{id}/activate",
         "/admin/v1/catalog-versions/{id}/rollback",
-        "/admin/v1/catalog-versions:refresh"
+        "/admin/v1/catalog-versions:refresh",
+        "/admin/v1/meta/providers"
       ],
       "depends": []
     },
@@ -750,7 +761,8 @@
         "/admin/v1/sessions/{session_id}/request-logs",
         "/admin/v1/audit-logs",
         "/admin/v1/keys",
-        "/admin/v1/teams"
+        "/admin/v1/teams",
+        "/admin/v1/meta/providers"
       ],
       "depends": []
     },
@@ -773,7 +785,9 @@
         "/admin/v1/analytics/prompt-caching",
         "/admin/v1/analytics/prompt-caching/leaky-keys",
         "/admin/v1/plugins",
-        "/admin/v1/plugins/{id}"
+        "/admin/v1/plugins/{id}",
+        "/admin/v1/router-profiles/{id}/benchmarks",
+        "/admin/v1/shadow-evals"
       ],
       "depends": [
         "P9"
@@ -881,7 +895,8 @@
         "/admin/v1/email-event-settings/reset",
         "/admin/v1/alert-channels",
         "/admin/v1/alert-channels/{id}",
-        "/admin/v1/alert-channels/{id}/test"
+        "/admin/v1/alert-channels/{id}/test",
+        "/admin/v1/integration-kinds"
       ],
       "depends": [
         "P8"
@@ -1063,7 +1078,8 @@
         "/admin/v1/agents/{id}/make-public",
         "/admin/v1/agents/{id}/keys",
         "/admin/v1/keys",
-        "/admin/v1/spend"
+        "/admin/v1/spend",
+        "/admin/v1/agents/identity-providers"
       ],
       "depends": [
         "P9"
