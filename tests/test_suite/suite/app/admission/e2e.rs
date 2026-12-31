@@ -5269,10 +5269,7 @@ async fn guarded_call(s: &Stack, call_too: bool) -> (Ticket, OperationId, Operat
     if call_too {
         s.service.dispatch(&mut t, &[main]).await.unwrap();
     }
-    let (main, attached) = (
-        t.operation(&main).unwrap(),
-        t.operation(&attached).unwrap(),
-    );
+    let (main, attached) = (t.operation(&main).unwrap(), t.operation(&attached).unwrap());
     (t, main, attached)
 }
 
@@ -5352,7 +5349,7 @@ fn half_free(s: &Stack, op: OperationId, credential: CredentialId) -> SettleItem
     let unit_price = UnitPrice::new(Decimal::new(1, 2)).unwrap();
     let mut item = s.item(op, "0.02");
     item.cost.lines = vec![CostLine {
-        meter,
+        meter: meter.clone(),
         quantity,
         unit_price,
         amount: unit_price.times(quantity).unwrap(),
