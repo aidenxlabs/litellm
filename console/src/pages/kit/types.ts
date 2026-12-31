@@ -122,13 +122,15 @@ export interface RowAction extends Omit<Submit, 'fields'> {
 }
 
 /** The span of days or instants a read covers. The form offers `from` and `to`, prefilled with the
- * last `days`, and refuses a span the gateway would refuse (`maxDays`) before sending anything. */
+ * last `days`, and refuses a span the gateway would refuse (`maxDays`) before sending anything. Of days
+ * the reader chooses the first and the last one, and both are part of it. */
 export interface WindowSpec {
   days: number;
   maxDays: number;
   /** `from` and `to` are RFC 3339 instants (request logs, audit logs), not `YYYY-MM-DD` days. */
   timestamps?: boolean;
-  /** `to` is a day that is part of the window (analytics); otherwise the window is `[from, to)`. */
+  /** The gateway counts the day `to` itself (analytics); otherwise it reads `[from, to)`, and `windowQuery`
+   * asks for the day after. */
   inclusive?: boolean;
   /** No form: the window is the default one (a home page card). */
   fixed?: boolean;

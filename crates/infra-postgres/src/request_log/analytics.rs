@@ -50,34 +50,37 @@ fn day(d: jiff::civil::Date) -> String {
     d.to_string()
 }
 
-/// The org and team scopes a `spend_rollups` read uses: platform and organization callers read
-/// the `org` rows, team callers the `team` rows; a caller that sees neither reads nothing.
+/// The `spend_rollups` rows a read adds up, by the ULID text of their scope: every `org` row for a
+/// platform caller, else the `org` rows of the caller's organizations and the `team` rows of its
+/// teams. The `org` row holds the spend of all teams of an organization, so a team of one of those
+/// organizations is left out here.
 struct SpendScope {
-    kind: &'static str,
-    ids: Vec<String>,
     all: bool,
+    orgs: Vec<String>,
+    teams: Vec<String>,
 }
 
-fn spend_scope(s: &ScopeParams) -> SpendScope {
-    if s.platform {
-        SpendScope {
-            kind: "org",
-            ids: vec![],
-            all: true,
-        }
-    } else if !s.orgs.is_empty() {
-        SpendScope {
-            kind: "org",
-            ids: s.orgs.iter().map(ToString::to_string).collect(),
-            all: false,
-        }
-    } else {
-        SpendScope {
-            kind: "team",
-            ids: s.teams.iter().map(ToString::to_string).collect(),
-            all: false,
-        }
-    }
+fn scope_ids(ids: &[uuid::Uuid]) -> Vec<String> {
+    ids.iter().map(|id| from_uuid(*id).to_string()).collect()
+}
+
+async fn spend_scope(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    s: &ScopeParams,
+) -> Result<SpendScope, RequestLogError> {
+    let teams = sqlx::query_scalar!(
+        "SELECT id FROM teams WHERE id = ANY($1) AND org_id <> ALL($2)",
+        &s.teams,
+        &s.orgs
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(query_error)?;
+    Ok(SpendScope {
+        all: s.platform,
+        orgs: scope_ids(&s.orgs),
+        teams: scope_ids(&teams),
+    })
 }
 
 impl AnalyticsQuery for PgAnalytics {
@@ -282,9 +285,9 @@ impl AnalyticsQuery for PgAnalytics {
         let Some(s) = scope_params(scope) else {
             return Ok(Vec::new());
         };
-        let spend = spend_scope(&s);
         let unit = if weekly { "week" } else { "day" };
         let mut tx = self.begin().await?;
+        let spend = spend_scope(&mut tx, &s).await?;
         let counts = sqlx::query!(
             r#"SELECT date_trunc($9::text, day::timestamp)::date::text AS "period!", served_group_id, provider,
                       sum(requests)::bigint AS "requests!",
@@ -315,13 +318,14 @@ impl AnalyticsQuery for PgAnalytics {
                       COALESCE(sum(input_tokens), 0)::bigint AS "input!",
                       COALESCE(sum(output_tokens), 0)::bigint AS "output!"
                  FROM spend_rollups
-                WHERE scope_type = $1 AND ($2 OR scope_id = ANY($3))
+                WHERE ((scope_type = 'org' AND ($1 OR scope_id = ANY($2)))
+                       OR (scope_type = 'team' AND scope_id = ANY($3)))
                   AND period_type = 'day' AND resource_kind = 'model_group'
                   AND period_start >= $4::text::date AND period_start < $5::text::date
                 GROUP BY 1, 2, 3"#,
-            spend.kind,
             spend.all,
-            &spend.ids,
+            &spend.orgs,
+            &spend.teams,
             day(w.from),
             day(w.to),
             unit

@@ -22,7 +22,7 @@ use litellm_domain::request_log::{
     classify_outcome, decide_sample, redact_error_message, truncate_body, truncate_text,
 };
 use litellm_domain::usage::Usage;
-use litellm_domain::usage::detail::UsageDetail;
+use litellm_domain::usage::detail::{EndpointFamily, UsageDetail};
 use litellm_ports::billing::SettleItem;
 use litellm_ports::clock::Clock;
 use litellm_ports::clock::RandomDraw;
@@ -437,14 +437,6 @@ impl RequestLogContext {
         self.with(|f| f.early_request_body = Some(request));
     }
 
-    pub fn set_usage(&self, usage: Usage, cache_hit: bool, stream: bool) {
-        self.with(|f| {
-            f.usage = Some(usage);
-            f.cache_hit = cache_hit;
-            f.stream = stream;
-        });
-    }
-
     /// The settled cost, for display only; absent until the call has settled.
     pub fn set_settlement(&self, cost_display: Money) {
         self.with(|f| f.cost = Some(cost_display));
@@ -707,6 +699,20 @@ fn address_kept(mut record: RequestLogRecord, policy: &RetentionPolicy) -> Reque
     record
 }
 
+/// `held` and `added` together. The tier and the region are those of `added`, the newest, and the sum
+/// is an estimate as soon as one part of it is. What does not fit is left out.
+fn usage_sum(held: Option<Usage>, added: &Usage) -> Usage {
+    let mut sum = added.clone();
+    let Some(held) = held else {
+        return sum;
+    };
+    sum.usage_source = sum.usage_source.max(held.usage_source);
+    if sum.checked_add(&held).is_err() {
+        return held;
+    }
+    sum
+}
+
 fn guardrail_effect(decisions: &[GuardrailDecision]) -> GuardrailEffect {
     if decisions.iter().any(|d| d.decision == "block") {
         GuardrailEffect::Blocked
@@ -790,10 +796,12 @@ impl RequestLogContext {
         RequestLogContext::with_current(|log| log.set_plugin_stop(stop));
     }
 
-    /// What a settlement says about the call: the groups, the deployment and provider, the
-    /// metered usage, one attempt per model operation, and the cost the operations were priced at
-    /// (for display; the ledger holds the authoritative figure). A request that settles more than
-    /// once, as one that is tried again or a session of many turns, costs the sum.
+    /// What a settlement says about the call: the groups, the deployment and provider, one attempt
+    /// per model operation, the usage of the model and agent calls, and the cost every item was
+    /// priced at (for display; the ledger holds the authoritative figures). A request that settles
+    /// more than once, as one that is tried again or a session of many turns, uses and costs the
+    /// sum. What was recorded on the ticket beside the call ([`crate::admission::Ticket::record`])
+    /// is not among the items.
     pub fn note_settlement(&self, items: &[SettleItem]) {
         self.with(|f| {
             for item in items {
@@ -801,12 +809,20 @@ impl RequestLogContext {
                     Some(sum) => sum.checked_add(item.cost.total).ok().or(Some(sum)),
                     None => Some(item.cost.total),
                 };
+                if let UsageDetail::Llm { usage, .. }
+                | UsageDetail::Service {
+                    family: EndpointFamily::A2a,
+                    usage,
+                    ..
+                } = &item.usage_detail
+                {
+                    f.usage = Some(usage_sum(f.usage.take(), usage));
+                }
                 if let UsageDetail::Llm {
                     requested_group,
                     served_group,
                     deployment,
                     provider,
-                    usage,
                     cache_hit,
                     ..
                 } = &item.usage_detail
@@ -816,7 +832,6 @@ impl RequestLogContext {
                     f.served_group = Some(*served_group);
                     f.deployment = Some(*deployment);
                     f.provider = Some(provider.clone());
-                    f.usage = Some(usage.clone());
                     f.cache_hit |= *cache_hit;
                 }
             }

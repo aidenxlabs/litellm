@@ -10,7 +10,7 @@ import { Failure, Notice } from '../kit/Failure';
 import { ObjectPicker, WHOLE_ID } from '../kit/ObjectPicker';
 import type { WindowSpec } from '../kit/types';
 import { TimeInput } from '../kit/TimeInput';
-import { defaultWindow, windowFault } from '../kit/window';
+import { defaultWindow, windowFault, windowQuery } from '../kit/window';
 import type { WindowFault } from '../kit/window';
 
 /** Mirrors `ExportView` of `GET /admin/v1/spend/exports/{id}` (feature/p10-spend); replaced by the
@@ -76,8 +76,7 @@ export function SpendExport() {
         body: {
           org_id: (values['org_id'] ?? '').trim(),
           format: values['format'],
-          from: values['from'],
-          to: values['to'],
+          ...windowQuery(WINDOW, values),
         },
         idempotencyKey: crypto.randomUUID(),
       });

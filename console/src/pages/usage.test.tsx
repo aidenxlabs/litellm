@@ -27,7 +27,7 @@ import {
   words,
 } from '../test/pages';
 import { panelsOf } from './kit/types';
-import { defaultWindow, localOf, presetsOf, windowFault, windowOf } from './kit/window';
+import { defaultWindow, localOf, presetsOf, windowFault, windowOf, windowQuery } from './kit/window';
 import { specs } from './registry';
 import {
   DEFAULT_PROMPT,
@@ -439,11 +439,16 @@ describe('usage', () => {
     expect(windowFault(days, { from: '2026-01-01', to: '2027-01-02' })).toBe('long');
     expect(windowFault(days, { from: '2026-01-02', to: '2026-01-01' })).toBe('order');
     expect(windowFault(days, { from: 'yesterday', to: '2026-01-01' })).toBe('invalid');
-    // Spend reads `[from, to)`: 366 days end the day after the last one counted.
+    // For the reader both ends of a span of spend count as well, so one day is a span.
     const spend = { days: 30, maxDays: 366 } as const;
-    expect(windowFault(spend, { from: '2026-01-01', to: '2027-01-02' })).toBeUndefined();
-    expect(windowFault(spend, { from: '2026-01-01', to: '2027-01-03' })).toBe('long');
-    expect(windowFault(spend, { from: '2026-01-01', to: '2026-01-01' })).toBe('order');
+    expect(windowFault(spend, { from: '2026-01-01', to: '2027-01-01' })).toBeUndefined();
+    expect(windowFault(spend, { from: '2026-01-01', to: '2027-01-02' })).toBe('long');
+    expect(windowFault(spend, { from: '2026-01-01', to: '2026-01-01' })).toBeUndefined();
+    expect(windowFault(spend, { from: '2026-01-02', to: '2026-01-01' })).toBe('order');
+    // The gateway reads `[from, to)` of it and is asked for the day after; what counts `to` is asked as it is.
+    expect(windowQuery(spend, { from: '2026-03-31', to: '2026-03-31' })).toEqual({ from: '2026-03-31', to: '2026-04-01' });
+    expect(windowQuery(spend, { from: '2026-12-01', to: '2026-12-31' })).toEqual({ from: '2026-12-01', to: '2027-01-01' });
+    expect(windowQuery(days, { from: '2026-03-31', to: '2026-03-31' })).toEqual({ from: '2026-03-31', to: '2026-03-31' });
     // Request logs take instants, at most 31 days apart.
     const logs = { days: 1, maxDays: 31, timestamps: true } as const;
     expect(windowFault(logs, { from: '2026-01-01T00:00:00Z', to: '2026-02-01T00:00:00Z' })).toBeUndefined();
@@ -452,10 +457,10 @@ describe('usage', () => {
     expect(fresh).toEqual({ from: '2026-06-14T12:00:00.000Z', to: '2026-06-15T12:00:00.000Z' });
     expect(windowFault(logs, fresh)).toBeUndefined();
     const now = new Date('2026-06-15T12:00:00Z');
-    expect(defaultWindow(spend, now)).toEqual({ from: '2026-05-17', to: '2026-06-16' });
-    // Seven days are seven, today among them, whether the end is counted or not.
+    expect(defaultWindow(spend, now)).toEqual({ from: '2026-05-17', to: '2026-06-15' });
+    // Seven days are seven, today among them, whether the gateway counts the end or not.
     expect(defaultWindow(days, now)).toEqual({ from: '2026-06-09', to: '2026-06-15' });
-    expect(windowOf('week', spend, now)).toEqual({ from: '2026-06-09', to: '2026-06-16' });
+    expect(windowOf('week', spend, now)).toEqual({ from: '2026-06-09', to: '2026-06-15' });
     expect(windowOf('hour', logs, now)).toEqual({ from: '2026-06-15T11:00:00.000Z', to: '2026-06-15T12:00:00.000Z' });
     // Only what the route takes is offered, and nothing shorter than a day of a read by days.
     expect(presetsOf(logs)).toEqual(['hour', 'day', 'week', 'month', 'dates']);
@@ -1428,6 +1433,36 @@ describe('usage', () => {
     const progress = await within(section).findByRole('status', { name: say('widgets.export_progress') });
     await waitFor(() => expect(within(progress).getByText(/^(queued|running|succeeded|failed)$/)).toBeInTheDocument());
     expect(screen.queryByText(say('shell.failed'))).toBeNull();
+  });
+
+  it('pages_usage::an_export_holds_the_last_day_that_is_chosen', async () => {
+    const asked: unknown[] = [];
+    // An organization runs two exports at once, which the cases beside this one take of theirs.
+    let org = '';
+    await openAs('admin', 'usage', async () => {
+      const made = await request<{ id: string }>('POST', '/admin/v1/organizations', {
+        body: { name: `org-${crypto.randomUUID()}` },
+        idempotencyKey: crypto.randomUUID(),
+      });
+      org = made.data.id;
+      const live = runtime.fetch;
+      runtime.fetch = (input, init) => {
+        if (init?.method === 'POST' && new URL(String(input)).pathname === '/admin/v1/spend/exports') {
+          asked.push(JSON.parse(String(init.body)));
+        }
+        return live(input, init);
+      };
+    });
+    const section = await sectionOf('usage', 'export_with_progress');
+    const pick = (name: string, value: string) =>
+      fireEvent.change(within(section).getByLabelText(say(`fields.${name}`)), { target: { value } });
+    await userEvent.type(within(section).getByLabelText(say('fields.org_id')), org);
+    pick('from', '2026-04-15');
+    pick('to', '2026-04-15');
+    await userEvent.click(within(section).getByRole('button', { name: say('actions.export') }));
+    expect(await within(section).findByRole('status', { name: say('widgets.export_progress') })).toBeVisible();
+    // One day is a span, and the gateway leaves the day it is given as the end out.
+    expect(asked).toEqual([{ org_id: org, format: 'csv', from: '2026-04-15', to: '2026-04-16' }]);
   });
 
   it('pages_usage::the_organization_of_an_export_is_chosen_by_its_name', async () => {

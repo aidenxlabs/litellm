@@ -45,7 +45,7 @@ const AT_ONCE = 4;
 /** The most teams that are read one by one. */
 const COMPARED = 20;
 /** The days a reader may choose. */
-const DATES: WindowSpec = { days: 31, maxDays: 31, inclusive: true };
+const DATES: WindowSpec = { days: 31, maxDays: 31 };
 
 const PERIODS = ['month', 'week', 'days30', 'dates'] as const;
 

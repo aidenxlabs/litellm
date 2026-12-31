@@ -208,4 +208,46 @@ impl Usage {
         .try_fold(0u64, |acc, n| acc.checked_add(n))
         .ok_or(UsageError::Overflow)
     }
+
+    /// Adds every count of `other`. The tier, the region and the source say what a usage is, not how
+    /// much, and stay as they are. After an error the sum is not to be used.
+    pub fn checked_add(&mut self, other: &Usage) -> Result<(), UsageError> {
+        let counters = [
+            (&mut self.input_uncached, other.input_uncached),
+            (&mut self.cache_read, other.cache_read),
+            (&mut self.cache_write_5m, other.cache_write_5m),
+            (&mut self.cache_write_1h, other.cache_write_1h),
+            (&mut self.cache_write_12h, other.cache_write_12h),
+            (&mut self.output_text, other.output_text),
+            (&mut self.output_reasoning, other.output_reasoning),
+            (&mut self.audio_in, other.audio_in),
+            (&mut self.audio_out, other.audio_out),
+            (&mut self.image_in, other.image_in),
+            (&mut self.image_out, other.image_out),
+            (&mut self.video_in, other.video_in),
+            (&mut self.cache_read_audio, other.cache_read_audio),
+            (&mut self.cache_read_image, other.cache_read_image),
+            (&mut self.citation, other.citation),
+            (&mut self.requests, other.requests),
+        ];
+        for (slot, added) in counters {
+            *slot = slot.checked_add(added).ok_or(UsageError::Overflow)?;
+        }
+        for (kind, calls) in &other.server_tool_calls {
+            let slot = self.server_tool_calls.entry(*kind).or_insert(0);
+            *slot = slot.checked_add(*calls).ok_or(UsageError::Overflow)?;
+        }
+        for (unit, quantity) in &other.service {
+            let slot = self
+                .service
+                .entry(unit.clone())
+                .or_insert(Quantity::from_u64(0));
+            *slot = slot
+                .value()
+                .checked_add(quantity.value())
+                .and_then(|sum| Quantity::new(sum).ok())
+                .ok_or(UsageError::Overflow)?;
+        }
+        Ok(())
+    }
 }
