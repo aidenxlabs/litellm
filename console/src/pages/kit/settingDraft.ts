@@ -3,7 +3,8 @@ import type { SettingField } from './types';
 
 type Doc = Record<string, unknown>;
 
-function isDoc(value: unknown): value is Doc {
+/** Whether `value` is a JSON object. */
+export function isDoc(value: unknown): value is Doc {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 

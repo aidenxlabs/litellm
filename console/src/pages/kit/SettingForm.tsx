@@ -9,6 +9,8 @@ import { JsonEditor } from '../../components/Json';
 import { Text } from '../../components/Text';
 import { LOCALES, isLocaleCode, syncFromSiteDefault } from '../../i18n';
 import { Failure, Notice } from './Failure';
+import { JsonView, OnlyInJson, ViewSwitch, foundOf, useFormOrJson } from './FormOrJson';
+import type { Found } from './FormOrJson';
 import {
   changedFields,
   mergePatch,
@@ -154,7 +156,9 @@ function shownFields(fields: readonly SettingField[], doc: unknown, above = ''):
 }
 
 /** `held` on top of `fresh`: what was changed since `from` is changed again. Text that is no JSON
- * cannot be, so it stays as it is, with the version it was written against. */
+ * cannot be, so it stays as it is, with the version it was written against. What was written and the form
+ * cannot show stays text, so that it is not taken for something the form made. The `draft` beside it is still one
+ * of the document before `fresh`, not of the new `base`: it is the text that is sent and compared, not the draft. */
 function rebase(panel: SettingPanel, held: Edit, from: unknown, fresh: Loaded): Edit {
   let mine = held.draft;
   if (held.text !== undefined) {
@@ -162,10 +166,14 @@ function rebase(panel: SettingPanel, held: Edit, from: unknown, fresh: Loaded): 
     if (!parsed.ok) return held;
     mine = parsed.value;
   }
+  const doc = replay(from, mine, fresh.doc);
+  if (held.text !== undefined && misfit(panel.fields, doc, panel.nullable === true) !== undefined) {
+    return { ...held, base: fresh, text: JSON.stringify(doc, null, 2) };
+  }
   const invalid = invalidPaths(panel.fields, held);
   return {
     base: fresh,
-    draft: replay(from, mine, fresh.doc),
+    draft: doc,
     text: undefined,
     raw: Object.fromEntries(Object.entries(held.raw).filter(([path]) => invalid.includes(path))),
   };
@@ -236,9 +244,6 @@ function Editor({
   const { t } = useTranslation();
   const id = useId();
   const [edit, setEdit] = useState<Edit>(() => untouched(loaded));
-  const [view, setView] = useState<'form' | 'json'>('form');
-  // Why the text of the JSON view cannot be shown as a form.
-  const [misread, setMisread] = useState<string | undefined>(undefined);
   // Whether the reader tried to leave the form or to save it: from then on it says what is wrong.
   const [tried, setTried] = useState(false);
   const [failure, setFailure] = useState<unknown>(undefined);
@@ -274,8 +279,22 @@ function Editor({
   if (!switched) for (const at of invalid) if (raw[at] !== undefined) changed.add(at);
   const count = switched ? 1 : changed.size;
 
+  const views = useFormOrJson({
+    document: draft ?? null,
+    text,
+    onText: (next) => change((held) => ({ ...held, text: next })),
+    leaveForm: () => {
+      if (stopped()) return false;
+      setTried(false);
+      return true;
+    },
+    judge,
+    // What was typed in the form is not what it holds any more.
+    take: (doc) => setEdit((held) => ({ ...held, draft: doc, raw: {} })),
+  });
+
   const refusals = failure instanceof ApiError ? failure.refusals : [];
-  const { beside, rest } = placeRefusals(refusals, view === 'form' ? fields : [], panel.value);
+  const { beside, rest } = placeRefusals(refusals, views.view === 'form' ? fields : [], panel.value);
   const wrong = new Map(beside);
   if (tried) for (const at of invalid) wrong.set(at, t('kit.invalidValue'));
 
@@ -352,33 +371,13 @@ function Editor({
   }
 
   /** Why the form cannot show `doc`, and which part of it. */
-  function judge(doc: unknown): { path: string; message: string } | undefined {
+  function judge(doc: unknown): Found | undefined {
     const found = misfit(panel.fields, doc, panel.nullable === true);
-    if (found === undefined) return undefined;
-    const { path } = found;
-    const expected = t(`kit.expected.${found.expected}`);
-    return { path, message: path === '' ? t('kit.wrongDocument') : t('kit.wrongType', { path, expected }) };
-  }
-
-  function show(next: 'form' | 'json') {
-    if (next === view) return;
-    if (next === 'json') {
-      if (stopped()) return;
-      setEdit((held) => ({ ...held, raw: {} }));
-    } else if (text !== undefined) {
-      if (!parsed.ok) return setMisread(t('kit.invalidJson'));
-      const found = judge(parsed.value);
-      if (found !== undefined) return setMisread(found.message);
-      setEdit((held) => ({ ...held, draft: parsed.value, text: undefined }));
-    }
-    setMisread(undefined);
-    setTried(false);
-    setView(next);
+    return found === undefined ? undefined : foundOf(found, t);
   }
 
   /** Forgets what was said of a draft that is no longer there. */
   function settle() {
-    setMisread(undefined);
     setTried(false);
     setFailure(undefined);
     setLockout(undefined);
@@ -424,7 +423,7 @@ function Editor({
       if (panel.confirmLockout === true && warned !== undefined) setLockout({ sent, ...warned });
       else {
         setFailure(error);
-        if (view === 'form' && error instanceof ApiError) {
+        if (views.view === 'form' && error instanceof ApiError) {
           const [first] = placeRefusals(error.refusals, fields, panel.value).beside.keys();
           if (first !== undefined) return setPointed({ path: first });
         }
@@ -440,48 +439,30 @@ function Editor({
 
   function save(event: FormEvent) {
     event.preventDefault();
-    if (view === 'form' && stopped()) return;
-    if (!parsed.ok) return setMisread(t('kit.invalidJson'));
-    send(parsed.value, false);
+    if (views.view === 'form' && stopped()) return;
+    const read = views.read();
+    if (read !== undefined) send(read.doc, false);
   }
 
   const answered = failure !== undefined && (beside.size === 0 || rest.length > 0);
-  const textId = `${id}-document`;
-  const noteId = `${id}-note`;
   return (
     <form onSubmit={save} aria-label={t('actions.save')} className="setting" noValidate>
       <div className="setting-head">
         {base.stored ? null : <p>{t('kit.notSavedYet')}</p>}
-        <div role="group" aria-label={t('kit.view')} className="segments">
-          {(['form', 'json'] as const).map((name) => (
-            <button key={name} type="button" aria-pressed={view === name} onClick={() => show(name)}>
-              {t(`kit.${name}`)}
-            </button>
-          ))}
-        </div>
+        <ViewSwitch of={views} />
       </div>
-      {view === 'json' ? (
-        <div>
-          <label htmlFor={textId}>{t('kit.document')}</label>
-          <JsonEditor
-            id={textId}
-            tall
-            readOnly={!writable}
-            describedBy={noteId}
-            value={text ?? JSON.stringify(draft, null, 2)}
-            onChange={(typed) => {
-              setMisread(undefined);
-              change((held) => ({ ...held, text: typed }));
-            }}
-            wrong={misread}
-            judge={judge}
-          />
-          <p id={noteId} className="hint">
-            {panel.others.length === 0
+      {views.view === 'json' ? (
+        <JsonView
+          of={views}
+          id={`${id}-document`}
+          label={t('kit.document')}
+          readOnly={!writable}
+          notes={[
+            panel.others.length === 0
               ? t('kit.wholeDocument')
-              : t('kit.alsoHolds', { sections: panel.others.map((key) => t(key)).join(', ') })}
-          </p>
-        </div>
+              : t('kit.alsoHolds', { sections: panel.others.map((key) => t(key)).join(', ') }),
+          ]}
+        />
       ) : (
         <>
           {panel.nullable === true ? (
@@ -509,7 +490,13 @@ function Editor({
             </Row>
           ) : null}
           <Fields fields={fields} host={host} />
-          <OnlyInJson panel={panel} doc={draft} onOpen={() => show('json')} />
+          <OnlyInJson
+            entries={[
+              ...(panel.jsonOnly ?? []).filter((held) => readAt(draft, held.path) !== undefined),
+              ...undeclared(draft, panel.covered).map((path) => ({ path })),
+            ]}
+            onOpen={() => views.show('json')}
+          />
         </>
       )}
       {answered || lockout !== undefined ? (
@@ -547,7 +534,7 @@ function Editor({
           </button>
           {unsaved ? (
             <p>
-              {view === 'json' || count === 0
+              {views.view === 'json' || count === 0
                 ? t('kit.unsavedChanges')
                 : count === 1
                   ? t('kit.oneUnsavedChange')
@@ -564,33 +551,6 @@ function Editor({
 /** `raw` without what was typed at `path` or below it. */
 function below(raw: Edit['raw'], path: string): Edit['raw'] {
   return Object.fromEntries(Object.entries(raw).filter(([at]) => at !== path && !at.startsWith(`${path}.`)));
-}
-
-/** The settings of the document no section has a control for. */
-function OnlyInJson({ panel, doc, onOpen }: { panel: SettingPanel; doc: unknown; onOpen: () => void }) {
-  const { t } = useTranslation();
-  const known = (panel.jsonOnly ?? []).filter((held) => readAt(doc, held.path) !== undefined);
-  const unknown: { path: string; text?: string }[] = undeclared(doc, panel.covered).map((path) => ({ path }));
-  const listed = [...known, ...unknown];
-  if (listed.length === 0) return null;
-  return (
-    <div className="json-only">
-      <p>{t('kit.onlyInJson')}</p>
-      <ul>
-        {listed.map(({ path, text }) => (
-          <li key={path}>
-            <code>
-              <Text>{path}</Text>
-            </code>
-            {text === undefined ? null : <span className="hint">{t(text)}</span>}
-          </li>
-        ))}
-      </ul>
-      <button type="button" onClick={onOpen}>
-        {t('kit.editJson')}
-      </button>
-    </div>
-  );
 }
 
 /** What is said of a control, for its `aria-describedby`: its hint, and what else of `said` there is. */

@@ -1,4 +1,5 @@
 import type { WindowSpec } from './types';
+import { DAY } from './write';
 import type { Values } from './write';
 
 const DAY_MS = 86_400_000;
@@ -79,11 +80,9 @@ export function windowQuery(spec: WindowSpec | undefined, chosen: Values = {}): 
 
 export type WindowFault = 'invalid' | 'order' | 'long' | 'wide';
 
-const DAY_FORM = /^\d{4}-\d{2}-\d{2}$/;
-
 function instant(spec: WindowSpec, raw: string | undefined): number {
   const text = (raw ?? '').trim();
-  if (spec.timestamps !== true && !DAY_FORM.test(text)) return Number.NaN;
+  if (spec.timestamps !== true && !DAY.test(text)) return Number.NaN;
   return Date.parse(text);
 }
 

@@ -4,8 +4,8 @@ import en from '../../i18n/locales/en.json';
 import { choice, id, json, limits, num, several, text } from '../specs/helpers';
 import { same } from './settingDraft';
 import type { Field, FieldType, Submit } from './types';
-import { FieldError, bodyOf, contradicts, hasTwoViews, heldAs, keptNames, takeBody, typed, unfit } from './write';
-import type { Body, Taking } from './write';
+import { FieldError, bodyOf, contradicts, documentOf, fieldsIn, hasTwoViews, heldAs, keptNames, restOf, takeBody, typed, unfit } from './write';
+import type { Body, Taking, Values } from './write';
 
 const post = (...fields: readonly Field[]): Submit => ({ method: 'POST', path: '/x', fields });
 const put = (...fields: readonly Field[]): Submit => ({ ...post(...fields), method: 'PUT' });
@@ -49,7 +49,8 @@ describe('a form and the body of its request', () => {
       name: texts,
       model: texts,
       day: ['2027-03-28', '2028-02-29'],
-      time: ['2027-03-28T00:00:00Z', '2027-03-28T08:30:00.123456789+08:00'],
+      // The gateway takes one without the seconds too.
+      time: ['2027-03-28T00:00:00Z', '2027-03-28T08:30:00.123456789+08:00', '2027-03-28T00:00Z'],
       limits: [{ budget: { hard_limit: '10', period: 'month' }, rate: { rpm: 5 } }, {}],
     };
     expect(Object.keys(VALUES)).toHaveLength(21);
@@ -94,7 +95,7 @@ describe('a form and the body of its request', () => {
       name: ['text', 5],
       model: ['text', 5],
       day: ['day', '2027-02-30', '2027-13-01', '2027-3-28', '2027-03-28T00:00:00Z', 20270328],
-      time: ['time', '2027-03-28T00:00:00', '2027-03-28', '2027-02-30T00:00:00Z', '2027-03-28T25:00:00Z', 'noon', 5],
+      time: ['time', '2027-03-28T00:00:00', '2027-03-28', '2027-02-30T00:00:00Z', '2027-03-28T24:00:00Z', '2027-03-28T25:00:00Z', 'noon', 5],
       limits: ['object', 'a', []],
     };
     for (const [type, [expected, ...values]] of Object.entries(WRONG)) {
@@ -268,5 +269,65 @@ describe('a form and the body of its request', () => {
     expect(hasTwoViews({ ...post(id), path: '/x/{id}/test' })).toBe(false);
     expect(hasTwoViews({ ...post(text('version')), ifMatchFrom: 'version' })).toBe(false);
     expect(hasTwoViews({ method: 'POST', path: '/x', body: { mode: 'a' } })).toBe(false);
+  });
+});
+
+describe('a document that is one value of a form', () => {
+  /** The document that `fields` make of `text` once the reader changed what they hold to `changed`. */
+  const edited = (fields: readonly Field[], text: string, changed: Values, fixed?: Body) =>
+    documentOf(fields, { ...fieldsIn(fields, text), ...changed }, fixed, restOf(fields, text));
+
+  it('a_document_keeps_the_members_it_has_no_field_for', () => {
+    const address = [text('url', true)];
+    const held = '{"kind":"url","url":"https://a.test","x":1}';
+    expect(restOf(address, held)).toEqual({ kind: 'url', x: 1 });
+    expect(restOf(address, '')).toEqual({});
+    expect(edited(address, held, { url: 'https://b.test' }, { kind: 'url' })).toBe('{"kind":"url","url":"https://b.test","x":1}');
+    // What is fixed is so, whatever the document had.
+    expect(JSON.parse(edited(address, held, {}, { kind: 'service' }))).toEqual({ kind: 'service', url: 'https://a.test', x: 1 });
+
+    // A field that does not go with the option that is chosen has no control; with the other option it does.
+    const fields: readonly Field[] = [
+      choice('way', ['a', 'b']),
+      { ...text('of_a'), onlyWith: { field: 'way', option: 'a' } },
+      { ...text('of_b'), onlyWith: { field: 'way', option: 'b' } },
+    ];
+    const both = '{"way":"a","of_a":"1","of_b":"2","x":1}';
+    expect(restOf(fields, both)).toEqual({ of_b: '2', x: 1 });
+    expect(JSON.parse(edited(fields, both, { of_a: '3' }))).toEqual({ way: 'a', of_a: '3', of_b: '2', x: 1 });
+    const other = edited(fields, both, { way: 'b' });
+    expect(JSON.parse(other)).toEqual({ way: 'b', of_b: '2', x: 1 });
+    expect(restOf(fields, other)).toEqual({ x: 1 });
+    expect(JSON.parse(edited(fields, other, { of_b: '' }))).toEqual({ way: 'b', x: 1 });
+  });
+
+  it('a_document_is_there_as_long_as_it_keeps_something', () => {
+    const address = [text('url', true)];
+    const fixed = { kind: 'url' };
+    expect(edited(address, '{"kind":"url","url":"https://a.test","x":1}', { url: '' }, fixed)).toBe('{"kind":"url","x":1}');
+    // What is fixed is no content of it.
+    expect(edited(address, '{"kind":"url","url":"https://a.test"}', { url: '' }, fixed)).toBe('');
+    expect(documentOf(address, { url: ' ' }, fixed)).toBe('');
+  });
+
+  it('a_document_keeps_what_leaves_its_field_blank', () => {
+    const fields = [text('client_id'), several('scopes', 'free', true), text('scope'), text('audience')];
+    const held = '{"client_id":"c-1","scopes":[],"scope":null,"audience":" "}';
+    expect(restOf(fields, held)).toEqual({ scopes: [], scope: null, audience: ' ' });
+    const later = edited(fields, held, { client_id: 'c-2' });
+    expect(JSON.parse(later)).toEqual({ client_id: 'c-2', scopes: [], scope: null, audience: ' ' });
+    // A field that is filled in wins over what was kept by its name, which does not come back when it is emptied.
+    const filled = edited(fields, later, { scopes: '["openid"]' });
+    expect(JSON.parse(filled)).toEqual({ client_id: 'c-2', scopes: ['openid'], scope: null, audience: ' ' });
+    expect(restOf(fields, filled)).toEqual({ scope: null, audience: ' ' });
+    expect(JSON.parse(edited(fields, filled, { scopes: '' }))).toEqual({ client_id: 'c-2', scope: null, audience: ' ' });
+  });
+
+  it('a_document_keeps_what_its_field_cannot_hold', () => {
+    const fields = [text('key'), several('scopes', 'free'), text('scope')];
+    const held = '{"key":{"a":1},"scopes":["a",5],"scope":"b"}';
+    expect(fieldsIn(fields, held)).toEqual({ scope: 'b' });
+    expect(restOf(fields, held)).toEqual({ key: { a: 1 }, scopes: ['a', 5] });
+    expect(JSON.parse(edited(fields, held, { key: 'k' }))).toEqual({ key: 'k', scopes: ['a', 5], scope: 'b' });
   });
 });

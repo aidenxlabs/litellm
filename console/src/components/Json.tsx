@@ -1,9 +1,10 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { isComposing } from '../pages/kit/ObjectPicker';
-import { checkJson, formatJson, newLine, placeOf, tokensOf, whereIs } from './jsonCheck';
+import { checkJson, coveredSpans, formatJson, newLine, placeOf, tokensOf, whereIs } from './jsonCheck';
+import type { Covers, Span } from './jsonCheck';
 import { Text } from './Text';
 
 /** How long nothing is typed before something new is said to be wrong: a text is wrong most of the time while
@@ -25,32 +26,67 @@ interface Finding {
   at?: number;
 }
 
-function Parts({ line }: { line: string }) {
-  return tokensOf(line).map(({ kind, text }, at) =>
-    kind === 'other' ? (
+/** What stands in a cover for a character that is not to be seen. */
+const COVERED = 'x';
+
+/** The cover of a text: as long as the text up to the last of the `spans`, with `COVERED` where one is and a space
+ * elsewhere. Each line gets the part of it that lies over that line, and is drawn again only when it changed. */
+const coverOf = (spans: readonly Span[]): string =>
+  spans.reduce((cover, { from, to }) => cover.padEnd(from) + COVERED.repeat(to - from), '');
+
+/** The parts of a line. One that is under the `cover` is only a block of color; brackets, commas and colons are
+ * always seen. */
+function Parts({ line, cover = '' }: { line: string; cover?: string | undefined }) {
+  let end = 0;
+  return tokensOf(line).map(({ kind, text }, at) => {
+    const start = end;
+    end += text.length;
+    const covered = kind !== 'mark' && text.trim() !== '' && cover.slice(start, end).includes(COVERED);
+    return kind === 'other' && !covered ? (
       text
     ) : (
-      <span key={at} data-kind={kind}>
+      <span key={at} data-kind={kind === 'other' ? undefined : kind} data-covered={covered ? '' : undefined}>
         {text}
       </span>
-    ),
-  );
+    );
+  });
 }
 
 /** One line of a text. It is not drawn again while another one is typed in. */
-const Line = memo(function Line({ text, tone }: { text: string; tone: Tone | undefined }) {
+const Line = memo(function Line({ text, tone, cover }: { text: string; tone: Tone | undefined; cover: string | undefined }) {
   return (
     <span className="json-line" data-tone={tone}>
-      <Parts line={text} />
+      <Parts line={text} cover={cover} />
     </span>
   );
 });
 
-function Lines({ text, tone, marked }: { text: string; tone?: Tone | undefined; marked?: number | undefined }) {
+function Lines({
+  text,
+  tone,
+  marked,
+  cover,
+}: {
+  text: string;
+  tone?: Tone | undefined;
+  marked?: number | undefined;
+  /** What `coverOf` makes for the text. */
+  cover?: string | undefined;
+}) {
   const lines = text.split('\n');
-  return lines.map((line, at) => (
-    <Line key={at} text={at === lines.length - 1 ? line : `${line}\n`} tone={marked === at + 1 ? tone : undefined} />
-  ));
+  let end = 0;
+  return lines.map((line, at) => {
+    const start = end;
+    end += line.length + 1;
+    return (
+      <Line
+        key={at}
+        text={at === lines.length - 1 ? line : `${line}\n`}
+        tone={marked === at + 1 ? tone : undefined}
+        cover={cover?.slice(start, end)}
+      />
+    );
+  });
 }
 
 /** JSON on lines of its own, numbered and in color. The text does not have to be whole. */
@@ -101,6 +137,8 @@ export function JsonEditor({
   describedBy,
   wrong,
   judge,
+  covers,
+  tools,
 }: {
   id: string;
   value: string;
@@ -119,7 +157,13 @@ export function JsonEditor({
   /** What was found wrong when the reader tried to go on. A place in the text is said rather than this. */
   wrong?: string | undefined;
   /** What the page has to say of a value that is JSON, and of which part of it. */
-  judge?: (value: unknown) => { path: string; message: string } | undefined;
+  judge?: ((value: unknown) => { path: string; message: string } | undefined) | undefined;
+  /** The paths of the values that are secrets, their parts joined by dots: those are drawn as blocks of color, and
+   * so is every value of a text with a mistake, and all that follows it, of which nothing is quoted. The box holds
+   * the text as it is, and what the page says (`wrong`, `judge`) is shown as it is. */
+  covers?: Covers | undefined;
+  /** The buttons its page has for the text: they stand in the bar of the box, before its own. */
+  tools?: ReactNode;
 }) {
   const { t } = useTranslation();
   const box = useRef<HTMLTextAreaElement>(null);
@@ -130,11 +174,17 @@ export function JsonEditor({
     if (checked?.root === undefined || checked.problem !== undefined) return undefined;
     return { value: JSON.parse(value) as unknown, root: checked.root };
   }, [checked, value]);
+  const plain = value.length > COLORED_CHARS;
+  const cover = useMemo(
+    () => (covers === undefined || plain ? undefined : coverOf(coveredSpans(value, checked ?? checkJson(value), covers))),
+    [checked, covers, plain, value],
+  );
 
   function find(): Finding | undefined {
     const problem = checked?.problem;
     if (problem !== undefined && problem.why !== 'empty') {
-      return { tone: 'error', at: problem.at, said: t(`json.${problem.why}`, problem.values) };
+      const said = covers === undefined ? t(`json.${problem.why}`, problem.values) : t('json.hidden');
+      return { tone: 'error', at: problem.at, said };
     }
     const judged = held === undefined ? undefined : judge?.(held.value);
     if (held !== undefined && judged !== undefined) {
@@ -193,25 +243,36 @@ export function JsonEditor({
     if (started.current) event.preventDefault();
   }
 
-  const plain = value.length > COLORED_CHARS;
   const said = [describedBy, shown === undefined ? undefined : `${id}-wrong`].filter(Boolean).join(' ');
   return (
     <>
       <div className={tall ? 'json-box tall' : 'json-box'}>
-        {check && open ? (
+        {(check && open) || tools !== undefined ? (
           <div className="json-bar">
-            <button type="button" disabled={checked?.problem !== undefined} onClick={format}>
-              {t('json.format')}
-            </button>
+            {tools}
+            {check && open ? (
+              <button type="button" disabled={checked?.problem !== undefined} onClick={format}>
+                {t('json.format')}
+              </button>
+            ) : null}
           </div>
         ) : null}
         <div className="json-scroll">
           <pre ref={drawn} className={plain ? 'json plain' : 'json'} aria-hidden="true">
-            {plain ? <Text>{`${value}\n`}</Text> : <Lines text={value} tone={shown?.tone} marked={place?.line} />}
+            {!plain ? (
+              <Lines text={value} tone={shown?.tone} marked={place?.line} cover={cover} />
+            ) : covers === undefined ? (
+              <Text>{`${value}\n`}</Text>
+            ) : (
+              <span data-covered="">
+                <Text>{`${value}\n`}</Text>
+              </span>
+            )}
           </pre>
           <textarea
             ref={box}
             id={id}
+            className={covers === undefined ? undefined : 'covered'}
             rows={1}
             spellCheck={false}
             autoCapitalize="off"

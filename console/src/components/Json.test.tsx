@@ -194,12 +194,92 @@ describe('JsonEditor', () => {
     expect(document.querySelector('#doc-wrong')).toBeNull();
   });
 
+  it('has the tools of its page before its own, for a text that cannot be changed too', () => {
+    const tools = <button type="button">Copy</button>;
+    const buttons = () => screen.queryAllByRole('button').map(({ textContent }) => textContent);
+    const { rerender } = render(<Held start="{}" tools={tools} />);
+    expect(buttons()).toEqual(['Copy', 'Format']);
+    rerender(<Held start="{}" tools={tools} readOnly />);
+    expect(buttons()).toEqual(['Copy']);
+    rerender(<Held start="{}" readOnly />);
+    expect(document.querySelector('.json-bar')).toBeNull();
+  });
+
   it('colors a text that is not meant to be JSON, and checks nothing', () => {
     render(<Held start={'{"verdict": "a" | "b"}'} check={false} />);
     pause();
     expect(document.querySelector('[data-kind="name"]')).toHaveTextContent('"verdict"');
     expect(document.querySelector('#doc-wrong')).toBeNull();
     expect(format()).toBeNull();
+  });
+});
+
+describe('a JsonEditor that covers a part of its text', () => {
+  const covers = (path: string) => path === 'password' || path === 'headers';
+  const lines = () => document.querySelector('pre') as HTMLElement;
+  const covered = () => [...document.querySelectorAll('[data-covered]')].map((part) => part.textContent);
+  /** The page without the box and the lines behind it, with everything that its elements say of themselves. */
+  const around = () => {
+    const page = document.body.cloneNode(true) as HTMLElement;
+    for (const part of page.querySelectorAll('textarea, pre')) part.remove();
+    return page.innerHTML;
+  };
+
+  it.each([
+    ['{"password": s1"}', 14],
+    ['{"password": "s1}', 14],
+    ['{"a": "x, "password": "s1"}', 12],
+    ['{"password": "s1" "s1"}', 19],
+    ['{"s1" 1}', 7],
+    ['{"password": "\\s1"}', 15],
+    ['{"password": 1, "password": s1}', 29],
+  ])('a_covered_text_is_not_quoted_in_what_is_said: %s', (text, column) => {
+    const said = `Line 1, column ${column}: this is not valid JSON.`;
+    render(<Held start="{}" covers={covers} />);
+    write(text);
+    expect(around()).not.toContain('s1');
+    pause();
+    expect(screen.getByRole('button', { name: said })).toBeInTheDocument();
+    expect(box()).toHaveAccessibleDescription(said);
+    expect(around()).not.toContain('s1');
+    cleanup();
+    render(<Held start={text} covers={covers} wrong="No good." />);
+    expect(screen.getByRole('alert')).toHaveTextContent(said);
+    expect(around()).not.toContain('s1');
+  });
+
+  it('covered_parts_keep_their_text', () => {
+    const text = '{\n  "name": "a",\n  "password": "a,\\"{ b",\n  "headers": {\n    "x": [1, true]\n  }\n}';
+    const { rerender } = render(<Held start={text} covers={covers} />);
+    expect(lines().textContent).toBe(text);
+    expect(covered()).toEqual(['"a,\\"{ b"', '1', 'true']);
+    // A line that is as it was is covered or shown anew when the text around it changes, without a pause.
+    write(text.replace('headers', 'header'));
+    expect(covered()).toEqual(['"a,\\"{ b"']);
+    // One bracket too few, and no value is known not to be a secret.
+    write(text.slice(0, -1));
+    expect(covered()).toEqual(['"a"', '"a,\\"{ b"', '1', 'true']);
+    write(text.replace('"a",', '"a,'));
+    expect(lines().textContent).toBe(box().value);
+    expect(covered()).toEqual(['"a,\n', '"password"', '"a,\\"{ b"', '"headers"', '"x"', '1', 'true']);
+    rerender(<Held start={text} />);
+    expect(covered()).toEqual([]);
+    expect(lines().textContent).toBe(box().value);
+  });
+
+  it('a_text_too_long_to_color_is_covered_whole', () => {
+    const long = `{"a": "${'x'.repeat(99_992)}"}`;
+    expect(long).toHaveLength(100_001);
+    const { rerender } = render(<Held start={long} covers={covers} />);
+    expect(covered()).toEqual([`${long}\n`]);
+    expect(lines().textContent).toBe(`${long}\n`);
+    rerender(<Held start={long} />);
+    expect(covered()).toEqual([]);
+  });
+
+  it('covers a text that is not checked too', () => {
+    render(<Held start={'{"password": "s1" | 5, "a": 1}'} covers={covers} check={false} />);
+    expect(covered()).toEqual(['"s1"', '|', '5', '"a"', '1']);
   });
 });
 

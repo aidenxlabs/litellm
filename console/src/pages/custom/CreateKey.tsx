@@ -10,15 +10,16 @@ import { ApiError, request } from '../../api/request';
 import { useMe } from '../../auth/AuthProvider';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Icon } from '../../components/Icon';
-import { JsonEditor } from '../../components/Json';
 import { Meter } from '../../components/Meter';
 import { Copy, Text } from '../../components/Text';
 import { money } from '../kit/decimal';
 import { Failure, Notice } from '../kit/Failure';
+import { JsonView, OnlyInJson, ViewSwitch, foundOf, useFormOrJson } from '../kit/FormOrJson';
+import type { Found } from '../kit/FormOrJson';
 import { Checks } from '../kit/ListInput';
 import { ObjectPicker, WHOLE_ID, useObjectNames } from '../kit/ObjectPicker';
 import { SecretOnce } from '../kit/SecretOnce';
-import { placeRefusals, same } from '../kit/settingDraft';
+import { isDoc, placeRefusals, same } from '../kit/settingDraft';
 import { useLoad } from '../kit/useLoad';
 import { KEY_PLACEHOLDER } from '../widgets/ClientConfig';
 import {
@@ -811,28 +812,14 @@ function KeyCard({
   );
 }
 
-/** The JSON object `text` is, or the text that says why it is none. */
-function documentOf(text: string): { ok: true; value: Record<string, unknown> } | { ok: false; why: string } {
-  try {
-    const value: unknown = JSON.parse(text);
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-      ? { ok: true, value: value as Record<string, unknown> }
-      : { ok: false, why: 'kit.wrongDocument' };
-  } catch {
-    return { ok: false, why: 'kit.invalidJson' };
-  }
-}
-
-/** The key a document says; undefined when the form cannot show it. */
+/** The key that `text` says; undefined when the form cannot show it. */
 function readable(text: string, today: Date): KeyDraft | undefined {
-  const doc = documentOf(text);
-  return doc.ok && misread(doc.value) === undefined ? draftOf(doc.value, today).draft : undefined;
-}
-
-/** A draft being written as a document: its text, and the text the form made of it. */
-interface Written {
-  text: string;
-  from: string;
+  try {
+    const doc: unknown = JSON.parse(text);
+    return misread(doc) === undefined ? draftOf(doc, today).draft : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The page where a key is made. On the page of one's own keys the owner is `me` and is not asked for. */
@@ -847,8 +834,8 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
   const teams = can('teams:read') ? undefined : (me?.teams ?? []);
   const [start] = useState<KeyDraft>(() => ({ ...NEW_KEY, team: teams?.length === 1 ? (teams[0] ?? '') : '' }));
   const [draft, setDraft] = useState(start);
-  const [written, setWritten] = useState<Written | undefined>(undefined);
-  const [unreadable, setUnreadable] = useState<string | undefined>(undefined);
+  // What was written as JSON, while that is not what the form makes.
+  const [text, setText] = useState<string | undefined>(undefined);
   const [onlyInJson, setOnlyInJson] = useState<readonly string[]>([]);
   // Whether the reader tried to send the form or to leave it for the document: from then on it says what
   // is wrong.
@@ -867,13 +854,13 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
     if (pointed !== undefined) document.getElementById(`${id}-${pointed.path}`)?.focus();
   }, [id, pointed]);
 
-  // The card tells of the document while there is one, once it can be read.
-  const shown = (written === undefined ? undefined : readable(written.text, today)) ?? draft;
+  // The card tells of what was written as JSON, once it can be read.
+  const shown = (text === undefined ? undefined : readable(text, today)) ?? draft;
   const team = useTeam(shown.team);
   const mine = me === undefined ? undefined : refusedToMe(me, shown, team);
 
   const issued = failure?.error instanceof ApiError && failure.error.code === 'secret_already_issued' ? failure.error : undefined;
-  const unsaved = !same(draft, start) || (written !== undefined && written.text !== written.from);
+  const unsaved = !same(draft, start) || text !== undefined;
   const { blocker, release } = useLeaveGuard(made !== undefined || (unsaved && issued === undefined));
 
   /** What is wrong with the form, by the path of the field. */
@@ -888,8 +875,35 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
     return found;
   }
 
+  const views = useFormOrJson({
+    document: keyBody(draft, today),
+    text,
+    onText: (next) => {
+      setFailure(undefined);
+      setText(next);
+    },
+    leaveForm: () => {
+      const stuck = [...problems().keys()].filter(unsayable);
+      if (stuck.length === 0) return true;
+      setTried(true);
+      point(stuck);
+      return false;
+    },
+    judge,
+    refuse,
+    take: (doc) => {
+      const next = draftOf(doc, today);
+      // The page of one's own keys has no field for an owner either.
+      const hidden = owner === 'me' && next.draft.owner.kind !== 'me' ? ['owner'] : [];
+      setDraft(next.draft);
+      setOnlyInJson([...next.onlyInJson, ...hidden]);
+    },
+    // Why it was refused is said until the other view is asked for.
+    onShow: () => setFailure(undefined),
+  });
+
   const refusals = failure?.error instanceof ApiError ? failure.error.refusals : [];
-  const placed = placeRefusals(refusals, written === undefined ? KEY_FIELDS : []);
+  const placed = placeRefusals(refusals, views.view === 'form' ? KEY_FIELDS : []);
   const wrong = new Map<string, string>(
     [...placed.beside].map(([path, reason]) => [path.startsWith('owner.') ? 'owner' : path, reason]),
   );
@@ -921,49 +935,15 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
     });
   }
 
-  /** The document that was written; undefined, and said why, when it is none. */
-  function parsed(text: string): Record<string, unknown> | undefined {
-    const doc = documentOf(text);
-    setUnreadable(doc.ok ? undefined : t(doc.why));
-    return doc.ok ? doc.value : undefined;
-  }
-
-  function showDocument() {
-    const stuck = [...problems().keys()].filter(unsayable);
-    if (stuck.length > 0) {
-      setTried(true);
-      point(stuck);
-      return;
-    }
-    const text = JSON.stringify(keyBody(draft, today), null, 2);
-    setFailure(undefined);
-    setWritten({ text, from: text });
+  /** Why `doc` cannot be sent: what a key is made of is an object. */
+  function refuse(doc: unknown): Found | undefined {
+    return isDoc(doc) ? undefined : foundOf({ path: '', expected: 'object' }, t);
   }
 
   /** Why the form cannot show `doc`, and which part of it. */
-  function judge(doc: unknown): { path: string; message: string } | undefined {
-    if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return { path: '', message: t('kit.wrongDocument') };
+  function judge(doc: unknown): Found | undefined {
     const found = misread(doc);
-    if (found === undefined) return undefined;
-    return { path: found.path, message: t('kit.wrongType', { path: found.path, expected: t(`kit.expected.${found.expected}`) }) };
-  }
-
-  function showForm() {
-    if (written === undefined) return;
-    const doc = parsed(written.text);
-    if (doc === undefined) return;
-    const found = judge(doc);
-    if (found !== undefined) {
-      setUnreadable(found.message);
-      return;
-    }
-    const next = draftOf(doc, today);
-    // The page of one's own keys has no field for an owner either.
-    const hidden = owner === 'me' && next.draft.owner.kind !== 'me' ? ['owner'] : [];
-    setFailure(undefined);
-    setDraft(next.draft);
-    setOnlyInJson([...next.onlyInJson, ...hidden]);
-    setWritten(undefined);
+    return found === undefined ? undefined : foundOf(found, t);
   }
 
   async function send(body: Record<string, unknown>) {
@@ -983,7 +963,7 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
       setPointed({ path: 'title' });
     } catch (error) {
       setFailure({ error, body });
-      if (error instanceof ApiError && written === undefined) {
+      if (error instanceof ApiError && views.view === 'form') {
         point([...placeRefusals(error.refusals, KEY_FIELDS).beside.keys()].map((path) => (path.startsWith('owner.') ? 'owner' : path)));
       }
     } finally {
@@ -994,9 +974,9 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (written !== undefined) {
-      const doc = parsed(written.text);
-      if (doc !== undefined) void send(doc);
+    if (views.view === 'json') {
+      const written = views.read();
+      if (isDoc(written?.doc)) void send(written.doc);
       return;
     }
     const found = problems();
@@ -1041,24 +1021,6 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
     );
   }
 
-  const editor = written === undefined ? null : (
-    <div>
-      <label htmlFor={`${id}-document`}>{t('kit.document')}</label>
-      <JsonEditor
-        id={`${id}-document`}
-        tall
-        value={written.text}
-        onChange={(text) => {
-          setFailure(undefined);
-          setUnreadable(undefined);
-          setWritten({ ...written, text });
-        }}
-        wrong={unreadable}
-        judge={judge}
-      />
-    </div>
-  );
-
   const issuedId = (issued?.details as { key_id?: unknown } | null | undefined)?.key_id;
   const refused = failure?.error instanceof ApiError && failure.error.status === 403 && failure.error.code === 'forbidden';
   const wider =
@@ -1092,43 +1054,30 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
         </Link>
         {heading}
         <div className="title-actions">
-          <div role="group" aria-label={t('kit.view')} className="segments">
-            <button type="button" aria-pressed={written === undefined} onClick={showForm}>
-              {t('kit.form')}
-            </button>
-            <button
-              type="button"
-              aria-pressed={written !== undefined}
-              onClick={() => {
-                if (written === undefined) showDocument();
-              }}
-            >
-              {t('kit.json')}
-            </button>
-          </div>
+          <ViewSwitch of={views} />
         </div>
       </div>
       <div className="new-key">
         <form aria-label={t('create_key.title')} noValidate onSubmit={submit}>
           {said}
-          {editor ?? (
-            <KeyForm
-              id={id}
-              owner={owner}
-              draft={draft}
-              teams={teams}
-              mine={mine}
-              today={today}
-              wrong={wrong}
-              folds={folds}
-              onFold={(name, open) => setFolds((held) => (held[name] === open ? held : { ...held, [name]: open }))}
-              onChange={change}
-            />
-          )}
-          {written !== undefined || onlyInJson.length === 0 ? null : (
-            <p className="hint">
-              <Text>{`${t('kit.onlyInJson')} ${onlyInJson.join(', ')}`}</Text>
-            </p>
+          {views.view === 'json' ? (
+            <JsonView of={views} id={`${id}-document`} label={t('kit.document')} />
+          ) : (
+            <>
+              <KeyForm
+                id={id}
+                owner={owner}
+                draft={draft}
+                teams={teams}
+                mine={mine}
+                today={today}
+                wrong={wrong}
+                folds={folds}
+                onFold={(name, open) => setFolds((held) => (held[name] === open ? held : { ...held, [name]: open }))}
+                onChange={change}
+              />
+              <OnlyInJson entries={onlyInJson.map((path) => ({ path }))} onOpen={() => views.show('json')} />
+            </>
           )}
           <div className="form-foot">
             <button type="submit" className="primary" disabled={busy}>

@@ -1,11 +1,18 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
+import type { ComponentProps } from 'react';
+import { RouterProvider, createMemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { Me } from '../../api/client';
 import { runtime } from '../../api/request';
+import { AuthProvider, useAuth } from '../../auth/AuthProvider';
 import { renderApp, strictI18n } from '../../test/harness';
-import { id, several } from '../specs/helpers';
+import { endpoint, id, payload, several, text } from '../specs/helpers';
+import { firstMistake } from './FormOrJson';
+import { FieldInput, WriteForm } from './Panels';
+import type { Field, Submit } from './types';
 import { bodyOf, documentOf, fieldsIn, prefill, rowBody } from './write';
 
 const ORG = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
@@ -18,7 +25,7 @@ const json = (body: unknown, status = 200) =>
 const live = runtime.fetch;
 
 let caller: Me;
-let asked: { method: string; path: string; search: URLSearchParams; body: unknown }[];
+let asked: { method: string; path: string; search: URLSearchParams; body: unknown; ifMatch: string | null; key: string | null }[];
 
 beforeEach(async () => {
   await strictI18n();
@@ -51,7 +58,8 @@ beforeEach(async () => {
     const url = new URL(String(input), 'http://gateway.test');
     const method = (init?.method ?? 'GET').toUpperCase();
     const body = typeof init?.body === 'string' && init.body !== '' ? (JSON.parse(init.body) as unknown) : undefined;
-    asked.push({ method, path: url.pathname, search: url.searchParams, body });
+    const headers = new Headers(init?.headers);
+    asked.push({ method, path: url.pathname, search: url.searchParams, body, ifMatch: headers.get('if-match'), key: headers.get('idempotency-key') });
     if (url.pathname === '/admin/v1/me') return json(caller);
     if (url.pathname === '/ui/v1/config') {
       return json({
@@ -874,6 +882,54 @@ function answer(path: string, reply: () => Response) {
 const sentTo = (method: string, path: string) =>
   asked.filter((call) => call.method === method && call.path === path).map((call) => call.body);
 
+/** The providers in `data` as a form has them once they are read. */
+const listed = (data: readonly object[]) => ({ status: 'ready', data }) as ComponentProps<typeof FieldInput>['providers'];
+
+/** The control of `field` in a form that has `start` in it. `put` is what the reader wrote as JSON meanwhile, there and
+ * `beside` it: the control is not on show then, and comes back with that. */
+async function renderControl(
+  field: Field,
+  start: string,
+  rest: Omit<ComponentProps<typeof FieldInput>, 'field' | 'value' | 'onChange' | 'invalid' | 'host' | 'onHost'> = {},
+) {
+  let now = start;
+  let set: (value: string) => void = () => undefined;
+  let show: (on: boolean) => void = () => undefined;
+  let { beside = {} } = rest;
+  function Held() {
+    const { status } = useAuth();
+    const [value, setValue] = useState(start);
+    const [host, setHost] = useState(false);
+    const [shown, setShown] = useState(true);
+    [now, set, show] = [value, setValue, setShown];
+    if (status !== 'authenticated') return null;
+    return (
+      <form aria-label="One">
+        {shown ? <FieldInput field={field} value={value} onChange={setValue} invalid={false} host={host} onHost={setHost} {...rest} beside={beside} /> : null}
+      </form>
+    );
+  }
+  const element = (
+    <AuthProvider>
+      <Held />
+    </AuthProvider>
+  );
+  render(<RouterProvider router={createMemoryRouter([{ path: '*', element }])} />);
+  const form = await screen.findByRole<HTMLFormElement>('form', { name: 'One' });
+  return {
+    form,
+    held: () => (now === '' ? '' : (JSON.parse(now) as unknown)),
+    put: (value: string, others: typeof beside = beside) => {
+      act(() => show(false));
+      act(() => {
+        beside = others;
+        set(value);
+        show(true);
+      });
+    },
+  };
+}
+
 describe('a field that names a provider', () => {
   const ADJUSTMENTS = '/admin/v1/cost-adjustments';
   const FROM = `${new Date('2026-12-29T00:00').toISOString().slice(0, 19)}Z`;
@@ -1205,6 +1261,19 @@ describe('the address of a deployment', () => {
     tags: [],
     version: 3,
   };
+  // As the gateway writes a service that was given no more than it has to be: with everything that it is by default.
+  const service = {
+    kind: 'k8s_service',
+    scheme: 'http',
+    service_host: 'vllm.models.svc',
+    port: 8000,
+    path_prefix: '',
+    selection: 'round_robin',
+    refresh_secs: 5,
+    idle_evict_secs: 300,
+    dns_timeout_ms: 2000,
+    allowed_cidrs: ['10.0.0.0/8'],
+  };
 
   beforeEach(() => {
     caller.permissions = [...(caller.permissions ?? []), 'models:write'];
@@ -1345,6 +1414,97 @@ describe('the address of a deployment', () => {
     await choose(user, form, /^OpenAI/);
     await user.click(form.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(saved()).toEqual([{ provider: 'openai', endpoint: { kind: 'url', base_url: 'https://api.openai.com/v1' } }]));
+  });
+
+  it('an_address_keeps_what_it_has_no_control_for', async () => {
+    const user = userEvent.setup();
+    const ofOpenAi = { providers: listed(PROVIDERS), beside: { provider: 'openai' } };
+    const { form, held: address, put } = await renderControl(
+      endpoint,
+      '{"kind":"url","base_url":"https://own.test","port":8000,"x":1}',
+      ofOpenAi,
+    );
+    const one = within(form);
+    const kind = (name: string) => user.selectOptions(one.getByLabelText('Address type'), name);
+    await user.type(one.getByRole('textbox', { name: 'Address' }), '/v1');
+    expect(address()).toEqual({ kind: 'url', base_url: 'https://own.test/v1', port: 8000, x: 1 });
+    await user.clear(one.getByRole('textbox', { name: 'Address' }));
+    expect(address()).toEqual({ kind: 'url', port: 8000, x: 1 });
+
+    // What goes with a service goes into its fields once it is one.
+    await kind('Kubernetes service');
+    expect(address()).toEqual({ kind: 'k8s_service', port: 8000, x: 1 });
+    expect(one.getByLabelText('Port')).toHaveValue(8000);
+    await user.type(one.getByLabelText('Service host'), 'vllm');
+    await user.clear(one.getByLabelText('Port'));
+    expect(address()).toEqual({ kind: 'k8s_service', service_host: 'vllm', x: 1 });
+    await kind('URL');
+    expect(address()).toEqual({ kind: 'url', base_url: 'https://api.openai.com/v1', x: 1 });
+
+    // So does an address that was written beside a service.
+    put('{"kind":"k8s_service","service_host":"vllm","base_url":"https://own.test","x":1}');
+    await kind('URL');
+    expect(address()).toEqual({ kind: 'url', base_url: 'https://own.test', x: 1 });
+
+    put('{"kind":"url","base_url":"https://api.openai.com/v1"}');
+    await kind('Kubernetes service');
+    expect(address()).toEqual({ kind: 'k8s_service' });
+    await kind('URL');
+    expect(address()).toEqual({ kind: 'url', base_url: 'https://api.openai.com/v1' });
+  });
+
+  it('another_type_of_address_takes_nothing_of_the_one_before_along', async () => {
+    const user = userEvent.setup();
+    // The gateway refuses an address with a member of the other type, also one that is blank.
+    answer(`${DEPLOYMENTS}/${DEPLOYMENT}`, () => json({ ...held, endpoint: service }));
+    const form = await openRow(user);
+    await user.selectOptions(form.getByLabelText('Address type'), 'URL');
+    await user.click(form.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saved()).toEqual([{ endpoint: { kind: 'url', base_url: 'https://api.anthropic.com' } }]));
+    cleanup();
+
+    const ofOpenAi = { providers: listed(PROVIDERS), beside: { provider: 'openai' } };
+    const { form: one, held: address, put } = await renderControl(endpoint, JSON.stringify(held.endpoint), ofOpenAi);
+    const kind = (name: string) => user.selectOptions(within(one).getByLabelText('Address type'), name);
+    await kind('Kubernetes service');
+    expect(address()).toEqual({ kind: 'k8s_service' });
+    for (const base_url of [null, '', ' ']) {
+      put(JSON.stringify({ kind: 'url', base_url, x: 1 }));
+      await kind('Kubernetes service');
+      expect(address()).toEqual({ kind: 'k8s_service', x: 1 });
+    }
+    // What is blank stays while its control does.
+    put(JSON.stringify(service));
+    await user.type(within(one).getByLabelText('Service host'), '.local');
+    expect(address()).toEqual({ ...service, service_host: 'vllm.models.svc.local' });
+    await kind('URL');
+    expect(address()).toEqual({ kind: 'url', base_url: 'https://api.openai.com/v1' });
+  });
+
+  it('another_provider_takes_its_address_along_and_nothing_else', async () => {
+    const user = userEvent.setup();
+    /** What is saved of a deployment at `address` once it is one of OpenAI. */
+    async function moved(address: object) {
+      answer(`${DEPLOYMENTS}/${DEPLOYMENT}`, () => json({ ...held, endpoint: address }));
+      const form = await openRow(user);
+      await choose(user, form, /^OpenAI/);
+      const before = saved().length;
+      await user.click(form.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(saved()).toHaveLength(before + 1));
+      cleanup();
+      return saved().at(-1);
+    }
+    expect(await moved({ kind: 'url', base_url: 'https://api.anthropic.com/', x: 1 })).toEqual({
+      provider: 'openai',
+      endpoint: { kind: 'url', base_url: 'https://api.openai.com/v1', x: 1 },
+    });
+    // An address that is not filled in is none that the reader wrote.
+    expect(await moved({ kind: 'url', x: 1 })).toEqual({
+      provider: 'openai',
+      endpoint: { kind: 'url', base_url: 'https://api.openai.com/v1', x: 1 },
+    });
+    // A service stays one, whatever is written beside it.
+    expect(await moved({ ...service, base_url: 'https://api.anthropic.com/' })).toEqual({ provider: 'openai' });
   });
 });
 
@@ -1909,6 +2069,229 @@ describe('a credential', () => {
     await user.click(form.getByRole('button', { name: 'Replace payload' }));
     await waitFor(() => expect(replaced()).toEqual([{ payload: { provider: 'openai', identity_provider_id: 'idp-1', key_id: 'k-1' } }]));
   });
+
+  /** The control of what a credential of `kind` holds, in a form that has `start` in it. */
+  async function renderPayload(kind: string, start: string, beside: Record<string, string> = {}) {
+    const kinds = { status: 'ready', data: KINDS } as unknown as ComponentProps<typeof FieldInput>['kinds'];
+    const shown = await renderControl(payload, start, { providers: listed(OFFERS), kinds, beside: { ...beside, kind } });
+    return { ...shown, one: within(shown.form) };
+  }
+
+  it('the_identity_of_the_host_is_told_from_the_document', async () => {
+    const user = userEvent.setup();
+    const { one, form, held, put } = await renderPayload('aws', '');
+    const host = () => one.getByRole('checkbox', { name: HOST });
+    const role = () => one.getByLabelText('Role to assume (ARN)');
+    expect(host()).not.toBeChecked();
+    put('{}');
+    expect(host()).toBeChecked();
+    expect(one.queryByLabelText('Access key ID')).toBeNull();
+    expect(form.checkValidity()).toBe(true);
+
+    // What goes with either says nothing of it.
+    put('{"role_arn":"arn:1"}');
+    expect(host()).toBeChecked();
+    expect(role()).toHaveValue('arn:1');
+    await user.clear(role());
+    expect(held()).toEqual({});
+    expect(host()).toBeChecked();
+
+    // Neither key is one of the host; the ID of one is no secret, but goes with it.
+    for (const key of ['access_key_id', 'session_token']) {
+      put('{"role_arn":"arn:1"}');
+      expect(host()).toBeChecked();
+      put(`{"role_arn":"arn:1","${key}":"k-1"}`);
+      expect(host()).not.toBeChecked();
+      expect(held()).toEqual({ role_arn: 'arn:1', [key]: 'k-1' });
+      put('{"role_arn":"arn:1"}');
+      expect(host()).not.toBeChecked();
+      expect(one.getByLabelText('Access key ID')).toBeRequired();
+      put('{}');
+    }
+
+    // Nothing at all is no identity.
+    put('');
+    expect(host()).not.toBeChecked();
+    put('{"role_arn":"arn:1"}');
+    expect(host()).not.toBeChecked();
+    // A key that is null is none, as the gateway has it.
+    put('{}');
+    put('{"access_key_id":null,"role_arn":"arn:1"}');
+    expect(host()).toBeChecked();
+    expect(held()).toEqual({ access_key_id: null, role_arn: 'arn:1' });
+    // Given to an organization as JSON, it is what was written: only the form itself empties it.
+    put('{"role_arn":"arn:1"}', { kind: 'aws', owner_org_id: ORG });
+    expect(one.queryByRole('checkbox', { name: HOST })).toBeNull();
+    expect(role()).toHaveValue('arn:1');
+    expect(held()).toEqual({ role_arn: 'arn:1' });
+  });
+
+  it('another_kind_keeps_nothing_of_a_payload', async () => {
+    const user = userEvent.setup();
+    const submit: Submit = {
+      method: 'POST',
+      path: CREDENTIALS,
+      fields: [text('owner_org_id'), { name: 'kind', label: 'credential_kind', type: 'credential_kind', required: true }, payload],
+    };
+    const start = { kind: 'aws', payload: '{"role_arn":"arn:1","x":1}' };
+    const element = (
+      <AuthProvider>
+        <WriteForm actionKey="create" submit={submit} given={start} onDone={() => undefined} />
+      </AuthProvider>
+    );
+    render(<RouterProvider router={createMemoryRouter([{ path: '*', element }])} />);
+    const form = within(screen.getByRole('form', { name: 'Create' }));
+    const role = async () => form.findByLabelText('Role to assume (ARN)');
+    await user.type(await role(), '2');
+    await way(user, form, 'API key');
+    await user.type(form.getByLabelText('API key', { selector: 'input[type=password]' }), 'sk-1');
+    await send(user, form);
+    await waitFor(() => expect(made()).toEqual([{ kind: 'api_key', payload: { api_key: 'sk-1' } }]));
+
+    // The form starts anew with what it was given. The identity of the host is of no organization, nor is what went with it.
+    await user.click(form.getByRole('checkbox', { name: HOST }));
+    await user.click(form.getByLabelText('Owning organization'));
+    await user.paste(ORG);
+    expect(await role()).toHaveValue('');
+    await user.type(form.getByLabelText('Access key ID'), 'AKIA');
+    await user.type(form.getByLabelText('Secret access key'), 'shh');
+    await send(user, form);
+    await waitFor(() =>
+      expect(made().at(-1)).toEqual({ owner_org_id: ORG, kind: 'aws', payload: { access_key_id: 'AKIA', secret_access_key: 'shh' } }),
+    );
+  });
+
+  it('a_payload_is_replaced_by_the_identity_of_the_host', async () => {
+    const user = userEvent.setup();
+    const form = await openRow(user, { kind: 'aws' });
+    const host = await form.findByRole('checkbox', { name: HOST });
+    await user.click(host);
+    expect(host).toBeChecked();
+    await user.type(form.getByLabelText('Role to assume (ARN)'), 'arn:1');
+    expect(host).toBeChecked();
+    await user.click(form.getByRole('button', { name: 'Replace payload' }));
+    await waitFor(() => expect(replaced()).toEqual([{ payload: { role_arn: 'arn:1' } }]));
+    // What was sent is not read back: the next one is asked for from the start.
+    await waitFor(() => expect(host).not.toBeChecked());
+  });
+
+  it('a_payload_is_what_was_written_where_it_cannot_be_the_host', async () => {
+    const user = userEvent.setup();
+    const { one, held, put } = await renderPayload('aws', '{}', { owner_org_id: ORG });
+    expect(one.queryByRole('checkbox', { name: HOST })).toBeNull();
+    expect(held()).toEqual({});
+    put('{"role_arn":"arn:1"}');
+    expect(one.getByLabelText('Role to assume (ARN)')).toHaveValue('arn:1');
+    await user.type(one.getByLabelText('Access key ID'), 'AKIA');
+    expect(held()).toEqual({ role_arn: 'arn:1', access_key_id: 'AKIA' });
+  });
+
+  it('a_payload_keeps_what_it_has_no_control_for', async () => {
+    const user = userEvent.setup();
+    const { one, held, put } = await renderPayload('aws', '{"access_key_id":"AKIA","secret_access_key":"shh","x":1}');
+    const host = () => one.getByRole('checkbox', { name: HOST });
+    await user.type(one.getByLabelText('Role to assume (ARN)'), 'arn:1');
+    expect(held()).toEqual({ access_key_id: 'AKIA', secret_access_key: 'shh', role_arn: 'arn:1', x: 1 });
+    // The identity of the host takes the place of the keys, and of nothing else.
+    await user.click(host());
+    expect(held()).toEqual({ role_arn: 'arn:1', x: 1 });
+    expect(host()).toBeChecked();
+    await user.clear(one.getByLabelText('Role to assume (ARN)'));
+    expect(held()).toEqual({ x: 1 });
+    expect(host()).toBeChecked();
+    await user.click(host());
+    expect(held()).toEqual({ x: 1 });
+    expect(host()).not.toBeChecked();
+    // A key that says nothing has no field to be seen in either.
+    put('{"access_key_id":"","x":1}');
+    await user.click(host());
+    expect(held()).toEqual({ x: 1 });
+    cleanup();
+
+    const other = await renderPayload('workload_identity', '{"provider":"openai","organization_id":"org-1","key_id":"k-1"}');
+    expect(other.one.queryByLabelText('Organization ID at the provider')).toBeNull();
+    await user.type(other.one.getByLabelText('Identity provider ID'), 'idp-1');
+    expect(other.held()).toEqual({ provider: 'openai', identity_provider_id: 'idp-1', key_id: 'k-1', organization_id: 'org-1' });
+    await user.selectOptions(other.one.getByLabelText('Identity for'), 'anthropic');
+    expect(other.one.getByLabelText('Organization ID at the provider')).toHaveValue('org-1');
+    expect(other.held()).toEqual({ provider: 'anthropic', organization_id: 'org-1', key_id: 'k-1' });
+  });
+
+  it('another_option_takes_nothing_of_the_one_before_along', async () => {
+    const user = userEvent.setup();
+    const blank = '{"provider":"anthropic","organization_id":"","identity_provider_id":"","key_id":"k-1"}';
+    const { one, held } = await renderPayload('workload_identity', blank);
+    await user.type(one.getByRole('textbox', { name: 'Key ID' }), '2');
+    expect(held()).toEqual({ provider: 'anthropic', organization_id: '', identity_provider_id: '', key_id: 'k-12' });
+    // The gateway refuses what goes with another option, also where it is blank.
+    await user.selectOptions(one.getByLabelText('Identity for'), 'openai');
+    expect(held()).toEqual({ provider: 'openai', identity_provider_id: '', key_id: 'k-12' });
+    await user.selectOptions(one.getByLabelText('Identity for'), 'anthropic');
+    expect(held()).toEqual({ provider: 'anthropic', key_id: 'k-12' });
+  });
+
+  it('a_pair_that_is_half_filled_in_is_a_mistake', async () => {
+    const user = userEvent.setup();
+    const { one, form, held } = await renderPayload('integration_secret', '');
+    const at = (n: number) => within(one.getByRole('group', { name: `Secret ${String(n)}` }));
+    const name = (n: number) => at(n).getByLabelText<HTMLInputElement>('Secret name');
+    const value = (n: number) => at(n).getByLabelText<HTMLInputElement>('Secret value');
+    const wrong = () => [...form.querySelectorAll('input')].map((input) => input.validity.customError);
+    // Two blank cells are only empty, though they are asked for.
+    expect(wrong()).toEqual([false, false]);
+    expect(form.checkValidity()).toBe(false);
+    expect(firstMistake(form)).toBeUndefined();
+
+    await user.type(name(1), 'api_key');
+    expect(wrong()).toEqual([false, true]);
+    expect(firstMistake(form)).toBe(value(1));
+    expect(value(1).validationMessage).toBe('Fill in the name and the value, or clear both.');
+    await user.clear(name(1));
+    await user.type(value(1), 'one');
+    expect(wrong()).toEqual([true, false]);
+    expect(firstMistake(form)).toBe(name(1));
+    // A name of spaces is none.
+    await user.type(name(1), ' ');
+    expect(firstMistake(form)).toBe(name(1));
+    expect(held()).toEqual('');
+    await user.clear(name(1));
+    await user.type(name(1), 'api_key');
+    expect(wrong()).toEqual([false, false]);
+    expect(form.checkValidity()).toBe(true);
+
+    // Another pair that is still blank takes nothing away from the one that is whole.
+    await user.click(one.getByRole('button', { name: 'Add another' }));
+    expect(firstMistake(form)).toBeUndefined();
+    expect(form.checkValidity()).toBe(false);
+    expect(held()).toEqual({ values: { api_key: 'one' } });
+
+    await user.type(value(2), 'two');
+    await user.type(name(2), 'api_key');
+    expect(wrong()).toEqual([false, false, true, false]);
+    expect(firstMistake(form)).toBe(name(2));
+    expect(name(2).validationMessage).toBe('Another secret has this name.');
+    expect(held()).toEqual('');
+    // The mistake goes with the pair it is of.
+    await user.click(at(1).getByRole('button', { name: 'Remove' }));
+    expect(wrong()).toEqual([false, false]);
+    expect(held()).toEqual({ values: { api_key: 'two' } });
+  });
+
+  it('pairs_come_back_as_they_were_written', async () => {
+    const user = userEvent.setup();
+    const { one, held, put } = await renderPayload('integration_secret', '{"values":{"a":"x=1, y=2"},"x":1}');
+    const second = () => within(one.getByRole('group', { name: 'Secret 2' }));
+    expect(one.getByLabelText('Secret value')).toHaveValue('x=1, y=2');
+    await user.click(one.getByRole('button', { name: 'Add another' }));
+    await user.type(second().getByLabelText('Secret name'), 'b=c,d');
+    await user.type(second().getByLabelText('Secret value'), ' "q" ');
+    const whole = { values: { a: 'x=1, y=2', 'b=c,d': ' "q" ' }, x: 1 };
+    expect(held()).toEqual(whole);
+    put(JSON.stringify(whole));
+    expect(second().getByLabelText('Secret name')).toHaveValue('b=c,d');
+    expect(second().getByLabelText('Secret value')).toHaveValue(' "q" ');
+    expect(held()).toEqual(whole);
+  });
 });
 
 describe('what a deployment tells its provider', () => {
@@ -2131,5 +2514,1399 @@ describe('what a deployment tells its provider', () => {
     await retype(user, form.getByLabelText('Weight'), '5');
     await save(user, form);
     await waitFor(() => expect(saved()).toEqual([{ weight: 5 }]));
+  });
+});
+
+describe('a page with a switch of its own body', () => {
+  const see = (name: 'Form' | 'JSON') => userEvent.click(screen.getByRole('button', { name }));
+  const editor = () => screen.getByLabelText<HTMLTextAreaElement>('Document (JSON)');
+  const write = (value: string) => fireEvent.change(editor(), { target: { value } });
+  const listed = () => screen.getAllByRole('listitem').filter((item) => item.closest('.json-only') !== null).map((item) => item.textContent);
+
+  describe('of settings', () => {
+    const AUTH = '/admin/v1/platform-settings/auth';
+
+    /** The section of the sessions, of a document that holds what other sections have, or none. */
+    async function openSessions(settings: object = { session: { idle_s: 900, absolute_s: 43200 } }, may = ['auth_settings:write']) {
+      caller.permissions = [...(caller.permissions ?? []), 'identity_providers:read', 'auth_settings:read', ...may];
+      answer(AUTH, () => json({ settings, version: 3 }));
+      renderApp('/admin-panel?section=session_limits');
+      const form = await screen.findByRole('form', { name: 'Save changes' });
+      return { idle: () => within(form).getByLabelText('Idle timeout'), save: () => userEvent.click(within(form).getByRole('button', { name: 'Save changes' })) };
+    }
+
+    it('lists what no section has a control for, and says what else the document holds', async () => {
+      const settings = { session: { idle_s: 900, absolute_s: 43200 }, admin_only_routes: ['/x'], x_future: 1 };
+      await openSessions(settings);
+      expect(listed()).toEqual(['admin_only_routesRoutes only administrators may call.', 'x_future']);
+      await userEvent.click(screen.getByRole('button', { name: 'Edit as JSON' }));
+      expect(JSON.parse(editor().value)).toEqual(settings);
+      expect(screen.getByRole('button', { name: 'JSON' })).toHaveFocus();
+      expect(editor()).toHaveAccessibleDescription(
+        'This document also holds the settings of: IP allowlist, Sign-in throttling and password policy.',
+      );
+    });
+
+    it('is as it was typed when nothing was written as JSON, and holds what was', async () => {
+      const { idle, save } = await openSessions();
+      fireEvent.change(idle(), { target: { value: '01200' } });
+      await see('JSON');
+      expect(JSON.parse(editor().value)).toEqual({ session: { idle_s: 1200, absolute_s: 43200 } });
+      await see('Form');
+      expect(idle()).toHaveValue('01200');
+      await see('JSON');
+      write('{"session": {"idle_s": 1500, "absolute_s": 43200}}');
+      await see('Form');
+      expect(idle()).toHaveValue('1500');
+      await save();
+      await waitFor(() => expect(sentTo('PATCH', AUTH)).toEqual([{ session: { idle_s: 1500 } }]));
+    });
+
+    it('is not left for JSON, nor sent, with a mistake in it', async () => {
+      const { idle, save } = await openSessions();
+      fireEvent.change(idle(), { target: { value: '1x' } });
+      await see('JSON');
+      expect(idle()).toHaveValue('1x');
+      expect(idle()).toHaveFocus();
+      expect(idle()).toHaveAttribute('aria-invalid', 'true');
+      fireEvent.change(idle(), { target: { value: '1200' } });
+      await see('JSON');
+      write('{');
+      await save();
+      expect(screen.getByRole('alert')).toHaveTextContent('Line 1, column 2: the { on line 1 is never closed.');
+      expect(editor()).toHaveValue('{');
+      expect(sentTo('PATCH', AUTH)).toEqual([]);
+      write('{"session": {"idle_s": "5", "absolute_s": 43200}}');
+      await see('Form');
+      expect(screen.getByRole('alert')).toHaveTextContent('Line 1, column 24: The form cannot show session.idle_s: it must be a number.');
+      // Whether it is a setting is for the gateway to say.
+      await save();
+      await waitFor(() => expect(sentTo('PATCH', AUTH)).toEqual([{ session: { idle_s: '5' } }]));
+      await screen.findByText('Saved');
+      write('{');
+      await see('Form');
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(JSON.parse(editor().value)).toEqual({ session: { idle_s: 900, absolute_s: 43200 } });
+    });
+
+    const visible = (name: string) => screen.getByRole('button', { name });
+    const open = (section: RegExp) => userEvent.click(screen.getByRole('link', { name: section }));
+
+    it('keeps what the form cannot show on top of what its neighbour saved', async () => {
+      const throttled = (max_failures: number) => ({ login_throttle: { max_failures } });
+      await openSessions({ session: { idle_s: 900, absolute_s: 43200 }, ...throttled(5) });
+      await see('JSON');
+      write(JSON.stringify({ session: { idle_s: '5', absolute_s: 43200 }, ...throttled(5) }));
+
+      await open(/^Sign-in throttling/);
+      fireEvent.change(await screen.findByLabelText('Failed sign-ins before a block'), { target: { value: '11' } });
+      answer(AUTH, () => json({ settings: { session: { idle_s: 900, absolute_s: 43200 }, ...throttled(11) }, version: 4 }));
+      await userEvent.click(visible('Save changes'));
+      await screen.findByText('Saved');
+      expect(sentTo('PATCH', AUTH)).toEqual([throttled(11)]);
+
+      await open(/^Session limits/);
+      const mine = { session: { idle_s: '5', absolute_s: 43200 }, ...throttled(11) };
+      expect(editor()).toHaveValue(JSON.stringify(mine, null, 2));
+      expect(visible('Discard')).toBeEnabled();
+      const wrong = 'Line 3, column 15: The form cannot show session.idle_s: it must be a number.';
+      await screen.findByText(wrong);
+      await see('Form');
+      expect(visible('JSON')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('alert')).toHaveTextContent(wrong);
+      expect(editor()).toHaveValue(JSON.stringify(mine, null, 2));
+      // Nor does it fit once it was changed and is again what it was.
+      write('{');
+      write(JSON.stringify(mine, null, 2));
+      await see('Form');
+      expect(screen.getByRole('alert')).toHaveTextContent(wrong);
+
+      write(JSON.stringify({ ...mine, session: { idle_s: 1500, absolute_s: 43200 } }));
+      await see('Form');
+      expect(screen.getByLabelText('Idle timeout')).toHaveValue('1500');
+      await userEvent.click(visible('Save changes'));
+      await waitFor(() => expect(sentTo('PATCH', AUTH)).toEqual([throttled(11), { session: { idle_s: 1500 } }]));
+      expect(asked.filter(({ method }) => method === 'PATCH').map(({ ifMatch }) => ifMatch)).toEqual(['"3"', '"4"']);
+    });
+
+    it('is saved when the gateway takes what the form cannot show', async () => {
+      const { save } = await openSessions();
+      await see('JSON');
+      const taken = { session: { idle_s: '5', absolute_s: 43200 } };
+      write(JSON.stringify(taken));
+      expect(visible('Discard')).toBeEnabled();
+      answer(AUTH, () => json({ settings: taken, version: 4 }));
+      await save();
+      await screen.findByText('Saved');
+      expect(sentTo('PATCH', AUTH)).toEqual([{ session: { idle_s: '5' } }]);
+      expect(visible('Discard')).toBeDisabled();
+      expect(screen.queryByText('Unsaved changes')).toBeNull();
+      expect(editor()).toHaveValue(JSON.stringify(taken, null, 2));
+      await see('Form');
+      expect(visible('JSON')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('alert')).toHaveTextContent('The form cannot show session.idle_s: it must be a number.');
+    });
+
+    it('stays a form when it was one, whatever the gateway has in it', async () => {
+      const held = (idle_s: number) => ({ session: { idle_s, absolute_s: 'long' } });
+      const { idle, save } = await openSessions(held(900));
+      fireEvent.change(idle(), { target: { value: '1200' } });
+      answer(AUTH, () => json({ settings: held(1200), version: 4 }));
+      await save();
+      await screen.findByText('Saved');
+      expect(visible('Discard')).toBeDisabled();
+      fireEvent.change(idle(), { target: { value: '1300' } });
+      expect(visible('Discard')).toBeEnabled();
+      await save();
+      await waitFor(() => expect(sentTo('PATCH', AUTH)).toEqual([{ session: { idle_s: 1200 } }, { session: { idle_s: 1300 } }]));
+    });
+
+    it('is only read by whoever may not write it', async () => {
+      await openSessions({ session: { idle_s: 900 }, x_future: 1 }, []);
+      expect(await screen.findByLabelText('Idle timeout')).toBeDisabled();
+      await userEvent.click(screen.getByRole('button', { name: 'Edit as JSON' }));
+      expect(editor()).toHaveAttribute('readonly');
+      expect(screen.queryByRole('button', { name: 'Format' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+    });
+
+    it('can be sent as null where there may be none', async () => {
+      const POLICY = `/admin/v1/teams/${TEAM}/logging-policy`;
+      caller.permissions = [...(caller.permissions ?? []), 'settings:read', 'settings:write'];
+      answer(POLICY, () => json({ policy: { content: 'none' }, version: 2 }));
+      renderApp('/teams?section=team_callbacks');
+      await userEvent.click(within(await screen.findByRole('form', { name: 'Choose what to show' })).getByRole('combobox'));
+      await userEvent.click(await screen.findByRole('option', { name: /support/ }));
+      const form = await screen.findByRole('form', { name: 'Save changes' });
+      await see('JSON');
+      write('null');
+      await userEvent.click(within(form).getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(sentTo('PUT', POLICY)).toEqual([null]));
+      write('[]');
+      await see('Form');
+      expect(screen.getByRole('alert')).toHaveTextContent('Line 1, column 1: The document must be a JSON object.');
+      write('null');
+      await see('Form');
+      expect(screen.getByRole('checkbox', { name: 'Set a policy for this organization or team' })).not.toBeChecked();
+    });
+  });
+
+  describe('of a new key', () => {
+    const KEYS = '/admin/v1/keys';
+    const KEY = { name: 'ci', team_id: TEAM, scopes: ['inference'] };
+
+    async function openKey(path = '/api-keys') {
+      caller.permissions = [...(caller.permissions ?? []), 'keys:write'];
+      // Whoever is in the team can be the owner of a key of it.
+      caller.grants = [...caller.grants, { role: 'member', scope: { type: 'team', id: TEAM } }];
+      renderApp(`${path}?new=1`);
+      const form = within(await screen.findByRole('form', { name: 'Create API key' }));
+      return { form, create: () => userEvent.click(form.getByRole('button', { name: 'Create' })) };
+    }
+    const sent = () => sentTo('POST', KEYS);
+    /** Whether the tab can be closed without a question. */
+    const mayLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+
+    it('lists what only its JSON says, each by itself, and leads back to it', async () => {
+      const { form, create } = await openKey();
+      await see('JSON');
+      write(JSON.stringify({ ...KEY, allowed_cidrs: ['10.0.0.0/8'], limit_policy: { rate: { rpm: 5, enforce: 'always' } } }));
+      // What it will be is told while it is written.
+      expect(screen.getByRole('complementary')).toHaveTextContent('No end date');
+      await see('Form');
+      expect(form.getByLabelText('Name')).toHaveValue('ci');
+      expect(listed()).toEqual(['allowed_cidrs', 'limit_policy.rate.enforce']);
+      await userEvent.click(form.getByRole('button', { name: 'Edit as JSON' }));
+      expect(screen.getByRole('button', { name: 'JSON' })).toHaveFocus();
+      expect(JSON.parse(editor().value)).toMatchObject({ allowed_cidrs: ['10.0.0.0/8'] });
+      await see('Form');
+      await create();
+      await waitFor(() =>
+        expect(sent()).toEqual([{ ...KEY, allowed_cidrs: ['10.0.0.0/8'], limit_policy: { rate: { rpm: 5, enforce: 'always' } } }]),
+      );
+    });
+
+    it('lists an owner where nobody is asked for one', async () => {
+      await openKey('/chat/api-keys');
+      await see('JSON');
+      write(JSON.stringify({ ...KEY, owner: { user_id: AGENT } }));
+      await see('Form');
+      expect(listed()).toEqual(['owner']);
+    });
+
+    it('is as it was typed when nothing was written as JSON', async () => {
+      const { form } = await openKey();
+      expect(mayLeave()).toBe(true);
+      const limit = form.getByLabelText('Requests a minute');
+      fireEvent.change(limit, { target: { value: '1.5' } });
+      // The JSON could not say what is wrong.
+      await see('JSON');
+      expect(form.getByText('Enter a whole number.')).toBeInTheDocument();
+      expect(limit).toHaveFocus();
+      fireEvent.change(limit, { target: { value: '060' } });
+      await see('JSON');
+      expect(JSON.parse(editor().value)).toMatchObject({ limit_policy: { rate: { rpm: 60 } } });
+      await see('Form');
+      expect(form.getByLabelText('Requests a minute')).toHaveValue('060');
+    });
+
+    it('is something to lose once something else is written', async () => {
+      await openKey();
+      await see('JSON');
+      expect(mayLeave()).toBe(true);
+      const { value } = editor();
+      write(`${value} `);
+      expect(mayLeave()).toBe(false);
+      write(value);
+      expect(mayLeave()).toBe(true);
+    });
+
+    it('sends what its form cannot show, and nothing that is no object', async () => {
+      const { create } = await openKey();
+      await see('JSON');
+      for (const [text, said] of [
+        ['{', 'Line 1, column 2: the { on line 1 is never closed.'],
+        ['[]', 'Line 1, column 1: The document must be a JSON object.'],
+        ['null', 'Line 1, column 1: The document must be a JSON object.'],
+      ] as const) {
+        write(text);
+        await create();
+        expect(screen.getByRole('alert'), text).toHaveTextContent(said);
+        expect(editor(), text).toHaveValue(text);
+      }
+      expect(sent()).toEqual([]);
+      write(JSON.stringify({ ...KEY, expires_at: 'soon' }));
+      await see('Form');
+      expect(screen.getByRole('alert')).toHaveTextContent('The form cannot show expires_at: it must be a time like 2027-03-28T00:00:00Z.');
+      await create();
+      await waitFor(() => expect(sent()).toEqual([{ ...KEY, expires_at: 'soon' }]));
+    });
+
+    it('says why it was refused until the other view is asked for', async () => {
+      const { form, create } = await openKey();
+      answer(KEYS, () => json({ error: { code: 'invalid_request', message: 'taken', details: { fields: [{ path: 'name', reason: 'It is taken.' }] } } }, 422));
+      const refused = () => screen.queryAllByText(/It is taken/).length;
+      await see('JSON');
+      write(JSON.stringify(KEY));
+      await see('Form');
+      await see('JSON');
+      await create();
+      await waitFor(() => expect(refused()).toBe(1));
+      expect(JSON.parse(editor().value)).toEqual(KEY);
+      await see('Form');
+      expect(refused()).toBe(0);
+      await create();
+      await waitFor(() => expect(refused()).toBe(1));
+      expect(form.getByLabelText('Name')).toHaveFocus();
+      await see('JSON');
+      expect(refused()).toBe(0);
+    });
+  });
+});
+
+describe('a form of something new that is JSON too', () => {
+  const DEPLOYMENTS = '/admin/v1/deployments';
+  const CREDENTIALS = '/admin/v1/credentials';
+  const MODELS = '/models-and-endpoints?section=group_and_deployment_crud_enable_disable';
+  const CREDENTIAL = '/models-and-endpoints?section=credentials_without_payload_readback';
+  const GROUP = '01ARZ3NDEKTSV4RRFFQ69G5FC1';
+  const param = (name: string, need: string) => ({ name, input: 'text', options: [], need });
+  const SERVED = [
+    providerOf('anthropic', 'Anthropic', {
+      credentials: [offer('api_key'), offer('workload_identity', { choices: { provider: ['anthropic'] } })],
+    }),
+    providerOf('bedrock', 'Amazon Bedrock', { credentials: [offer('aws')], deployment_fields: [param('region', 'optional')] }),
+    providerOf('openai', 'OpenAI', { base_url: 'https://api.openai.com/v1', deployment_fields: [param('project', 'optional')] }),
+    providerOf('petals', 'Petals', { credentials: [] }),
+    providerOf('vertex_ai', 'Google Vertex AI', { deployment_fields: [param('location', 'required')] }),
+  ];
+  const member = (name: string, rest: object = {}) => ({ name, input: 'text', need: 'required', secret: false, options: [], only_with: null, ...rest });
+  const kindOf = (kind: string, fields: object[], rest: object = {}) => ({
+    kind,
+    creatable: true,
+    gateway_only: false,
+    general: false,
+    needs_origins: false,
+    fields,
+    ...rest,
+  });
+  const KINDS = [
+    kindOf('api_key', [member('api_key', { secret: true })], { general: true }),
+    kindOf(
+      'aws',
+      [
+        member('access_key_id', { need: 'own_identity' }),
+        member('secret_access_key', { need: 'own_identity', secret: true }),
+        member('role_arn', { need: 'optional' }),
+      ],
+      { general: true },
+    ),
+    kindOf('workload_identity', [
+      member('provider', { input: 'choice', options: ['anthropic', 'openai'] }),
+      member('organization_id', { only_with: { field: 'provider', option: 'anthropic' } }),
+      member('key_id'),
+    ]),
+    kindOf('integration_secret', [member('values', { input: 'pairs', secret: true })], { general: true, needs_origins: true }),
+  ];
+  const refused = () => json({ error: { code: 'internal', message: 'no', details: null } }, 500);
+
+  beforeEach(() => {
+    caller.permissions = [
+      ...(caller.permissions ?? []),
+      'models:write',
+      'credentials:write',
+      'agents:write',
+      'guardrails:write',
+      'keys:write',
+      'mcp_servers:read',
+      'mcp_servers:write',
+      'passthrough:read',
+      'passthrough:write',
+      'vector_stores:read',
+      'vector_stores:write',
+      'guardrails:read',
+      'identity_providers:read',
+      'alerts:read',
+      'alerts:write',
+      'prompts:read',
+      'prompts:write',
+      'system:read',
+      'system:write',
+      'invitations:read',
+      'invitations:write',
+      'users:write',
+      'memberships:read',
+      'memberships:write',
+    ];
+    answer('/admin/v1/meta/providers', () => json({ providers: SERVED }));
+    answer('/admin/v1/meta/credential-kinds', () => json({ kinds: KINDS }));
+    answer('/admin/v1/model-groups', () => json({ items: [{ id: GROUP, name: 'chat', kind: 'exact', version: 1 }], next_cursor: null }));
+  });
+
+  /** Holds back the answers to what is sent to `path` until `release` says what they are. */
+  function holdBack(path: string) {
+    const live = runtime.fetch;
+    let release: (reply: Response) => void = () => undefined;
+    const reply = new Promise<Response>((done) => (release = done));
+    runtime.fetch = async (input, init) => {
+      const rest = await live(input, init);
+      return init?.method === 'POST' && String(input).endsWith(path) ? reply : rest;
+    };
+    return (answered: Response) => act(async () => release(answered));
+  }
+
+  type Form = Awaited<ReturnType<typeof opened>>;
+
+  const opened = async (name: string) => within(await screen.findByRole('form', { name }));
+  /** The form that the last button called `name` opens on the page at `address`. */
+  async function open(address: string, name = 'Create') {
+    renderApp(address);
+    await userEvent.click((await screen.findAllByRole('button', { name })).at(-1) as HTMLElement);
+    return opened(name);
+  }
+  const view = (form: Form, name: 'Form' | 'JSON') => form.getByRole('button', { name });
+  const see = (form: Form, name: 'Form' | 'JSON') => userEvent.click(view(form, name));
+  const isOn = (form: Form, name: 'Form' | 'JSON') => expect(view(form, name)).toHaveAttribute('aria-pressed', 'true');
+  const editor = (form: Form) => form.getByLabelText<HTMLTextAreaElement>('Request (JSON)');
+  const write = (form: Form, value: unknown) =>
+    fireEvent.change(editor(form), { target: { value: typeof value === 'string' ? value : JSON.stringify(value, null, 2) } });
+  const written = (form: Form) => JSON.parse(editor(form).value) as unknown;
+  /** Puts `value` into the form as JSON. */
+  async function put(form: Form, value: unknown) {
+    await see(form, 'JSON');
+    write(form, value);
+    await see(form, 'Form');
+  }
+  const send = (form: Form, name = 'Create') => userEvent.click(form.getByRole('button', { name }));
+  /** What the form says that only JSON has. */
+  const listed = () => [...document.querySelectorAll('.json-only li')].map((item) => item.textContent);
+  const covered = () => [...document.querySelectorAll('[data-covered]')].map((part) => part.textContent);
+
+  async function choose(form: Form, name: RegExp) {
+    const box = await form.findByRole('combobox', { name: 'Provider' });
+    await userEvent.clear(box);
+    await userEvent.click(box);
+    await userEvent.click(await screen.findByRole('option', { name }));
+  }
+
+  const OPENAI = { group_id: GROUP, provider: 'openai', endpoint: { kind: 'url', base_url: 'https://api.openai.com/v1' }, upstream_model: 'gpt-5' };
+
+  it('json_view::a_new_entry_goes_between_form_and_json_whole', async () => {
+    const form = await open(MODELS);
+    // It is a form until something else is asked for.
+    isOn(form, 'Form');
+    await choose(form, /^OpenAI/);
+    await userEvent.click(form.getByLabelText('Model group'));
+    await userEvent.click(await screen.findByRole('option', { name: /^chat/ }));
+    await userEvent.type(form.getByLabelText('Upstream model'), 'gpt-5');
+
+    await see(form, 'JSON');
+    isOn(form, 'JSON');
+    expect(form.queryByLabelText('Upstream model')).toBeNull();
+    expect(written(form)).toEqual(OPENAI);
+    expect(editor(form).value).toContain('\n  "provider": "openai"');
+    write(form, { ...OPENAI, enabled: false, tags: [] });
+
+    await see(form, 'Form');
+    expect(form.getByLabelText('Upstream model')).toHaveValue('gpt-5');
+    expect(form.getByRole('textbox', { name: 'Address' })).toHaveValue('https://api.openai.com/v1');
+    // The form has no control for one, and says nothing of the other while it is blank.
+    expect(listed()).toEqual(['enabled', 'tags']);
+    // What else is changed takes nothing of it away, and what is filled in is what counts from then on.
+    await userEvent.type(form.getByLabelText('Upstream model'), '-mini');
+    await userEvent.type(form.getByLabelText('Tags'), 'eu{Enter}');
+    expect(listed()).toEqual(['enabled']);
+
+    const whole = { ...OPENAI, upstream_model: 'gpt-5-mini', enabled: false, tags: ['eu'] };
+    await see(form, 'JSON');
+    expect(written(form)).toEqual(whole);
+    await see(form, 'Form');
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', DEPLOYMENTS)).toEqual([whole]));
+    // The next one is asked for from the start.
+    await waitFor(() => expect(form.getByLabelText('Upstream model')).toHaveValue(''));
+    expect(listed()).toEqual([]);
+  });
+
+  it('json_view::json_is_sent_as_it_is_written', async () => {
+    const form = await open(MODELS);
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({});
+    const doc = { provider: 'open', ptu_count: '2', params: null, tags: [] };
+    write(form, doc);
+    await send(form);
+    // What has to be there and whether an id is one is for the gateway to say.
+    await waitFor(() => expect(sentTo('POST', DEPLOYMENTS)).toEqual([doc]));
+    expect(asked.find(({ method, path }) => method === 'POST' && path === DEPLOYMENTS)?.key).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it.each([
+    ['[]', /^Line 1, column 1: .*must be a JSON object\.$/],
+    ['null', /^Line 1, column 1: .*must be a JSON object\.$/],
+    ['"a"', /^Line 1, column 1: .*must be a JSON object\.$/],
+    ['', 'This is not valid JSON.'],
+    ['{"provider": openai}', /^Line 1, column 14: /],
+  ])('json_view::nothing_is_sent_of_what_is_no_object %j', async (text, said) => {
+    const form = await open(MODELS);
+    await see(form, 'JSON');
+    write(form, text);
+    await send(form);
+    expect(form.getByRole('alert')).toHaveTextContent(said);
+    await see(form, 'Form');
+    isOn(form, 'JSON');
+    expect(form.getByRole('alert')).toHaveTextContent(said);
+    expect(editor(form)).toHaveValue(text);
+    expect(sentTo('POST', DEPLOYMENTS)).toEqual([]);
+  });
+
+  it('json_view::what_the_path_needs_stays_above_the_editor', async () => {
+    const STORE = '01ARZ3NDEKTSV4RRFFQ69G5FE1';
+    renderApp('/vector-stores?section=retrieval_test');
+    let form = await opened('Search');
+    await see(form, 'JSON');
+    write(form, { query: 'a' });
+    const store = form.getByRole('combobox', { name: 'Vector store' });
+    expect(store.compareDocumentPosition(editor(form)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(form.queryByLabelText('Search text')).toBeNull();
+    // It is asked for, and has to be whole, as in the form.
+    expect(store).toBeRequired();
+    await userEvent.type(store, 'help');
+    await send(form, 'Search');
+    await waitFor(() => expect(store).toHaveAttribute('aria-invalid', 'true'));
+    expect(asked.filter(({ method }) => method === 'POST')).toEqual([]);
+    await userEvent.clear(store);
+    await userEvent.type(store, STORE);
+    expect(written(form)).toEqual({ query: 'a' });
+    await send(form, 'Search');
+    await waitFor(() => expect(sentTo('POST', `/admin/v1/vector-stores/${STORE}/search`)).toEqual([{ query: 'a' }]));
+    cleanup();
+
+    // What was chosen above the form is not asked for again, and is not in its JSON.
+    renderApp('/agents?section=agent_keys');
+    await userEvent.click(within(await screen.findByRole('form', { name: 'Choose what to show' })).getByRole('combobox'));
+    await userEvent.click(await screen.findByRole('option', { name: /helper/ }));
+    form = await opened('Create agent key');
+    await see(form, 'JSON');
+    expect(form.queryByLabelText('Agent')).toBeNull();
+    expect(written(form)).toEqual({});
+    const doc = { name: 'ci', team_id: TEAM, scopes: ['inference'] };
+    write(form, doc);
+    await send(form, 'Create agent key');
+    await waitFor(() => expect(sentTo('POST', `/admin/v1/agents/${AGENT}/keys`)).toEqual([doc]));
+  });
+
+  it('json_view::what_the_row_decides_is_said_and_cannot_be_rewritten', async () => {
+    const INVITATIONS = '/admin/v1/invitations';
+    renderApp('/users?section=invite_and_resend');
+    await userEvent.click(within(await screen.findByRole('form', { name: 'Choose what to show' })).getByRole('combobox'));
+    await userEvent.click(await screen.findByRole('option', { name: /acme/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Create' }));
+    const form = within(screen.getByRole('form', { name: 'Create' }));
+    await userEvent.type(form.getByLabelText('Email'), 'a@example.test');
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({ email: 'a@example.test' });
+    expect(editor(form)).toHaveAccessibleDescription('Added when it is sent: org_id');
+
+    const doc = { email: 'a@example.test', role: 'member', org_id: TEAM };
+    write(form, doc);
+    for (const go of [() => send(form), () => see(form, 'Form')]) {
+      await go();
+      isOn(form, 'JSON');
+      expect(form.getByRole('alert')).toHaveTextContent('Line 4, column 13: The form cannot show org_id: it must be the value set for it, which cannot be changed.');
+    }
+    expect(sentTo('POST', INVITATIONS)).toEqual([]);
+
+    write(form, { ...doc, org_id: ORG });
+    await see(form, 'Form');
+    expect(listed()).toEqual([]);
+    expect(form.getByLabelText('Role')).toHaveValue('member');
+    await see(form, 'JSON');
+    write(form, { ...doc, org_id: ORG });
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', INVITATIONS)).toEqual([{ ...doc, org_id: ORG }]));
+  });
+
+  it('json_view::a_half_filled_control_keeps_the_form', async () => {
+    const form = await open('/models-and-endpoints?section=passthrough_endpoints');
+    /** Asks for the JSON, which the mistake in `box` is in the way of. */
+    async function stays(box: HTMLElement) {
+      await see(form, 'JSON');
+      isOn(form, 'Form');
+      await waitFor(() => expect(box).toHaveFocus());
+    }
+    // What is only blank is no mistake, whether it has to be there or not.
+    expect(form.getByLabelText('Path')).toBeRequired();
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({});
+    await see(form, 'Form');
+
+    const size = form.getByLabelText<HTMLInputElement>('Body limit bytes');
+    // The browser says so of a number that is none: jsdom takes such a text away instead.
+    Object.defineProperty(size, 'validity', { configurable: true, value: { badInput: true } });
+    await stays(size);
+    Object.defineProperty(size, 'validity', { configurable: true, value: { badInput: false } });
+
+    const parser = form.getByLabelText('Usage parser (JSON)');
+    fireEvent.change(parser, { target: { value: '{"a":' } });
+    await stays(parser);
+    expect(form.getByRole('alert')).toHaveTextContent('Line 1, column 6: the { on line 1 is never closed.');
+    fireEvent.change(parser, { target: { value: '{"a":1}' } });
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({ usage_parser: { a: 1 } });
+    cleanup();
+
+    const evaluation = await open('/cost-optimization?section=shadow_eval');
+    const teams = evaluation.getByLabelText('Teams');
+    await userEvent.type(teams, 'supp');
+    await see(evaluation, 'JSON');
+    isOn(evaluation, 'Form');
+    expect(teams).toHaveFocus();
+    await userEvent.clear(teams);
+    await see(evaluation, 'JSON');
+    isOn(evaluation, 'JSON');
+    cleanup();
+
+    const other = await open(CREDENTIAL);
+    await userEvent.click(await other.findByRole('radio', { name: 'Integration secret' }));
+    const name = other.getByLabelText('Secret name');
+    await userEvent.type(name, 'token');
+    await see(other, 'JSON');
+    isOn(other, 'Form');
+    expect(other.getByLabelText('Secret value')).toHaveFocus();
+    await userEvent.type(other.getByLabelText('Secret value'), 'shh');
+    await see(other, 'JSON');
+    expect(written(other)).toEqual({ kind: 'integration_secret', payload: { values: { token: 'shh' } } });
+  });
+
+  it('json_view::parameters_follow_the_provider_only_when_it_is_changed', async () => {
+    const form = await open(MODELS);
+    const params = { provider: { region: 'eu', project: 'p-1' }, max_call_seconds: 60 };
+    await put(form, { group_id: GROUP, upstream_model: 'm', endpoint: { kind: 'url', base_url: 'https://own.test' }, params });
+    // Without a provider nobody knows what its parameters are.
+    expect(listed()).toEqual(['params']);
+    expect(form.queryByRole('group', { name: / settings$/ })).toBeNull();
+
+    await choose(form, /^Amazon Bedrock/);
+    expect(form.getByRole('group', { name: 'Amazon Bedrock settings' })).toBeInTheDocument();
+    expect(form.getByDisplayValue('eu')).toBeInTheDocument();
+    expect(listed()).toEqual(['params.max_call_seconds']);
+
+    // The reader chose another: what that has no use for is not sent, and everything else is.
+    await choose(form, /^OpenAI/);
+    expect(form.getByDisplayValue('p-1')).toBeInTheDocument();
+    expect(listed()).toEqual(['params.max_call_seconds']);
+    const doc = {
+      group_id: GROUP,
+      provider: 'openai',
+      upstream_model: 'm',
+      endpoint: { kind: 'url', base_url: 'https://own.test' },
+      params: { provider: { project: 'p-1' }, max_call_seconds: 60 },
+    };
+    await see(form, 'JSON');
+    expect(written(form)).toEqual(doc);
+    await see(form, 'Form');
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', DEPLOYMENTS)).toEqual([doc]));
+  });
+
+  it('json_view::parameters_that_were_written_stay_until_another_provider_is_chosen', async () => {
+    const form = await open(MODELS);
+    const params = { provider: { custom: '1' }, max_call_seconds: 60 };
+    const doc = { ...OPENAI, params };
+    await put(form, doc);
+    expect(form.getByText(/^Also set, and kept/)).toHaveTextContent('custom');
+    await userEvent.type(form.getByLabelText('Upstream model'), '2');
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({ ...doc, upstream_model: 'gpt-52' });
+    await see(form, 'Form');
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', DEPLOYMENTS)).toEqual([{ ...doc, upstream_model: 'gpt-52' }]));
+
+    await waitFor(() => expect(form.getByLabelText('Upstream model')).toHaveValue(''));
+    await put(form, doc);
+    await choose(form, /^Amazon Bedrock/);
+    expect(form.getByText(/^Removed when you save/)).toHaveTextContent('custom');
+    await userEvent.type(form.getByRole('textbox', { name: 'Address' }), 'https://aws.test');
+    await send(form);
+    await waitFor(() =>
+      expect(sentTo('POST', DEPLOYMENTS).at(-1)).toEqual({
+        ...OPENAI,
+        provider: 'bedrock',
+        endpoint: { kind: 'url', base_url: 'https://aws.test' },
+        params: { provider: {}, max_call_seconds: 60 },
+      }),
+    );
+  });
+
+  it('json_view::a_form_that_was_never_json_asks_and_sends_what_it_did', async () => {
+    const form = await open(MODELS);
+    await choose(form, /^OpenAI/);
+    await userEvent.type(form.getByLabelText('Project'), 'p-1');
+    await choose(form, /^Google Vertex AI/);
+    expect(form.getByLabelText('Location')).toBeRequired();
+    expect(form.getByText(/^Removed when you save/)).toHaveTextContent('project');
+    await userEvent.type(form.getByLabelText('Location'), 'eu');
+    await userEvent.click(form.getByLabelText('Model group'));
+    await userEvent.click(await screen.findByRole('option', { name: /^chat/ }));
+    await userEvent.type(form.getByLabelText('Upstream model'), 'gemini');
+    await userEvent.type(form.getByRole('textbox', { name: 'Address' }), 'https://g.test');
+    const doc = {
+      group_id: GROUP,
+      provider: 'vertex_ai',
+      endpoint: { kind: 'url', base_url: 'https://g.test' },
+      upstream_model: 'gemini',
+      params: { provider: { location: 'eu' } },
+    };
+    // To look at the JSON changes nothing of it either: what is asked for still is, and what does not go along does not.
+    await see(form, 'JSON');
+    expect(written(form)).toEqual(doc);
+    await see(form, 'Form');
+    expect(form.getByLabelText('Location')).toBeRequired();
+    expect(form.getByText(/^Removed when you save/)).toHaveTextContent('project');
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', DEPLOYMENTS)).toEqual([doc]));
+  });
+
+  it('json_view::what_is_filled_in_of_what_is_folded_away_is_seen', async () => {
+    const form = await open(MODELS);
+    const more = () => form.getByRole('group', { name: 'OpenAI settings' }).querySelector('details');
+    await choose(form, /^OpenAI/);
+    expect(more()).not.toHaveAttribute('open');
+    await userEvent.type(form.getByLabelText('Project'), 'p-1');
+    expect(more()).not.toHaveAttribute('open');
+    await see(form, 'JSON');
+    await see(form, 'Form');
+    expect(more()).toHaveAttribute('open');
+    expect(form.getByLabelText('Project')).toHaveValue('p-1');
+
+    // A blank one is sent as it is written, and its control does not say so.
+    const doc = { ...OPENAI, params: { provider: { project: '' } } };
+    await put(form, doc);
+    expect(listed()).toEqual(['params.provider.project']);
+    await userEvent.type(form.getByLabelText('Project'), 'p-2');
+    expect(listed()).toEqual([]);
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', DEPLOYMENTS)).toEqual([{ ...OPENAI, params: { provider: { project: 'p-2' } } }]));
+
+    // The next one starts anew.
+    await waitFor(() => expect(form.getByLabelText('Upstream model')).toHaveValue(''));
+    await choose(form, /^OpenAI/);
+    expect(more()).not.toHaveAttribute('open');
+
+    // What was kept until there is a provider is seen as well, until the reader folds it away.
+    await put(form, { params: { provider: { project: 'p-3' } } });
+    await choose(form, /^OpenAI/);
+    expect(more()).toHaveAttribute('open');
+    more()?.removeAttribute('open');
+    await userEvent.type(form.getByLabelText('Project'), '4');
+    expect(form.getByLabelText('Project')).toHaveValue('p-34');
+    expect(more()).not.toHaveAttribute('open');
+  });
+
+  it('json_view::parameters_are_names_and_texts_whatever_the_provider', async () => {
+    const form = await open(MODELS);
+    await see(form, 'JSON');
+    for (const [params, said] of [
+      [{ provider: { project: 5 }, max_call_seconds: 60 }, 'The form cannot show params.provider.project: it must be a text.'],
+      [{ provider: 'p-1' }, 'The form cannot show params.provider: it must be an object.'],
+      [5, 'The form cannot show params: it must be an object.'],
+    ] as const) {
+      for (const provider of [{}, { provider: 'nobody' }]) {
+        write(form, { ...provider, upstream_model: 'm', params });
+        await see(form, 'Form');
+        isOn(form, 'JSON');
+        expect(form.getByRole('alert')).toHaveTextContent(said);
+      }
+    }
+    // What has no control stays while the reader fills in another.
+    write(form, { upstream_model: 'm', params: { provider: { custom: '1' }, max_call_seconds: 60 } });
+    await see(form, 'Form');
+    expect(listed()).toEqual(['params']);
+    await choose(form, /^OpenAI/);
+    await userEvent.type(form.getByLabelText('Project'), 'p');
+    expect(listed()).toEqual(['params.max_call_seconds']);
+    // The provider has no use for this one, and its control says what becomes of it.
+    expect(form.getByText(/^Removed when you save/)).toHaveTextContent('custom');
+    await see(form, 'JSON');
+    expect((written(form) as { params: unknown }).params).toEqual({ provider: { project: 'p' }, max_call_seconds: 60 });
+  });
+
+  it('json_view::parameters_of_no_provider_are_listed', async () => {
+    const form = await open(MODELS);
+    const doc = { ...OPENAI, params: { provider: { project: 'p-1', custom: '1', blank: '' }, max_call_seconds: 60 } };
+    await put(form, doc);
+    expect(listed()).toEqual(['params.max_call_seconds']);
+    await userEvent.clear(form.getByRole('combobox', { name: 'Provider' }));
+    expect(listed()).toEqual(['params.provider.project', 'params.provider.custom', 'params.provider.blank', 'params.max_call_seconds']);
+    await see(form, 'JSON');
+    expect(written(form)).toMatchObject({ params: doc.params });
+  });
+
+  it('json_view::a_name_can_be_blank', async () => {
+    const form = await open(MODELS);
+    const doc = { ...OPENAI, '': 'x' };
+    await put(form, doc);
+    isOn(form, 'Form');
+    expect(listed()).toEqual(['""']);
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', DEPLOYMENTS)).toEqual([doc]));
+  });
+
+  it('json_view::what_comes_with_a_provider_takes_the_place_of_none', async () => {
+    const form = await open(MODELS);
+    await put(form, { upstream_model: 'm', endpoint: null });
+    // A new entry has none either way.
+    expect(listed()).toEqual([]);
+    await choose(form, /^OpenAI/);
+    await see(form, 'JSON');
+    const doc = { provider: 'openai', upstream_model: 'm', endpoint: OPENAI.endpoint };
+    expect(written(form)).toEqual(doc);
+    await see(form, 'Form');
+    // This one has no address of its own, and what was written before is over.
+    await choose(form, /^Google Vertex AI/);
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({ provider: 'vertex_ai', upstream_model: 'm' });
+  });
+
+  it('json_view::another_provider_keeps_no_payload', async () => {
+    const form = await open(CREDENTIAL);
+    // This provider takes no credential, so there is no control for what one is.
+    await put(form, { allowed_provider: 'petals', name: 'main', payload: { api_key: 'sk-1' } });
+    expect(listed()).toEqual(['name', 'payload']);
+    // At once, with nothing typed on the way there.
+    await userEvent.click(form.getByRole('combobox', { name: 'Provider' }));
+    await userEvent.click(await screen.findByRole('option', { name: /^Google Vertex AI/ }));
+    expect(listed()).toEqual([]);
+    expect(form.getByLabelText('Name')).toHaveValue('main');
+    expect(await form.findByLabelText('API key', { selector: 'input[type=password]' })).toHaveValue('');
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({ allowed_provider: 'vertex_ai', kind: 'api_key', name: 'main' });
+  });
+
+  const way = async (form: Form, name: string) => userEvent.click(await form.findByRole('radio', { name }));
+  const secret = (form: Form) => form.findByLabelText('API key', { selector: 'input[type=password]' });
+
+  it('json_view::the_first_choice_of_a_kind_or_a_provider_loses_nothing', async () => {
+    let form = await open(CREDENTIAL);
+    const doc = { allowed_provider: 'anthropic', name: 'main', payload: { api_key: 'sk-1', x: 1 } };
+    await put(form, doc);
+    expect(listed()).toEqual(['payload.api_key', 'payload.x']);
+    await way(form, 'API key');
+    expect(await secret(form)).toHaveValue('sk-1');
+    expect(listed()).toEqual(['payload.x']);
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({ ...doc, kind: 'api_key' });
+    await see(form, 'Form');
+    // Another kind is another credential.
+    await way(form, 'Workload identity');
+    expect(listed()).toEqual([]);
+    await way(form, 'API key');
+    expect(await secret(form)).toHaveValue('');
+
+    // What a provider takes only one of is that one.
+    await put(form, { allowed_provider: 'anthropic', name: 'main', payload: { provider: 'openai', key_id: 'k-1' } });
+    await way(form, 'Workload identity');
+    expect(await form.findByLabelText('Key ID')).toHaveValue('k-1');
+    expect(listed()).toEqual([]);
+    await see(form, 'JSON');
+    expect(written(form)).toMatchObject({ payload: { provider: 'anthropic', key_id: 'k-1' } });
+    await see(form, 'Form');
+
+    // The provider can be the first to be chosen, and be typed on the way there.
+    const { allowed_provider: _, ...none } = doc;
+    await put(form, none);
+    const provider = form.getByRole('combobox', { name: 'Provider' });
+    await userEvent.type(provider, 'google');
+    expect(listed()).toEqual(['payload']);
+    await userEvent.click(await screen.findByRole('option', { name: /^Google Vertex AI/ }));
+    expect(await secret(form)).toHaveValue('sk-1');
+    expect(listed()).toEqual(['payload.x']);
+    await choose(form, /^Anthropic/);
+    expect(listed()).toEqual([]);
+
+    // The identity of the host is a payload that is written too.
+    await put(form, { name: 'main', payload: {} });
+    await way(form, 'AWS');
+    expect(form.getByRole('checkbox', { name: /identity of the host/ })).toBeChecked();
+    cleanup();
+
+    form = await open(CREDENTIAL);
+    // What a control has no use for does not take the rest along.
+    await put(form, { ...doc, payload: { api_key: 5, x: 1 } });
+    await way(form, 'API key');
+    expect(await secret(form)).toHaveValue('');
+    expect(listed()).toEqual(['payload.api_key', 'payload.x']);
+    await userEvent.type(await secret(form), 'sk-2');
+    expect(listed()).toEqual(['payload.x']);
+    await send(form);
+    await waitFor(() =>
+      expect(sentTo('POST', CREDENTIALS)).toEqual([{ ...doc, kind: 'api_key', payload: { api_key: 'sk-2', x: 1 } }]),
+    );
+  });
+
+  it('json_view::without_a_list_the_provider_that_was_written_is_one', async () => {
+    answer('/admin/v1/meta/providers', refused);
+    const form = await open(CREDENTIAL);
+    const provider = () => form.getByLabelText('Provider');
+    // Nobody knows when what is typed is the whole name of one.
+    await put(form, { name: 'main', payload: { x: 1 } });
+    await userEvent.type(provider(), 'anthropic');
+    expect(listed()).toEqual(['payload.x']);
+    await see(form, 'JSON');
+    const doc = { allowed_provider: 'anthropic', name: 'main', payload: { x: 1 } };
+    expect(written(form)).toEqual(doc);
+
+    await put(form, { ...doc, name: 'other' });
+    expect(listed()).toEqual(['payload.x']);
+    await userEvent.clear(provider());
+    expect(listed()).toEqual([]);
+  });
+
+  it('json_view::a_first_provider_empties_what_has_a_control', async () => {
+    let form = await open(CREDENTIAL);
+    // As it does without JSON: the key was filled in for something else.
+    await way(form, 'API key');
+    await userEvent.type(await secret(form), 'sk-1');
+    await choose(form, /^Google Vertex AI/);
+    expect(await secret(form)).toHaveValue('');
+    expect(listed()).toEqual([]);
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({ allowed_provider: 'vertex_ai', kind: 'api_key' });
+
+    await put(form, { kind: 'api_key', name: 'main', payload: { api_key: 'sk-1', x: 1 } });
+    expect(await secret(form)).toHaveValue('sk-1');
+    expect(listed()).toEqual(['payload.x']);
+    await choose(form, /^Google Vertex AI/);
+    expect(await secret(form)).toHaveValue('');
+    expect(listed()).toEqual(['payload.x']);
+    // One that does not have this kind takes another credential.
+    await put(form, { kind: 'api_key', name: 'main', payload: { api_key: 'sk-1', x: 1 } });
+    await choose(form, /^Amazon Bedrock/);
+    expect(await form.findByLabelText('Access key ID')).toHaveValue('');
+    expect(listed()).toEqual([]);
+    cleanup();
+
+    // A kind that is the only one there is needs no choice.
+    answer('/admin/v1/meta/credential-kinds', () => json({ kinds: KINDS.filter(({ kind }) => kind === 'api_key') }));
+    form = await open(CREDENTIAL);
+    await userEvent.type(await secret(form), 'sk-1');
+    await choose(form, /^Google Vertex AI/);
+    expect(await secret(form)).toHaveValue('');
+    expect(listed()).toEqual([]);
+  });
+
+  it('json_view::spaces_go_along_as_they_are_written', async () => {
+    const form = await open(MODELS);
+    const doc = { ...OPENAI, upstream_model: ' gpt-5 ', invocation_role: '  ' };
+    await put(form, doc);
+    expect(form.getByLabelText('Upstream model')).toHaveValue(' gpt-5 ');
+    expect(listed()).toEqual(['invocation_role']);
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', DEPLOYMENTS)).toEqual([doc]));
+  });
+
+  it('json_view::the_next_entry_starts_with_new_controls', async () => {
+    const path = '/admin/v1/invitations';
+    const submit: Submit = {
+      method: 'POST',
+      path,
+      secret: 'token',
+      fields: [
+        text('name'),
+        { name: 'title', label: 'name' },
+        several('allowed_origins', 'free'),
+        { name: 'expires_at', type: 'time' },
+        { name: 'policy', type: 'limits' },
+      ],
+    };
+    const element = (
+      <AuthProvider>
+        <label>
+          Name
+          <input />
+        </label>
+        <WriteForm actionKey="create" submit={submit} onDone={() => undefined} />
+      </AuthProvider>
+    );
+    const reply = () => json({ id: GROUP, token: 'shown-once' });
+    let release = holdBack(path);
+    render(<RouterProvider router={createMemoryRouter([{ path: '*', element }])} />);
+    const form = await opened('Create');
+    const name = (at = 0) => form.getAllByLabelText('Name')[at] as HTMLElement;
+    const origins = () => form.getByLabelText('Addresses it may be sent to');
+    const until = () => form.getByLabelText('Expires at');
+    fireEvent.change(until(), { target: { value: '2027-01-02T03:04:05' } });
+    expect(until()).toHaveAttribute('step', '1');
+    await userEvent.click(form.getByRole('button', { name: 'Edit as JSON' }));
+    await userEvent.type(name(), 'a{Enter}');
+    // An entry that is typed while the first one is on its way is one of neither.
+    fireEvent.change(origins(), { target: { value: 'https://a' } });
+    await release(reply());
+    expect(await form.findByText('shown-once')).toBeInTheDocument();
+    expect(sentTo('POST', path)).toHaveLength(1);
+    expect(origins()).toHaveValue('');
+    expect(until()).toHaveAttribute('step', '60');
+    expect(form.getByRole('button', { name: 'Edit as JSON' })).toBeInTheDocument();
+    // The reader goes on where they are.
+    expect(name()).toHaveValue('');
+    expect(name()).toHaveFocus();
+
+    const outside = screen.getAllByLabelText('Name')[0] as HTMLElement;
+    for (const goesOn of [origins, () => name(1), () => outside]) {
+      await userEvent.click(form.getByRole('button', { name: 'I have copied it' }));
+      release = holdBack(path);
+      await userEvent.type(name(), 'b');
+      await userEvent.type(origins(), '{Enter}');
+      goesOn().focus();
+      await release(reply());
+      expect(await form.findByText('shown-once')).toBeInTheDocument();
+      expect(goesOn()).toHaveFocus();
+    }
+    cleanup();
+
+    // Where a credential can be of one kind only, that stays as it is, and so does the place of what it holds.
+    answer('/admin/v1/meta/credential-kinds', () => json({ kinds: KINDS.filter(({ kind }) => kind === 'integration_secret') }));
+    release = holdBack(CREDENTIALS);
+    const credential = await open(CREDENTIAL);
+    const secrets = () => credential.getAllByLabelText<HTMLInputElement>(/^Secret (name|value)$/).map(({ value }) => value);
+    await userEvent.type(await credential.findByLabelText('Secret name'), 'one');
+    await userEvent.type(credential.getByLabelText('Secret value'), 'shh');
+    await userEvent.type(credential.getByLabelText('Name'), 'main');
+    await userEvent.type(credential.getByLabelText('Addresses it may be sent to'), 'https://a.test{Enter}');
+    await send(credential);
+    await userEvent.click(credential.getByRole('button', { name: 'Add another' }));
+    await userEvent.type(credential.getAllByLabelText('Secret value').at(-1) as HTMLElement, 'half');
+    await release(json({ id: GROUP }));
+    expect(sentTo('POST', CREDENTIALS)).toHaveLength(1);
+    expect(secrets()).toEqual(['', '']);
+    cleanup();
+
+    // A control that is gone with the entry leaves the focus to none that is only called like it.
+    answer('/admin/v1/meta/credential-kinds', () => json({ kinds: KINDS }));
+    const other = await open(CREDENTIAL);
+    await way(other, 'API key');
+    await userEvent.type(other.getByLabelText('Name'), 'main');
+    release = holdBack(CREDENTIALS);
+    await userEvent.type(await secret(other), 'sk-1{Enter}');
+    await release(json({ id: GROUP }));
+    expect(sentTo('POST', CREDENTIALS)).toHaveLength(2);
+    expect(other.queryByLabelText('API key', { selector: 'input[type=password]' })).toBeNull();
+    expect(other.getByRole('radio', { name: 'API key' })).not.toHaveFocus();
+  });
+
+  it('json_view::what_was_said_of_a_field_is_over_in_the_other_view', async () => {
+    const form = await open(MODELS);
+    const { group_id: _, ...doc } = OPENAI;
+    await put(form, doc);
+    await userEvent.type(form.getByRole('combobox', { name: 'Model group' }), 'cha');
+    await send(form);
+    expect(await form.findByRole('alert')).toHaveTextContent('Model group is not valid.');
+    expect(sentTo('POST', DEPLOYMENTS)).toEqual([]);
+    await see(form, 'JSON');
+    await see(form, 'Form');
+    expect(form.queryByRole('alert')).toBeNull();
+  });
+
+  it('json_view::what_is_inside_of_a_value_is_looked_into', async () => {
+    const form = await open(MODELS);
+    await see(form, 'JSON');
+    /** Asks for the form, which cannot show what is written. */
+    async function stays(value: unknown, said: string) {
+      write(form, value);
+      await see(form, 'Form');
+      isOn(form, 'JSON');
+      expect(form.getByRole('alert')).toHaveTextContent(said);
+    }
+    const url = { kind: 'url', base_url: 'https://own.test' };
+    // The port of a service has a control as soon as the address is one of a service.
+    await stays({ endpoint: { ...url, port: 'abc' } }, 'The form cannot show endpoint.port: it must be a number.');
+    await stays({ endpoint: { base_url: 'https://own.test' } }, 'The form cannot show endpoint.kind: it must be url or k8s_service.');
+    await stays({ endpoint: { kind: 'k8s_service', allowed_cidrs: '10.0.0.0/8' } }, 'The form cannot show endpoint.allowed_cidrs: it must be a list of texts.');
+    await stays({ provider: 'openai', params: { provider: { project: 5 } } }, 'The form cannot show params.provider.project: it must be a text.');
+    await stays({ provider: 'openai', params: { provider: ['a'] } }, 'The form cannot show params.provider: it must be an object.');
+    write(form, { endpoint: { ...url, port: 8080, x: 1 } });
+    await see(form, 'Form');
+    expect(listed()).toEqual(['endpoint.port', 'endpoint.x']);
+    await userEvent.selectOptions(form.getByLabelText('Address type'), 'k8s_service');
+    expect(form.getByLabelText('Port')).toHaveValue(8080);
+    expect(listed()).toEqual(['endpoint.x']);
+  });
+
+  it('json_view::what_a_provider_settles_of_a_credential_cannot_be_rewritten', async () => {
+    const form = await open(CREDENTIAL);
+    await form.findByRole('group', { name: 'Authentication' });
+    const doc = { allowed_provider: 'anthropic', kind: 'workload_identity', name: 'main' };
+    await see(form, 'JSON');
+    write(form, { ...doc, payload: { provider: 'openai', key_id: 'k-1' } });
+    await see(form, 'Form');
+    isOn(form, 'JSON');
+    expect(form.getByRole('alert')).toHaveTextContent('The form cannot show payload.provider: it must be the value set for it');
+    write(form, { ...doc, payload: { key_id: ['k-1'] } });
+    await see(form, 'Form');
+    isOn(form, 'JSON');
+    expect(form.getByRole('alert')).toHaveTextContent('The form cannot show payload.key_id: it must be a text.');
+
+    // Left out, it is there again. It is nothing that only JSON has, and neither is null.
+    write(form, { ...doc, payload: { key_id: 'k-1', organization_id: 'org-1', x: 1, y: null } });
+    await see(form, 'Form');
+    expect(listed()).toEqual(['payload.x']);
+    await send(form);
+    await waitFor(() =>
+      expect(sentTo('POST', CREDENTIALS)).toEqual([
+        { ...doc, payload: { provider: 'anthropic', key_id: 'k-1', organization_id: 'org-1', x: 1, y: null } },
+      ]),
+    );
+  });
+
+  it('json_view::a_credential_waits_for_what_its_kinds_are', async () => {
+    const live = runtime.fetch;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((done) => (release = done));
+    runtime.fetch = async (input, init) => {
+      if (String(input).includes('/meta/credential-kinds')) await held;
+      return live(input, init);
+    };
+    let form = await open(CREDENTIAL);
+    await see(form, 'JSON');
+    write(form, { allowed_provider: 'bedrock', kind: 'api_key' });
+    expect(view(form, 'Form')).toBeDisabled();
+    act(release);
+    await waitFor(() => expect(view(form, 'Form')).toBeEnabled());
+    await see(form, 'Form');
+    isOn(form, 'JSON');
+    expect(form.getByRole('alert')).toHaveTextContent('The form cannot show kind: it must be one that its provider and owner can have.');
+    // One that is not written is chosen as the form does it.
+    write(form, { allowed_provider: 'bedrock', name: 'main', payload: { role_arn: 'arn:1', access_key_id: 'AKIA', secret_access_key: 'shh' } });
+    await see(form, 'Form');
+    isOn(form, 'Form');
+    expect(form.getByLabelText('Role to assume (ARN)')).toHaveValue('arn:1');
+    await see(form, 'JSON');
+    expect(written(form)).toMatchObject({ allowed_provider: 'bedrock', kind: 'aws' });
+
+    // Nothing is made for a provider that takes no credential, but what is written can be sent all the same.
+    write(form, { allowed_provider: 'petals', name: 'main' });
+    await see(form, 'Form');
+    expect(form.queryByRole('button', { name: 'Create' })).toBeNull();
+    await see(form, 'JSON');
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', CREDENTIALS)).toEqual([{ allowed_provider: 'petals', name: 'main' }]));
+    write(form, { allowed_provider: 'petals', kind: 'api_key' });
+    await see(form, 'Form');
+    isOn(form, 'JSON');
+    cleanup();
+
+    runtime.fetch = live;
+    answer('/admin/v1/meta/providers', refused);
+    answer('/admin/v1/meta/credential-kinds', refused);
+    form = await open(CREDENTIAL);
+    const doc = { kind: 'new_one', payload: { token: 'shh' }, name: 'main' };
+    await put(form, doc);
+    isOn(form, 'Form');
+    expect(form.getByDisplayValue('new_one')).toBeInTheDocument();
+    expect(listed()).toEqual([]);
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', CREDENTIALS).at(-1)).toEqual(doc));
+  });
+
+  it('json_view::the_secrets_of_a_credential_are_covered', async () => {
+    let form = await open(CREDENTIAL);
+    await form.findByRole('group', { name: 'Authentication' });
+    await see(form, 'JSON');
+    const doc = { name: 'main', kind: 'aws', payload: { secret_access_key: 'shh', role_arn: 'arn:1', other: 'x' } };
+    write(form, doc);
+    expect(covered()).toEqual(['"shh"', '"x"']);
+    expect(document.querySelector('pre.json')).toHaveTextContent('"role_arn": "arn:1"');
+    await userEvent.click(form.getByRole('button', { name: 'Show secrets' }));
+    expect(covered()).toEqual([]);
+    // Shown is what is on show: the next time it is covered again.
+    await see(form, 'Form');
+    await see(form, 'JSON');
+    expect(covered()).toEqual(['"shh"', '"x"']);
+    // Of a name that is written twice, the gateway takes one, and both are secrets.
+    write(form, '{"kind": "aws", "payload": {"secret_access_key": "one", "secret_access_key": "two"}}');
+    expect(covered()).toEqual(['"one"', '"two"']);
+    // A key in the place of all that a credential holds is one too, and so is what nobody knows the kind of.
+    write(form, { kind: 'aws', payload: 'sk-2' });
+    expect(covered()).toEqual(['"sk-2"']);
+    for (const [first, second, secrets] of [
+      ['"sk-1"', '{"secret_access_key": "two"}', ['"sk-1"', '"two"']],
+      ['{"secret_access_key": "one", "role_arn": "arn:1"}', '{"secret_access_key": "two", "role_arn": "arn:2"}', ['"one"', '"two"']],
+      ['["sk-1", {"role_arn": "sk-2"}, 3, true, null]', '{"role_arn": "arn:2"}', ['"sk-1"', '"sk-2"', '3', 'true', 'null']],
+      ['{"role_arn": "arn:1", "x": 1}', '"sk-2"', ['1', '"sk-2"']],
+      ['5', 'null', ['5', 'null']],
+    ] as const) {
+      write(form, `{"kind": "aws", "payload": ${first}, "payload": ${second}}`);
+      expect(covered(), `${first}, ${second}`).toEqual(secrets);
+    }
+    write(form, { kind: 'new_one', payload: { role_arn: 'arn:1' } });
+    expect(covered()).toEqual(['"arn:1"']);
+    cleanup();
+
+    answer('/admin/v1/meta/credential-kinds', refused);
+    form = await open(CREDENTIAL);
+    await see(form, 'JSON');
+    write(form, { name: 'main', kind: 'aws', payload: { secret_access_key: 'shh', role_arn: 'arn:1' } });
+    expect(covered()).toEqual(['"shh"', '"arn:1"']);
+    cleanup();
+
+    // The form has no field for these, and its page says that they are secrets.
+    renderApp('/mcp-servers?section=tool_test_list_call');
+    form = await opened('Test and list tools');
+    await see(form, 'JSON');
+    write(form, { server_id: 's-1', server: { url: 'https://a.test', static_headers: { authorization: 'Bearer 1' } } });
+    expect(covered()).toEqual(['"Bearer 1"']);
+    cleanup();
+
+    form = await open(MODELS);
+    await see(form, 'JSON');
+    expect(form.queryByRole('button', { name: 'Show secrets' })).toBeNull();
+  });
+
+  describe('of a member', () => {
+    const ANN = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
+    const MEMBERS = `/admin/v1/teams/${TEAM}/members`;
+
+    async function openMember() {
+      renderApp('/teams?section=members_incl_bulk');
+      await userEvent.click(within(await screen.findByRole('form', { name: 'Choose what to show' })).getByRole('combobox'));
+      await userEvent.click(await screen.findByRole('option', { name: /support/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Create' }));
+      return within(screen.getByRole('form', { name: 'Create' }));
+    }
+
+    it('json_view::an_email_becomes_the_id_of_its_user', async () => {
+      answer('/admin/v1/users', () => json({ items: [{ id: ANN, email: 'ann@example.test' }], next_cursor: null }));
+      let refuse = true;
+      const live = runtime.fetch;
+      runtime.fetch = async (input, init) => {
+        const reply = await live(input, init);
+        return refuse && String(input).endsWith(MEMBERS) && init?.method === 'POST' ? refused() : reply;
+      };
+      const form = await openMember();
+      await see(form, 'JSON');
+      expect(editor(form)).toHaveAccessibleDescription(
+        'user_id can also be an email. If nobody has it yet, a new user is created first.',
+      );
+      const text = '{"user_id": "Ann@example.test", "role": "member", "x": "b@example.test"}';
+      write(form, text);
+      await send(form);
+      const sent = { user_id: ANN, role: 'member', x: 'b@example.test' };
+      await form.findByRole('alert');
+      expect(sentTo('POST', MEMBERS)).toEqual([sent]);
+      expect(editor(form)).toHaveValue(text);
+      refuse = false;
+      await send(form);
+      await waitFor(() => expect(sentTo('POST', MEMBERS)).toEqual([sent, sent]));
+      expect(sentTo('POST', '/admin/v1/users')).toEqual([]);
+    });
+
+    it('json_view::who_is_chosen_meanwhile_stays_chosen', async () => {
+      answer('/admin/v1/users', () => json({ items: [], next_cursor: null }));
+      const release = holdBack('/admin/v1/users');
+      const live = runtime.fetch;
+      runtime.fetch = async (input, init) => {
+        const reply = await live(input, init);
+        return String(input).endsWith(MEMBERS) && init?.method === 'POST' ? refused() : reply;
+      };
+      const form = await openMember();
+      const member = form.getByRole('combobox', { name: 'User' });
+      await userEvent.selectOptions(form.getByLabelText('Role'), 'member');
+      await userEvent.type(member, 'ann@example.test');
+      await send(form);
+      await waitFor(() => expect(sentTo('POST', '/admin/v1/users')).toEqual([{ email: 'ann@example.test' }]));
+      await userEvent.clear(member);
+      await userEvent.type(member, 'bob@example.test');
+      await release(json({ id: ANN }, 201));
+      await form.findByText('internal: no');
+      expect(sentTo('POST', MEMBERS)).toEqual([{ user_id: ANN, role: 'member' }]);
+      expect(member).toHaveValue('bob@example.test');
+    });
+
+    it('json_view::an_email_is_only_for_who_makes_users', async () => {
+      caller.permissions = caller.permissions?.filter((one) => one !== 'users:write') ?? [];
+      caller.grants = [{ role: 'org_admin', scope: { type: 'org', id: ORG } }];
+      const form = await openMember();
+      await see(form, 'JSON');
+      expect(editor(form)).not.toHaveAccessibleDescription();
+      const doc = { user_id: 'ann@example.test', role: 'member' };
+      write(form, doc);
+      await send(form);
+      await waitFor(() => expect(sentTo('POST', MEMBERS)).toEqual([doc]));
+    });
+  });
+
+  it('json_view::a_refusal_keeps_the_text_and_a_success_starts_again', async () => {
+    let reply = () =>
+      json({ error: { code: 'validation_failed', message: 'It is refused.', details: { fields: [{ path: 'payload.api_key', reason: 'is too short' }] } } }, 422);
+    answer(CREDENTIALS, () => reply());
+    const form = await open(CREDENTIAL);
+    await form.findByRole('group', { name: 'Authentication' });
+    await see(form, 'JSON');
+    const text = '{"name":"main", "kind":"api_key", "payload":{"api_key":"k"}}';
+    write(form, text);
+    await userEvent.click(form.getByRole('button', { name: 'Show secrets' }));
+    await send(form);
+    expect(await form.findByRole('alert')).toHaveTextContent('payload.api_key is too short');
+    expect(editor(form)).toHaveValue(text);
+    // It is said until the other view is on show.
+    await see(form, 'Form');
+    expect(form.queryByRole('alert')).toBeNull();
+    await see(form, 'JSON');
+    write(form, text);
+    await userEvent.click(form.getByRole('button', { name: 'Show secrets' }));
+
+    reply = () => json({ id: 'c-1' }, 201);
+    await send(form);
+    await waitFor(() => expect(written(form)).toEqual({}));
+    isOn(form, 'JSON');
+    expect(form.getByRole('button', { name: 'Show secrets' })).toHaveAttribute('aria-pressed', 'false');
+    expect(sentTo('POST', CREDENTIALS)).toEqual([JSON.parse(text), JSON.parse(text)]);
+  });
+
+  it('json_view::the_identity_of_the_host_is_not_left_over', async () => {
+    const form = await open(CREDENTIAL);
+    await choose(form, /^Amazon Bedrock/);
+    const host = () => form.getByRole('checkbox', { name: /identity of the host/ });
+    await userEvent.click(host());
+    await userEvent.type(form.getByLabelText('Name'), 'one');
+    await see(form, 'JSON');
+    const doc = { allowed_provider: 'bedrock', kind: 'aws', payload: {}, name: 'one' };
+    expect(written(form)).toEqual(doc);
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', CREDENTIALS)).toEqual([doc]));
+    await waitFor(() => expect(written(form)).toEqual({}));
+    // Nobody said it of the next one.
+    write(form, { ...doc, payload: { role_arn: 'arn:1' } });
+    await see(form, 'Form');
+    expect(form.getByLabelText('Role to assume (ARN)')).toHaveValue('arn:1');
+    expect(host()).not.toBeChecked();
+    // Nothing in a payload says it, and a key in it says that it is not.
+    await put(form, doc);
+    expect(host()).toBeChecked();
+    await put(form, { ...doc, payload: { access_key_id: 'AKIA' } });
+    expect(host()).not.toBeChecked();
+  });
+
+  it('json_view::create_pressed_twice_sends_once', async () => {
+    const release = holdBack(DEPLOYMENTS);
+    const form = await open(MODELS);
+    await see(form, 'JSON');
+    write(form, OPENAI);
+    const create = form.getByRole('button', { name: 'Create' });
+    // Both before the page is drawn again.
+    act(() => {
+      create.click();
+      create.click();
+    });
+    await waitFor(() => expect(sentTo('POST', DEPLOYMENTS)).toEqual([OPENAI]));
+    await release(refused());
+    expect(sentTo('POST', DEPLOYMENTS)).toEqual([OPENAI]);
+    // It can be sent again once it is answered.
+    await send(form);
+    await waitFor(() => expect(sentTo('POST', DEPLOYMENTS)).toEqual([OPENAI, OPENAI]));
+  });
+
+  it('json_view::the_view_can_be_changed_while_it_is_sent', async () => {
+    const release = holdBack(DEPLOYMENTS);
+    const form = await open(MODELS);
+    await see(form, 'JSON');
+    write(form, { ...OPENAI, enabled: false });
+    await send(form);
+    await see(form, 'Form');
+    isOn(form, 'Form');
+    await release(refused());
+    expect(await form.findByRole('alert')).toHaveTextContent('internal: no');
+    expect(form.getByLabelText('Upstream model')).toHaveValue('gpt-5');
+    expect(listed()).toEqual(['enabled']);
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({ ...OPENAI, enabled: false });
+  });
+
+  it('json_view::what_a_form_adds_to_each_request_is_seen', async () => {
+    renderApp('/guardrails?section=realtime_test');
+    let form = await opened('Test');
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({ mode: 'realtime_input_transcription' });
+    write(form, { mode: 'pre_call', draft: {}, texts: ['a'] });
+    await see(form, 'Form');
+    isOn(form, 'JSON');
+    expect(form.getByRole('alert')).toHaveTextContent('The form cannot show mode: it must be the value set for it');
+    // Left out, the form puts it in again.
+    write(form, { draft: {}, texts: ['a'] });
+    await see(form, 'Form');
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({ mode: 'realtime_input_transcription', draft: {}, texts: ['a'] });
+    cleanup();
+
+    renderApp('/chat/integrations?section=one_click_key_with_integration_prefix');
+    form = await opened('Create');
+    await see(form, 'JSON');
+    expect(written(form)).not.toHaveProperty('name');
+    await see(form, 'Form');
+    await userEvent.type(form.getByLabelText('Name'), 'slack');
+    await see(form, 'JSON');
+    expect(written(form)).toMatchObject({ name: 'integration-slack' });
+    write(form, { name: 'slack' });
+    await see(form, 'Form');
+    isOn(form, 'JSON');
+    expect(form.getByRole('alert')).toHaveTextContent('The form cannot show name: it must be a text with the prefix');
+    write(form, { name: 'integration-teams' });
+    await see(form, 'Form');
+    expect(form.getByLabelText('Name')).toHaveValue('teams');
+  });
+
+  it('json_view::a_form_of_one_document_has_no_switch', async () => {
+    for (const [address, name] of [
+      ['/admin-panel?section=read_only_status_and_test', 'Test'],
+      ['/logging-and-alerts?section=service_connectivity_test', 'Test'],
+      ['/prompts?section=dotprompt_convert', 'Convert'],
+    ] as const) {
+      renderApp(address);
+      const form = await opened(name);
+      expect(form.queryByRole('group', { name: 'View' })).toBeNull();
+      cleanup();
+    }
   });
 });

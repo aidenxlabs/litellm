@@ -30,17 +30,30 @@ export interface Problem {
 /** Where a value is, and the values in it by their name or their number. */
 export interface Place {
   at: number;
+  /** Just after the value. One that is not whole goes on to the end of the text. */
+  end: number;
   /** Where the name of the value is, when it has one. */
   named: number;
   parts: Map<string, Place>;
+  /** The value that the same object gave the same name before this one. */
+  earlier?: Place;
 }
 
 export interface Checked {
   /** The first thing that makes the text no JSON. */
   problem: Problem | undefined;
+  /** From where on names and values cannot be told apart: the problem, or the text before it that has no colon to
+   * make it a name. */
+  unsure: number | undefined;
   /** The first name that one object has twice. */
   repeated: Problem | undefined;
   root: Place | undefined;
+}
+
+/** A part of a text: from the character at `from` up to the one at `to`. */
+export interface Span {
+  from: number;
+  to: number;
 }
 
 /** How much of what was found is said. */
@@ -92,11 +105,10 @@ function foundAt(text: string, at: number): string {
   return /[\p{C}\p{Z}]/u.test(char) ? `U+${code.toString(16).toUpperCase().padStart(4, '0')}` : char;
 }
 
-/** A bracket that is open, and what is known of what is in it. */
+/** A bracket that is open, and what is known of the value it starts. */
 interface Open {
   mark: '{' | '[';
-  at: number;
-  parts: Map<string, Place>;
+  place: Place;
 }
 
 /** Reads `text` as JSON.parse does, and says where it stops being JSON and why. It keeps the open brackets in
@@ -112,7 +124,7 @@ export function checkJson(text: string): Checked {
   /** Just after the last part that was read. */
   let read = 0;
   const lineOf = (where: number) => placeOf(text, where).line;
-  const stop = (problem: Problem): Checked => ({ problem, repeated, root });
+  const stop = (problem: Problem): Checked => ({ problem, unsure: want === 'colon' ? named : problem.at, repeated, root });
 
   for (;;) {
     while (' \t\n\r'.includes(text.charAt(at)) && at < text.length) at += 1;
@@ -129,12 +141,13 @@ export function checkJson(text: string): Checked {
     if (COMMENT.test(rest)) return stop(problemAt(at, 'comment'));
     if (want === 'end') return stop(problemAt(at, 'extra', found()));
     if (closes && inside !== undefined && !paired) {
-      return stop(problemAt(at, 'closer', { ...found(), open: inside.mark, line: lineOf(inside.at) }));
+      return stop(problemAt(at, 'closer', { ...found(), open: inside.mark, line: lineOf(inside.place.at) }));
     }
     if (paired && (want === 'next' || want.startsWith('first'))) {
       open.pop();
       want = open.length === 0 ? 'end' : 'next';
       at += 1;
+      inside.place.end = at;
     } else if (paired && read === comma + 1 && want !== 'colon') {
       return stop(problemAt(comma, 'trailing', found()));
     } else if (want === 'colon') {
@@ -160,7 +173,7 @@ export function checkJson(text: string): Checked {
       if (typeof end !== 'number') return stop(end);
       const written = text.slice(at, end);
       name = written.includes('\\') ? (JSON.parse(written) as string) : written.slice(1, -1);
-      const before = inside?.parts.get(name);
+      const before = inside?.place.parts.get(name);
       if (before !== undefined) {
         repeated ??= problemAt(at, 'repeated', { name: short(JSON.stringify(name)), line: lineOf(before.named) });
       }
@@ -168,11 +181,17 @@ export function checkJson(text: string): Checked {
       want = 'colon';
       at = end;
     } else {
-      const place: Place = { at, named, parts: new Map() };
+      const place: Place = { at, end: text.length, named, parts: new Map() };
       if (inside === undefined) root = place;
-      else inside.parts.set(inside.mark === '{' ? name : String(inside.parts.size), place);
+      else {
+        const { parts } = inside.place;
+        const part = inside.mark === '{' ? name : String(parts.size);
+        const earlier = parts.get(part);
+        if (earlier !== undefined) place.earlier = earlier;
+        parts.set(part, place);
+      }
       if (char === '{' || char === '[') {
-        open.push({ mark: char, at, parts: place.parts });
+        open.push({ mark: char, place });
         want = char === '{' ? 'first name' : 'first value';
         at += 1;
       } else {
@@ -188,14 +207,15 @@ export function checkJson(text: string): Checked {
           }
           at += word.length;
         }
+        place.end = at;
         want = open.length === 0 ? 'end' : 'next';
       }
     }
     read = at;
   }
   const last = open.at(-1);
-  if (last !== undefined) return stop(problemAt(read, 'unclosed', { open: last.mark, line: lineOf(last.at) }));
-  return root === undefined ? stop(problemAt(0, 'empty')) : { problem: undefined, repeated, root };
+  if (last !== undefined) return stop(problemAt(read, 'unclosed', { open: last.mark, line: lineOf(last.place.at) }));
+  return root === undefined ? stop(problemAt(0, 'empty')) : { problem: undefined, unsure: undefined, repeated, root };
 }
 
 /** Where the value at `path` is, its parts joined by dots; if there is none, where the closest one above it is. */
@@ -207,6 +227,35 @@ export function whereIs(root: Place, path: string): number {
     held = next;
   }
   return held.at;
+}
+
+/** Whether what is at a path, its parts joined by dots, is not to be seen, with all that is below it. Of two values
+ * at one path each is asked for, and one that is an object can be told from what else stands there. */
+export type Covers = (path: string, isObject: boolean) => boolean;
+
+/** The parts of `text` that are not to be seen, in their order: every value at a path that `covers` knows or
+ * below one, and not the names. In a text with a mistake no path can be trusted: a quote
+ * too few makes names of values, a bracket too few or too many puts a value below another name. There it is every
+ * value before the mistake, wherever it is, and all that is left from the mistake on. */
+export function coveredSpans(text: string, checked: Checked, covers: Covers): readonly Span[] {
+  const spans: Span[] = [];
+  const { root, unsure } = checked;
+  const left = root === undefined ? [] : [{ place: root, path: '', within: unsure !== undefined }];
+  for (let next = left.pop(); next !== undefined; next = left.pop()) {
+    const { place, path } = next;
+    const first = text.charAt(place.at);
+    const within = next.within || covers(path, first === '{');
+    if (within && first !== '{' && first !== '[') spans.push({ from: place.at, to: place.end });
+    if (place.earlier !== undefined) left.push({ ...next, place: place.earlier });
+    for (const [name, part] of place.parts) left.push({ place: part, path: path === '' ? name : `${path}.${name}`, within });
+  }
+  spans.sort((one, other) => one.from - other.from);
+  // A value that the mistake is in goes on to the end already, and after a bracket that is never closed there may be
+  // nothing left.
+  if (unsure !== undefined && unsure < text.length && (spans.at(-1)?.to ?? 0) <= unsure) {
+    spans.push({ from: unsure, to: text.length });
+  }
+  return spans;
 }
 
 /** The line and the column of `at`, both counted from one. */

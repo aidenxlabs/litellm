@@ -174,6 +174,14 @@ describe('a document read as a form', () => {
       expected: 'decimal',
     });
   });
+
+  it('takes the same instants for an end as any other form', () => {
+    const endsAt = (expires_at: string) => misread({ ...keyBody(named, today), expires_at });
+    for (const end of ['2027-03-28T00:00:00Z', '2027-03-28T08:30:00.5+08:00', '2027-03-28T00:00Z']) expect(endsAt(end), end).toBeUndefined();
+    for (const end of ['2027-02-30T00:00:00Z', '2027-03-28T24:00:00Z', '2027-03-28']) {
+      expect(endsAt(end), end).toEqual({ path: 'expires_at', expected: 'time' });
+    }
+  });
 });
 
 describe('what is left of the budget of a team', () => {

@@ -1,7 +1,8 @@
 import type { Grant } from '../../api/client';
 import { add, compare, subtract } from '../kit/decimal';
-import { misfit, parseField, readAt, undeclared } from '../kit/settingDraft';
+import { isDoc, misfit, parseField, readAt, undeclared } from '../kit/settingDraft';
 import type { SettingField } from '../kit/types';
+import { DAY, isInstant } from '../kit/write';
 
 /** When a key ends: after some days, after a day, at a moment only a document can say, or never. */
 export type Expiry = 'never' | { days: number } | { date: string } | { at: string };
@@ -48,8 +49,6 @@ export const TERMS: readonly number[] = [30, 90];
 export const PERIOD = 'month';
 
 const DAY_MS = 86_400_000;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/i;
 const WHOLE = /^\d+$/;
 
 /** Every field of the body the form shows, by its path there. */
@@ -69,9 +68,6 @@ export const KEY_FIELDS: readonly SettingField[] = [
 ];
 
 const COVERED = KEY_FIELDS.map(({ path }) => path);
-
-const isDoc = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const filled = (lines: readonly string[]): string[] => lines.map((line) => line.trim()).filter((line) => line !== '');
 
@@ -93,7 +89,7 @@ export function lastDay(expiry: Expiry, today: Date): string | undefined {
 function endOf(expiry: Expiry, today: Date): string | undefined {
   if (expiry !== 'never' && 'at' in expiry) return expiry.at;
   const last = lastDay(expiry, today);
-  return last === undefined || !DATE.test(last) ? undefined : `${after(last, 1)}T00:00:00Z`;
+  return last === undefined || !DAY.test(last) ? undefined : `${after(last, 1)}T00:00:00Z`;
 }
 
 /** The object of what is set in `held`; undefined when nothing is. */
@@ -175,7 +171,7 @@ export function problemsOf(draft: KeyDraft, today: Date): ReadonlyMap<string, st
   if (owner.kind !== 'me' && owner.id === '') wrong.set('owner', owner.kind);
   if (draft.scopes.length === 0) wrong.set('scopes', 'scopes');
   if (draft.models !== 'all' && filled(draft.models).length === 0) wrong.set('allowed_models', 'models');
-  if (expiry !== 'never' && 'date' in expiry && (!DATE.test(expiry.date) || expiry.date < dayOf(today))) {
+  if (expiry !== 'never' && 'date' in expiry && (!DAY.test(expiry.date) || expiry.date < dayOf(today))) {
     wrong.set('expires_at', 'date');
   }
   const amount = (name: (typeof AMOUNTS)[number]): string | undefined => {
@@ -208,9 +204,7 @@ export function misread(body: unknown): { path: string; expected: string } | und
     return { path: 'owner', expected: 'owner' };
   }
   const end = readAt(body, 'expires_at');
-  if (typeof end === 'string' && !(TIME.test(end) && !Number.isNaN(Date.parse(end)))) {
-    return { path: 'expires_at', expected: 'time' };
-  }
+  if (typeof end === 'string' && !isInstant(end)) return { path: 'expires_at', expected: 'time' };
   return undefined;
 }
 

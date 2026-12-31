@@ -98,6 +98,9 @@ export interface Submit {
   rowFields?: readonly string[];
   /** A prefix the gateway-visible value of `field` always starts with (an integration's key name). */
   prefix?: { field: string; value: string };
+  /** The paths in the request that hold secrets the form has no field for: its JSON covers them, as it covers those of
+   * its fields. */
+  secrets?: readonly string[];
   /** The permission that shows the control; absent means anyone who may see the page. */
   needs?: string;
 }

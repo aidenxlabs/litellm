@@ -1,14 +1,12 @@
 import { request } from '../../api/request';
 import type { RequestOptions } from '../../api/request';
-import { readAt, same, writeAt } from './settingDraft';
+import { isDoc, readAt, same, writeAt } from './settingDraft';
 import type { Field, FieldType, RowForm, Submit, When } from './types';
 
 export type Values = Readonly<Record<string, string>>;
 
 /** The JSON object of a request, or a part of one. */
 export type Body = Readonly<Record<string, unknown>>;
-
-const isBody = (value: unknown): value is Body => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** The path with each `{name}` taken from `source`, escaped as one path segment. */
 export function fillPath(path: string, source: Readonly<Record<string, unknown>>): string {
@@ -42,8 +40,10 @@ export const entriesOf = (raw: string): readonly string[] => (raw === '' ? [] : 
 /** What a form holds of a list with `entries`: '' for one that has none, as of any field that is not filled in. */
 export const heldList = (entries: readonly string[]): string => (entries.length === 0 ? '' : JSON.stringify(entries));
 
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/i;
+/** What a day looks like when it is written without a time of day. */
+export const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Like the gateway, it takes one without the seconds and none at 24:00, which a `Date` has for the next day. */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/i;
 
 /** Whether `value` is a day of the calendar: February has no 30th, though a `Date` would take it for one in March. */
 function isDay(value: unknown): boolean {
@@ -52,7 +52,8 @@ function isDay(value: unknown): boolean {
   return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === value;
 }
 
-const isInstant = (value: unknown): boolean =>
+/** Whether `value` is an instant: a day and a time of day, with the time zone they are in. */
+export const isInstant = (value: unknown): boolean =>
   typeof value === 'string' && INSTANT.test(value) && isDay(value.slice(0, 10)) && !Number.isNaN(Date.parse(value));
 
 // A type of field is told apart here, in three functions that belong together: what goes out of the form, what
@@ -125,14 +126,14 @@ export function unfit(field: Field, value: unknown): string | undefined {
     case 'secret_json':
       return undefined;
     case 'pairs':
-      return isBody(value) && Object.entries(value).every(([name, held]) => name.trim() !== '' && typeof held === 'string' && held !== '')
+      return isDoc(value) && Object.entries(value).every(([name, held]) => name.trim() !== '' && typeof held === 'string' && held !== '')
         ? undefined
         : 'pairs';
     case 'endpoint':
     case 'payload':
     case 'provider_params':
     case 'limits':
-      return isBody(value) ? undefined : 'object';
+      return isDoc(value) ? undefined : 'object';
     default:
       return typeof value === 'string' ? undefined : 'text';
   }
@@ -141,7 +142,7 @@ export function unfit(field: Field, value: unknown): string | undefined {
 /** Sets the value of `field` in `body`. A field named `body` holds the whole JSON object of the
  * request, for resources whose shape the gateway owns (provider kinds, policies). */
 function put(body: Record<string, unknown>, field: Field, value: unknown): void {
-  if (field.name === 'body' && field.type === 'json' && isBody(value)) {
+  if (field.name === 'body' && field.type === 'json' && isDoc(value)) {
     Object.assign(body, value);
   } else {
     body[field.name] = value;
@@ -149,7 +150,7 @@ function put(body: Record<string, unknown>, field: Field, value: unknown): void 
 }
 
 /** The fields of a form that are part of the body: not those that its path or its `If-Match` takes. */
-function bodyFields(submit: Submit): readonly Field[] {
+export function bodyFields(submit: Submit): readonly Field[] {
   const inPath = pathParams(submit.path);
   return (submit.fields ?? []).filter(({ name }) => !inPath.includes(name) && name !== submit.ifMatchFrom);
 }
@@ -238,7 +239,7 @@ export function takeBody(submit: Submit, doc: Body, { shown, settled = {}, withi
     }
     const expected = unfit(field, value);
     if (expected !== undefined) return { path: name, expected };
-    const inner = isBody(value) ? within?.(field, value) : undefined;
+    const inner = isDoc(value) ? within?.(field, value) : undefined;
     if (inner !== undefined) return inner;
     const prefix = submit.prefix?.field === name ? submit.prefix.value : '';
     const held = heldAs(field, value);
@@ -259,21 +260,36 @@ export const keptNames = (submit: Submit, kept: Body): readonly string[] =>
 export const applicable = (fields: readonly Field[], values: Values): readonly Field[] =>
   fields.filter(({ onlyWith }) => onlyWith === undefined || values[onlyWith.field] === onlyWith.option);
 
-/** The document that the `fields` make of what `values` hold for them, as JSON with `fixed` in it; '' while
- * nothing is filled in. */
-export function documentOf(fields: readonly Field[], values: Values, fixed: Readonly<Record<string, unknown>> = {}): string {
-  const filled = applicable(fields, values).filter((field) => (values[field.name] ?? '').trim() !== '');
-  if (filled.length === 0) return '';
-  return JSON.stringify({ ...fixed, ...Object.fromEntries(filled.map((field) => [field.name, typed(field, values[field.name] ?? '')])) });
+/** The `fields` that have a control with these `values` and are filled in. */
+const filledIn = (fields: readonly Field[], values: Values): readonly Field[] =>
+  applicable(fields, values).filter(({ name }) => (values[name] ?? '').trim() !== '');
+
+/** The document that the `fields` make of what `values` hold for them, as JSON with `fixed` in it and with the
+ * `rest`, which is kept where neither says anything; '' while there is nothing but what is fixed. */
+export function documentOf(fields: readonly Field[], values: Values, fixed: Body = {}, rest: Body = {}): string {
+  const made = Object.fromEntries(filledIn(fields, values).map((field) => [field.name, typed(field, values[field.name] ?? '')]));
+  if (Object.keys(made).length === 0 && Object.keys(rest).every((name) => Object.hasOwn(fixed, name))) return '';
+  // What the form makes stands first, and wins.
+  return JSON.stringify({ ...fixed, ...made, ...rest, ...fixed, ...made });
 }
 
-/** What the `fields` hold of the document `text`. */
+/** The members of the document `text` that no control of `fields` holds as things are: there is no field for them,
+ * or one that does not go with what is chosen, or one that is blank with what they are. What is fixed in the
+ * document is among them. The members called `gone`, whose control a change takes away, are not among them, blank or
+ * not: the gateway refuses them where they do not go. */
+export function restOf(fields: readonly Field[], text: string, gone: readonly string[] = []): Body {
+  if (text === '') return {};
+  const held = [...filledIn(fields, fieldsIn(fields, text)).map(({ name }) => name), ...gone];
+  return Object.fromEntries(Object.entries(JSON.parse(text) as Body).filter(([name]) => !held.includes(name)));
+}
+
+/** What the `fields` hold of the document `text`: nothing of a value that is none for its field. */
 export function fieldsIn(fields: readonly Field[], text: string): Values {
   const doc = text === '' ? {} : (JSON.parse(text) as unknown);
   return Object.fromEntries(
     fields.flatMap((field) => {
       const value = readAt(doc, field.name);
-      return value === undefined || value === null ? [] : [[field.name, heldAs(field, value)]];
+      return value === undefined || value === null || unfit(field, value) !== undefined ? [] : [[field.name, heldAs(field, value)]];
     }),
   );
 }

@@ -1287,7 +1287,9 @@ describe('tenancy', () => {
       const typedIn = list === undefined || required.length > 0 ? required : fields.slice(0, 1);
       for (const field of typedIn) {
         const kind = objectKindOf(field.name, edit.submit.path);
-        const text = kind === undefined ? 'x' : SOME_ID;
+        // A list of ids takes whole ones only: anything else keeps the form from being sent.
+        const ofIds = typeof field.source === 'object' && 'ids' in field.source;
+        const text = kind === undefined && !ofIds ? 'x' : SOME_ID;
         const value = field.type === 'json' || field.type === 'secret_json' ? '{{}' : field.type === 'number' ? '1' : text;
         const control = within(form).getByLabelText(say(fieldText(field.label ?? field.name, kind)));
         if (field.type === 'choice') await user.selectOptions(control, field.options?.[0] ?? '');
@@ -1313,6 +1315,15 @@ describe('tenancy', () => {
     await request('PATCH', `/admin/v1/teams/${id}`, { body, ...(etag === undefined ? {} : { ifMatch: etag }) });
   }
 
+  /** The entries of the list `key` in `form`. */
+  const entriesIn = (form: HTMLElement, key: string) => {
+    const list = within(form).queryByRole('list', { name: say('kit.entriesOf').replace('{{name}}', say(`fields.${key}`)) });
+    return list === null ? [] : within(list).getAllByRole('listitem').map((item) => item.firstChild?.textContent);
+  };
+  /** Drops `entry` from the list in `form` that has it. */
+  const dropIn = (form: HTMLElement, entry: string) =>
+    userEvent.click(within(form).getByRole('button', { name: say('kit.removeEntry').replace('{{name}}', entry) }));
+
   /** The edit form in the details of a new team that has `tags`. */
   async function editTeam(tags: readonly string[] = []) {
     const { gateway } = await openAs('admin', 'teams');
@@ -1333,13 +1344,8 @@ describe('tenancy', () => {
     const form = await within(panel).findByRole('form', { name: say('actions.save') });
     const field = (key: string) => within(form).getByLabelText(say(`fields.${key}`));
     const save = () => userEvent.click(within(form).getByRole('button', { name: say('actions.save') }));
-    /** The entries of the list `key`, and the button that drops one. */
-    const entries = (key: string) => {
-      const list = within(form).queryByRole('list', { name: say('kit.entriesOf').replace('{{name}}', say(`fields.${key}`)) });
-      return list === null ? [] : within(list).getAllByRole('listitem').map((item) => item.firstChild?.textContent);
-    };
-    const drop = (entry: string) =>
-      userEvent.click(within(form).getByRole('button', { name: say('kit.removeEntry').replace('{{name}}', entry) }));
+    const entries = (key: string) => entriesIn(form, key);
+    const drop = (entry: string) => dropIn(form, entry);
     return { id, name, section, form, field, save, entries, drop };
   }
 
@@ -1496,6 +1502,46 @@ describe('tenancy', () => {
     await save();
     await within(form).findByText(say('kit.nothingToSave'));
     expect(sent).toEqual([]);
+  });
+
+  interface Members {
+    model_group_ids: string[];
+    mcp_server_ids: string[];
+  }
+
+  it('row_forms::one_kind_of_access_group_member_changes_alone', async () => {
+    const named = `members_${crypto.randomUUID().replaceAll('-', '_')}`;
+    let [group, before, after, server] = ['', '', '', ''];
+    await openAs('admin', 'access-groups', async () => {
+      const make = async (path: string, body: object) =>
+        (await request<{ id: string }>('POST', path, { body, idempotencyKey: crypto.randomUUID() })).data.id;
+      before = await make('/admin/v1/model-groups', { name: `${named}_before` });
+      after = await make('/admin/v1/model-groups', { name: `${named}_after` });
+      server = await make('/admin/v1/mcp-servers', {
+        name: named,
+        transport: 'http',
+        url: 'https://mcp.example.com/mcp',
+        auth: { kind: 'none' },
+        default_cost_per_query: '0',
+      });
+      group = await make('/admin/v1/access-groups', { name: named });
+      const { etag = '' } = await request('GET', `/admin/v1/access-groups/${group}`);
+      const body = { model_group_ids: [before], mcp_server_ids: [server] };
+      await request('PUT', `/admin/v1/access-groups/${group}/members`, { body, ifMatch: etag });
+    });
+    const panel = await openRow(await sectionOf('access-groups', 'crud'), group);
+    const form = await within(panel).findByRole('form', { name: say('actions.set_members') });
+    // Both kinds are there to begin with, by their names.
+    await waitFor(() => expect(entriesIn(form, 'model_group_ids')).toEqual([`${named}_before`]));
+    await waitFor(() => expect(entriesIn(form, 'mcp_server_ids')).toEqual([named]));
+    const sent = watchWrites();
+    await dropIn(form, `${named}_before`);
+    fireEvent.change(within(form).getByLabelText(say('fields.model_group_ids')), { target: { value: after } });
+    await userEvent.click(within(form).getByRole('button', { name: say('actions.set_members') }));
+    await within(form).findByText(say('kit.saved'));
+    expect(sent.at(-1)?.body).toEqual({ model_group_ids: [after], mcp_server_ids: [server] });
+    const held = (await request<Members>('GET', `/admin/v1/access-groups/${group}`)).data;
+    expect(held).toMatchObject({ model_group_ids: [after], mcp_server_ids: [server] });
   });
 
   /** A new team of `org_id`; its id. */
@@ -1752,7 +1798,8 @@ describe('tenancy', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(line);
     await write(JSON.stringify({ ...body, allowed_cache_controls: ['no-store'], allowed_tags: [] }));
     await seeAs('form');
-    expect(within(form).getByText(`${say('kit.onlyInJson')} allowed_cache_controls`)).toBeInTheDocument();
+    expect(within(form).getByText('allowed_cache_controls', { selector: '.json-only code' })).toBeInTheDocument();
+    expect(within(form).getByRole('button', { name: say('kit.editJson') })).toBeInTheDocument();
     expect(keyField(form, 'fields.name')).toHaveValue(name);
     await userEvent.type(keyField(form, 'fields.name'), '-2');
     const sent = watchKeys();
