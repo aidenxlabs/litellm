@@ -383,6 +383,18 @@ note = "输出上限格不适用（搜索按 queries 计量）；按请求计费
 live = "exception: live acceptance pending until credentials are provided (Task 45)"
 
 [[row]]
+id = "byteplus"
+family = "OpenAI 兼容·有差异"
+crate = "infra-providers-compat"
+mode = "spec"
+task = "Task 33（D4）"
+tier = "T1"
+status = "implemented"
+deferred_to = ""
+note = "对话、Responses 的输出上限可信（官方写明上限含思维链，到达即停），Messages 列入 output_cap_unenforced，硬预算下 402 cost_unbounded（2026-12-30）；证据见 docs/parity/cost_bound_evidence/gap-costmatrix-5.md"
+live = "exception: live acceptance pending until credentials are provided (Task 45)"
+
+[[row]]
 id = "bytez"
 family = "OpenAI 兼容·纯配置"
 crate = "infra-providers-compat"
@@ -2211,7 +2223,7 @@ task = "Task 33（D4）"
 tier = "T1"
 status = "implemented"
 deferred_to = ""
-note = "费用上界矩阵已核实（2026-12-11，用户裁定 252）：output_cap_enforced = true 只对 messages（chat 列入 output_cap_unenforced），reasoning_in_cap = true，证据见 docs/parity/cost_bound_evidence/gap-costmatrix-5.md；其余无证据的格保持保守值"
+note = "费用上界矩阵已核实（2026-12-11，用户裁定 252）：output_cap_enforced = true 只对 messages 与 responses（chat 列入 output_cap_unenforced；responses 于 2026-12-31 核对），reasoning_in_cap = true，证据见 docs/parity/cost_bound_evidence/gap-costmatrix-5.md；其余无证据的格保持保守值"
 live = "exception: live acceptance pending until credentials are provided (Task 45)"
 
 [[row]]

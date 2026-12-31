@@ -1056,9 +1056,9 @@ P8 的 live 欠账汇总。代码与用例已写全的行缺环境变量时 skip
 
 | 用例 | 变量 | 说明 |
 |---|---|---|
-| dashscope、qwen_ai_platform、qwencloud chat | DashScope 密钥（按区域） | 密钥只在创建它的区域有效，默认基址取参考实现（`dashscope.aliyuncs.com`、`dashscope-intl.aliyuncs.com`），qwencloud 与 qwen_ai_platform 的品牌与主机对应只有参考实现一个来源（未核实），`enable_thinking` 为 false 时部分模型是否拒绝，输出上限是否强制与是否计入思考 token（未核实），Anthropic 形 `/apps/anthropic`、embeddings、`X-DashScope-Async` 头未声明 |
+| dashscope、qwen_ai_platform、qwencloud chat | DashScope 密钥（按区域） | 密钥只在创建它的区域有效，dashscope 的默认基址是新加坡的 `dashscope-intl.aliyuncs.com`（厂商区域页，2026-12-31 核对），qwen_ai_platform 与 qwencloud 的默认基址取参考实现（`dashscope.aliyuncs.com`、`dashscope-intl.aliyuncs.com`），这两个品牌与主机的对应只有参考实现一个来源（未核实），`enable_thinking` 为 false 时部分模型是否拒绝，输出上限是否强制与是否计入思考 token（未核实），Anthropic 形 `/apps/anthropic` 在 qwen_ai_platform 与 qwencloud 未声明（dashscope 已声明，见它的 messages 用例），chat 请求不带 `X-DashScope-Async` 头（页面没有写 chat 用它，只有视频任务发送） |
 | minimax chat | MiniMax 密钥 | `thinking.type` 的 adaptive 与 disabled 对各模型的取值，`reasoning_effort` 取值，`service_tier` priority，`n` 只有 1，`cache_control` 是否被接受（页面没写，按计划剥离，参考实现保留），国内主机 `api.minimaxi.com` 页面上没有（未核实，部署自写基址） |
-| tencent chat | TokenHub 密钥（按站点） | 基址取厂商页的 `tokenhub-intl.tencentmaas.com`，参考实现是 `tokenhub-intl.tencentcloudmaas.com`，两者不同，以厂商页为准，需录制确认哪个主机可用，输出上限参数名（未核实），`thinking.type` 为 adaptive 的模型集合取自目录标志 |
+| tencent chat | TokenHub 密钥（按站点） | 默认基址是国际站新加坡的 `tokenhub-intl.tencentcloudmaas.com/v1`（厂商页，只有文档与无密钥探测依据，需真实调用确认），输出上限参数名（未核实），`thinking.type` 为 adaptive 的模型集合取自目录标志 |
 | volcengine chat | 火山方舟密钥 | `thinking.type` 的 auto 页面已读部分没有（参考实现允许），部分模型不支持 `stream_options.include_usage`，`max_tokens` 与 `max_completion_tokens` 不能同时设，输出上限是否强制（未核实） |
 | ovhcloud 转写 | OVHcloud 密钥 | 默认 `response_format` 是 `verbose_json`，用量以秒计，匿名可用但有限流（spec 的鉴权未设可选） |
 | hosted_vllm 转写与 rerank | 自建 vLLM 服务 | `/v1/audio/transcriptions` 只在 `diarized_json` 报用量，`/v1/rerank` 的 usage 结构未定义，二者按准入上界结算直到录制，非 vLLM 的服务可能两者都没有 |
@@ -1770,11 +1770,11 @@ Changes to cases:
 | fireworks_ai model_info | G20 | `LITELLM_TEST_FIREWORKS_API_KEY`, `LITELLM_TEST_FIREWORKS_ACCOUNT_ID` | `e2e::compat_endpoints_live::fireworks_ai_model_list` | `GET {base}/accounts/{account_id}/models` below the `/inference/v1` base (the reference's URL) answers `models[].name` |
 | litellm_proxy model_info | G20 | `LITELLM_TEST_LITELLM_PROXY_BASE`, `_API_KEY` | `e2e::compat_endpoints_live::litellm_proxy_model_list` | `GET {base}/models` answers `data[]` |
 | openrouter model_info | G20 | `LITELLM_TEST_OPENROUTER_API_KEY` | `e2e::compat_endpoints_live::openrouter_model_list` | `GET https://openrouter.ai/api/v1/models/user` answers `data[]` |
-| dashscope msg | G20 | `LITELLM_TEST_DASHSCOPE_API_KEY`, `_MESSAGES_MODEL` | `e2e::compat_endpoints_live::dashscope_messages` | `POST {origin}/apps/anthropic/v1/messages` with `x-api-key` and `anthropic-version` answers `content[0].text` |
+| dashscope msg | G20 | `LITELLM_TEST_DASHSCOPE_API_KEY`, `_MESSAGES_MODEL` | `e2e::compat_endpoints_live::dashscope_messages` | `POST {origin}/apps/anthropic/v1/messages` with `x-api-key` and `anthropic-version` answers `content[0].text`; still to confirm with a real call, not covered by this case: the streamed usage, whether input_tokens of a model other than Qwen4 includes the cache writes |
 | edenai msg | G20 | `LITELLM_TEST_EDENAI_API_KEY`, `_MESSAGES_MODEL` | `e2e::compat_endpoints_live::edenai_messages` | `POST https://api.edenai.run/v3/v1/messages` with the Bearer key and `anthropic-version` answers `content[0].text` |
 | minimax msg | G20 | `LITELLM_TEST_MINIMAX_API_KEY`, `_MESSAGES_MODEL` | `e2e::compat_endpoints_live::minimax_messages` | `POST https://api.minimax.io/anthropic/v1/messages` with `x-api-key` answers `content[0].text` |
 | sail msg | G20 | `LITELLM_TEST_SAIL_API_KEY`, `LITELLM_TEST_SAIL_MODEL` | `e2e::compat_endpoints_live::sail_messages` | `POST https://api.sailresearch.com/v1/messages` with the Bearer key answers `content[0].text` |
-| tencent msg | G20 | `LITELLM_TEST_TENCENT_API_KEY`, `_MESSAGES_MODEL` | `e2e::compat_endpoints_live::tencent_messages` | `POST {international base}/messages` with `x-api-key` answers `content[0].text` |
+| tencent msg | G20 | `LITELLM_TEST_TENCENT_API_KEY`, `_MESSAGES_MODEL` | `e2e::compat_endpoints_live::tencent_messages` | `POST {international base}/messages` with `x-api-key` answers `content[0].text`; still to confirm with a real call, not covered by this case: the streamed usage, whether message_delta carries an input_tokens of 0, whether the breakdown of the cache writes can add up to less than their total, whether what it leaves out is one-hour writes |
 | edenai resp | G20 | `LITELLM_TEST_EDENAI_API_KEY`, `_RESPONSES_MODEL` | `e2e::compat_endpoints_live::edenai_responses` | `POST https://api.edenai.run/v3/responses` answers `output[]` |
 | hosted_vllm resp | G20 | `LITELLM_TEST_HOSTED_VLLM_BASE`, `_MODEL` | `e2e::compat_endpoints_live::hosted_vllm_responses` | `POST {server}/v1/responses` answers `output[]` |
 | litellm_proxy resp | G20 | `LITELLM_TEST_LITELLM_PROXY_BASE`, `_API_KEY`, `_MODEL` | `e2e::compat_endpoints_live::litellm_proxy_responses` | `POST {base}/responses` answers `output[]` |
@@ -1790,7 +1790,7 @@ Changes to cases:
 | Endpoint | Variables | Case (`live_debts.toml` id) | What it proves |
 |---|---|---|---|
 | cometapi emb | `LITELLM_TEST_COMETAPI_API_KEY`, `LITELLM_TEST_COMETAPI_EMBEDDING_MODEL` | `e2e::provider_families_live::cometapi_embeddings` | `POST https://api.cometapi.com/v1/embeddings` with the Bearer key answers `data[].embedding` and `usage.prompt_tokens`, the count the gateway bills |
-| dashscope emb | `LITELLM_TEST_DASHSCOPE_API_KEY`, `LITELLM_TEST_DASHSCOPE_EMBEDDING_MODEL` | `e2e::provider_families_live::dashscope_embeddings` | `POST https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings` with the Bearer key answers `data[].embedding` and `usage.prompt_tokens`, the count the gateway bills |
+| dashscope emb | `LITELLM_TEST_DASHSCOPE_API_KEY`, `LITELLM_TEST_DASHSCOPE_EMBEDDING_MODEL` | `e2e::provider_families_live::dashscope_embeddings` | `POST https://dashscope-intl.aliyuncs.com/compatible-mode/v1/embeddings` with the Bearer key answers `data[].embedding` and `usage.prompt_tokens`, the count the gateway bills |
 | qwen_ai_platform emb | `LITELLM_TEST_QWEN_AI_PLATFORM_API_KEY`, `LITELLM_TEST_QWEN_AI_PLATFORM_EMBEDDING_MODEL` | `e2e::provider_families_live::qwen_ai_platform_embeddings` | `POST https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings` with the Bearer key answers `data[].embedding` and `usage.prompt_tokens`, the count the gateway bills |
 | qwencloud emb | `LITELLM_TEST_QWENCLOUD_API_KEY`, `LITELLM_TEST_QWENCLOUD_EMBEDDING_MODEL` | `e2e::provider_families_live::qwencloud_embeddings` | `POST https://dashscope-intl.aliyuncs.com/compatible-mode/v1/embeddings` with the Bearer key answers `data[].embedding` and `usage.prompt_tokens`, the count the gateway bills |
 | edenai emb | `LITELLM_TEST_EDENAI_API_KEY`, `LITELLM_TEST_EDENAI_EMBEDDING_MODEL` | `e2e::provider_families_live::edenai_embeddings` | `POST https://api.edenai.run/v3/embeddings` with the Bearer key answers `data[].embedding` and `usage.prompt_tokens`, the count the gateway bills |
@@ -1970,3 +1970,22 @@ each is a row of `docs/parity/live_debts.toml` (468 debts in total).
 | G13 | `LITELLM_TEST_PKCS11_MODULE`, `..._TOKEN_LABEL`, `..._PIN`, `..._KEY_LABEL` | `xtask::license::pkcs11_public_key_that_is_not_32_bytes_is_refused` | a public key whose `CKA_EC_POINT` holds 16 bytes gives `BadPublicKey` | aidenpan (ruling 57) |
 | G13 | `LITELLM_TEST_PKCS11_MODULE`, `..._TOKEN_LABEL`, `..._PIN`, `..._KEY_LABEL` | `xtask::license::pkcs11_signer_debug_names_the_key_not_the_pin` | `Debug` of an open signer names the key id and purpose and never the PIN | aidenpan (ruling 57) |
 | G13 | `LITELLM_TEST_PKCS11_MODULE`, `..._TOKEN_LABEL`, `..._PIN`, `..._KEY_LABEL` | `xtask::license::pkcs11_thread_exit_after_the_signer_is_dropped_keeps_the_module_usable` | a thread that signed exits after its signer is dropped without crashing the process, and the module still signs (the module stays loaded) | aidenpan (ruling 57) |
+
+## (number at merge) Live debts added 2026-12-31 for the international provider sites（BytePlus、阿里云百炼、腾讯云 TokenHub）
+
+没有任何一家的国际站密钥，下列用例写好但从未运行，对应规格验收项 30，一律「未证明」。这 10 个用例直接调厂商、不经过网关，只证明厂商侧的行为。没有环境时跳过并记入 `skipped.tsv`，`release` 模式下失败。每条是 `docs/parity/live_debts.toml` 的一行（共 462 条欠账）。变量名是测试设置 `[live]` 表里的键。
+
+| Group | Variables | Case (`live_debts.toml` id) | What it proves | Owner |
+|---|---|---|---|---|
+| G20 | `LITELLM_TEST_BYTEPLUS_API_KEY`, `LITELLM_TEST_BYTEPLUS_MESSAGES_MODEL` | `e2e::compat_endpoints_live::byteplus_messages` | 路径、x-api-key、回答与用量只有文档依据 | aidenpan |
+| G20 | `LITELLM_TEST_BYTEPLUS_API_KEY`, `LITELLM_TEST_BYTEPLUS_RESPONSES_MODEL` | `e2e::compat_endpoints_live::byteplus_responses` | 路径、store=false 与用量只有文档依据 | aidenpan |
+| G20 | `LITELLM_TEST_DASHSCOPE_API_KEY`, `LITELLM_TEST_DASHSCOPE_RESPONSES_MODEL` | `e2e::compat_endpoints_live::dashscope_responses` | 新加坡域名上的原生 Responses 是否接受转换路径原先丢掉、现在原样转发的字段；另待核对（本用例未覆盖）：官方 tool_choice 没列「指定某个函数」的写法，网关会原样转发；max_output_tokens 官方最小值是 16，更小的值会不会被拒 | aidenpan |
+| G20 | `LITELLM_TEST_TENCENT_API_KEY`, `LITELLM_TEST_TENCENT_RESPONSES_MODEL` | `e2e::compat_endpoints_live::tencent_responses` | 原生 Responses 是否接受这组字段，以及是否拒绝推理强度 minimal、xhigh、max | aidenpan |
+| G20 | `LITELLM_TEST_BYTEPLUS_API_KEY`, `LITELLM_TEST_BYTEPLUS_AUDIO_MODEL` | `e2e::provider_families_live::byteplus_chat` | audio_tokens 是否包含缓存命中的音频（官方没写明，现在按包含计费） | aidenpan |
+| G20 | `LITELLM_TEST_BYTEPLUS_API_KEY`, `LITELLM_TEST_BYTEPLUS_VIDEO_URL` | `e2e::provider_families_live::byteplus_chat_video_sound` | 没有音频价的 seed-2-0-pro 收到带声音的视频是否返回音频 token（若返回，会按整笔预留收费并暂停该部署的硬预算流量）；视频地址必须是带清晰语音的视频，否则用例会空过 | aidenpan |
+| G20 | `LITELLM_TEST_BYTEPLUS_API_KEY` | `e2e::provider_families_live::byteplus_chat_output_cap` | DeepSeek V4.1 Flash 五个型号是否接受上限 131072（官方同一字段的范围写的是 [1, 65536]） | aidenpan |
+| G20 | `LITELLM_TEST_BYTEPLUS_API_KEY`, `LITELLM_TEST_BYTEPLUS_IMAGE_MODEL` | `e2e::provider_families_live::byteplus_images` | seededit-3-0-i2i-250628 能否调通（只出现在价格页）；图片回答里一张图都没有时的状态码和格式（用例只能触发请求级拒绝，现在按结果未知处理，预留一直占用，顶层 error.code 被丢掉；这些网关处理方式不由本用例证明） | aidenpan |
+| G20 | `LITELLM_TEST_TENCENT_API_KEY`, `LITELLM_TEST_TENCENT_EMBEDDING_MODEL` | `e2e::provider_families_live::tencent_embeddings` | 新加坡域名上的 /v1/embeddings 与 float 向量只有文档依据 | aidenpan |
+| G20 | `LITELLM_TEST_DASHSCOPE_API_KEY`, `LITELLM_TEST_DASHSCOPE_WORKSPACE_BASE`, `LITELLM_TEST_DASHSCOPE_RERANK_MODEL` | `e2e::provider_families_live::dashscope_workspace_rerank` | 工作空间域名上的重排路径没有探测过 | aidenpan |
+
+另外，已有用例的地址随默认地址改为国际站：`e2e::compat_endpoints_live::dashscope_messages` 与 `e2e::provider_families_live::dashscope_embeddings` 现在发往 `dashscope-intl.aliyuncs.com`（新加坡），`e2e::compat_endpoints_live::tencent_messages` 发往 `tokenhub-intl.tencentcloudmaas.com`。密钥只在创建它的站点有效。

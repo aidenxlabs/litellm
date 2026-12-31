@@ -1,8 +1,11 @@
 # DashScope (plan P5 Task 33a, batch D4). Evidence: https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope (checked 2026-11-15, doc, not recorded) for POST {base}/chat/completions, Bearer auth, the parameters and the enable_thinking, thinking_budget and preserve_thinking switches, completion_tokens_details.reasoning_tokens and the final usage chunk of stream_options.include_usage.
-# The page names the hosts dashscope.aliyuncs.com (Beijing), dashscope-intl.aliyuncs.com (Singapore), cn-hongkong.dashscope.aliyuncs.com and the per-workspace form https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1. A key is bound to the region it was created in, so the deployment writes the host of its key's region. The default is the reference's (litellm/llms/dashscope/common_utils.py). NOT implemented: the page's older tools-without-stream rule (not confirmed as current). The page does not say whether the output cap is enforced or counts thinking tokens.
-# Anthropic messages [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference (git a713ed6bab): litellm/utils.py:10143-10148 picks DashScopeAnthropicMessagesConfig, dashscope/messages/transformation.py:87-96 posts the Anthropic body untranslated to {origin}/apps/anthropic/v1/messages (common_utils.py:23 and 133), the origin taken from any DashScope base, with the key as x-api-key and anthropic-version 2023-06-01 (the native Anthropic config). The path is declared from the root of the deployment's host (endpoint.host_root_protocols), so the compatible-mode base of every region and workspace keeps working for chat. Where this differs: the reference serves the route only when the deployment's base names /apps/anthropic or a bare DashScope origin (messages/transformation.py:40, common_utils.py:145) and otherwise bridges through chat; here every DashScope deployment serves messages natively. Messages are priced from the catalog by their token counts like chat; streamed usage is estimated.
+# The page names the hosts dashscope.aliyuncs.com (Beijing), dashscope-intl.aliyuncs.com (Singapore), cn-hongkong.dashscope.aliyuncs.com and the per-workspace form https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1. A key is bound to the region it was created in, so the deployment writes the host of its key's region. The default is the Singapore host of the international site (checked 2026-12-31, https://www.alibabacloud.com/help/en/model-studio/regions/); the page recommends the per-workspace host, which a deployment writes itself. NOT implemented: the page's older tools-without-stream rule (not confirmed as current). The page does not say whether the output cap is enforced or counts thinking tokens.
+# Anthropic messages [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference (git a713ed6bab): litellm/utils.py:10143-10148 picks DashScopeAnthropicMessagesConfig, dashscope/messages/transformation.py:87-96 posts the Anthropic body untranslated to {origin}/apps/anthropic/v1/messages (common_utils.py:23 and 133), the origin taken from any DashScope base, with the key as x-api-key and anthropic-version 2023-06-01 (the native Anthropic config). The path is declared from the root of the deployment's host (endpoint.host_root_protocols), so the compatible-mode base of every region and workspace keeps working for chat. Where this differs: the reference serves the route only when the deployment's base names /apps/anthropic or a bare DashScope origin (messages/transformation.py:40, common_utils.py:145) and otherwise bridges through chat; here every DashScope deployment serves messages natively. Messages are priced from the catalog by their token counts like chat.
+# Streamed Messages usage (checked 2026-12-31): https://www.alibabacloud.com/help/en/model-studio/anthropic-api-messages: "In streaming calls, the usage of the message_start event only contains input_tokens and output_tokens; the complete fields (including cache_creation_input_tokens, cache_read_input_tokens, and server_tool_use) are returned in the message_delta event." https://www.alibabacloud.com/help/en/model-studio/context-cache, on cache_read_input_tokens of the Anthropic-compatible API: "this value is not counted in usage.input_tokens but reported separately". The figures of the upstream are billed; a stream without any is estimated. Still to be confirmed with a real call: whether input_tokens of a model other than Qwen4 already includes the tokens of an explicit cache write. The pages differ: for Qwen4 the first page says input_tokens "Only counts input tokens that were neither read from the cache nor used for cache creation", for the others only "The number of input tokens.", and a question on the second page, which names no API, takes input_tokens for the total that includes both.
 # Cost-bound matrix (user ruling 252, checked 2026-12-11): sources read: https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions. Conclusion: 无公开证据 (2026-12-11) that the upstream stops generation at the cap the spec sends and counts reasoning toward it: the page says generation stops at max_tokens with finish_reason length, but for most models max_tokens is "the maximum number of tokens for the model response (excluding the chain of thought)"; reasoning is not bounded by the cap the spec sends (max_completion_tokens renamed to max_tokens). output_cap_enforced stays false (矩阵未核实), a hard budget refuses the request. Summary: docs/parity/cost_bound_evidence/gap-costmatrix-2.md.
 # Output cap (gap-costmatrix-consolidate, ruling 252, checked 2026-12-12): https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions, max_tokens: "This parameter will be deprecated. For new integrations, use max_completion_tokens instead."; max_completion_tokens: "The maximum length of the model output, including the chain of thought and the model response. When the model output exceeds this value, generation stops early and the returned finish_reason is length." The chat cap is sent as max_completion_tokens, so the chat cap is enforced and reasoning_in_cap is true. Messages has no such text and is listed in output_cap_unenforced (矩阵未核实).
+# Responses (checked 2026-12-31): https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-responses, POST {base}/responses, cap max_output_tokens. 上限含思维链只对这两类型号成立: the page says the cap counts the chain of thought for qwen4-max (thinking mode) and the qwen3.8 series, and only the response content for Qwen3.7, Qwen3.6, Qwen3.5, Qwen3-Max, DeepSeek, GLM and Kimi. The model rules therefore serve Responses natively for qwen4-max and qwen3.8-* only; every other model is bridged.
+# include, truncation, stream_options, prompt_cache_key, safety_identifier, metadata and user are not on that page: the translated path accepted them, and the page says only the parameters it lists are processed, so passing them on is harmless. service_tier stays refused.
 schema_version = 1
 id = "dashscope"
 display_name = "DashScope"
@@ -10,12 +13,13 @@ family = "compat_config"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 base_url_override = "deployment"
 host_root_protocols = ["messages"]
 
 [endpoint.paths]
 chat = "/chat/completions"
+responses = "/responses"
 messages = "/apps/anthropic/v1/messages"
 embeddings = "/embeddings"
 videos = "/api/v1/services/aigc/video-generation/video-synthesis"
@@ -37,9 +41,22 @@ static_headers = { "anthropic-version" = "2023-06-01" }
 stream = true
 stream_usage = "stream_options"
 
+# message_delta carries the complete usage (header).
 [protocols.messages]
 stream = true
-stream_usage = "none"
+stream_usage = "always"
+
+[protocols.responses]
+stream = true
+
+# The last matching rule wins (header, Responses).
+[[protocols.model_rules]]
+match = "*"
+endpoints = ["chat", "messages", "embeddings"]
+
+[[protocols.model_rules]]
+match = "{qwen4-max,qwen3.8-*}"
+endpoints = ["chat", "responses", "messages", "embeddings"]
 
 # Embeddings ([协调方按推荐裁定 2026-12-07：ruling 189], from litellm/llms/dashscope/embed/transformation.py, the compatible-mode route): POST {base}/embeddings with the Bearer key, OpenAI shaped. dimensions, encoding_format and user are passed (the reference names no other), any other field is refused before sending. The input tokens are read from usage.prompt_tokens and priced from the catalog per input token; a model the catalog does not price is refused at admission (ruling 118).
 [protocols.embeddings]
@@ -65,6 +82,21 @@ min = 0
 [params.chat.extra.preserve_thinking]
 type = "boolean"
 
+# prompt_cache_options, a documented parameter, is left out on purpose: it turns on explicit caching, whose cache
+# writes are billed on top, and the catalog has no cache write price for qwen3.8-max and qwen3.8-omni-flash (both
+# served natively) and no entry for qwen4-max, so passing it could under-bill. The page names qwen4-max, not the
+# qwen3.8 series, among the models that take it. Do not declare it before those prices are recorded.
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tools", "tool_choice", "parallel_tool_calls",
+  "temperature", "top_p", "stream", "store", "reasoning", "text", "include", "truncation", "stream_options",
+  "prompt_cache_key", "safety_identifier", "metadata", "user",
+]
+
+[params.responses.extra.enable_thinking]
+type = "boolean"
+
 [params.messages]
 supported = [
   "stop_sequences", "stream", "temperature", "top_p", "thinking", "tools", "tool_choice", "metadata",
@@ -84,7 +116,8 @@ retry_after_headers = ["retry-after"]
 [settlement]
 proven_zero = []
 
-# The chat output cap is enforced and bounds the chain of thought (header, checked 2026-12-12); messages is not documented.
+# The chat and responses output caps are enforced and bound the chain of thought, the latter for the models the
+# rules serve natively (header, checked 2026-12-12 and 2026-12-31); messages is not documented.
 [cost_bound]
 input = "context_window"
 output_cap_enforced = true

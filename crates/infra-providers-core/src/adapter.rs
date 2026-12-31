@@ -1255,6 +1255,8 @@ impl Upstream {
                 "input_uncached" => &mut usage.input_uncached,
                 "cache_read" => &mut usage.cache_read,
                 "output_reasoning" => &mut usage.output_reasoning,
+                "audio_in" => &mut usage.audio_in,
+                "cache_read_audio" => &mut usage.cache_read_audio,
                 _ => {
                     tracing::error!(quirk = hook.id(), meter = %name, "compat_usage_extra_is_not_a_meter");
                     return Err(malformed());

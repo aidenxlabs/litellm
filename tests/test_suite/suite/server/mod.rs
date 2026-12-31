@@ -26,17 +26,20 @@ mod startup;
 mod task_supervision;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use litellm_domain::ids::InstanceId;
+use litellm_infra_postgres::revision::read_all;
+use litellm_ports::config::RevisionVector;
 use litellm_test_suite::env::TestEnv;
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::redis::TestRedis;
 use litellm_test_suite::server::ServerProcess;
 use rand::RngCore;
 use serde_json::Value;
+use sqlx::PgConnection;
 
 /// Startup of a server against a fresh database stays well below this.
 pub(crate) const STARTUP: Duration = Duration::from_secs(60);
@@ -297,6 +300,30 @@ async fn instance_id(server: &ServerProcess) -> InstanceId {
         .await
         .unwrap();
     str_field(&line, "instance_id").unwrap().parse().unwrap()
+}
+
+/// Waits until `server`, the last one started on the database of `conn`, goes by every
+/// configuration change made so far.
+pub(crate) async fn wait_until_applied(conn: &mut PgConnection, server: &ServerProcess) {
+    let deadline = Instant::now() + STARTUP;
+    loop {
+        let changed = read_all(conn).await.unwrap();
+        let applied = sqlx::query_scalar!(
+            "SELECT applied_revisions FROM instance_heartbeats ORDER BY started_at DESC LIMIT 1"
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        if serde_json::from_value::<RevisionVector>(applied).unwrap() == changed {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{changed:?} is not applied\n{}",
+            server.output_text()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// `/health/ready` as status code and parsed body.

@@ -832,7 +832,13 @@ fn extra_params(
 }
 
 /// The meters of `Usage` a hook may set through `usage_extras`.
-pub const USAGE_EXTRA_METERS: [&str; 3] = ["input_uncached", "cache_read", "output_reasoning"];
+pub const USAGE_EXTRA_METERS: [&str; 5] = [
+    "input_uncached",
+    "cache_read",
+    "output_reasoning",
+    "audio_in",
+    "cache_read_audio",
+];
 
 /// Rule 5.
 fn usage(spec: &ProviderSpec, errors: &mut Vec<SpecError>) {

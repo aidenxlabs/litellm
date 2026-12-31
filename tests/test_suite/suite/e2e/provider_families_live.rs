@@ -25,6 +25,18 @@ const COPILOT_EDITOR: [(&str, &str); 4] = [
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const PERPLEXITY_ROOT: &str = "https://api.perplexity.ai";
 const BFL_BASE: &str = "https://api.bfl.ai";
+const BYTEPLUS_BASE: &str = "https://ark.ap-southeast.bytepluses.com/api/v3";
+/// The BytePlus models whose catalog output limit, which the gateway sends as the cap of a request
+/// that names none, is 131072.
+const BYTEPLUS_FLASH_MODELS: [&str; 5] = [
+    "deepseek-v4-1-flash-261214",
+    "deepseek-v4-1-flash-261017",
+    "deepseek-v4-1-flash-260910",
+    "deepseek-v4-1-flash-economy-261214",
+    "deepseek-v4-1-flash-economy-261017",
+];
+const CHAT_COUNTS: [&str; 2] = ["/usage/prompt_tokens", "/usage/completion_tokens"];
+const TENCENT_BASE: &str = "https://tokenhub-intl.tencentcloudmaas.com/v1";
 const RECRAFT_BASE: &str = "https://external.api.recraft.ai";
 const AIML_BASE: &str = "https://api.aimlapi.com/v1";
 const FAL_QUEUE: &str = "https://queue.fal.run";
@@ -1088,7 +1100,7 @@ async fn cometapi_embeddings() {
 #[tokio::test]
 async fn dashscope_embeddings() {
     let case = litellm_test_suite::test_id!();
-    let url = "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings";
+    let url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/embeddings";
     let Some((status, reply)) =
         keyed_post(&case, "DASHSCOPE", "EMBEDDING_MODEL", url, embeddings_body).await
     else {
@@ -1630,4 +1642,259 @@ async fn bing_grounding_search() {
         reply["usage"]["input_tokens"].is_u64() && reply["usage"]["output_tokens"].is_u64(),
         "{case}: the answer reports its tokens: {reply}"
     );
+}
+
+/// One BytePlus call with `key`: a 200 that reports both token counts named by `counts`.
+async fn byteplus_post(
+    case: &str,
+    key: &str,
+    path: &str,
+    body: &Value,
+    counts: [&str; 2],
+) -> Value {
+    let auth = bearer(key);
+    let url = format!("{BYTEPLUS_BASE}{path}");
+    let request = post_json(&url, &[("authorization", auth.as_str())], body);
+    let (status, reply) = send(case, request, TlsProfile::Default).await;
+    assert_eq!(status, http::StatusCode::OK, "{case}: {reply}");
+    for count in counts {
+        token_count(case, &reply, count);
+    }
+    reply
+}
+
+/// The token count the answer holds at `pointer`.
+fn token_count(case: &str, reply: &Value, pointer: &str) -> u64 {
+    reply
+        .pointer(pointer)
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| panic!("{case}: no token count at {pointer}: {reply}"))
+}
+
+/// Audio sent twice, so that the second call reads it from the cache: the gateway takes
+/// `audio_tokens` to hold the cached audio as well, which the vendor pages do not say.
+#[tokio::test]
+async fn byteplus_chat() {
+    let case = litellm_test_suite::test_id!();
+    let key = "LITELLM_TEST_BYTEPLUS_API_KEY";
+    // A model the catalog prices audio input for (seed-2-0-lite or seed-2-0-mini).
+    let model = "LITELLM_TEST_BYTEPLUS_AUDIO_MODEL";
+    let Some(env) = live::require(&case, &[key, model]).unwrap() else {
+        return;
+    };
+    // A minute of silence, long enough to be cached. The leading text differs on every run, so
+    // that the first call cannot hit what an earlier run left in the cache.
+    let audio = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        silent_wav(480_000),
+    );
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let body = json!({
+        "model": env[model],
+        "max_completion_tokens": 64,
+        "thinking": {"type": "disabled"},
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": format!("Recording {nonce}.")},
+            {"type": "input_audio", "input_audio": {"data": audio, "format": "wav"}},
+            {"type": "text", "text": PROMPT}
+        ]}]
+    });
+    let path = "/chat/completions";
+    let first = byteplus_post(&case, &env[key], path, &body, CHAT_COUNTS).await;
+    let second = byteplus_post(&case, &env[key], path, &body, CHAT_COUNTS).await;
+    assert_answered(
+        &case,
+        http::StatusCode::OK,
+        &second,
+        "/choices/0/message/content",
+    );
+    let audio_pointer = "/usage/prompt_tokens_details/audio_tokens";
+    let heard = token_count(&case, &first, audio_pointer);
+    assert!(heard > 0, "{case}: no audio tokens: {first}");
+    let audio_tokens = token_count(&case, &second, audio_pointer);
+    let cached = token_count(&case, &second, "/usage/prompt_tokens_details/cached_tokens");
+    let audio_cached = token_count(
+        &case,
+        &second,
+        "/usage/prompt_tokens_details/audio_cached_tokens",
+    );
+    let prompt = token_count(&case, &second, "/usage/prompt_tokens");
+    assert!(audio_cached > 0, "{case}: no cached audio: {second}");
+    assert_eq!(
+        audio_tokens, heard,
+        "{case}: audio_tokens leaves out the cached audio: {second}"
+    );
+    // The split the gateway bills by: no part may be negative.
+    assert!(
+        audio_cached <= audio_tokens
+            && audio_cached <= cached
+            && cached + (audio_tokens - audio_cached) <= prompt,
+        "{case}: the input counts contradict each other: {second}"
+    );
+}
+
+/// A video with a sound track on a model the catalog has no audio price for: audio tokens in the
+/// answer would make the gateway charge the whole reservation and hold the deployment.
+#[tokio::test]
+async fn byteplus_chat_video_sound() {
+    let case = litellm_test_suite::test_id!();
+    let key = "LITELLM_TEST_BYTEPLUS_API_KEY";
+    // An https address of a short video with clearly audible speech: a silent one passes without
+    // testing anything.
+    let video = "LITELLM_TEST_BYTEPLUS_VIDEO_URL";
+    let Some(env) = live::require(&case, &[key, video]).unwrap() else {
+        return;
+    };
+    let body = json!({
+        "model": "seed-2-0-pro-260328",
+        "max_completion_tokens": 64,
+        "messages": [{"role": "user", "content": [
+            {"type": "video_url", "video_url": {"url": env[video]}},
+            {"type": "text", "text": PROMPT}
+        ]}]
+    });
+    let reply = byteplus_post(&case, &env[key], "/chat/completions", &body, CHAT_COUNTS).await;
+    let audio = reply
+        .pointer("/usage/prompt_tokens_details/audio_tokens")
+        .and_then(Value::as_u64);
+    assert!(
+        audio.is_none_or(|tokens| tokens == 0),
+        "{case}: audio tokens without an audio price: {reply}"
+    );
+}
+
+/// The vendor's field table gives the output cap the range [1, 65536] and a default of 131072 for
+/// DeepSeek V4.1 Flash: the gateway sends 131072 when a request names no cap.
+#[tokio::test]
+async fn byteplus_chat_output_cap() {
+    let case = litellm_test_suite::test_id!();
+    let key = "LITELLM_TEST_BYTEPLUS_API_KEY";
+    let Some(env) = live::require(&case, &[key]).unwrap() else {
+        return;
+    };
+    for model in BYTEPLUS_FLASH_MODELS {
+        let chat = json!({
+            "model": model,
+            "max_completion_tokens": 131_072,
+            "messages": [{"role": "user", "content": PROMPT}]
+        });
+        let reply = byteplus_post(&case, &env[key], "/chat/completions", &chat, CHAT_COUNTS).await;
+        assert_answered(
+            &case,
+            http::StatusCode::OK,
+            &reply,
+            "/choices/0/message/content",
+        );
+        let responses = json!({
+            "model": model, "input": PROMPT, "store": false, "max_output_tokens": 131_072
+        });
+        let counts = ["/usage/input_tokens", "/usage/output_tokens"];
+        let reply = byteplus_post(&case, &env[key], "/responses", &responses, counts).await;
+        assert_present(&case, http::StatusCode::OK, &reply, "/output");
+    }
+}
+
+/// A generation, an edit of its picture by the model only the price page names, and a refused
+/// request, whose top-level error code the gateway drops. An answer with status 200 and no image
+/// at all cannot be provoked and stays unchecked.
+#[tokio::test]
+async fn byteplus_images() {
+    let case = litellm_test_suite::test_id!();
+    let key = "LITELLM_TEST_BYTEPLUS_API_KEY";
+    // A model that renders 1K and takes `output_format`: Seedream 5.5, 5.0 Pro or 5.0 Flash (5.0
+    // Lite and 4.5 have no 1K tier).
+    let model = "LITELLM_TEST_BYTEPLUS_IMAGE_MODEL";
+    let Some(env) = live::require(&case, &[key, model]).unwrap() else {
+        return;
+    };
+    let auth = bearer(&env[key]);
+    let headers = [("authorization", auth.as_str())];
+    let url = format!("{BYTEPLUS_BASE}/images/generations");
+    let generation = json!({
+        "model": env[model],
+        "prompt": "A red circle on a white background",
+        // A 1K JPEG keeps the inlined answer below the 1 MiB `send` reads.
+        "size": "1K",
+        "output_format": "jpeg",
+        "response_format": "b64_json",
+        "watermark": false
+    });
+    let request = post_json(&url, &headers, &generation);
+    let (status, made) = send(&case, request, TlsProfile::Default).await;
+    assert_present(&case, status, &made, "/data/0/b64_json");
+    assert_eq!(
+        token_count(&case, &made, "/usage/generated_images"),
+        1,
+        "{case}: {made}"
+    );
+
+    let picture = made["data"][0]["b64_json"].as_str().unwrap();
+    // The gateway sends the images as an array, a single one too.
+    let edit = json!({
+        "model": "seededit-3-0-i2i-250628",
+        "prompt": "Make the circle blue",
+        "image": [format!("data:image/jpeg;base64,{picture}")]
+    });
+    let request = post_json(&url, &headers, &edit);
+    let (status, edited) = send(&case, request, TlsProfile::Default).await;
+    assert_present(&case, status, &edited, "/data/0/url");
+    assert_eq!(
+        token_count(&case, &edited, "/usage/generated_images"),
+        1,
+        "{case}: {edited}"
+    );
+
+    let refused = json!({"model": env[model], "prompt": PROMPT, "size": "1x1"});
+    let request = post_json(&url, &headers, &refused);
+    let (status, reply) = send(&case, request, TlsProfile::Default).await;
+    assert!(status.is_client_error(), "{case}: {status}: {reply}");
+    assert!(
+        reply.pointer("/error/code").is_some_and(Value::is_string),
+        "{case}: no error code: {reply}"
+    );
+}
+
+#[tokio::test]
+async fn tencent_embeddings() {
+    let case = litellm_test_suite::test_id!();
+    let url = format!("{TENCENT_BASE}/embeddings");
+    let body = |model: &str| json!({"model": model, "input": [PROMPT], "encoding_format": "float"});
+    let Some((status, reply)) = keyed_post(&case, "TENCENT", "EMBEDDING_MODEL", &url, body).await
+    else {
+        return;
+    };
+    assert_embedded(&case, status, &reply);
+    assert!(
+        reply
+            .pointer("/data/0/embedding/0")
+            .is_some_and(Value::is_f64),
+        "{case}: the vector is not floats: {reply}"
+    );
+}
+
+/// Rerank on a workspace host, where the gateway posts to the root of the deployment's host.
+#[tokio::test]
+async fn dashscope_workspace_rerank() {
+    let case = litellm_test_suite::test_id!();
+    let key = "LITELLM_TEST_DASHSCOPE_API_KEY";
+    // The base a workspace deployment writes:
+    // https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1
+    let base = "LITELLM_TEST_DASHSCOPE_WORKSPACE_BASE";
+    let model = "LITELLM_TEST_DASHSCOPE_RERANK_MODEL";
+    let Some(env) = live::require(&case, &[key, base, model]).unwrap() else {
+        return;
+    };
+    let url = Url::parse(&env[base])
+        .unwrap()
+        .join("/compatible-api/v1/reranks")
+        .unwrap();
+    let auth = bearer(&env[key]);
+    let body = json!({"model": env[model], "query": PROMPT, "documents": ["ok", "no"]});
+    let request = post_json(url.as_str(), &[("authorization", auth.as_str())], &body);
+    let (status, reply) = send(&case, request, TlsProfile::Default).await;
+    assert_present(&case, status, &reply, "/results");
+    token_count(&case, &reply, "/usage/total_tokens");
 }

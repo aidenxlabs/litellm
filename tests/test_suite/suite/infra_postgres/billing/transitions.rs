@@ -1121,6 +1121,81 @@ async fn contract_overage_is_recorded_alerted_and_pauses_deployment() {
     .await;
 }
 
+/// A call nothing could bound is admitted outside a hard budget at a placeholder: zero, without
+/// units. It promised nothing about the usage, so what the upstream reports is charged as it is and
+/// is no contract overage. Without the early return of `exceeds` the outbox has a
+/// `contract_overage` row and the deployment is paused.
+#[tokio::test]
+async fn usage_settled_on_a_placeholder_bound_is_charged_and_is_no_contract_overage() {
+    bounded(async {
+        let l = Ledger::open("billing_placeholder_bound", 2).await;
+        let deployment = l.deployment().await;
+        let soft = Budget {
+            hard_limit: None,
+            soft_limit: Some(money("10.00")),
+            period: BudgetPeriod::Month,
+        };
+        let mut batch = l.batch(vec![l.budget(ScopeKind::Team, soft)], "0");
+        batch.ops[0].deployment = Some(deployment);
+        batch.ops[0].contract = SettlementContract::Metered;
+        batch.ops[0].charge = ChargePolicy::Billable;
+        batch.ops[0].bound = UpperBound {
+            amount: Money::ZERO,
+            units: BTreeMap::new(),
+            price_version: l.price,
+        };
+        let op = l.repo.admit(batch).await.unwrap().ops[0].id;
+        let lease = dispatch(&l, op).await;
+        let usage = Usage {
+            input_uncached: 1000,
+            output_text: 400,
+            ..Usage::default()
+        };
+        let mut item = settlement(&l, op, Money::ZERO, SettlementBasis::Authoritative);
+        item.cost = gpt4o_cost(&l, &usage, Timestamp::now());
+        item.usage_detail = llm_detail(&l, deployment, usage);
+        let actual = item.cost.total;
+        assert!(actual > Money::ZERO);
+        assert_eq!(
+            settle_one(&l, Some(lease), item).await,
+            SettleOutcome::Applied {
+                state: BillingOpState::Settled,
+                amount: actual
+            }
+        );
+        let cost = sqlx::query_scalar!(
+            "SELECT cost FROM spend_events WHERE operation_id = $1",
+            to_uuid(op.ulid())
+        )
+        .fetch_one(&l.pool)
+        .await
+        .unwrap();
+        assert_eq!(cost, actual.amount());
+        let accounts = l
+            .accounts(ScopeKind::Team, &l.scope(ScopeKind::Team).id)
+            .await;
+        assert_eq!(accounts.len(), 1);
+        assert_eq!((accounts[0].1, accounts[0].2), (dec("0"), actual.amount()));
+        let rows = sqlx::query!(
+            "SELECT dedup_key, metadata FROM event_outbox WHERE kind = 'contract_overage'"
+        )
+        .fetch_all(&l.pool)
+        .await
+        .unwrap();
+        assert!(rows.is_empty(), "no contract, no overage");
+        let paused = sqlx::query_scalar!(
+            "SELECT operation_id FROM deployment_contract_pauses WHERE deployment_id = $1",
+            to_uuid(deployment.ulid())
+        )
+        .fetch_all(&l.pool)
+        .await
+        .unwrap();
+        assert!(paused.is_empty(), "the deployment is not paused");
+        l.close().await;
+    })
+    .await;
+}
+
 /// User ruling 261 (2026-12-12): a `MeteredOnly` operation (a subscription-covered deployment, a
 /// guardrail outside spend) that settles beyond its contract bound is charged as reported, keeps
 /// the overage evidence and raises the `contract_overage` alert, but pauses no hard-budget

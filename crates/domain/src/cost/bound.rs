@@ -816,7 +816,14 @@ fn family(meter: &Meter) -> Family {
 /// not name is bound at 0), its non-zero meters, by family and then in usage order. Only per-unit meters are
 /// compared: `requests` is one per call, and a server tool billed once per prompt is bound at
 /// one call whatever the upstream ran, so neither can tell an overage apart from the usage alone.
+///
+/// A bound without any unit promised nothing about the usage, so no usage is beyond it: the
+/// placeholder of zero of a call nothing could bound, which only a hard budget refuses, or a bound
+/// in money alone, such as the `agent_max_cost` of an agent task.
 pub fn exceeds(bound: &UpperBound, usage: &Usage) -> Vec<Meter> {
+    if bound.units.is_empty() {
+        return Vec::new();
+    }
     let mut allowed: BTreeMap<Family, Decimal> = BTreeMap::new();
     for (meter, quantity) in &bound.units {
         let total = allowed.entry(family(meter)).or_default();

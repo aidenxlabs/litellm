@@ -10,6 +10,7 @@ use litellm_domain::cost::bound::{
     token_bound_usage, unit_upper_bound,
 };
 use litellm_domain::cost::catalog::{Capabilities as CatalogCapabilities, CatalogEntry};
+use litellm_domain::cost::meter::{InputUnit, Meter, TokenKind};
 use litellm_domain::cost::price::Prices;
 use litellm_domain::cost::version::PriceVersion;
 use litellm_domain::usage::{ServiceTier, ServiceUnit, Usage};
@@ -70,6 +71,12 @@ const REASONING_CAPABILITY: &str = "reasoning";
 const THINKING_ALWAYS_ON_CAPABILITY: &str = "thinking_always_on";
 /// Content part types that carry a file or PDF in any of the OpenAI and Anthropic shapes.
 const FILE_PARTS: [&str; 3] = ["file", "document", "input_file"];
+/// The meter a spec lists in `usage.extras` when its upstream bills audio input apart from text.
+const AUDIO_IN: &str = "audio_in";
+/// Content part types that carry audio.
+const AUDIO_PARTS: [&str; 1] = ["input_audio"];
+/// Content part types that may be metered as audio: audio, and videos for their sound track.
+const SOUND_PARTS: [&str; 3] = ["input_audio", "video_url", "input_video"];
 const REASONING_OFF: &str = "none";
 
 /// Whether the enforced output cap a spec declares is still vouched for (design §7.4.6,
@@ -140,7 +147,7 @@ impl SpecCostBound {
                 .ok_or(OVERFLOW)?,
         };
         let files_uncounted = match (
-            has_files(&req.body)? || stored_content(&req.body),
+            has_parts(&req.body, &FILE_PARTS)? || stored_content(&req.body),
             cb.file_input,
         ) {
             (false, _) => false,
@@ -163,6 +170,22 @@ impl SpecCostBound {
             None => caps
                 .max_input_tokens
                 .ok_or(fail("input_uncached", "missing_input")),
+        }
+    }
+
+    /// Whether the answer may report audio input, which the bound then has to cover: the spec
+    /// meters audio and the request carries some. A video counts only on a model with an audio
+    /// price, which may meter its sound track as audio.
+    fn audio_input(&self, body: &FrozenBody, prices: &Prices) -> Result<bool, Unboundable> {
+        let extras = &self.spec.spec().usage.extras;
+        if !extras.iter().any(|meter| meter == AUDIO_IN) {
+            return Ok(false);
+        }
+        let audio = Meter::Input(InputUnit::Token(TokenKind::Audio));
+        if prices.prices_any(|meter| *meter == audio) {
+            has_parts(body, &SOUND_PARTS)
+        } else {
+            has_parts(body, &AUDIO_PARTS)
         }
     }
 
@@ -605,7 +628,7 @@ impl Exposure {
             reasoning: thinking_always_on || reasoning_on(body),
             server_tool: server_tool(body),
             stored: stored_content(body),
-            files: has_files(body).unwrap_or(true),
+            files: has_parts(body, &FILE_PARTS).unwrap_or(true),
         }
     }
 
@@ -730,58 +753,63 @@ struct Part {
     output: Option<Box<RawValue>>,
 }
 
-fn part_has_file(part: &Part) -> Result<bool, serde_json::Error> {
+fn part_has(part: &Part, kinds: &[&str]) -> Result<bool, serde_json::Error> {
     if part
         .kind
         .as_deref()
-        .is_some_and(|kind| FILE_PARTS.contains(&kind))
+        .is_some_and(|kind| kinds.contains(&kind))
     {
         return Ok(true);
     }
     for nested in [&part.content, &part.output].into_iter().flatten() {
-        if raw_has_file(nested)? {
+        if raw_has(nested, kinds)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// A content value (a string, a part, or an array of parts) carries a file part at any depth.
-fn raw_has_file(raw: &RawValue) -> Result<bool, serde_json::Error> {
+/// A content value (a string, a part, or an array of parts) carries a part of one of `kinds` at
+/// any depth.
+fn raw_has(raw: &RawValue, kinds: &[&str]) -> Result<bool, serde_json::Error> {
     let text = raw.get().trim_start();
     if text.starts_with('[') {
         let parts: Vec<Part> = serde_json::from_str(text)?;
         for part in &parts {
-            if part_has_file(part)? {
+            if part_has(part, kinds)? {
                 return Ok(true);
             }
         }
         Ok(false)
     } else if text.starts_with('{') {
-        part_has_file(&serde_json::from_str(text)?)
+        part_has(&serde_json::from_str(text)?, kinds)
     } else {
         Ok(false)
     }
 }
 
-fn any_file<'a>(
+fn any_has<'a>(
     mut contents: impl Iterator<Item = &'a RawValue>,
+    kinds: &[&str],
 ) -> Result<bool, serde_json::Error> {
-    contents.try_fold(false, |found, raw| Ok(found || raw_has_file(raw)?))
+    contents.try_fold(false, |found, raw| Ok(found || raw_has(raw, kinds)?))
 }
 
-/// The request carries a file or PDF part; content that cannot be read fails closed.
-fn has_files(body: &FrozenBody) -> Result<bool, Unboundable> {
+/// The request carries a content part of one of `kinds`; content that cannot be read fails closed.
+fn has_parts(body: &FrozenBody, kinds: &[&str]) -> Result<bool, Unboundable> {
     let found = match body {
-        FrozenBody::Chat(r) => any_file(
+        FrozenBody::Chat(r) => any_has(
             r.messages
                 .iter()
                 .filter_map(|m| m.content.value())
                 .map(|c| &**c),
+            kinds,
         ),
-        FrozenBody::Messages(r) => any_file(r.messages.iter().map(|m| &*m.content)),
+        FrozenBody::Messages(r) => any_has(r.messages.iter().map(|m| &*m.content), kinds),
         FrozenBody::Responses(r) => match &r.input {
-            Some(responses::Input::Items(items)) => any_file(items.iter().filter_map(item_content)),
+            Some(responses::Input::Items(items)) => {
+                any_has(items.iter().filter_map(item_content), kinds)
+            }
             Some(responses::Input::Text(_)) | None => Ok(false),
         },
         FrozenBody::Completions(_)
@@ -869,6 +897,17 @@ impl CostBoundProvider for SpecCostBound {
             _ => BilledUnits::of(&call).input_tokens().output_tokens(),
         };
         require_prices(prices, adjustments, &billed, &ctx)?;
+        let audio = self.audio_input(&req.body, prices)?;
+        if audio {
+            // Both audio meters are bound below: a missing price of either comes before the softer
+            // refusals, as ruling 118 has it for the text meters.
+            let meters = Usage {
+                audio_in: 1,
+                cache_read_audio: 1,
+                ..call.clone()
+            };
+            price_upper_bound(prices, adjustments, &meters, &ctx)?;
+        }
         let caps = &entry.capabilities;
         let output = self.output(cb, req, caps)?;
         if cb.server_tools == ServerTools::Unbounded && server_tool(&req.body) {
@@ -896,7 +935,13 @@ impl CostBoundProvider for SpecCostBound {
             streaming: req.streaming,
             ..BoundInputs::default()
         };
-        let usage = token_bound_usage(prices, adjustments, &inputs, &call, &ctx)?;
+        let mut usage = token_bound_usage(prices, adjustments, &inputs, &call, &ctx)?;
+        if audio {
+            // Any share of the input may turn out to be audio, cached or not, and `exceeds`
+            // compares each audio meter on its own.
+            usage.audio_in = input;
+            usage.cache_read_audio = input;
+        }
         price_upper_bound(prices, adjustments, &usage, &ctx)
     }
 }

@@ -18,9 +18,10 @@ use axum::http::{Response, header};
 use futures_util::StreamExt;
 use http::HeaderMap;
 use ipnet::IpNet;
+use litellm_domain::cost::apply::{PricingContext, apply};
 use litellm_domain::cost::catalog::CatalogEntry;
-use litellm_domain::cost::version::PriceVersion;
-use litellm_domain::ids::{DeploymentId, ModelGroupId};
+use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
+use litellm_domain::ids::{CatalogVersionId, DeploymentId, ModelGroupId};
 use litellm_domain::router::policy::{DeploymentParams, Endpoint};
 use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_domain::usage::{ServiceTier, Usage, UsageSource};
@@ -36,15 +37,19 @@ use litellm_infra_providers_compat::validate::{SpecSet, validate};
 use litellm_ports::clock::Clock;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
-    Call, ChatProvider, DeploymentView, EmbeddingsProvider, Outcome, PriceLookup, Protocol,
-    ProtocolSet, ProviderId, ResolvedCredentials, ResponsesProvider, StreamItem, UpstreamError,
+    Call, ChatProvider, DeploymentView, EmbeddingsProvider, MessagesProvider, Outcome, PriceLookup,
+    Protocol, ProtocolSet, ProviderId, ResolvedCredentials, ResponsesProvider, StreamItem,
+    UpstreamError,
 };
-use litellm_protocol::{chat, completions, embeddings, responses};
+use litellm_protocol::{chat, completions, embeddings, messages, responses};
 use litellm_util::secret::SecretValue;
+use rust_decimal::Decimal;
 use serde_json::{Value, json, value::RawValue};
 use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 use url::Url;
+
+use super::spec::{ARK_AUDIO_PRICED, entry_of};
 
 const KEY: &str = "test-key";
 const TOKENIZERS: [&str; 2] = litellm_infra_providers_openai::adapter::TOKENIZERS;
@@ -939,8 +944,9 @@ fn classify(id: &str, status: u16, body: &Value) -> Option<UpstreamErrorClass> {
     )
 }
 
-const PART_D_QUIRKS: [&str; 19] = [
+const PART_D_QUIRKS: [&str; 20] = [
     "bigmodel",
+    "byteplus",
     "chatgpt",
     "deepinfra",
     "docker_model_runner",
@@ -1035,12 +1041,27 @@ async fn an_upstream_error_reaches_the_gateway_as_a_class_without_its_text() {
     assert!(!format!("{err:?}").contains(INTERNAL_HOST));
 }
 
+/// The hooks a built-in spec is validated with: those of this crate when the `quirks` it names is
+/// registered here, else the native adapters' ones.
+fn registry_of(spec: &ProviderSpec) -> &'static QuirkRegistry {
+    let ours = spec
+        .quirks
+        .as_deref()
+        .is_some_and(|hook| builtin_registry().contains_key(hook));
+    if ours {
+        builtin_registry()
+    } else {
+        &litellm_infra_providers_openai::QUIRKS
+    }
+}
+
 #[test]
 fn builtin_specs_pin_every_provider_spec() {
     let ids: BTreeSet<&str> = BUILTIN_SPECS.iter().map(|(id, _)| *id).collect();
     let quirked = [
         "azure",
         "bigmodel",
+        "byteplus",
         "chatgpt",
         "deepinfra",
         "docker_model_runner",
@@ -1095,18 +1116,9 @@ fn builtin_specs_pin_every_provider_spec() {
         .collect();
     assert_eq!(served, expected, "openai and azure have their own adapters");
     for row in &stored {
-        let registry = if builtin_registry().contains_key(row.spec_id.as_str()) {
-            builtin_registry()
-        } else {
-            &litellm_infra_providers_openai::QUIRKS
-        };
-        let valid = validate(
-            ProviderSpec::from_toml(&row.content).unwrap(),
-            &KnownIds::default(),
-            &TOKENIZERS,
-            registry,
-        )
-        .unwrap();
+        let spec = ProviderSpec::from_toml(&row.content).unwrap();
+        let registry = registry_of(&spec);
+        let valid = validate(spec, &KnownIds::default(), &TOKENIZERS, registry).unwrap();
         assert_eq!(row.spec_hash, valid.hash(), "{}", row.spec_id);
     }
 }
@@ -1128,18 +1140,9 @@ fn a_spec_change_moves_the_pinned_hash() {
     ] {
         let row = stored.iter().find(|s| s.spec_id == id).unwrap();
         assert!(row.content.contains(from), "{id} lacks {from:?}");
-        let registry = if builtin_registry().contains_key(id) {
-            builtin_registry()
-        } else {
-            &litellm_infra_providers_openai::QUIRKS
-        };
-        let valid = validate(
-            ProviderSpec::from_toml(&row.content.replacen(from, to, 1)).unwrap(),
-            &KnownIds::default(),
-            &TOKENIZERS,
-            registry,
-        )
-        .unwrap();
+        let spec = ProviderSpec::from_toml(&row.content.replacen(from, to, 1)).unwrap();
+        let registry = registry_of(&spec);
+        let valid = validate(spec, &KnownIds::default(), &TOKENIZERS, registry).unwrap();
         assert_ne!(valid.hash(), row.spec_hash, "{id}");
     }
 }
@@ -1381,6 +1384,435 @@ fn a_spec_extra_that_is_not_a_meter_is_invalid() {
         errors.iter().any(|e| e.to_string().contains("image_in")),
         "{errors:?}"
     );
+}
+
+/// Chat and Responses, each answered whole and streamed.
+const ARK_ANSWERS: [(Protocol, bool); 4] = [
+    (Protocol::Chat, false),
+    (Protocol::Chat, true),
+    (Protocol::Responses, false),
+    (Protocol::Responses, true),
+];
+
+async fn usage_of<R, C>(
+    outcome: Result<Outcome<R, C>, UpstreamError>,
+) -> Result<Usage, UpstreamError> {
+    let mut stream = match outcome? {
+        Outcome::Complete(_, usage) => return Ok(usage),
+        Outcome::Stream(stream) => stream,
+    };
+    while let Some(item) = stream.next().await {
+        if let StreamItem::Usage(usage) = item? {
+            return Ok(usage);
+        }
+    }
+    panic!("a stream without a usage")
+}
+
+/// What `provider` is metered at when Ark reports `input` tokens with `details`, and 20 output
+/// tokens of which 7 are reasoning. The names are those of
+/// https://ai.byteplus.com/ark/region:ap-southeast-1/docs/chat-api and
+/// https://ai.byteplus.com/ark/region:ap-southeast-1/docs/create-model-responses-api (read
+/// 2026-12-31, doc, not recorded). The chat page calls `cached_tokens` the cached input "including
+/// all types such as text, audio"; the Responses page says only that it hit the cache.
+async fn ark_usage(
+    provider: &str,
+    (protocol, stream): (Protocol, bool),
+    input: u64,
+    details: &Value,
+) -> Result<Usage, UpstreamError> {
+    if protocol == Protocol::Chat {
+        let usage = json!({
+            "prompt_tokens": input, "prompt_tokens_details": details,
+            "completion_tokens": 20, "completion_tokens_details": {"reasoning_tokens": 7},
+            "total_tokens": input + 20
+        });
+        let server = if stream {
+            let text = chunk_frame(json!({"content": "ok"}), json!("stop"), json!({}));
+            let last = json!({
+                "id": "chatcmpl-1", "object": "chat.completion.chunk",
+                "created": 1_793_084_842_u64, "model": "m", "choices": [], "usage": usage
+            });
+            DocServer::sse(&[text, last]).await
+        } else {
+            let message = json!({"role": "assistant", "content": "ok"});
+            DocServer::json(200, &completion(message, json!("stop"), usage, json!({}))).await
+        };
+        let req = chat_request("seed", json!({"stream": stream}));
+        return usage_of(chat_outcome(provider, &server, req).await).await;
+    }
+    let response = json!({
+        "id": "resp_1", "object": "response", "created_at": 1_793_084_842_u64, "model": "seed",
+        "status": "completed", "output": [],
+        "usage": {
+            "input_tokens": input, "input_tokens_details": details,
+            "output_tokens": 20, "output_tokens_details": {"reasoning_tokens": 7},
+            "total_tokens": input + 20
+        }
+    });
+    let server = if stream {
+        DocServer::sse(&[json!({"type": "response.completed", "response": response})]).await
+    } else {
+        DocServer::json(200, &response).await
+    };
+    responses_usage(provider, &server, stream).await
+}
+
+/// Uncached text, cached text, uncached audio and cached audio.
+fn input_meters(usage: &Usage) -> (u64, u64, u64, u64) {
+    (
+        usage.input_uncached,
+        usage.cache_read,
+        usage.audio_in,
+        usage.cache_read_audio,
+    )
+}
+
+/// Details of 1200 input tokens whose audio counts cannot all be true, or are no counts.
+fn contradictory_audio() -> Vec<Value> {
+    vec![
+        json!({"cached_tokens": 1100, "audio_tokens": 1000, "audio_cached_tokens": 1001}),
+        json!({"cached_tokens": 100, "audio_tokens": 1000, "audio_cached_tokens": 200}),
+        json!({"audio_tokens": 1000, "audio_cached_tokens": 200}),
+        json!({"cached_tokens": 300, "audio_cached_tokens": 200}),
+        json!({"cached_tokens": 300, "audio_tokens": 1101, "audio_cached_tokens": 200}),
+        json!({"audio_tokens": 1201}),
+        json!({"cached_tokens": 300, "audio_tokens": 1000, "audio_cached_tokens": 200.5}),
+        json!({"cached_tokens": 300, "audio_tokens": 1000, "audio_cached_tokens": "200"}),
+        json!({"cached_tokens": 300, "audio_tokens": 1000, "audio_cached_tokens": -1}),
+    ]
+}
+
+#[tokio::test]
+async fn byteplus_meters_audio_tokens_once() {
+    let cases = [
+        (
+            json!({"cached_tokens": 300, "audio_tokens": 1000, "audio_cached_tokens": 200}),
+            (100, 100, 800, 200),
+        ),
+        (
+            json!({"cached_tokens": 300, "audio_tokens": 1100, "audio_cached_tokens": 200}),
+            (0, 100, 900, 200),
+        ),
+        (
+            json!({"cached_tokens": 200, "audio_tokens": 1000, "audio_cached_tokens": 200}),
+            (200, 0, 800, 200),
+        ),
+        (
+            json!({"cached_tokens": 1200, "audio_tokens": 1200, "audio_cached_tokens": 1200}),
+            (0, 0, 0, 1200),
+        ),
+        (
+            json!({"cached_tokens": 100, "audio_tokens": 1000}),
+            (100, 100, 1000, 0),
+        ),
+        (json!({"audio_tokens": 1200}), (0, 0, 1200, 0)),
+        (json!({"cached_tokens": 300}), (900, 300, 0, 0)),
+        (
+            json!({"cached_tokens": 300, "audio_tokens": 0, "audio_cached_tokens": 0}),
+            (900, 300, 0, 0),
+        ),
+        (
+            json!({"cached_tokens": 300, "audio_tokens": null, "audio_cached_tokens": null}),
+            (900, 300, 0, 0),
+        ),
+        (json!(null), (1200, 0, 0, 0)),
+    ];
+    for (details, expected) in &cases {
+        for answer in ARK_ANSWERS {
+            let u = ark_usage("byteplus", answer, 1200, details).await.unwrap();
+            assert_eq!(input_meters(&u), *expected, "{answer:?} {details}");
+            assert_eq!(u.prompt_total().unwrap(), 1200, "{answer:?} {details}");
+            assert_eq!((u.output_text, u.output_reasoning), (13, 7));
+            assert_eq!(u.usage_source, UsageSource::Upstream);
+        }
+    }
+}
+
+#[tokio::test]
+async fn byteplus_refuses_audio_counts_that_contradict_each_other() {
+    let no_count = [
+        json!({"audio_tokens": 1000.5}),
+        json!({"audio_tokens": "1000"}),
+    ];
+    for details in contradictory_audio().into_iter().chain(no_count) {
+        for answer in ARK_ANSWERS {
+            assert_eq!(
+                ark_usage("byteplus", answer, 1200, &details).await,
+                Err(malformed_answer()),
+                "{answer:?} {details}"
+            );
+        }
+    }
+}
+
+/// `volcengine` shares the hook and declares no audio meter: its audio stays in the text figures,
+/// whatever the audio counts say.
+#[tokio::test]
+async fn volcengine_meters_an_answer_with_audio_as_text() {
+    let audio = json!({"cached_tokens": 300, "audio_tokens": 1000, "audio_cached_tokens": 200});
+    for details in contradictory_audio().into_iter().chain([audio]) {
+        let cached = details["cached_tokens"].as_u64().unwrap_or(0);
+        for answer in ARK_ANSWERS {
+            let u = ark_usage("volcengine", answer, 1200, &details)
+                .await
+                .unwrap();
+            assert_eq!(
+                input_meters(&u),
+                (1200 - cached, cached, 0, 0),
+                "{answer:?} {details}"
+            );
+        }
+    }
+}
+
+/// What `provider` is metered at for the answer of `server` to a Messages request.
+async fn messages_usage(
+    provider: &str,
+    server: &DocServer,
+    stream: bool,
+) -> Result<Usage, UpstreamError> {
+    let adapter = adapter(provider);
+    let row = row(provider, &server.base(), "m");
+    let base = Url::parse(&server.base()).unwrap();
+    let view = DeploymentView {
+        row: &row,
+        captured_model: None,
+        base_url: &base,
+        client_base: false,
+        provider_params: &row.params.provider,
+        flags: None,
+    };
+    let creds = credentials(&adapter);
+    let span = tracing::Span::none();
+    let req: messages::Request = serde_json::from_value(json!({
+        "model": "m", "max_tokens": 64, "stream": stream,
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    usage_of(adapter.messages(call(req, &view, &creds, &span)).await).await
+}
+
+/// What `provider` is metered at for a Messages stream of `events`.
+async fn messages_stream_usage(provider: &str, events: &[Value]) -> Result<Usage, UpstreamError> {
+    let body = events
+        .iter()
+        .map(|event| {
+            let name = event["type"].as_str().unwrap();
+            format!("event: {name}\ndata: {event}\n\n")
+        })
+        .collect();
+    let server = DocServer::start(200, "text/event-stream", body).await;
+    messages_usage(provider, &server, true).await
+}
+
+/// A Messages stream whose `message_start` holds the usage `start` and whose `message_delta` holds
+/// `delta`; an event given none has no `usage` field.
+fn messages_stream(start: Option<&Value>, delta: Option<&Value>) -> Vec<Value> {
+    let mut message = json!({
+        "id": "msg_0217", "type": "message", "role": "assistant", "content": [], "model": "m",
+        "stop_reason": null, "stop_sequence": null
+    });
+    if let Some(usage) = start {
+        message["usage"] = usage.clone();
+    }
+    let mut end = json!({
+        "type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}
+    });
+    if let Some(usage) = delta {
+        end["usage"] = usage.clone();
+    }
+    vec![
+        json!({"type": "message_start", "message": message}),
+        json!({
+            "type": "content_block_start", "index": 0,
+            "content_block": {"type": "text", "text": ""}
+        }),
+        json!({
+            "type": "content_block_delta", "index": 0,
+            "delta": {"type": "text_delta", "text": "A vector database"}
+        }),
+        json!({"type": "content_block_stop", "index": 0}),
+        end,
+        json!({"type": "message_stop"}),
+    ]
+}
+
+/// The usage each vendor documents for a Messages stream (read 2026-12-31, doc, not recorded).
+/// `byteplus` (https://ai.byteplus.com/ark/region:ap-southeast-1/docs/messages-api, its example)
+/// holds the whole input in both events. `tencent`
+/// (https://www.tencentcloud.com/document/product/1300/82347, prose with no example, so the numbers
+/// are made up) holds the input and the cache tokens in `message_start` and the final output in
+/// `message_delta`. `dashscope`
+/// (https://www.alibabacloud.com/help/en/model-studio/anthropic-api-messages, its example, then one
+/// with a made-up cache hit) repeats the input in `message_delta` and holds the cache tokens there
+/// alone. Adding the two events up would meter a repeated input twice.
+#[tokio::test]
+async fn a_messages_stream_is_metered_at_the_usage_its_two_events_report() {
+    let cases = [
+        (
+            "byteplus",
+            json!({
+                "input_tokens": 31, "output_tokens": 0,
+                "cache_creation_input_tokens": 0, "cache_read_input_tokens": 139
+            }),
+            json!({
+                "input_tokens": 31, "output_tokens": 30,
+                "cache_creation_input_tokens": 0, "cache_read_input_tokens": 139
+            }),
+            (31, 139, 0, 30),
+        ),
+        (
+            "tencent",
+            json!({
+                "input_tokens": 31, "cache_creation_input_tokens": 12,
+                "cache_read_input_tokens": 139
+            }),
+            json!({"output_tokens": 30}),
+            (31, 139, 12, 30),
+        ),
+        (
+            "dashscope",
+            json!({"input_tokens": 15, "output_tokens": 0}),
+            json!({
+                "input_tokens": 15, "output_tokens": 1078,
+                "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0
+            }),
+            (15, 0, 0, 1078),
+        ),
+        (
+            "dashscope",
+            json!({"input_tokens": 15, "output_tokens": 0}),
+            json!({
+                "input_tokens": 15, "output_tokens": 1078,
+                "cache_creation_input_tokens": 0, "cache_read_input_tokens": 2048
+            }),
+            (15, 2048, 0, 1078),
+        ),
+    ];
+    for (provider, start, delta, meters) in cases {
+        let usage = messages_stream_usage(provider, &messages_stream(Some(&start), Some(&delta)))
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                usage.input_uncached,
+                usage.cache_read,
+                usage.cache_write_5m,
+                usage.output_text
+            ),
+            meters,
+            "{provider} {delta}"
+        );
+        assert_eq!(usage.usage_source, UsageSource::Upstream, "{provider}");
+    }
+}
+
+/// A vendor that leaves the usage out of a stream still has it end normally, on the estimate.
+#[tokio::test]
+async fn a_messages_stream_without_a_usage_ends_on_the_estimate() {
+    for provider in ["byteplus", "tencent", "dashscope"] {
+        let usage = messages_stream_usage(provider, &messages_stream(None, None))
+            .await
+            .unwrap();
+        assert_eq!(usage.usage_source, UsageSource::Estimated, "{provider}");
+    }
+}
+
+/// Tencent says that some cache details, the count of one-hour writes among them, "are generally
+/// incomplete" (https://www.tencentcloud.com/document/product/1300/82347, read 2026-12-31). That a
+/// breakdown may therefore add up to less than the total is our inference: the page does not say it
+/// and no such answer was recorded, so the numbers are made up. What the breakdown leaves out is
+/// billed as a five-minute write, a rule the user approved on 2026-12-31, and the answer is not
+/// taken for a malformed one.
+#[tokio::test]
+async fn tencent_cache_writes_left_out_of_the_breakdown_are_metered() {
+    for (breakdown, written) in [
+        (json!({"ephemeral_1h_input_tokens": 5}), (7, 5)),
+        (json!({"ephemeral_5m_input_tokens": 5}), (12, 0)),
+    ] {
+        let start = json!({
+            "input_tokens": 31, "cache_creation_input_tokens": 12, "cache_read_input_tokens": 139,
+            "cache_creation": breakdown
+        });
+        let events = messages_stream(Some(&start), Some(&json!({"output_tokens": 30})));
+        let streamed = messages_stream_usage("tencent", &events).await.unwrap();
+
+        let mut whole = start;
+        whole["output_tokens"] = json!(30);
+        let answer = json!({
+            "id": "msg_0217", "type": "message", "role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "A vector database"}],
+            "stop_reason": "end_turn", "stop_sequence": null, "usage": whole
+        });
+        let server = DocServer::json(200, &answer).await;
+        let answered = messages_usage("tencent", &server, false).await.unwrap();
+
+        for (shape, usage) in [("streamed", streamed), ("whole", answered)] {
+            assert_eq!(
+                (usage.cache_write_5m, usage.cache_write_1h),
+                written,
+                "{shape} {breakdown}"
+            );
+            assert_eq!(
+                (usage.input_uncached, usage.cache_read, usage.output_text),
+                (31, 139, 30),
+                "{shape}"
+            );
+            assert_eq!(usage.usage_source, UsageSource::Upstream, "{shape}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn byteplus_audio_is_billed_at_the_band_of_the_whole_input() {
+    let entry = entry_of(ARK_AUDIO_PRICED).unwrap();
+    let ctx = PricingContext {
+        at: FixedClock.now(),
+        explicit_cache: false,
+        price_version: PriceVersion {
+            catalog: CatalogVersionId::new(Ulid::new()),
+            overrides: OverridesRevision(1),
+        },
+    };
+    // Dollars of the input alone: text 0.25, audio 3.75 and cached audio 0.75 a million up to 128K,
+    // doubled above.
+    let cases = [
+        (1_000, 1_000, 0, "0.00375"),
+        (128_000, 28_000, 0, "0.13"),
+        (128_001, 28_001, 0, "0.2600075"),
+        (200_000, 200_000, 0, "1.5"),
+        (100_000, 100_000, 40_000, "0.255"),
+        (200_000, 200_000, 80_000, "1.02"),
+    ];
+    for (input, audio, cached, dollars) in cases {
+        let details = json!({
+            "audio_tokens": audio, "cached_tokens": cached, "audio_cached_tokens": cached
+        });
+        for answer in ARK_ANSWERS {
+            let usage = ark_usage("byteplus", answer, input, &details)
+                .await
+                .unwrap();
+            let usage = Usage {
+                output_text: 0,
+                output_reasoning: 0,
+                ..usage
+            };
+            let cost = apply(
+                &entry.lowered.prices,
+                &entry.lowered.adjustments,
+                &usage,
+                &ctx,
+            )
+            .unwrap();
+            assert!(cost.is_complete(), "{:?}", cost.price_missing);
+            assert_eq!(
+                cost.total.amount(),
+                dollars.parse::<Decimal>().unwrap(),
+                "{answer:?} {input} {details}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

@@ -23,8 +23,8 @@ use litellm_ports::media::MediaBody;
 use litellm_ports::provider::{
     AudioProvider, ChatProvider, CompletionProvider, CostBoundProvider, EmbeddingsProvider,
     FrozenBody, ImagesProvider, MessagesProvider, ModelFlags, Outcome, Protocol, ProtocolSet,
-    RerankProvider, ResolvedCredentials, ResponsesProvider, UnsupportedFlags, Upload, UploadPart,
-    UpstreamError,
+    RerankProvider, ResolvedCredentials, ResponsesProvider, UnsupportedFlags, UnsupportedParam,
+    Upload, UploadPart, UpstreamError,
 };
 use litellm_protocol::{audio, chat, completions, embeddings, images, messages, rerank, responses};
 use litellm_test_suite::recording_server::{RecordingServer, Reply};
@@ -290,6 +290,39 @@ async fn a_parameter_the_spec_does_not_list_is_refused_before_anything_is_sent()
         (body["top_p"].as_f64(), body["n"].as_u64()),
         (Some(0.5), Some(2))
     );
+}
+
+#[tokio::test]
+async fn byteplus_sends_one_output_cap_and_only_documented_chat_parameters() {
+    let (result, server) = send("byteplus", json!({"max_tokens": 16})).await;
+    result.unwrap();
+    let sent = server.requests()[0].json();
+    assert_eq!(sent["max_completion_tokens"], 16);
+    assert!(sent.get("max_tokens").is_none());
+    for (field, value) in [
+        ("thinking", json!({"type": "enabled"})),
+        ("parallel_tool_calls", json!(true)),
+        ("prompt_cache_key", json!("key-1")),
+    ] {
+        let (result, server) = send("byteplus", json!({ field: value })).await;
+        result.unwrap();
+        assert_eq!(server.requests()[0].json()[field], value, "{field}");
+    }
+    for (field, value) in [
+        ("n", json!(2)),
+        ("seed", json!(7)),
+        ("service_tier", json!("flex")),
+        ("user", json!("someone")),
+    ] {
+        let (result, server) = send("byteplus", json!({ field: value })).await;
+        let error = result.unwrap_err();
+        assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::BadRequest, false),
+            "{field}"
+        );
+        assert!(server.requests().is_empty(), "{field}");
+    }
 }
 
 #[test]
@@ -582,7 +615,7 @@ fn a_provider_whose_output_cap_is_documented_as_enforced_is_never_refused_for_th
 
 /// The chat output cap field each spec sends, as the vendor documents it (user ruling 252), with
 /// the evidence file that quotes the page. Changing a field without new evidence fails here.
-const DOCUMENTED_CAP_FIELD: [(&str, &str, &str); 16] = [
+const DOCUMENTED_CAP_FIELD: [(&str, &str, &str); 17] = [
     (
         "cometapi",
         "max_completion_tokens",
@@ -647,6 +680,7 @@ const DOCUMENTED_CAP_FIELD: [(&str, &str, &str); 16] = [
     ("snowflake", "max_completion_tokens", "gap-costmatrix-5"),
     ("streamlake", "max_tokens", "gap-costmatrix-5"),
     ("xiaomi_mimo", "max_completion_tokens", "gap-costmatrix-5"),
+    ("byteplus", "max_completion_tokens", "gap-costmatrix-5"),
 ];
 
 /// The chat streamed usage each spec reads, as the vendor documents it (user ruling 252).
@@ -897,21 +931,294 @@ fn responses_ids() -> impl Iterator<Item = &'static str> {
 }
 
 async fn send_responses(id: &str, extra: Value) -> RecordingServer {
+    let (result, server) = try_responses(id, "upstream-model", extra).await;
+    result.unwrap();
+    server
+}
+
+async fn try_responses(
+    id: &str,
+    model: &str,
+    extra: Value,
+) -> (Result<(), UpstreamError>, RecordingServer) {
     let server = RecordingServer::start().await.unwrap();
     server.queue(responses_reply());
     let base = format!("{}/v1", server.base_url());
-    let target = Target::new(id, &base, "upstream-model");
+    let target = Target::new(id, &base, model);
     let view = target.view();
     let adapter = adapter(spec_text(id));
     let creds = adapter
         .credentials_for(Some(SpecProtocol::Responses), &SecretValue::new(SECRET))
         .unwrap();
     let span = tracing::Span::none();
-    adapter
+    let result = adapter
         .responses(call(responses_request(extra), &view, &creds, &span))
         .await
-        .unwrap();
-    server
+        .map(|_| ());
+    (result, server)
+}
+
+/// The generative protocols a model rule of `id` leaves `model`, without the declared services.
+fn generative_protocols(id: &str, model: &str) -> ProtocolSet {
+    let spec = validated(id);
+    let services = spec.services();
+    spec.endpoints_for(model)
+        .iter()
+        .filter(|protocol| !services.contains(*protocol))
+        .collect()
+}
+
+#[test]
+fn dashscope_serves_responses_natively_only_where_the_cap_covers_reasoning() {
+    let without_responses: ProtocolSet = [Protocol::Chat, Protocol::Messages, Protocol::Embeddings]
+        .into_iter()
+        .collect();
+    let with_responses = without_responses.with(Protocol::Responses);
+    for model in [
+        "qwen4-max",
+        "qwen3.8-max",
+        "qwen3.8-flash",
+        "qwen3.8-omni-flash",
+    ] {
+        assert_eq!(
+            generative_protocols("dashscope", model),
+            with_responses,
+            "{model}"
+        );
+    }
+    for model in ["qwen3.7-max", "text-embedding-v4", "org/custom"] {
+        assert_eq!(
+            generative_protocols("dashscope", model),
+            without_responses,
+            "{model}"
+        );
+    }
+}
+
+const SAFETY_IDENTIFIER: &str = "safety_identifier";
+
+/// The Responses fields a request could carry while Responses was translated to chat or messages.
+fn fields_the_translated_path_took() -> [(&'static str, Value); 15] {
+    [
+        ("include", json!(["reasoning.encrypted_content"])),
+        ("truncation", json!("auto")),
+        ("stream_options", json!({"include_obfuscation": false})),
+        ("prompt_cache_key", json!("key-1")),
+        (SAFETY_IDENTIFIER, json!("safety-1")),
+        ("metadata", json!({"trace": "t-1"})),
+        ("user", json!("someone")),
+        ("parallel_tool_calls", json!(false)),
+        ("instructions", json!("be brief")),
+        (
+            "tools",
+            json!([{"type": "function", "name": "lookup", "parameters": {"type": "object"}}]),
+        ),
+        ("tool_choice", json!("auto")),
+        ("temperature", json!(0.5)),
+        ("top_p", json!(0.75)),
+        ("reasoning", json!({"effort": "high"})),
+        ("text", json!({"format": {"type": "json_object"}})),
+    ]
+}
+
+/// Each field, alone in a request, reaches the upstream as it was sent.
+async fn responses_pass_on(
+    id: &str,
+    model: &str,
+    fields: impl IntoIterator<Item = (&'static str, Value)>,
+) {
+    for (field, value) in fields {
+        let (result, server) = try_responses(id, model, json!({ field: value })).await;
+        result.unwrap_or_else(|error| panic!("{field}: {error:?}"));
+        assert_eq!(server.requests()[0].json()[field], value, "{field}");
+    }
+}
+
+/// Each field, alone in a request, is refused before anything is sent.
+async fn responses_refuse(
+    id: &str,
+    model: &str,
+    fields: impl IntoIterator<Item = (&'static str, Value)>,
+) {
+    for (field, value) in fields {
+        let (result, server) = try_responses(id, model, json!({ field: value })).await;
+        let error = result.unwrap_err();
+        assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::BadRequest, false),
+            "{field}"
+        );
+        assert!(server.requests().is_empty(), "{field}");
+    }
+}
+
+#[tokio::test]
+async fn dashscope_responses_take_what_the_translated_path_took() {
+    let taken = fields_the_translated_path_took()
+        .into_iter()
+        .chain([("enable_thinking", json!(true))]);
+    responses_pass_on("dashscope", "qwen3.8-max", taken).await;
+    let refused = [
+        ("service_tier", json!("flex")),
+        ("enable_thinking", json!("yes")),
+        ("prompt_cache_options", json!({"mode": "explicit"})),
+    ];
+    responses_refuse("dashscope", "qwen3.8-max", refused).await;
+}
+
+/// The models the vendor's protocol table marks native for Responses and the price page prices
+/// (https://www.tencentcloud.com/document/product/1300/80632, checked 2026-12-31).
+const TENCENT_NATIVE_RESPONSES: [&str; 24] = [
+    "hy3",
+    "hy4",
+    "hy4-flash",
+    "deepseek/deepseek-flash",
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1214",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4-pro-0813",
+    "glm-5.2",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "glm-5.3-flashx",
+    "glm-5.4",
+    "kimi-k2.5",
+    "kimi-k2.6",
+    "kimi-k3.1-pro",
+    "kimi-k3.1-pro-highspeed",
+    "minimax-m3",
+    "minimax-m3.1-flash",
+    "minimax-m4",
+    "minimax-m4-highspeed",
+    "mimo-v2.6-pro",
+    "mimo-v2.6-flash",
+    "step-5",
+];
+
+#[test]
+fn tencent_model_rules_follow_the_protocol_table() {
+    let chat = ProtocolSet::EMPTY.with(Protocol::Chat);
+    let translated = chat.with(Protocol::Messages);
+    let serves = |models: &[&str], expected: ProtocolSet| {
+        for model in models {
+            assert_eq!(generative_protocols("tencent", model), expected, "{model}");
+        }
+    };
+    serves(
+        &TENCENT_NATIVE_RESPONSES,
+        translated.with(Protocol::Responses),
+    );
+    serves(
+        &[
+            "kimi-k3",
+            "kimi-k2.8-preview",
+            "kimi-k2.7-code",
+            "kimi-k2.7-code-highspeed",
+            "step-5-preview",
+            "deepseek-v3.2",
+            "deepseek-v4-flash",
+            "deepseek-v4-pro",
+            "deepseek-v4-pro-202606",
+            "deepseek/deepseek-v4-pro",
+            "deepseek/deepseek-v4-pro-0813",
+            "ep-custom-1",
+        ],
+        translated,
+    );
+    serves(
+        &["kinfra-text-embedding-0.6b", "kinfra-text-embedding-4b"],
+        ProtocolSet::EMPTY.with(Protocol::Embeddings),
+    );
+    serves(
+        &[
+            "hy-mt3-pro",
+            "hy-mt3-plus",
+            "hy-mt3-lite",
+            "hy-mt2-pro",
+            "hy-mt2-plus",
+            "hy-mt2-lite",
+        ],
+        chat,
+    );
+}
+
+/// The catalog and the spec both say which Tencent models answer `/v1/responses`. A row without
+/// `supported_endpoints` takes no side: `managed::placement::catalog_serves` then goes by its mode
+/// and excludes no deployment, so such a row contradicts neither answer and is not compared.
+#[test]
+fn tencent_catalog_rows_list_responses_exactly_where_the_spec_serves_it() {
+    let document = litellm_infra_catalog::embedded::document().unwrap();
+    let rows: Vec<(&str, bool)> = document
+        .models()
+        .filter_map(|name| {
+            let row = &document.entry(name)?.capabilities;
+            let compared = row.provider.as_deref() == Some("tencent")
+                && row.mode.as_deref() == Some("chat")
+                && !row.supported_endpoints.is_empty();
+            compared.then(|| {
+                let listed = row
+                    .supported_endpoints
+                    .iter()
+                    .any(|path| path == "/v1/responses");
+                (name.strip_prefix("tencent/").unwrap(), listed)
+            })
+        })
+        .collect();
+    assert!(!rows.is_empty(), "no Tencent chat row lists its endpoints");
+    let contradictions: Vec<&str> = rows
+        .iter()
+        .filter(|(model, listed)| {
+            generative_protocols("tencent", model).contains(Protocol::Responses) != *listed
+        })
+        .map(|(model, _)| *model)
+        .collect();
+    assert!(
+        contradictions.is_empty(),
+        "the catalog and the spec disagree on /v1/responses: {contradictions:?}"
+    );
+}
+
+#[test]
+fn tencent_defaults_to_the_singapore_host_of_the_international_site() {
+    assert_eq!(
+        declared_base("tencent"),
+        "https://tokenhub-intl.tencentcloudmaas.com/v1"
+    );
+}
+
+#[tokio::test]
+async fn tencent_responses_take_what_the_translated_path_took() {
+    use litellm_domain::router::policy::{DeploymentParams, UnsupportedPolicy};
+    let taken = fields_the_translated_path_took()
+        .into_iter()
+        .filter(|(field, _)| *field != SAFETY_IDENTIFIER);
+    responses_pass_on("tencent", "glm-5.4", taken).await;
+    let refused = [
+        (SAFETY_IDENTIFIER, json!("safety-1")),
+        ("enable_thinking", json!(true)),
+        ("service_tier", json!("flex")),
+    ];
+    responses_refuse("tencent", "glm-5.4", refused).await;
+    let under = |policy| {
+        validated("tencent")
+            .param_matrix(
+                SpecProtocol::Responses,
+                "glm-5.4",
+                &DeploymentParams::default(),
+                ModelFlags::default(),
+            )
+            .check(&[SAFETY_IDENTIFIER], policy)
+    };
+    assert_eq!(
+        under(UnsupportedPolicy::Reject),
+        Err(UnsupportedParam {
+            name: SAFETY_IDENTIFIER.to_owned()
+        })
+    );
+    assert_eq!(
+        under(UnsupportedPolicy::Drop),
+        Ok(vec![SAFETY_IDENTIFIER.to_owned()])
+    );
 }
 
 async fn send_messages(id: &str, usage: Value) -> (RecordingServer, Usage) {
@@ -1911,6 +2218,14 @@ fn hostinger_router_model_rules_select_the_endpoints_by_glob_and_the_last_match_
 }
 
 async fn embed_with(id: &str, extra: Value) -> (Result<(), UpstreamError>, RecordingServer) {
+    try_embed(id, "upstream-model", extra).await
+}
+
+async fn try_embed(
+    id: &str,
+    model: &str,
+    extra: Value,
+) -> (Result<(), UpstreamError>, RecordingServer) {
     let server = RecordingServer::start().await.unwrap();
     server.queue(Reply::json(
         200,
@@ -1921,7 +2236,7 @@ async fn embed_with(id: &str, extra: Value) -> (Result<(), UpstreamError>, Recor
         }),
     ));
     let base = format!("{}/v1", server.base_url());
-    let target = Target::new(id, &base, "upstream-model");
+    let target = Target::new(id, &base, model);
     let view = target.view();
     let adapter = adapter(spec_text(id));
     let creds = adapter
@@ -1945,6 +2260,39 @@ async fn embed_once(id: &str) -> RecordingServer {
     result.unwrap();
     server
 }
+
+#[tokio::test]
+async fn tencent_embeddings_take_float_only() {
+    const MODEL: &str = "kinfra-text-embedding-4b";
+    for format in [None, Some("float")] {
+        let extra = format.map_or_else(|| json!({}), |format| json!({ "encoding_format": format }));
+        let (result, server) = try_embed("tencent", MODEL, extra).await;
+        result.unwrap_or_else(|error| panic!("{format:?}: {error:?}"));
+        let sent = server.requests();
+        let body = sent[0].json();
+        assert_eq!(
+            (sent[0].method.as_str(), sent[0].path.as_str()),
+            ("POST", "/v1/embeddings"),
+            "{format:?}"
+        );
+        assert_eq!(body["model"], MODEL, "{format:?}");
+        assert_eq!(body.get("encoding_format").and_then(Value::as_str), format);
+    }
+    for (field, value) in [
+        ("encoding_format", json!("base64")),
+        ("dimensions", json!(1024)),
+    ] {
+        let (result, server) = try_embed("tencent", MODEL, json!({ field: value })).await;
+        let error = result.unwrap_err();
+        assert_eq!(
+            (error.class, error.sent),
+            (UpstreamErrorClass::BadRequest, false),
+            "{field}"
+        );
+        assert!(server.requests().is_empty(), "{field}");
+    }
+}
+
 #[tokio::test]
 async fn novita_sends_its_attribution_header_on_chat_and_embeddings_and_no_other_spec_does() {
     let (result, server) = send("novita", json!({})).await;
@@ -2675,13 +3023,14 @@ const F: [&str; 8] = [
 
 const D3: [&str; 3] = ["openrouter", "vercel_ai_gateway", "cloudflare"];
 
-const D4: [&str; 6] = [
+const D4: [&str; 7] = [
     "dashscope",
     "qwen_ai_platform",
     "qwencloud",
     "minimax",
     "tencent",
     "volcengine",
+    "byteplus",
 ];
 
 const D2: [&str; 4] = ["baseten", "huggingface", "ragflow", "litellm_proxy"];
@@ -4167,10 +4516,7 @@ fn the_dashscope_brands_share_one_chat_surface_and_differ_in_their_default_host(
         declared_base("qwencloud"),
         declared_base("qwen_ai_platform")
     );
-    assert_eq!(
-        declared_base("dashscope"),
-        declared_base("qwen_ai_platform")
-    );
+    assert_eq!(declared_base("dashscope"), declared_base("qwencloud"));
 }
 
 #[tokio::test]

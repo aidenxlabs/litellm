@@ -148,6 +148,7 @@ pub const BUILTIN_SPECS: &[(&str, &str)] = &[
     ("minimax", include_str!("../specs/minimax.toml")),
     ("tencent", include_str!("../specs/tencent.toml")),
     ("volcengine", include_str!("../specs/volcengine.toml")),
+    ("byteplus", include_str!("../specs/byteplus.toml")),
     ("bytez", include_str!("../specs/bytez.toml")),
     ("snowflake", include_str!("../specs/snowflake.toml")),
     ("gdc", include_str!("../specs/gdc.toml")),

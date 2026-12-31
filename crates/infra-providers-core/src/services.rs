@@ -92,6 +92,12 @@ pub trait ServiceImpl: Send + Sync {
         None
     }
 
+    /// The size label an image request for `size` is billed under, when the upstream prices the
+    /// image by something other than the size as the client wrote it.
+    fn billed_size(&self, size: Option<&str>) -> Option<String> {
+        size.map(str::to_owned)
+    }
+
     /// The request keys outside the protocol type's own fields this implementation reads (user
     /// ruling 122); the gateway refuses every other one before dispatch. An entry that ends in
     /// `*` takes every key that starts with what precedes it (the bracketed fields of a form).
@@ -846,6 +852,17 @@ impl CompatAdapter {
             Some(native) => Ok(Some(*native)),
             None => Err(self.unserved_error(service)),
         }
+    }
+
+    fn billed_size(
+        &self,
+        service: SpecService,
+        size: Option<&str>,
+    ) -> Result<Option<String>, UpstreamError> {
+        Ok(match self.native(service)? {
+            Some(native) => native.billed_size(size),
+            None => size.map(str::to_owned),
+        })
     }
 
     fn service_body<T: Serialize>(
@@ -1712,7 +1729,7 @@ impl ImagesProvider for CompatAdapter {
             request.model = model_of(env.d).into_owned();
             let streaming = request.stream == Some(true);
             let tier = ImageTier {
-                size: request.size.clone(),
+                size: self.billed_size(SpecService::ImagesGenerate, request.size.as_deref())?,
                 quality: request.quality.clone(),
                 input_images: None,
             };
@@ -1749,7 +1766,7 @@ impl ImagesProvider for CompatAdapter {
             fields.model = model_of(env.d).into_owned();
             let streaming = fields.stream == Some(true);
             let tier = ImageTier {
-                size: fields.size.clone(),
+                size: self.billed_size(SpecService::ImagesEdit, fields.size.as_deref())?,
                 quality: fields.quality.clone(),
                 input_images: u64::try_from(inputs).ok(),
             };

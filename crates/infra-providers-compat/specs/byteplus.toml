@@ -1,0 +1,118 @@
+# BytePlus ModelArk (the international site of Volcengine Ark). Evidence: https://ai.byteplus.com/ark/region:ap-southeast-1/docs/chat-api, https://ai.byteplus.com/ark/region:ap-southeast-1/docs/create-model-responses-api, https://ai.byteplus.com/ark/region:ap-southeast-1/docs/messages-api and https://ai.byteplus.com/ark/region:ap-southeast-1/docs/create-video-generation-task-api (checked 2026-12-30, doc, not recorded) for the host https://ark.ap-southeast.bytepluses.com/api/v3 (Johor), Bearer auth, chat at /chat/completions, Responses at /responses, Anthropic messages at /api/compatible/v1/messages below the host root with the key as x-api-key, and video tasks at /contents/generations/tasks. The vendor hook is volcengine's: chat and messages bodies pass it unchanged, the fields Ark may leave out of a Responses answer or stream event are filled in.
+# The chat output cap is max_completion_tokens, so the client's max_tokens is renamed to it; the Responses cap is max_output_tokens. The chat and Responses parameter lists are the documented fields the typed request carries: chat has no n and no seed; store is listed because the gateway always sends store = false; service_tier (the Flex and Fast tiers have no catalog price) and the Responses caching field (an explicit cache is billed apart from the tokens) are not listed, so they are refused before sending.
+# Cost bound (checked 2026-12-30): the chat page (https://ai.byteplus.com/ark/region:ap-southeast-1/docs/chat-api) says finish_reason "length" means "The model output is truncated because it reaches the model output limit", one reason being "The `max_completion_tokens` limit is triggered (length limit of chain-of-thought content + answer content)"; the Responses page (https://ai.byteplus.com/ark/region:ap-southeast-1/docs/create-model-responses-api) says max_output_tokens covers "the model answer and chain-of-thought content" and that output.status incomplete means "The message was not fully generated (for example, because the `max_output_tokens` limit was reached)". Both caps are therefore enforced with reasoning counted. The messages page (https://ai.byteplus.com/ark/region:ap-southeast-1/docs/messages-api) says max_tokens includes "the model answer and chain-of-thought content" but names no stop reason for reaching it, so messages are listed in output_cap_unenforced. Evidence table: docs/parity/cost_bound_evidence/gap-costmatrix-5.md.
+schema_version = 1
+id = "byteplus"
+display_name = "BytePlus ModelArk"
+family = "compat_quirks"
+quirks = "volcengine"
+trust = "builtin"
+
+[endpoint]
+base_url = "https://ark.ap-southeast.bytepluses.com/api/v3"
+base_url_override = "deployment"
+host_root_protocols = ["messages"]
+
+[endpoint.paths]
+chat = "/chat/completions"
+responses = "/responses"
+messages = "/api/compatible/v1/messages"
+videos = "/contents/generations/tasks"
+image_generations = "/images/generations"
+image_edits = "/images/generations"
+
+[auth]
+kind = "header"
+header = "Authorization"
+format = "Bearer {key}"
+
+[auth.messages]
+header = "x-api-key"
+static_headers = { "anthropic-version" = "2023-06-01" }
+
+[protocols.chat]
+stream = true
+stream_usage = "stream_options"
+
+[protocols.responses]
+stream = true
+
+# A Messages stream reports its usage unasked (https://ai.byteplus.com/ark/region:ap-southeast-1/docs/messages-api, checked 2026-12-31, doc, not recorded): the page lists `MessagesResponseStreamMessageStart.message.usage` ("Usage statistics for the current message") and `MessagesResponseStreamMessageDelta.usage` ("Usage information for the current delta"). In its streaming example message_start carries input_tokens 31, output_tokens 0 and cache_read_input_tokens 139, and message_delta the same input counts with output_tokens 30, so the later counts replace the earlier ones.
+[protocols.messages]
+stream = true
+stream_usage = "always"
+
+[params.chat]
+output_cap = "max_completion_tokens"
+supported = [
+  "max_completion_tokens", "temperature", "top_p", "stop", "stream", "stream_options", "tools", "tool_choice",
+  "parallel_tool_calls", "frequency_penalty", "presence_penalty", "logit_bias", "logprobs", "top_logprobs",
+  "response_format", "reasoning_effort", "prompt_cache_key",
+]
+renames = { max_tokens = "max_completion_tokens" }
+
+[params.chat.allowed_values]
+"thinking.type" = ["enabled", "disabled", "auto"]
+
+[params.chat.extra.thinking]
+type = "object"
+
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tools", "tool_choice", "max_tool_calls",
+  "temperature", "top_p", "stream", "store", "reasoning", "text", "include", "metadata", "prompt_cache_key",
+]
+
+[params.responses.allowed_values]
+"thinking.type" = ["enabled", "disabled", "auto"]
+
+[params.responses.extra.thinking]
+type = "object"
+
+[params.messages]
+supported = [
+  "stop_sequences", "stream", "temperature", "top_p", "thinking", "tools", "tool_choice", "output_config",
+]
+
+[usage]
+source = "upstream"
+mapping = "openai_chat"
+# Audio has its own price, and Ark counts it inside the input total; per the chat page (read 2026-12-31) cached_tokens covers cached input of every kind and audio_cached_tokens the audio among it. The Responses page says only that cached_tokens hit the cache, and is read the same way. The pages do not say whether audio_tokens includes the cached audio: it is read as included.
+extras = ["input_uncached", "cache_read", "audio_in", "cache_read_audio"]
+
+[errors]
+retry_after_headers = ["retry-after"]
+
+# No documented status proves the request did not run: nothing settles at zero on a status alone.
+[settlement]
+proven_zero = []
+
+[cost_bound]
+input = "context_window"
+output_cap_enforced = true
+output_cap_unenforced = ["messages"]
+default_output_cap = "catalog"
+image_input = "unbounded"
+tool_schema_overhead = "context_window"
+reasoning_in_cap = true
+server_tools = "unbounded"
+file_input = "unbounded"
+
+[capabilities]
+tools = true
+
+# Images (https://ai.byteplus.com/ark/region:ap-southeast-1/docs/image-generation-api, checked 2026-12-31, doc, not recorded): one image per request at {base}/images/generations; an edit is the same call with the uploaded images, 14 at most, as data URLs in `image`. The vendor adds a watermark unless the request says watermark = false. An image is billed at the pixel tier of the size asked for: up to 1.5K, up to 2K, and above.
+[services.images_generate]
+units = "count"
+native = "byteplus_images"
+
+[services.images_edit]
+units = "count"
+native = "byteplus_image_edit"
+
+# Video: the Ark task wire of the volcengine spec, created at {base}/contents/generations/tasks and polled at its id. The body is the prompt as the only text item, a whole number of seconds (4 when the request names none) and a tier (720p when the request names no size). A succeeded task bills the seconds it rendered at the tier it reports; a failed, cancelled or expired one carries no seconds and settles by the video job rules. A model without a catalog price is refused at admission.
+[services.video_create]
+units = "seconds"
+native = "volcengine_video"
+status_map = { succeeded = "completed", failed = "failed", cancelled = "cancelled", expired = "expired" }

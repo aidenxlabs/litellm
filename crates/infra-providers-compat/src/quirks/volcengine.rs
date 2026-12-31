@@ -15,12 +15,18 @@
 //!
 //! Optional fields the reference sets to `null` are left absent: the typed protocol reads absent
 //! and `null` alike. Chat and embeddings ([协调方按推荐裁定 2026-12-07：ruling 189], OpenAI shaped)
-//! pass unchanged; the hook covers every protocol the spec declares.
+//! and Anthropic messages pass unchanged; the hook covers every protocol of the specs that name it,
+//! `volcengine` and its international site `byteplus`.
+//!
+//! Ark counts audio inside the input total and inside `cached_tokens`; for a spec that lists the
+//! audio meters in `usage.extras` (`byteplus`) the hook takes it out of the text figures.
 
 use litellm_ports::provider::{Protocol, ProtocolSet};
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{Map, Number, Value};
 
-use super::{CompatQuirks, QuirkCx, QuirkError};
+use super::{CompatQuirks, QuirkCx, QuirkError, UsageExtras};
 
 const ID: &str = "volcengine";
 
@@ -51,6 +57,23 @@ const EVENT_INTEGERS: [(&str, &[(&str, u64)]); 12] = [
     ("error", &[("sequence_number", 0)]),
 ];
 
+/// The input side of a chat (`prompt_*`) or Responses (`input_*`) usage.
+#[derive(Deserialize)]
+struct InputUsage {
+    prompt_tokens: Option<u64>,
+    prompt_tokens_details: Option<InputDetails>,
+    input_tokens: Option<u64>,
+    input_tokens_details: Option<InputDetails>,
+}
+
+/// `cached_tokens` is the cached input of every kind, `audio_cached_tokens` the audio among it.
+#[derive(Deserialize)]
+struct InputDetails {
+    cached_tokens: Option<u64>,
+    audio_tokens: Option<u64>,
+    audio_cached_tokens: Option<u64>,
+}
+
 pub struct Volcengine;
 
 pub static VOLCENGINE: Volcengine = Volcengine;
@@ -64,6 +87,7 @@ impl CompatQuirks for Volcengine {
         ProtocolSet::EMPTY
             .with(Protocol::Chat)
             .with(Protocol::Responses)
+            .with(Protocol::Messages)
             .with(Protocol::Embeddings)
     }
 
@@ -99,6 +123,50 @@ impl CompatQuirks for Volcengine {
             }
         }
         Ok(())
+    }
+
+    /// The four input meters of an answer with audio, each token in exactly one of them. Counts
+    /// that contradict each other are refused.
+    fn usage_extras(&self, raw: &RawValue) -> Result<UsageExtras, QuirkError> {
+        let usage: InputUsage = serde_json::from_str(raw.get()).map_err(|_| QuirkError {
+            quirk: ID,
+            reason: "the input usage does not hold token counts".to_owned(),
+        })?;
+        let (total, details) = match (usage.prompt_tokens_details, usage.input_tokens_details) {
+            (Some(details), _) => (usage.prompt_tokens, details),
+            (None, Some(details)) => (usage.input_tokens, details),
+            (None, None) => return Ok(UsageExtras::default()),
+        };
+        let cached = details.cached_tokens.unwrap_or_default();
+        let audio = details.audio_tokens.unwrap_or_default();
+        let audio_cached = details.audio_cached_tokens.unwrap_or_default();
+        if audio == 0 && audio_cached == 0 {
+            return Ok(UsageExtras::default());
+        }
+        let split = || {
+            let audio_in = audio.checked_sub(audio_cached)?;
+            let cache_read = cached.checked_sub(audio_cached)?;
+            let input_uncached = total?.checked_sub(cached)?.checked_sub(audio_in)?;
+            Some([
+                ("input_uncached", input_uncached),
+                ("cache_read", cache_read),
+                ("audio_in", audio_in),
+                ("cache_read_audio", audio_cached),
+            ])
+        };
+        let meters = split().ok_or_else(|| QuirkError {
+            quirk: ID,
+            reason: format!(
+                "the audio counts contradict the input: total {total:?}, cached {cached}, \
+                 audio {audio}, cached audio {audio_cached}"
+            ),
+        })?;
+        Ok(UsageExtras {
+            counts: meters
+                .into_iter()
+                .map(|(meter, count)| (meter.to_owned(), count))
+                .collect(),
+        })
     }
 }
 

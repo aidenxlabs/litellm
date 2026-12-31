@@ -4,19 +4,23 @@ use std::sync::{Arc, OnceLock};
 use bytes::Bytes;
 use litellm_app::providers::attestation::alert_breached_attestations;
 use litellm_domain::alerting::AlertType;
-use litellm_domain::cost::bound::{Unboundable, UpperBound, apply_estimate_margin};
+use litellm_domain::cost::bound::{
+    PRICE_MISSING, Unboundable, UpperBound, apply_estimate_margin, exceeds,
+};
 use litellm_domain::cost::catalog::{CatalogDocument, CatalogEntry, parse_document};
-use litellm_domain::cost::meter::{Meter, OutputUnit};
+use litellm_domain::cost::meter::{CacheReadMode, InputUnit, Meter, OutputUnit, TokenKind};
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::ids::{CatalogVersionId, DeploymentId, ModelGroupId};
 use litellm_domain::money::Quantity;
 use litellm_domain::router::policy::{DeploymentParams, Endpoint, UnsupportedPolicy};
+use litellm_domain::usage::Usage;
+use litellm_infra_providers_compat::BUILTIN_SPECS;
 use litellm_infra_providers_compat::appended::AppendedSpecs;
 use litellm_infra_providers_compat::bound::{CapTrust, SpecCostBound};
 use litellm_infra_providers_compat::params::{
     ContentRefused, ParamReport, apply, apply_content, to_upstream_json,
 };
-use litellm_infra_providers_compat::quirks::{CompatQuirks, QuirkRegistry};
+use litellm_infra_providers_compat::quirks::{CompatQuirks, QuirkRegistry, builtin_registry};
 use litellm_infra_providers_compat::spec::{
     BaseUrlMissing, ContentMode, KnownIds, OverrideRefused, ProviderSpec, RuleOverlap, SpecError,
     SpecProtocol, ValidatedSpec, spec_hash,
@@ -653,7 +657,7 @@ fn catalog() -> &'static CatalogDocument {
     })
 }
 
-fn entry_of(model: &str) -> Option<Arc<CatalogEntry>> {
+pub(super) fn entry_of(model: &str) -> Option<Arc<CatalogEntry>> {
     catalog().entry(model).cloned().map(Arc::new)
 }
 
@@ -1524,6 +1528,197 @@ fn function_call_output_files_and_unreadable_content_fail_closed() {
             reason: "unreadable_content",
         })
     );
+}
+
+/// Two BytePlus models of the catalog, one with an audio price and one without. Above 128K input
+/// tokens every rate of theirs doubles.
+pub(super) const ARK_AUDIO_PRICED: &str = "byteplus/seed-2-0-lite-260428";
+const ARK_AUDIO_UNPRICED: &str = "byteplus/seed-2-0-pro-260328";
+const AUDIO_INPUT: Meter = Meter::Input(InputUnit::Token(TokenKind::Audio));
+const CACHED_AUDIO: Meter = Meter::CacheRead {
+    kind: TokenKind::Audio,
+    mode: CacheReadMode::Implicit,
+};
+
+/// The bound of the built-in `byteplus` spec, or of the same spec without its `extras` line.
+fn byteplus_bound(meters_audio: bool) -> SpecCostBound {
+    let (_, text) = BUILTIN_SPECS
+        .iter()
+        .find(|(id, _)| *id == "byteplus")
+        .unwrap();
+    let text: String = text
+        .lines()
+        .filter(|line| meters_audio || !line.starts_with("extras = "))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let spec = validate(
+        ProviderSpec::from_toml(&text).unwrap(),
+        &KnownIds::default(),
+        TOKENIZERS,
+        builtin_registry(),
+    )
+    .unwrap();
+    SpecCostBound::new(
+        Arc::new(spec),
+        Arc::new(RealCatalog),
+        Arc::new(FixedClock),
+        100,
+    )
+}
+
+fn ark(model: &'static str, body: Option<FrozenBody>) -> Frozen {
+    Frozen {
+        model,
+        body,
+        ..Frozen::default()
+    }
+}
+
+/// A chat, a Responses request and a tool result, each with one content part of audio.
+fn audio_bodies() -> [Option<FrozenBody>; 3] {
+    [
+        chat_body(
+            r#"{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"x"},{"type":"input_audio","input_audio":{"data":"QQ==","format":"wav"}}]}]}"#,
+        ),
+        responses_body(
+            r#"{"model":"m","input":[{"role":"user","content":[{"type":"input_audio","audio_url":"data:audio/wav;base64,QQ=="}]}]}"#,
+        ),
+        responses_body(
+            r#"{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":[{"type":"input_audio","audio_url":"data:audio/wav;base64,QQ=="}]}]}"#,
+        ),
+    ]
+}
+
+fn video_bodies() -> [Option<FrozenBody>; 2] {
+    [
+        chat_body(
+            r#"{"model":"m","messages":[{"role":"user","content":[{"type":"video_url","video_url":{"url":"https://v.example.test/a.mp4"}}]}]}"#,
+        ),
+        responses_body(
+            r#"{"model":"m","input":[{"role":"user","content":[{"type":"input_video","video_url":"https://v.example.test/a.mp4"}]}]}"#,
+        ),
+    ]
+}
+
+/// Bodies without audio or video; the last ones only name the part type in their text.
+fn text_bodies() -> [Option<FrozenBody>; 4] {
+    [
+        chat_body(r#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#),
+        responses_body(r#"{"model":"m","input":"hi"}"#),
+        chat_body(
+            r#"{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"input_audio"}]}]}"#,
+        ),
+        responses_body(r#"{"model":"m","input":"{\"type\":\"input_audio\"}"}"#),
+    ]
+}
+
+/// What a bound reserves, without the price version, which every call of `bound_by` makes anew.
+fn reserved(bound: UpperBound) -> (Decimal, BTreeMap<Meter, Quantity>) {
+    (bound.amount.amount(), bound.units)
+}
+
+#[test]
+fn a_request_with_audio_is_bound_for_audio_too() {
+    let bound = byteplus_bound(true);
+    let window = 224_000;
+    let answers = [
+        Usage {
+            input_uncached: 100,
+            cache_read: 100,
+            audio_in: 800,
+            cache_read_audio: 200,
+            output_text: 13,
+            output_reasoning: 7,
+            requests: 1,
+            ..Usage::default()
+        },
+        Usage {
+            audio_in: window,
+            output_text: 65_536,
+            requests: 1,
+            ..Usage::default()
+        },
+        Usage {
+            cache_read_audio: window,
+            requests: 1,
+            ..Usage::default()
+        },
+    ];
+    for body in audio_bodies() {
+        let bound = bound_by(&bound, ark(ARK_AUDIO_PRICED, body)).unwrap();
+        for meter in [Meter::TEXT_INPUT, AUDIO_INPUT, CACHED_AUDIO] {
+            assert_eq!(
+                bound.units.get(&meter),
+                Some(&Quantity::from_u64(window)),
+                "{meter:?}"
+            );
+        }
+        for usage in &answers {
+            assert_eq!(exceeds(&bound, usage), [], "{usage:?}");
+        }
+        // 224K input at 0.50 + 7.50 + 1.50 and 65536 output at 4.00 a million: the band above 128K.
+        assert_eq!(bound.amount.amount(), Decimal::new(2_390_144, 6));
+    }
+}
+
+#[test]
+fn a_video_is_bound_for_audio_only_on_a_model_with_an_audio_price() {
+    let bound = byteplus_bound(true);
+    let [text, ..] = text_bodies();
+    let unpriced = reserved(bound_by(&bound, ark(ARK_AUDIO_UNPRICED, text)).unwrap());
+    for body in video_bodies() {
+        let priced = bound_by(&bound, ark(ARK_AUDIO_PRICED, body.clone())).unwrap();
+        assert_eq!(
+            priced.units.get(&AUDIO_INPUT),
+            Some(&Quantity::from_u64(224_000))
+        );
+        let video = bound_by(&bound, ark(ARK_AUDIO_UNPRICED, body)).unwrap();
+        assert_eq!(reserved(video), unpriced);
+    }
+}
+
+#[test]
+fn audio_on_a_model_without_an_audio_price_is_refused_as_unpriced() {
+    let bound = byteplus_bound(true);
+    let unpriced = Unboundable {
+        unit: "input_audio_tokens",
+        reason: PRICE_MISSING,
+    };
+    for body in audio_bodies() {
+        assert_eq!(
+            bound_by(&bound, ark(ARK_AUDIO_UNPRICED, body)),
+            Err(unpriced)
+        );
+    }
+    let softer = [
+        r#"{"model":"m","tools":[{"type":"web_search"}],"input":[{"role":"user","content":[{"type":"input_audio","audio_url":"u"}]}]}"#,
+        r#"{"model":"m","previous_response_id":"resp_1","input":[{"role":"user","content":[{"type":"input_audio","audio_url":"u"}]}]}"#,
+    ];
+    for body in softer {
+        assert_eq!(
+            bound_by(&bound, ark(ARK_AUDIO_UNPRICED, responses_body(body))),
+            Err(unpriced),
+            "a refusal under a hard budget only does not hide the missing price: {body}"
+        );
+    }
+}
+
+#[test]
+fn only_audio_on_a_spec_that_meters_it_changes_the_bound() {
+    let (metering, plain) = (byteplus_bound(true), byteplus_bound(false));
+    for model in [ARK_AUDIO_PRICED, ARK_AUDIO_UNPRICED] {
+        let [text, ..] = text_bodies();
+        let expected = reserved(bound_by(&plain, ark(model, text)).unwrap());
+        assert!(!expected.1.contains_key(&AUDIO_INPUT));
+        for body in text_bodies() {
+            let bound = bound_by(&metering, ark(model, body)).unwrap();
+            assert_eq!(reserved(bound), expected, "{model}");
+        }
+        for body in audio_bodies().into_iter().chain(video_bodies()) {
+            let bound = bound_by(&plain, ark(model, body)).unwrap();
+            assert_eq!(reserved(bound), expected, "{model}");
+        }
+    }
 }
 
 const WITH_CONTENT: (&str, &str) = (
