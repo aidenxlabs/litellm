@@ -1,11 +1,14 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { Me } from '../../api/client';
 import { runtime } from '../../api/request';
 import { renderApp, strictI18n } from '../../test/harness';
 import { id, several } from '../specs/helpers';
+import { AddressInput } from './Panels';
+import type { Provider } from './ProviderPicker';
 import { bodyOf, documentOf, fieldsIn, prefill, rowBody } from './write';
 
 const ORG = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
@@ -843,7 +846,7 @@ describe('kit forms, gates and spend filters', () => {
 
 const offer = (kind: string, rest: object = {}) => ({ kind, access_token: false, choices: {}, ...rest });
 /** A provider as the gateway describes it: one that takes a key and has no parameters, but for the `rest`. */
-const providerOf = (id: string, display_name: string, rest: object = {}) => ({
+const providerOf = (id: string, display_name: string, rest: object = {}): Provider => ({
   id,
   display_name,
   base_url: null,
@@ -851,6 +854,8 @@ const providerOf = (id: string, display_name: string, rest: object = {}) => ({
   credentials: [offer('api_key')],
   deployment_fields: [],
   caller_credential: 'deployment',
+  regions: [],
+  retirement: null,
   ...rest,
 });
 
@@ -863,7 +868,7 @@ const PROVIDERS = [
 ];
 
 /** Answers `path` with what `reply` makes, and everything else as before. */
-function answer(path: string, reply: () => Response) {
+function answer(path: string, reply: () => Response | Promise<Response>) {
   const prev = runtime.fetch;
   runtime.fetch = async (input, init) => {
     const rest = await prev(input, init);
@@ -1267,13 +1272,12 @@ describe('the address of a deployment', () => {
   it('is asked for where a provider has none that everybody calls', async () => {
     const user = userEvent.setup();
     const form = await openForm(user);
-    await choose(user, form, /^OpenAI/);
-    expect(form.queryByText(/has no address/)).toBeNull();
     await choose(user, form, /^Azure OpenAI/);
     const address = form.getByRole('textbox', { name: 'Address' });
     expect(address).toHaveValue('');
     expect(address).toBeRequired();
-    expect(address).toHaveAccessibleDescription('Azure OpenAI has no address that everybody calls: enter your own.');
+    // What its address looks like is all that is said: each provider has a text of its own for it.
+    expect(address).toHaveAccessibleDescription(/^Format: https:\/\/<resource>\.openai\.azure\.com/);
   });
 
   it('can be a Kubernetes service, of which only what is filled in is sent', async () => {
@@ -1346,6 +1350,915 @@ describe('the address of a deployment', () => {
     await user.click(form.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(saved()).toEqual([{ provider: 'openai', endpoint: { kind: 'url', base_url: 'https://api.openai.com/v1' } }]));
   });
+
+  describe('that is an official one', () => {
+    const OFFICIAL = [
+      ...PROVIDERS,
+      providerOf('azure_ai', 'Azure AI Foundry', {
+        regions: [{ id: 'resource', name: 'Foundry resource', base_url: 'https://{resource}.services.ai.azure.com' }],
+      }),
+      providerOf('bedrock_mantle', 'Amazon Bedrock Mantle', {
+        regions: [
+          { id: 'v1', name: 'Most models', base_url: 'https://bedrock-mantle.{region}.api.aws/v1' },
+          { id: 'openai-v1', name: 'OpenAI models', base_url: 'https://bedrock-mantle.{region}.api.aws/openai/v1' },
+        ],
+      }),
+      providerOf('soniox', 'Soniox', {
+        // The gateway writes a slash after an address without a path.
+        base_url: 'https://api.soniox.com/',
+        regions: [
+          { id: 'us', name: 'United States', base_url: 'https://api.soniox.com' },
+          { id: 'eu', name: 'European Union', base_url: 'https://api.eu.soniox.com' },
+        ],
+      }),
+    ];
+    const FOUNDRY = 'https://{resource}.services.ai.azure.com';
+
+    beforeEach(() => answer('/admin/v1/meta/providers', () => json({ providers: OFFICIAL })));
+
+    const official = (form: Form) => form.getByRole('combobox', { name: 'Official address' });
+    const address = (form: Form) => form.getByRole('textbox', { name: 'Address' });
+
+    it('is chosen from a list, and told by what the address is', async () => {
+      const user = userEvent.setup();
+      const form = await openForm(user);
+      await choose(user, form, /^OpenAI/);
+      expect(form.queryByRole('combobox', { name: 'Official address' })).toBeNull();
+
+      await choose(user, form, /^Soniox/);
+      expect(within(official(form)).getAllByRole('option').map((option) => option.textContent)).toEqual([
+        'United States · us',
+        'European Union · eu',
+        'Custom address',
+      ]);
+      expect(address(form)).toHaveValue('https://api.soniox.com/');
+      expect(official(form)).toHaveDisplayValue('United States · us');
+
+      await user.selectOptions(official(form), 'European Union · eu');
+      expect(address(form)).toHaveValue('https://api.eu.soniox.com');
+      await user.clear(address(form));
+      await user.type(address(form), 'https://proxy.example');
+      expect(official(form)).toHaveDisplayValue('Custom address');
+      await user.clear(address(form));
+      await user.type(address(form), 'https://API.soniox.com');
+      expect(official(form)).toHaveDisplayValue('United States · us');
+
+      await user.selectOptions(official(form), 'Custom address');
+      expect(address(form)).toHaveValue('');
+      expect(official(form)).toHaveDisplayValue('Custom address');
+
+      await user.selectOptions(form.getByLabelText('Address type'), 'Kubernetes service');
+      expect(form.queryByRole('combobox', { name: 'Official address' })).toBeNull();
+    });
+
+    it('is asked for the part that differs between customers, and again after another is chosen', async () => {
+      const user = userEvent.setup();
+      const form = await openForm(user);
+      await choose(user, form, /^Amazon Bedrock Mantle/);
+      expect(official(form)).toHaveDisplayValue('Custom address');
+      expect(form.queryByRole('textbox', { name: 'Region in the address' })).toBeNull();
+
+      await user.selectOptions(official(form), 'Most models · v1');
+      const region = form.getByRole('textbox', { name: 'Region in the address' });
+      expect(region).toBeRequired();
+      expect(region).toHaveValue('');
+      expect(region).toHaveAttribute('aria-invalid', 'false');
+      expect(address(form)).toHaveValue('https://bedrock-mantle.{region}.api.aws/v1');
+      await user.type(region, 'us-east-1');
+      expect(address(form)).toHaveValue('https://bedrock-mantle.us-east-1.api.aws/v1');
+
+      await user.selectOptions(official(form), 'OpenAI models · openai-v1');
+      expect(form.getByRole('textbox', { name: 'Region in the address' })).toHaveValue('');
+      expect(address(form)).toHaveValue('https://bedrock-mantle.{region}.api.aws/openai/v1');
+
+      // Written by hand it is the same.
+      await user.clear(address(form));
+      await user.type(address(form), 'https://bedrock-mantle.eu-west-1.api.aws/v1');
+      expect(official(form)).toHaveDisplayValue('Most models · v1');
+      expect(form.getByRole('textbox', { name: 'Region in the address' })).toHaveValue('eu-west-1');
+    });
+
+    it('is not made of a whole host that was pasted for one part', async () => {
+      const user = userEvent.setup();
+      const form = await openForm(user);
+      await choose(user, form, /^Azure AI Foundry/);
+      await fillRest(user, form);
+      await user.selectOptions(official(form), 'Foundry resource · resource');
+      const resource = form.getByRole('textbox', { name: 'Resource name' });
+      await user.click(resource);
+      await user.paste('contoso.services.ai.azure.com');
+      expect(resource).toHaveValue('contoso.services.ai.azure.com');
+      expect(resource).toHaveAttribute('aria-invalid', 'true');
+      expect(resource).toHaveAccessibleDescription(/^Enter only this part/);
+      expect(form.getByRole('alert')).toHaveTextContent('Resource name is not valid.');
+      expect(address(form)).toHaveValue(FOUNDRY);
+      await user.click(form.getByRole('button', { name: 'Create' }));
+      expect(sentTo('POST', DEPLOYMENTS)).toEqual([]);
+      expect(form.getAllByRole('alert')).toHaveLength(1);
+
+      await user.clear(resource);
+      await user.type(resource, 'contoso');
+      expect(form.queryByRole('alert')).toBeNull();
+      await user.click(form.getByRole('button', { name: 'Create' }));
+      await waitFor(() =>
+        expect(sentTo('POST', DEPLOYMENTS)).toEqual([
+          { group_id: GROUP, provider: 'azure_ai', endpoint: { kind: 'url', base_url: 'https://contoso.services.ai.azure.com' }, upstream_model: 'gpt-5' },
+        ]),
+      );
+    });
+
+    /** Sends the form past the check of the browser, which stops at a required field that is empty. */
+    const send = (name: string) => fireEvent.submit(screen.getByRole('form', { name }));
+
+    async function expectMissing(form: Form) {
+      await waitFor(() => expect(form.getByRole('textbox', { name: 'Resource name' })).toHaveAttribute('aria-invalid', 'true'));
+      expect(form.getAllByRole('alert').map((alert) => alert.textContent)).toEqual(['Resource name is not valid.']);
+      expect(address(form)).toHaveAttribute('aria-invalid', 'false');
+    }
+
+    it('is not sent with a part that is missing: not of a new deployment', async () => {
+      const user = userEvent.setup();
+      const form = await openForm(user);
+      await choose(user, form, /^Azure AI Foundry/);
+      await fillRest(user, form);
+      await user.selectOptions(official(form), 'Foundry resource · resource');
+      send('Create');
+      await expectMissing(form);
+      expect(sentTo('POST', DEPLOYMENTS)).toEqual([]);
+    });
+
+    it('is not sent with a part that is missing: not of a test before it is saved', async () => {
+      const user = userEvent.setup();
+      renderApp('/models-and-endpoints?section=test_connection');
+      const form = within(await screen.findByRole('form', { name: 'Test a draft' }));
+      await choose(user, form, /^Azure AI Foundry/);
+      await user.selectOptions(official(form), 'Foundry resource · resource');
+      send('Test a draft');
+      await expectMissing(form);
+      expect(sentTo('POST', `${DEPLOYMENTS}:test-connection`)).toEqual([]);
+      await user.type(form.getByRole('textbox', { name: 'Resource name' }), 'contoso');
+      send('Test a draft');
+      await waitFor(() =>
+        expect(sentTo('POST', `${DEPLOYMENTS}:test-connection`)).toEqual([
+          { provider: 'azure_ai', endpoint: { kind: 'url', base_url: 'https://contoso.services.ai.azure.com' } },
+        ]),
+      );
+    });
+
+    it('is not sent with a part that is missing: not of a deployment that is there, which shows its own', async () => {
+      const stored = { ...held, provider: 'azure_ai', endpoint: { kind: 'url', base_url: 'https://contoso.services.ai.azure.com/' } };
+      answer(DEPLOYMENTS, () => json({ items: [stored], next_cursor: null }));
+      answer(`${DEPLOYMENTS}/${DEPLOYMENT}`, () => {
+        const reply = json(stored);
+        reply.headers.set('etag', '"3"');
+        return reply;
+      });
+      const user = userEvent.setup();
+      const form = await openRow(user);
+      await waitFor(() => expect(official(form)).toHaveDisplayValue('Foundry resource · resource'));
+      expect(form.getByRole('textbox', { name: 'Resource name' })).toHaveValue('contoso');
+      await user.clear(form.getByRole('textbox', { name: 'Resource name' }));
+      send('Save changes');
+      await expectMissing(form);
+      expect(saved()).toEqual([]);
+      await user.type(form.getByRole('textbox', { name: 'Resource name' }), 'fabrikam');
+      await user.click(form.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(saved()).toEqual([{ endpoint: { kind: 'url', base_url: 'https://fabrikam.services.ai.azure.com' } }]));
+    });
+  });
+});
+
+describe('the address of a deployment and its credential', () => {
+  const DEPLOYMENTS = '/admin/v1/deployments';
+  const CREDENTIALS = '/admin/v1/credentials';
+  const GROUP = '01ARZ3NDEKTSV4RRFFQ69G5FC1';
+  const DEPLOYMENT = '01ARZ3NDEKTSV4RRFFQ69G5FC2';
+  const PAGE = '/models-and-endpoints?section=group_and_deployment_crud_enable_disable';
+  const param = (name: string, need: string) => ({ name, input: 'text', options: [], need });
+  const LISTED = [
+    ...PROVIDERS,
+    providerOf('azure_ai', 'Azure AI Foundry', {
+      aliases: ['foundry_alias'],
+      credentials: [offer('azure_api_key'), offer('azure_client_secret')],
+      regions: [{ id: 'resource', name: 'Foundry resource', base_url: 'https://{resource}.services.ai.azure.com' }],
+    }),
+    providerOf('bedrock', 'Amazon Bedrock', {
+      credentials: [offer('aws')],
+      deployment_fields: [param('region', 'conditional')],
+      regions: [{ id: 'regional', name: 'Regional', base_url: 'https://bedrock-runtime.{region}.amazonaws.com' }],
+    }),
+    providerOf('vertex_ai', 'Google Vertex AI', {
+      credentials: [offer('gcp_service_account')],
+      deployment_fields: [param('project', 'required'), param('location', 'required')],
+      regions: [
+        { id: 'global', name: 'Global', base_url: 'https://aiplatform.googleapis.com' },
+        { id: 'us', name: 'United States', base_url: 'https://aiplatform.us.rep.googleapis.com' },
+        { id: 'eu', name: 'European Union', base_url: 'https://aiplatform.eu.rep.googleapis.com' },
+        { id: 'regional', name: 'Any other', base_url: 'https://{location}-aiplatform.googleapis.com' },
+      ],
+    }),
+  ];
+  const bedrock = (region: string) => `https://bedrock-runtime.${region}.amazonaws.com`;
+
+  // The gateway writes a slash after an address without a path.
+  const credential = (at: number, name: string, allowed_provider: string | null, base_url: string | null) => ({
+    id: `01ARZ3NDEKTSV4RRFFQ69G5FD${at}`,
+    name,
+    kind: 'azure_api_key',
+    allowed_provider,
+    base_url,
+    version: 1,
+  });
+  const CONTOSO = credential(1, 'contoso', 'azure_ai', 'https://contoso.services.ai.azure.com/');
+  const FABRIKAM = credential(2, 'fabrikam', 'foundry_alias', 'https://fabrikam.services.ai.azure.com/');
+  const BARE = credential(3, 'bare', 'azure_ai', null);
+  const EAST = { ...credential(4, 'east', 'bedrock', `${bedrock('us-east-1')}/`), kind: 'aws' };
+  const LOOSE = { ...credential(5, 'loose', null, null), kind: 'api_key' };
+  const PROXY = { ...credential(6, 'proxy', 'openai', 'https://proxy.example/v1'), kind: 'api_key' };
+  const ALL = [CONTOSO, FABRIKAM, BARE, EAST, LOOSE, PROXY];
+
+  /** What the gateway holds of the deployment that is there. */
+  let stored: Record<string, unknown>;
+
+  beforeEach(() => {
+    stored = {
+      id: DEPLOYMENT,
+      model_group_id: GROUP,
+      provider: 'azure_ai',
+      upstream_model: 'gpt-5',
+      endpoint: { kind: 'url', base_url: FABRIKAM.base_url },
+      credential_id: FABRIKAM.id,
+      state: 'enabled',
+      weight: 1,
+      tags: [],
+      version: 3,
+    };
+    caller.permissions = [...(caller.permissions ?? []), 'models:write'];
+    answer('/admin/v1/meta/providers', () => json({ providers: LISTED }));
+    answer('/admin/v1/model-groups', () => json({ items: [{ id: GROUP, name: 'chat', kind: 'exact', version: 1 }], next_cursor: null }));
+    answer(CREDENTIALS, () => json({ items: ALL, next_cursor: null }));
+    for (const one of ALL) answer(`${CREDENTIALS}/${one.id}`, () => json(one));
+    answer(DEPLOYMENTS, () => json({ items: [stored], next_cursor: null }));
+    answer(`${DEPLOYMENTS}/${DEPLOYMENT}`, () => {
+      const reply = json(stored);
+      reply.headers.set('etag', '"3"');
+      return reply;
+    });
+  });
+
+  type User = ReturnType<typeof userEvent.setup>;
+
+  async function openForm(user: User) {
+    renderApp(PAGE);
+    const buttons = await screen.findAllByRole('button', { name: 'Create' });
+    await user.click(buttons.at(-1) as HTMLElement);
+    return within(screen.getByRole('form', { name: 'Create' }));
+  }
+  type Form = Awaited<ReturnType<typeof openForm>>;
+  async function openRow(user: User) {
+    renderApp(PAGE);
+    await user.click(await screen.findByRole('button', { name: `Details ${DEPLOYMENT}` }));
+    const form = within(await screen.findByRole('form', { name: 'Save changes' }));
+    await form.findByRole('combobox', { name: 'Official address' });
+    return form;
+  }
+
+  async function provide(user: User, form: Form, name: RegExp) {
+    const field = await form.findByRole('combobox', { name: 'Provider' });
+    await user.clear(field);
+    await user.click(field);
+    await user.click(await screen.findByRole('option', { name }));
+  }
+  const credentialOf = (form: Form) => form.getByRole('combobox', { name: 'Credential (optional)' });
+  async function choose(user: User, form: Form, { name }: { name: string }) {
+    await user.click(credentialOf(form));
+    await user.click(await screen.findByRole('option', { name: new RegExp(`^${name}`) }));
+  }
+  async function fillRest(user: User, form: Form) {
+    await user.click(form.getByLabelText('Model group'));
+    await user.click(await screen.findByRole('option', { name: /^chat/ }));
+    await user.type(form.getByLabelText('Upstream model'), 'gpt-5');
+  }
+  const address = (form: Form) => form.getByRole('textbox', { name: 'Address' });
+  const region = (form: Form) => form.getByRole('textbox', { name: 'Provider region' });
+  const official = (form: Form) => form.getByRole('combobox', { name: 'Official address' });
+  const says = (form: Form, text: string | RegExp) => waitFor(() => expect(form.getByRole('status')).toHaveTextContent(text));
+  const read = ({ id: of }: { id: string }) => sentTo('GET', `${CREDENTIALS}/${of}`).length;
+  const created = () => sentTo('POST', DEPLOYMENTS);
+  const saved = () => sentTo('PATCH', `${DEPLOYMENTS}/${DEPLOYMENT}`);
+  const accept = (form: Form) => form.getByRole('button', { name: 'Use the address of the credential' });
+  async function retype(user: User, box: HTMLElement, text: string) {
+    await user.clear(box);
+    if (text !== '') await user.type(box, text);
+  }
+
+  /** Answers for `of` once it is told to. */
+  function hold({ id: of }: { id: string }) {
+    const waiting: ((reply: Response) => void)[] = [];
+    answer(`${CREDENTIALS}/${of}`, () => new Promise<Response>((resolve) => waiting.push(resolve)));
+    return (reply: Response) => waiting.splice(0).forEach((resolve) => resolve(reply));
+  }
+
+  it('comes with the credential, and says so', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await provide(user, form, /^Azure AI Foundry/);
+    expect(form.queryByRole('status')).toBeNull();
+    await choose(user, form, CONTOSO);
+    await says(form, 'From the credential contoso.');
+    expect(address(form)).toHaveValue('https://contoso.services.ai.azure.com/');
+    expect(form.getByRole('textbox', { name: 'Resource name' })).toHaveValue('contoso');
+    expect(form.queryByRole('button', { name: /address of the credential/ })).toBeNull();
+    expect(read(CONTOSO)).toBe(1);
+
+    await fillRest(user, form);
+    await user.click(form.getByRole('button', { name: 'Create' }));
+    await waitFor(() =>
+      expect(created()).toEqual([
+        {
+          group_id: GROUP,
+          provider: 'azure_ai',
+          endpoint: { kind: 'url', base_url: 'https://contoso.services.ai.azure.com/' },
+          upstream_model: 'gpt-5',
+          credential_id: CONTOSO.id,
+        },
+      ]),
+    );
+  });
+
+  it('comes with a credential that was chosen before the provider, and that has another name of it', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await choose(user, form, FABRIKAM);
+    expect(address(form)).toHaveValue('');
+    await provide(user, form, /^Azure AI Foundry/);
+    await says(form, 'From the credential fabrikam.');
+    expect(address(form)).toHaveValue('https://fabrikam.services.ai.azure.com/');
+  });
+
+  it.each<[string, (user: User) => Promise<Form>]>([
+    [
+      'a new one',
+      async (user) => {
+        const form = await openForm(user);
+        await choose(user, form, FABRIKAM);
+        return form;
+      },
+    ],
+    [
+      'one that is there',
+      async (user) => {
+        const form = await openRow(user);
+        await user.clear(form.getByRole('combobox', { name: 'Provider' }));
+        return form;
+      },
+    ],
+  ])('is not said to be unread while the provider of %s is typed', async (_, open) => {
+    const user = userEvent.setup();
+    const form = await open(user);
+    await waitFor(() => expect(read(FABRIKAM)).toBe(1));
+    await waitFor(() => expect(form.queryByText(/^Reading the address/)).toBeNull());
+    for (const letter of 'azu') {
+      await user.type(form.getByRole('combobox', { name: 'Provider' }), letter);
+      expect(form.queryByText(/could not be read/)).toBeNull();
+    }
+    await user.click(await screen.findByRole('option', { name: /^Azure AI Foundry/ }));
+    await waitFor(() => expect(address(form)).toHaveValue('https://fabrikam.services.ai.azure.com/'));
+    expect(form.queryByText(/could not be read/)).toBeNull();
+    expect(read(FABRIKAM)).toBe(1);
+  });
+
+  it('goes with the next credential, and is the one of the provider again without one', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await provide(user, form, /^Azure AI Foundry/);
+    await choose(user, form, CONTOSO);
+    await says(form, 'contoso');
+    await choose(user, form, FABRIKAM);
+    await says(form, 'From the credential fabrikam.');
+    expect(address(form)).toHaveValue('https://fabrikam.services.ai.azure.com/');
+    await choose(user, form, BARE);
+    await waitFor(() => expect(address(form)).toHaveValue(''));
+    expect(form.queryByRole('status')).toBeNull();
+
+    // A provider that everybody calls at one address has that one again.
+    await provide(user, form, /^OpenAI/);
+    await choose(user, form, PROXY);
+    await says(form, 'From the credential proxy.');
+    await choose(user, form, LOOSE);
+    await waitFor(() => expect(address(form)).toHaveValue('https://api.openai.com/v1'));
+    await choose(user, form, PROXY);
+    await says(form, 'From the credential proxy.');
+    await user.clear(credentialOf(form));
+    expect(address(form)).toHaveValue('https://api.openai.com/v1');
+    await choose(user, form, PROXY);
+    await says(form, 'From the credential proxy.');
+    await provide(user, form, /^Anthropic/);
+    await waitFor(() => expect(form.queryByRole('status')).toBeNull());
+    expect(address(form)).toHaveValue('https://api.anthropic.com');
+  });
+
+  it('is left as it was written, and changed where the reader says so', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await provide(user, form, /^Azure AI Foundry/);
+    await user.type(address(form), 'https://fabrikam.services.ai.azure.com');
+    await choose(user, form, CONTOSO);
+    await says(form, 'The address of the credential contoso is https://contoso.services.ai.azure.com/, not the one here.');
+    expect(address(form)).toHaveValue('https://fabrikam.services.ai.azure.com');
+    // The same one again changes nothing.
+    await choose(user, form, CONTOSO);
+    expect(read(CONTOSO)).toBe(1);
+    // What the button takes is said with it.
+    expect(accept(form)).toHaveAccessibleDescription(/^The address of the credential contoso is https:\/\/contoso/);
+    await user.click(accept(form));
+    expect(address(form)).toHaveValue('https://contoso.services.ai.azure.com/');
+    expect(form.getByRole('status')).toHaveTextContent('From the credential contoso.');
+    // The button is gone, and what it did has the focus.
+    expect(form.queryByRole('button', { name: 'Use the address of the credential' })).toBeNull();
+    expect(form.getByRole('status')).toHaveFocus();
+  });
+
+  it('is the one of the credential that was chosen last, whichever answer comes first', async () => {
+    const reply = hold(CONTOSO);
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await provide(user, form, /^Azure AI Foundry/);
+    await choose(user, form, CONTOSO);
+    await says(form, 'Reading the address of the credential');
+    await choose(user, form, FABRIKAM);
+    await says(form, 'From the credential fabrikam.');
+    reply(json(CONTOSO));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(address(form)).toHaveValue('https://fabrikam.services.ai.azure.com/');
+    expect(form.getByRole('status')).toHaveTextContent('From the credential fabrikam.');
+  });
+
+  it('is not sent before the one of the credential is there', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await provide(user, form, /^Azure AI Foundry/);
+    await choose(user, form, FABRIKAM);
+    await says(form, 'fabrikam');
+    await fillRest(user, form);
+    const reply = hold(CONTOSO);
+    await choose(user, form, CONTOSO);
+    await says(form, 'Reading the address of the credential');
+    const create = form.getByRole<HTMLButtonElement>('button', { name: 'Create' });
+    expect(create).toBeDisabled();
+    // What the address is the moment the form can be sent again.
+    const sendable: string[] = [];
+    const place = form.getByRole<HTMLInputElement>('textbox', { name: 'Address' });
+    const watch = new MutationObserver(() => {
+      if (!create.disabled) sendable.push(place.value);
+    });
+    watch.observe(create, { attributes: true, attributeFilter: ['disabled'] });
+    reply(json(CONTOSO));
+    await waitFor(() => expect(create).toBeEnabled());
+    watch.disconnect();
+    expect(sendable).toEqual(['https://contoso.services.ai.azure.com/']);
+  });
+
+  it.each([
+    ['refused', () => json({ error: { code: 'forbidden', message: 'forbidden' } }, 403)],
+    ['not there', () => json({ error: { code: 'not_found', message: 'not found' } }, 404)],
+    ['lost on the way', () => Promise.reject(new TypeError('network down'))],
+  ])('stays, and that is said, where the credential is %s', async (_, reply) => {
+    answer(`${CREDENTIALS}/${CONTOSO.id}`, reply);
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await provide(user, form, /^Azure AI Foundry/);
+    await choose(user, form, FABRIKAM);
+    await says(form, 'From the credential fabrikam.');
+    await choose(user, form, CONTOSO);
+    await says(form, 'The address of this credential could not be read: check that the address here goes with it.');
+    expect(address(form)).toHaveValue('https://fabrikam.services.ai.azure.com/');
+    expect(form.getByRole('button', { name: 'Create' })).toBeEnabled();
+    // The next one is read as if nothing had happened.
+    await choose(user, form, BARE);
+    await waitFor(() => expect(address(form)).toHaveValue(''));
+  });
+
+  it('is not looked for beside a service of the cluster, and is once the address is a URL again', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await provide(user, form, /^OpenAI/);
+    await user.selectOptions(form.getByLabelText('Address type'), 'Kubernetes service');
+    await user.type(form.getByLabelText('Service host'), 'vllm.svc');
+    await choose(user, form, PROXY);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(form.getByLabelText('Service host')).toHaveValue('vllm.svc');
+    expect(form.queryByRole('status')).toBeNull();
+    expect(read(PROXY)).toBe(0);
+    await user.selectOptions(form.getByLabelText('Address type'), 'URL');
+    await says(form, 'From the credential proxy.');
+    expect(address(form)).toHaveValue('https://proxy.example/v1');
+
+    // And with one that had been filled in, whether it can be read or not.
+    await user.selectOptions(form.getByLabelText('Address type'), 'Kubernetes service');
+    expect(form.queryByRole('status')).toBeNull();
+    const reply = hold(PROXY);
+    await user.selectOptions(form.getByLabelText('Address type'), 'URL');
+    await says(form, 'Reading the address of the credential');
+    expect(address(form)).toHaveValue('https://api.openai.com/v1');
+    expect(form.getByRole('button', { name: 'Create' })).toBeDisabled();
+    reply(json({ error: { code: 'internal', message: 'no', details: null } }, 500));
+    await says(form, 'The address of this credential could not be read: check that the address here goes with it.');
+    expect(address(form)).toHaveValue('https://api.openai.com/v1');
+    await user.selectOptions(form.getByLabelText('Address type'), 'Kubernetes service');
+    await user.selectOptions(form.getByLabelText('Address type'), 'URL');
+    await says(form, 'Reading the address of the credential');
+    reply(json(PROXY));
+    await says(form, 'From the credential proxy.');
+    await fillRest(user, form);
+    await user.click(form.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(created()).toMatchObject([{ endpoint: { kind: 'url', base_url: 'https://proxy.example/v1' }, credential_id: PROXY.id }]));
+  });
+
+  it('is empty in the next form, whenever the credential of the last one is read', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await provide(user, form, /^Azure AI Foundry/);
+    const reply = hold(CONTOSO);
+    await choose(user, form, CONTOSO);
+    await says(form, 'Reading the address of the credential');
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await user.click(screen.getAllByRole('button', { name: 'Create' }).at(-1) as HTMLElement);
+    const next = within(screen.getByRole('form', { name: 'Create' }));
+    reply(json(CONTOSO));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(address(next)).toHaveValue('');
+    expect(next.queryByRole('status')).toBeNull();
+
+    // A form that was sent is empty too, and reads nothing.
+    await provide(user, next, /^Azure AI Foundry/);
+    await choose(user, next, FABRIKAM);
+    await says(next, 'From the credential fabrikam.');
+    await fillRest(user, next);
+    await user.click(next.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(created()).toHaveLength(1));
+    await waitFor(() => expect(address(next)).toHaveValue(''));
+    expect(next.queryByText('From the credential fabrikam.')).toBeNull();
+    expect(read(FABRIKAM)).toBe(1);
+  });
+
+  describe('that is there', () => {
+    it('is shown as it is, and its credential is not read', async () => {
+      const user = userEvent.setup();
+      const form = await openRow(user);
+      await user.type(form.getByLabelText('Weight'), '2');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(address(form)).toHaveValue('https://fabrikam.services.ai.azure.com/');
+      expect(form.queryByRole('status')).toBeNull();
+      expect(read(FABRIKAM)).toBe(0);
+    });
+
+    it('stays with another credential until the reader takes that one, and then is its own', async () => {
+      const user = userEvent.setup();
+      const form = await openRow(user);
+      await choose(user, form, CONTOSO);
+      await says(form, 'The address of the credential contoso is https://contoso.services.ai.azure.com/, not the one here.');
+      expect(address(form)).toHaveValue('https://fabrikam.services.ai.azure.com/');
+      await user.click(accept(form));
+      stored = { ...stored, endpoint: { kind: 'url', base_url: CONTOSO.base_url }, credential_id: CONTOSO.id };
+      await user.click(form.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() =>
+        expect(saved()).toEqual([
+          { endpoint: { kind: 'url', base_url: 'https://contoso.services.ai.azure.com/' }, credential_id: CONTOSO.id },
+        ]),
+      );
+      await waitFor(() => expect(form.queryByText('From the credential contoso.')).toBeNull());
+      await waitFor(() => expect(form.getByRole('button', { name: 'Save changes' })).toBeEnabled());
+      await choose(user, form, FABRIKAM);
+      await waitFor(() => expect(accept(form)).toBeInTheDocument());
+      expect(address(form)).toHaveValue('https://contoso.services.ai.azure.com/');
+    });
+
+    it('goes with another provider, and then with the credential that is there', async () => {
+      stored = { ...stored, provider: 'openai', endpoint: { kind: 'url', base_url: 'https://api.openai.com/v1' }, credential_id: CONTOSO.id };
+      const user = userEvent.setup();
+      renderApp(PAGE);
+      await user.click(await screen.findByRole('button', { name: `Details ${DEPLOYMENT}` }));
+      const form = within(await screen.findByRole('form', { name: 'Save changes' }));
+      expect(read(CONTOSO)).toBe(0);
+      await provide(user, form, /^Azure AI Foundry/);
+      await says(form, 'From the credential contoso.');
+      expect(address(form)).toHaveValue('https://contoso.services.ai.azure.com/');
+    });
+
+    it('is the one it has now after the latest version is loaded, whenever the credential is read', async () => {
+      const user = userEvent.setup();
+      const form = await openRow(user);
+      answer(`${DEPLOYMENTS}/${DEPLOYMENT}`, () => {
+        const reply = json(stored);
+        reply.headers.set('etag', '"4"');
+        return reply;
+      });
+      const before = runtime.fetch;
+      runtime.fetch = async (input, init) =>
+        init?.method === 'PATCH' ? json({ error: { code: 'version_conflict', message: 'changed' } }, 412) : before(input, init);
+      await user.type(form.getByLabelText('Weight'), '2');
+      await user.click(form.getByRole('button', { name: 'Save changes' }));
+      const reply = hold(CONTOSO);
+      const latest = await form.findByRole('button', { name: 'Load the latest version' });
+      await choose(user, form, CONTOSO);
+      await says(form, 'Reading the address of the credential');
+      stored = { ...stored, endpoint: { kind: 'url', base_url: 'https://other.services.ai.azure.com/' }, version: 4 };
+      await user.click(latest);
+      await waitFor(() => expect(address(form)).toHaveValue('https://other.services.ai.azure.com/'));
+      reply(json(CONTOSO));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(address(form)).toHaveValue('https://other.services.ai.azure.com/');
+      expect(form.queryByRole('status')).toBeNull();
+    });
+
+    const openStored = async (user: User) => {
+      renderApp(PAGE);
+      await user.click(await screen.findByRole('button', { name: `Details ${DEPLOYMENT}` }));
+      return within(await screen.findByRole('form', { name: 'Save changes' }));
+    };
+    const save = (form: Form) => form.getByRole('button', { name: 'Save changes' });
+
+    it('is the one of the credential after a service of the cluster', async () => {
+      stored = { ...stored, provider: 'openai', endpoint: { kind: 'k8s_service', service_host: 'vllm.svc' }, credential_id: PROXY.id };
+      const user = userEvent.setup();
+      const form = await openStored(user);
+      await user.selectOptions(await form.findByLabelText('Address type'), 'URL');
+      await says(form, 'From the credential proxy.');
+      expect(address(form)).toHaveValue('https://proxy.example/v1');
+    });
+
+    it('is not said to differ from the one of a credential that the latest version no longer has', async () => {
+      const user = userEvent.setup();
+      const form = await openRow(user);
+      answer(`${DEPLOYMENTS}/${DEPLOYMENT}`, () => {
+        const reply = json(stored);
+        reply.headers.set('etag', '"4"');
+        return reply;
+      });
+      const before = runtime.fetch;
+      runtime.fetch = async (input, init) =>
+        init?.method === 'PATCH' ? json({ error: { code: 'version_conflict', message: 'changed' } }, 412) : before(input, init);
+      await provide(user, form, /^OpenAI/);
+      await waitFor(() => expect(read(FABRIKAM)).toBe(1));
+      await waitFor(() => expect(save(form)).toBeEnabled());
+      await user.click(save(form));
+      const latest = await form.findByRole('button', { name: 'Load the latest version' });
+      stored = { ...stored, endpoint: { kind: 'url', base_url: CONTOSO.base_url }, credential_id: CONTOSO.id, version: 4 };
+      await user.click(latest);
+      await waitFor(() => expect(address(form)).toHaveValue(CONTOSO.base_url));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(form.queryByText(/fabrikam/)).toBeNull();
+      expect(form.queryByRole('button', { name: 'Use the address of the credential' })).toBeNull();
+      expect(form.queryByRole('status')).toBeNull();
+    });
+
+    it('is said to be unchecked with another credential when the providers cannot be read', async () => {
+      answer('/admin/v1/meta/providers', () => json({ error: { code: 'internal', message: 'no', details: null } }, 500));
+      const user = userEvent.setup();
+      const form = await openStored(user);
+      await choose(user, form, CONTOSO);
+      await waitFor(() => expect(read(CONTOSO)).toBe(1));
+      await says(form, 'The address of this credential could not be read: check that the address here goes with it.');
+      expect(address(form)).toHaveValue(FABRIKAM.base_url);
+      await user.click(save(form));
+      await waitFor(() => expect(saved()).toEqual([{ credential_id: CONTOSO.id }]));
+    });
+
+    it('is not saved with another credential before the providers are read', async () => {
+      const waiting: ((reply: Response) => void)[] = [];
+      answer('/admin/v1/meta/providers', () => new Promise<Response>((resolve) => waiting.push(resolve)));
+      const user = userEvent.setup();
+      const form = await openStored(user);
+      await choose(user, form, CONTOSO);
+      await waitFor(() => expect(read(CONTOSO)).toBe(1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(form.getByRole('status')).toHaveTextContent('Reading the address of the credential');
+      expect(save(form)).toBeDisabled();
+      waiting.splice(0).forEach((resolve) => resolve(json({ providers: LISTED })));
+      await says(form, 'The address of the credential contoso is https://contoso.services.ai.azure.com/, not the one here.');
+      expect(save(form)).toBeEnabled();
+    });
+
+    it('is its own once it is saved, also where something else was typed meanwhile', async () => {
+      const user = userEvent.setup();
+      const form = await openRow(user);
+      await choose(user, form, CONTOSO);
+      await says(form, 'contoso');
+      await user.click(accept(form));
+      const replies: (() => void)[] = [];
+      const before = runtime.fetch;
+      runtime.fetch = async (input, init) => {
+        if (init?.method === 'PATCH') await new Promise<void>((resolve) => replies.push(resolve));
+        return before(input, init);
+      };
+      stored = { ...stored, endpoint: { kind: 'url', base_url: CONTOSO.base_url }, credential_id: CONTOSO.id };
+      await user.click(save(form));
+      await waitFor(() => expect(replies).toHaveLength(1));
+      await user.type(form.getByLabelText('Weight'), '2');
+      replies.forEach((resolve) => resolve());
+      await waitFor(() => expect(save(form)).toBeEnabled());
+      expect(form.getByLabelText('Weight')).toHaveValue(12);
+      expect(form.queryByText('From the credential contoso.')).toBeNull();
+      await choose(user, form, FABRIKAM);
+      await waitFor(() => expect(accept(form)).toBeInTheDocument());
+      expect(address(form)).toHaveValue(CONTOSO.base_url);
+    });
+  });
+
+  describe('with a region', () => {
+    it('says what a region can be where it is none', async () => {
+      const user = userEvent.setup();
+      const form = await openForm(user);
+      await provide(user, form, /^Amazon Bedrock/);
+      await user.type(region(form), 'us east');
+      expect(address(form)).toHaveValue('https://bedrock-runtime.{region}.amazonaws.com');
+      expect(address(form)).toHaveAccessibleDescription(/^Enter only this part of the address: letters, digits/);
+      await user.clear(region(form));
+      expect(address(form)).toHaveAccessibleDescription(/^Fill in Provider region: it is a part of the address\./);
+    });
+
+    it('follows the region, which is asked for once, until another address is written', async () => {
+      const user = userEvent.setup();
+      const form = await openForm(user);
+      await provide(user, form, /^Amazon Bedrock/);
+      await user.type(region(form), 'eu-west-1');
+      expect(address(form)).toHaveValue(bedrock('eu-west-1'));
+      expect(official(form)).toHaveDisplayValue('Regional · regional');
+      expect(form.queryByRole('textbox', { name: 'Region in the address' })).toBeNull();
+      await retype(user, region(form), 'us-east-1');
+      expect(address(form)).toHaveValue(bedrock('us-east-1'));
+
+      const own = 'https://vpce-1.bedrock-runtime.us-east-1.vpce.amazonaws.com';
+      await retype(user, address(form), own);
+      await retype(user, region(form), 'eu-west-1');
+      expect(address(form)).toHaveValue(own);
+
+      await fillRest(user, form);
+      await user.click(form.getByRole('button', { name: 'Create' }));
+      await waitFor(() =>
+        expect(created()).toMatchObject([{ endpoint: { kind: 'url', base_url: own }, params: { provider: { region: 'eu-west-1' } } }]),
+      );
+    });
+
+    it('fills in the region with the address of the credential', async () => {
+      const user = userEvent.setup();
+      const form = await openForm(user);
+      await provide(user, form, /^Amazon Bedrock/);
+      await choose(user, form, EAST);
+      await says(form, 'From the credential east.');
+      expect(address(form)).toHaveValue(`${bedrock('us-east-1')}/`);
+      expect(region(form)).toHaveValue('us-east-1');
+    });
+
+    it('is of the region that is there, and the one of the credential is offered', async () => {
+      const user = userEvent.setup();
+      const form = await openForm(user);
+      await provide(user, form, /^Amazon Bedrock/);
+      await user.type(region(form), 'eu-west-1');
+      await choose(user, form, EAST);
+      await says(form, `The address of the credential east is ${bedrock('us-east-1')}/, not the one here.`);
+      expect(address(form)).toHaveValue(bedrock('eu-west-1'));
+      expect(region(form)).toHaveValue('eu-west-1');
+      await user.click(accept(form));
+      expect(address(form)).toHaveValue(`${bedrock('us-east-1')}/`);
+      expect(region(form)).toHaveValue('us-east-1');
+    });
+
+    it('is not sent while the region is missing, and says which field that is', async () => {
+      const user = userEvent.setup();
+      const form = await openForm(user);
+      await provide(user, form, /^Amazon Bedrock/);
+      await fillRest(user, form);
+      await user.selectOptions(official(form), 'Regional · regional');
+      expect(address(form)).toHaveValue('https://bedrock-runtime.{region}.amazonaws.com');
+      expect(address(form)).toHaveAccessibleDescription(/^Fill in Provider region: it is a part of the address\./);
+      fireEvent.submit(screen.getByRole('form', { name: 'Create' }));
+      await waitFor(() => expect(address(form)).toHaveAttribute('aria-invalid', 'true'));
+      expect(created()).toEqual([]);
+      await user.type(region(form), 'eu-west-1');
+      expect(address(form)).toHaveValue(bedrock('eu-west-1'));
+      expect(address(form)).toHaveAttribute('aria-invalid', 'false');
+      expect(address(form)).not.toHaveAccessibleDescription(/Fill in/);
+    });
+
+    it('is not saved while the region is missing', async () => {
+      stored = {
+        ...stored,
+        provider: 'bedrock',
+        endpoint: { kind: 'url', base_url: `${bedrock('us-east-1')}/` },
+        params: { provider: { region: 'us-east-1' } },
+        credential_id: null,
+      };
+      const user = userEvent.setup();
+      const form = await openRow(user);
+      await retype(user, region(form), 'eu-west-1');
+      expect(address(form)).toHaveValue(bedrock('eu-west-1'));
+      await user.clear(region(form));
+      expect(address(form)).toHaveValue('https://bedrock-runtime.{region}.amazonaws.com');
+      fireEvent.submit(screen.getByRole('form', { name: 'Save changes' }));
+      await waitFor(() => expect(address(form)).toHaveAttribute('aria-invalid', 'true'));
+      expect(saved()).toEqual([]);
+      await user.type(region(form), 'eu-west-1');
+      await user.click(form.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() =>
+        expect(saved()).toEqual([{ endpoint: { kind: 'url', base_url: bedrock('eu-west-1') }, params: { provider: { region: 'eu-west-1' } } }]),
+      );
+    });
+
+    it('is asked for in the address where the form has no other field for it', async () => {
+      const user = userEvent.setup();
+      renderApp('/models-and-endpoints?section=test_connection');
+      const form = within(await screen.findByRole('form', { name: 'Test a draft' }));
+      await provide(user, form, /^Amazon Bedrock/);
+      await user.selectOptions(official(form), 'Regional · regional');
+      fireEvent.submit(screen.getByRole('form', { name: 'Test a draft' }));
+      const part = form.getByRole('textbox', { name: 'Region in the address' });
+      await waitFor(() => expect(part).toHaveAttribute('aria-invalid', 'true'));
+      expect(sentTo('POST', `${DEPLOYMENTS}:test-connection`)).toEqual([]);
+      await user.type(part, 'eu-west-1');
+      expect(address(form)).toHaveValue(bedrock('eu-west-1'));
+    });
+
+    it.each([
+      ['global', 'https://aiplatform.googleapis.com', 'Global · global'],
+      ['eu', 'https://aiplatform.eu.rep.googleapis.com', 'European Union · eu'],
+      ['us', 'https://aiplatform.us.rep.googleapis.com', 'United States · us'],
+      ['us-central1', 'https://us-central1-aiplatform.googleapis.com', 'Any other · regional'],
+    ])('is a host that Vertex has at %s', async (location, host, name) => {
+      const user = userEvent.setup();
+      const form = await openForm(user);
+      await provide(user, form, /^Google Vertex AI/);
+      await user.type(form.getByRole('textbox', { name: 'Location' }), location);
+      expect(address(form)).toHaveValue(host);
+      expect(official(form)).toHaveDisplayValue(name);
+      expect(form.getAllByRole('textbox', { name: 'Location' })).toHaveLength(1);
+    });
+  });
+});
+
+describe('the address of what a provider is called with', () => {
+  const FOUNDRY_PROJECT = providerOf('azure_ai_agents', 'Azure AI Foundry agents', {
+    regions: [{ id: 'project', name: 'Foundry project', base_url: 'https://{resource}.services.ai.azure.com/api/projects/{project}' }],
+  });
+
+  function Harness({ start = '', provider = FOUNDRY_PROJECT, ...rest }: { start?: string; provider?: Provider | undefined } & Partial<
+    Pick<Parameters<typeof AddressInput>[0], 'required' | 'invalid' | 'note' | 'asked'>
+  >) {
+    const [value, setValue] = useState(start);
+    return <AddressInput provider={provider} value={value} onChange={setValue} {...{ required: false, invalid: false, ...rest }} />;
+  }
+  const address = () => screen.getByRole('textbox', { name: 'Address' });
+  const official = () => screen.getByRole('combobox', { name: 'Official address' });
+
+  it('is filled in part by part, in any order', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    expect(address()).not.toBeRequired();
+    await user.selectOptions(official(), 'Foundry project · project');
+    await user.type(screen.getByRole('textbox', { name: 'Project' }), 'chat');
+    expect(address()).toHaveValue('https://{resource}.services.ai.azure.com/api/projects/chat');
+    await user.type(screen.getByRole('textbox', { name: 'Resource name' }), 'contoso');
+    expect(address()).toHaveValue('https://contoso.services.ai.azure.com/api/projects/chat');
+    // What cannot be a part stands where it was typed, and the address goes back to its name.
+    await user.type(screen.getByRole('textbox', { name: 'Project' }), '/v1');
+    expect(screen.getByRole('textbox', { name: 'Project' })).toHaveValue('chat/v1');
+    expect(address()).toHaveValue('https://contoso.services.ai.azure.com/api/projects/{project}');
+    expect(screen.getByRole('alert')).toHaveTextContent('Project is not valid.');
+  });
+
+  it('is not asked for a part that the form has a field of its own for', async () => {
+    const user = userEvent.setup();
+    render(<Harness start="https://contoso.services.ai.azure.com/api/projects/chat" asked={['project']} />);
+    expect(official()).toHaveDisplayValue('Foundry project · project');
+    expect(screen.queryByRole('textbox', { name: 'Project' })).toBeNull();
+    const resource = screen.getByRole('textbox', { name: 'Resource name' });
+    await user.clear(resource);
+    await user.type(resource, 'fabrikam');
+    expect(address()).toHaveValue('https://fabrikam.services.ai.azure.com/api/projects/chat');
+  });
+
+  it('is marked itself when it is refused with all of its parts in it, or with one that is asked for elsewhere', () => {
+    render(<Harness start="https://proxy.example" invalid />);
+    expect(address()).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('Address is not valid.');
+    cleanup();
+    render(<Harness start="https://contoso.services.ai.azure.com/api/projects/{project}" asked={['project']} invalid />);
+    expect(address()).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+  });
+
+  it('is described by what the form says of it and by what the provider has for an address', () => {
+    render(<Harness note="From the credential main." />);
+    expect(address()).toHaveAccessibleDescription(/^From the credential main\. .*2027-03-31/);
+    cleanup();
+    render(<Harness provider={providerOf('made_up', 'Made up')} />);
+    expect(address()).not.toHaveAttribute('aria-describedby');
+    expect(screen.queryByRole('combobox')).toBeNull();
+    cleanup();
+    render(<Harness provider={providerOf('made_up', 'Made up')} note="Of the form." />);
+    expect(address()).toHaveAccessibleDescription('Of the form.');
+  });
 });
 
 describe('a credential', () => {
@@ -1362,6 +2275,11 @@ describe('a credential', () => {
     providerOf('gigachat', 'GigaChat', {
       credentials: [offer('oauth_client_credentials', { choices: { scope: SCOPES } }), offer('api_key', { access_token: true })],
     }),
+    providerOf('azure_ai', 'Azure AI Foundry', {
+      credentials: [offer('azure_api_key'), offer('azure_client_secret')],
+      regions: [{ id: 'resource', name: 'Microsoft Foundry resource', base_url: 'https://{resource}.services.ai.azure.com' }],
+    }),
+    providerOf('openai', 'OpenAI', { base_url: 'https://api.openai.com/v1' }),
     providerOf('microsoft_365_copilot', 'Microsoft 365 Copilot', { credentials: [], caller_credential: 'delegated_oauth' }),
     providerOf('petals', 'Petals', { credentials: [] }),
     providerOf('vertex_ai', 'Google Vertex AI', { credentials: [offer('gcp_service_account')] }),
@@ -1379,6 +2297,7 @@ describe('a credential', () => {
   });
   const KINDS = [
     kindOf('api_key', [field('api_key', { secret: true })], { general: true }),
+    kindOf('azure_api_key', [field('api_key', { secret: true })]),
     kindOf(
       'aws',
       [
@@ -1802,6 +2721,7 @@ describe('a credential', () => {
     await waitFor(() =>
       expect(ways(form)).toEqual([
         'API key',
+        'Azure API key',
         'AWS',
         'Google Cloud service account',
         'Azure client secret',
@@ -1908,6 +2828,222 @@ describe('a credential', () => {
     await user.type(form.getByRole('textbox', { name: 'Key ID' }), 'k-1');
     await user.click(form.getByRole('button', { name: 'Replace payload' }));
     await waitFor(() => expect(replaced()).toEqual([{ payload: { provider: 'openai', identity_provider_id: 'idp-1', key_id: 'k-1' } }]));
+  });
+
+  const CARRIED = /A new deployment is filled in with it\. Search tools do not read it: set it in the tool's api_base\./;
+  const address = (form: Form) => form.queryByRole('textbox', { name: 'Address' });
+  const theAddress = (form: Form) => form.getByRole('textbox', { name: 'Address' });
+  const keyOf = (form: Form) => form.getByLabelText('API key', { selector: 'input[type=password]' });
+  const official = async (user: User, form: Form) => user.selectOptions(form.getByLabelText('Official address'), 'resource');
+
+  it('has an address only beside a provider that takes a credential', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    expect(address(form)).toBeNull();
+    await choose(user, form, /^Petals/);
+    expect(address(form)).toBeNull();
+    await choose(user, form, /^ChatGPT/);
+    expect(address(form)).toBeNull();
+    await choose(user, form, /^Microsoft 365/);
+    expect(address(form)).toBeNull();
+    await choose(user, form, /^Anthropic/);
+    expect(address(form)).not.toBeNull();
+    expect(address(form)).not.toBeRequired();
+  });
+
+  it('says what stands in for an address that is left empty, and who reads it', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await choose(user, form, /^OpenAI/);
+    expect(theAddress(form)).toHaveValue('');
+    expect(theAddress(form)).toHaveAccessibleDescription(/^Left empty, https:\/\/api\.openai\.com\/v1 is used\./);
+    expect(theAddress(form)).toHaveAccessibleDescription(CARRIED);
+    await choose(user, form, /^Azure AI Foundry/);
+    expect(theAddress(form)).toHaveAccessibleDescription(/^It is recommended to enter it\./);
+    expect(theAddress(form)).toHaveAccessibleDescription(CARRIED);
+    expect(theAddress(form)).toHaveAccessibleDescription(/Format: https:\/\/<resource>\.services\.ai\.azure\.com/);
+  });
+
+  it('loses its address with its provider, but not with its way of authentication', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await choose(user, form, /^Amazon Bedrock/);
+    await way(user, form, 'AWS');
+    await user.type(theAddress(form), 'https://bedrock.test');
+    await way(user, form, 'API key');
+    expect(theAddress(form)).toHaveValue('https://bedrock.test');
+    await choose(user, form, /^Anthropic/);
+    expect(theAddress(form)).toHaveValue('');
+  });
+
+  it('is made with the official address its parts make', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await choose(user, form, /^Azure AI Foundry/);
+    await way(user, form, 'Azure API key');
+    await official(user, form);
+    await user.type(form.getByLabelText('Resource name'), 'contoso');
+    expect(theAddress(form)).toHaveValue('https://contoso.services.ai.azure.com');
+    await user.type(keyOf(form), 'k-1');
+    await call(user, form);
+    await send(user, form);
+    await waitFor(() =>
+      expect(made()).toEqual([
+        { allowed_provider: 'azure_ai', base_url: 'https://contoso.services.ai.azure.com', kind: 'azure_api_key', payload: { api_key: 'k-1' }, name: 'main' },
+      ]),
+    );
+  });
+
+  it('is made without an address where none is entered', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await choose(user, form, /^Azure AI Foundry/);
+    await way(user, form, 'Azure API key');
+    await user.type(keyOf(form), 'k-1');
+    await call(user, form);
+    await send(user, form);
+    await waitFor(() => expect(made()).toHaveLength(1));
+    expect(made()[0]).not.toHaveProperty('base_url');
+  });
+
+  it('is not made while a part of its address is missing or cannot be one', async () => {
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await choose(user, form, /^Azure AI Foundry/);
+    await way(user, form, 'Azure API key');
+    await user.type(keyOf(form), 'k-1');
+    await call(user, form);
+    await official(user, form);
+    const part = form.getByLabelText('Resource name');
+    expect(part).toBeRequired();
+    await send(user, form);
+    expect(made()).toEqual([]);
+    await user.type(part, 'a/b');
+    expect(part).toHaveAttribute('aria-invalid', 'true');
+    expect(part).toHaveAccessibleDescription(/this part/i);
+    await send(user, form);
+    expect(made()).toEqual([]);
+    // A placeholder that is written by hand is no part of an official address.
+    await user.selectOptions(form.getByLabelText('Official address'), '');
+    await user.type(theAddress(form), 'https://{{host}.example.test');
+    await send(user, form);
+    expect(made()).toEqual([]);
+    expect(theAddress(form)).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('shows why the gateway refuses its address', async () => {
+    const reason = 'an organization deployment must not target an internal address or localhost';
+    const before = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const reply = await before(input, init);
+      return new URL(String(input), 'http://gateway.test').pathname === CREDENTIALS && init?.method === 'POST'
+        ? json({ error: { code: 'validation_failed', message: 'the request is not valid', details: { fields: [{ path: 'base_url', reason }] } } }, 422)
+        : reply;
+    };
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await choose(user, form, /^Anthropic/);
+    await user.type(theAddress(form), 'http://10.0.0.1');
+    await way(user, form, 'API key');
+    await user.type(keyOf(form), 'k-1');
+    await call(user, form);
+    await send(user, form);
+    expect(await form.findByRole('alert')).toHaveTextContent(`validation_failed: the request is not validbase_url ${reason}`);
+  });
+
+  describe('that is there', () => {
+    const STORED = 'https://contoso.services.ai.azure.com/';
+    const item = (rest: object) => ({ id: CREDENTIAL, name: 'foundry', kind: 'azure_api_key', allowed_provider: 'azure_ai', base_url: STORED, version: 4, ...rest });
+    let versions: (string | null)[];
+
+    function holds(rest: object = {}) {
+      versions = [];
+      const before = runtime.fetch;
+      runtime.fetch = async (input, init) => {
+        const reply = await before(input, init);
+        const { pathname } = new URL(String(input), 'http://gateway.test');
+        if (init?.method === 'PATCH') versions.push(new Headers(init.headers).get('if-match'));
+        if (init?.method !== undefined && init.method !== 'GET') return reply;
+        if (pathname === CREDENTIALS) return json({ items: [item(rest)], next_cursor: null });
+        if (pathname !== `${CREDENTIALS}/${CREDENTIAL}`) return reply;
+        const one = json(item(rest));
+        one.headers.set('etag', '"4"');
+        return one;
+      };
+    }
+
+    async function openRow(user: User) {
+      renderApp(PAGE);
+      await user.click(await screen.findByRole('button', { name: new RegExp(`Details.*${CREDENTIAL}`) }));
+      await screen.findByRole('form', { name: 'Rename' });
+    }
+    async function openAddress(user: User) {
+      await openRow(user);
+      const form = within(screen.getByRole('form', { name: 'Change address' }));
+      await form.findByLabelText('Official address');
+      return form;
+    }
+    const save = async (user: User, form: Awaited<ReturnType<typeof openAddress>>) =>
+      user.click(form.getByRole('button', { name: 'Change address' }));
+    const patched = () => sentTo('PATCH', `${CREDENTIALS}/${CREDENTIAL}`);
+
+    it('shows its address in the list', async () => {
+      holds();
+      renderApp(PAGE);
+      expect(await screen.findByRole('columnheader', { name: 'Address' })).toBeInTheDocument();
+      expect(screen.getByRole('cell', { name: STORED })).toBeInTheDocument();
+    });
+
+    it('starts the change of its address with what it holds', async () => {
+      holds();
+      const user = userEvent.setup();
+      const form = await openAddress(user);
+      expect(form.getByRole('textbox', { name: 'Address' })).toHaveValue(STORED);
+      expect(form.getByLabelText('Official address')).toHaveValue('resource');
+      expect(form.getByLabelText('Resource name')).toHaveValue('contoso');
+      expect(form.getByText('Only deployments made from now on are affected; existing ones do not change.')).toBeInTheDocument();
+      await save(user, form);
+      expect(await form.findByText('Nothing to save')).toBeInTheDocument();
+      expect(patched()).toEqual([]);
+    });
+
+    it('sends the new address alone, at the version that was read', async () => {
+      holds();
+      const user = userEvent.setup();
+      const form = await openAddress(user);
+      const part = form.getByLabelText('Resource name');
+      await user.clear(part);
+      await save(user, form);
+      expect(patched()).toEqual([]);
+      await user.type(part, 'fabrikam');
+      await save(user, form);
+      await waitFor(() => expect(patched()).toEqual([{ base_url: 'https://fabrikam.services.ai.azure.com' }]));
+      expect(versions).toEqual(['"4"']);
+    });
+
+    it('takes its address away with null', async () => {
+      holds();
+      const user = userEvent.setup();
+      const form = await openAddress(user);
+      await user.clear(form.getByRole('textbox', { name: 'Address' }));
+      await save(user, form);
+      await waitFor(() => expect(patched()).toEqual([{ base_url: null }]));
+    });
+
+    it('is known by another name of its provider too', async () => {
+      answer('/admin/v1/meta/providers', () => json({ providers: OFFERS.map((one) => (one.id === 'azure_ai' ? { ...one, aliases: ['foundry_alias'] } : one)) }));
+      holds({ allowed_provider: 'foundry_alias' });
+      const user = userEvent.setup();
+      const form = await openAddress(user);
+      expect(form.getByLabelText('Resource name')).toHaveValue('contoso');
+    });
+
+    it('has no address to change without a provider', async () => {
+      holds({ allowed_provider: null, base_url: null });
+      const user = userEvent.setup();
+      await openRow(user);
+      expect(screen.queryByRole('form', { name: 'Change address' })).toBeNull();
+    });
   });
 });
 

@@ -12,7 +12,8 @@ import type { Values } from './write';
  * parameters of a deployment, of which the form asks for those of its provider. The gateway says what each has.
  * `list` holds several entries, which its `source` offers, and `name` is one name out of it or any other. `choice`
  * is one of the field's `options`; `provider` is one of the providers of the gateway, `endpoint` the address a
- * deployment of it calls, and `model` a model of the price catalog, or any other. `day` is a day of no time zone,
+ * deployment of it calls, and `model` a model of the price catalog, or any other. `address` is the address of the
+ * provider in `allowed_provider` that a credential keeps, as plain text. `day` is a day of no time zone,
  * `time` an instant. `limits` is a limit policy. */
 export type FieldType =
   | 'text'
@@ -25,6 +26,7 @@ export type FieldType =
   | 'secret_json'
   | 'provider'
   | 'endpoint'
+  | 'address'
   | 'long'
   | 'secret_text'
   | 'pairs'

@@ -4,9 +4,9 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runtime } from '../../api/request';
-import { strictI18n } from '../../test/harness';
+import { strictI18n, strictI18nFor } from '../../test/harness';
 import { ProviderPicker } from './ProviderPicker';
-import type { Provider } from './ProviderPicker';
+import type { Provider, ProviderRetirement } from './ProviderPicker';
 import type { Load } from './useLoad';
 
 const provider = (id: string, display_name: string, aliases: readonly string[] = []): Provider => ({
@@ -17,6 +17,8 @@ const provider = (id: string, display_name: string, aliases: readonly string[] =
   credentials: [],
   deployment_fields: [],
   caller_credential: 'deployment',
+  regions: [],
+  retirement: null,
 });
 
 const DEFAULT_PROVIDERS: readonly Provider[] = [
@@ -61,6 +63,7 @@ function Harness({
   placeholder,
   onChoose,
   providers,
+  describedBy,
 }: {
   start?: string;
   required?: boolean;
@@ -68,6 +71,7 @@ function Harness({
   placeholder?: string;
   onChoose?: (id: string) => void;
   providers?: Load<readonly Provider[]>;
+  describedBy?: string;
 }) {
   const [value, setValue] = useState(start);
   return (
@@ -82,6 +86,7 @@ function Harness({
         required={required}
         invalid={invalid}
         placeholder={placeholder}
+        describedBy={describedBy}
       />
       <span data-testid="current-value">{value}</span>
     </div>
@@ -249,5 +254,74 @@ describe('ProviderPicker', () => {
 
     await user.type(field(), 'custom_provider');
     expect(currentValue()).toBe('custom_provider');
+  });
+});
+
+describe('a provider whose service ends', () => {
+  const ending = (id: string, display_name: string, retirement: ProviderRetirement): Provider => ({ ...provider(id, display_name), retirement });
+  const ENDING: readonly Provider[] = [
+    ending('clarifai', 'Clarifai', { kind: 'unreachable', checked: '2026-12-30' }),
+    ending('github', 'GitHub Models', { kind: 'announced', on: '2026-07-30' }),
+    ending('google_pse', 'Google PSE', { kind: 'announced', on: '2027-01-01' }),
+    ending('lambda_ai', 'Lambda AI', { kind: 'announced', on: null }),
+    provider('openai', 'OpenAI'),
+  ];
+
+  const today = (now: string) => vi.useFakeTimers({ toFake: ['Date'], now: new Date(now) });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['google_pse', '2026-12-31T23:59:59Z', 'Shuts down on 2027-01-01', '将于 2027-01-01 停用'],
+    ['google_pse', '2027-01-01T00:00:00Z', 'Shut down', '已停服'],
+    ['google_pse', '2027-03-01T12:00:00Z', 'Shut down', '已停服'],
+    ['github', '2026-12-31T12:00:00Z', 'Shut down', '已停服'],
+    ['lambda_ai', '2026-12-31T12:00:00Z', 'Shut down by the provider', '官方已停服'],
+    [
+      'clarifai',
+      '2026-12-31T12:00:00Z',
+      'The API can no longer be reached (checked 2026-12-30)',
+      '接口已无法访问（2026-12-30 核对）',
+    ],
+  ])('is said to: %s at %s', async (id, now, english, chinese) => {
+    today(now);
+    render(<Harness start={id} providers={{ status: 'ready', data: ENDING }} />);
+    expect(field()).toHaveAccessibleDescription(english);
+    cleanup();
+    await strictI18nFor('zh-CN');
+    render(<Harness start={id} providers={{ status: 'ready', data: ENDING }} />);
+    expect(field()).toHaveAccessibleDescription(chinese);
+  });
+
+  it('is listed and can be chosen all the same, and is said to end once it is', async () => {
+    today('2026-12-31T12:00:00Z');
+    served = ENDING;
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(field());
+    await waitFor(() => expect(names()).toEqual(ENDING.map(({ display_name }) => display_name)));
+    expect(screen.queryByText('Shut down')).toBeNull();
+
+    await user.click(screen.getByRole('option', { name: /^GitHub Models/ }));
+    expect(currentValue()).toBe('github');
+    expect(screen.getByText('Shut down')).toBeInTheDocument();
+
+    await user.click(field());
+    await user.click(screen.getByRole('option', { name: /^OpenAI/ }));
+    expect(currentValue()).toBe('openai');
+    expect(screen.queryByText('Shut down')).toBeNull();
+    expect(field()).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('is said to beside what else describes the field', () => {
+    today('2026-12-31T12:00:00Z');
+    render(
+      <>
+        <p id="own">For chat only.</p>
+        <Harness start="github" describedBy="own" providers={{ status: 'ready', data: ENDING }} />
+      </>,
+    );
+    expect(field()).toHaveAccessibleDescription('For chat only. Shut down');
   });
 });

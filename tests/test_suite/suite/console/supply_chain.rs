@@ -165,10 +165,61 @@ fn pages_json_lists_the_14_top_and_39_dashboard_pages_exactly() {
 }
 
 /// The texts that name what the gateway asks for by its own names, which are of nothing else.
-const DECLARED: [&str; 3] = ["fields.credential.", "fields.param.", "paramNotes."];
+const DECLARED: [&str; 5] = [
+    "addressNotes.",
+    "fields.address_part.",
+    "fields.credential.",
+    "fields.param.",
+    "paramNotes.",
+];
+
+/// The providers whose address, or the key that goes to it, is easily filled in wrong: each is
+/// explained, also where the address is one that everybody calls. A note on any other provider with
+/// such an address is listed here too.
+const EXPLAINED: [&str; 30] = [
+    "azure",
+    "azure_ai",
+    "azure_ai_agents",
+    "bing_grounding",
+    "cloudflare",
+    "cohere",
+    "databricks_agent",
+    "dataforseo",
+    "gmi",
+    "gradient_ai",
+    "huggingface",
+    "langflow",
+    "langgraph",
+    "laya",
+    "milvus",
+    "mongodb",
+    "morph",
+    "novita",
+    "nvidia_nim",
+    "nvidia_riva",
+    "ollama",
+    "petals",
+    "pg_vector",
+    "ragflow",
+    "sambanova",
+    "sap",
+    "scaleway",
+    "searxng",
+    "valkey",
+    "xai",
+];
+
+/// The names in braces of an official address.
+fn placeholders(address: &str) -> impl Iterator<Item = &str> {
+    address
+        .split('{')
+        .skip(1)
+        .filter_map(|rest| rest.split_once('}'))
+        .map(|(name, _)| name)
+}
 
 /// The keys of the texts of the forms of a credential and a deployment, which are made of the fields
-/// the gateway and its providers name.
+/// the gateway and its providers name, and of what is known of the addresses of the providers.
 fn declared_texts() -> BTreeSet<String> {
     let mut wanted = BTreeSet::new();
     for kind in CredentialKind::ALL {
@@ -185,8 +236,20 @@ fn declared_texts() -> BTreeSet<String> {
         }
     }
     let registry = server_registry();
+    for id in EXPLAINED {
+        let is_there = registry.ids().any(|known| known.0 == id);
+        assert!(is_there, "{id} is no provider");
+        wanted.insert(format!("addressNotes.{id}"));
+    }
     for id in registry.ids() {
         let adapter = registry.get(id).unwrap().provider();
+        if adapter.offer().base_url.is_none() {
+            wanted.insert(format!("addressNotes.{}", id.0));
+        }
+        for region in adapter.regions() {
+            let parts = placeholders(&region.base_url);
+            wanted.extend(parts.map(|part| format!("fields.address_part.{part}")));
+        }
         for offer in adapter.credentials() {
             // A single value is not asked for.
             for (field, taken) in offer.choices.iter().filter(|(_, taken)| taken.len() > 1) {
