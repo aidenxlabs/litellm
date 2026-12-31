@@ -161,6 +161,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
               path: `${CREDENTIALS}/{id}`,
               needs: 'credentials:write',
               fields: [text('name', true)],
+              // The same request takes another payload.
+              secrets: ['payload'],
             },
             version: 'etag',
           },

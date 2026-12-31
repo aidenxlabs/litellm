@@ -213,8 +213,9 @@ export interface Taking {
 export const contradicts = (settled: Body, doc: Body): string | undefined =>
   Object.keys(doc).find((name) => Object.hasOwn(settled, name) && !same(settled[name] ?? null, doc[name] ?? null));
 
-/** The body `doc` as the form of `submit` has it, or the first member it cannot show. Nothing is lost: what no
- * field on show would send again is kept as it is. */
+/** The body `doc` as the form of `submit` has it, or the first member it cannot show. What no field on show would send
+ * again is kept as it is, so nothing is lost when `bodyOf` makes a body of it. A field that a PATCH clears is only left
+ * blank: `rowBody` tells it from what was read, and sends that. */
 export function takeBody(submit: Submit, doc: Body, { shown, settled = {}, within }: Taking = {}): Taken | Misfit {
   const always: Body = { ...submit.body, ...settled };
   const rewritten = contradicts(always, doc);
@@ -348,26 +349,115 @@ const SECRETS: readonly FieldType[] = ['password', 'secret_json', 'secret_text',
 
 export const isSecret = (field: Field): boolean => field.type !== undefined && SECRETS.includes(field.type);
 
+/** Where the document of a row has the value of the member `name` of its form. */
+const placeOf = (form: RowForm, name: string): string => form.from?.[name] ?? name;
+
+/** What the document `doc` of a row has of the member `name` of its form. */
+export const readOf = (form: RowForm, doc: unknown, name: string): unknown => readAt(doc, placeOf(form, name));
+
+/** Whether the gateway does not say what the member `name` of a row form is. */
+const isUnread = (form: RowForm, name: string): boolean =>
+  form.unread?.includes(name) === true ||
+  bodyFields(form.submit).some((field) => field.name === name && isSecret(field));
+
 /** What the fields of a row form hold of `doc`. A secret is never filled in. */
 export function prefill(form: RowForm, doc: unknown): Values {
   const values: Record<string, string> = {};
   for (const field of form.submit.fields ?? []) {
-    const value = readAt(doc, form.from?.[field.name] ?? field.name);
+    const value = readOf(form, doc, field.name);
     if (value === undefined || value === null || isSecret(field)) continue;
     values[field.name] = heldAs(field, value);
   }
   return values;
 }
 
+/** What never changes of the row that is read as `doc`, whatever its form sends. */
+export const fixedIn = (form: RowForm, doc: unknown): Body =>
+  Object.fromEntries((form.fixed ?? []).map((name) => [name, readOf(form, doc, name) ?? null]));
+
+/** The JSON of a row form: every field with what it is now, saved or not. What is cleared is there the way it is sent,
+ * and what the gateway does not return only once it is `replaced`. */
+export function rowDocument(
+  form: RowForm,
+  read: unknown,
+  { before, values, replaced, kept }: Taken & { before: Values; replaced: ReadonlySet<string> },
+): Body {
+  const whole = form.submit.method === 'PUT';
+  const body: Record<string, unknown> = {};
+  for (const field of bodyFields(form.submit)) {
+    const { name } = field;
+    const [raw, was] = [values[name] ?? '', before[name] ?? ''];
+    const unread = form.unread?.includes(name) === true;
+    if (unread && !replaced.has(name)) continue;
+    if (raw.trim() !== '') put(body, field, raw === was ? readOf(form, read, name) : typed(field, raw));
+    else if (Object.hasOwn(kept, name)) continue;
+    else if (field.type === 'list') {
+      if (whole ? saysBlank(form.submit, field) : unread || was !== '') body[name] = [];
+    } else if (!whole && field.clears === true && was !== '') body[name] = null;
+  }
+  // What the form makes stands first, and wins.
+  return { ...body, ...kept, ...body };
+}
+
+/** The body `doc`, written as JSON, as a row form has it, or the first member it cannot show. What is as it was `read`
+ * is left alone, whatever its field can hold. What is not written is shown as it was read where that is what becomes of
+ * it, and blank where a PUT takes it away. */
+export function takeRow(form: RowForm, read: unknown, doc: Body, how: Taking = {}): (Taken & { replaced: ReadonlySet<string> }) | Misfit {
+  const before = prefill(form, read);
+  const isAsRead = (name: string) => (before[name] ?? '') !== '' && same(readOf(form, read, name), doc[name]);
+  const changed = Object.fromEntries(Object.entries(doc).filter(([name]) => !isAsRead(name)));
+  const found = takeBody(form.submit, changed, { ...how, settled: { ...fixedIn(form, read), ...how.settled } });
+  if ('path' in found) return found;
+  const values: Record<string, string> = { ...found.values };
+  const kept: Record<string, unknown> = { ...found.kept };
+  for (const { name, type } of bodyFields(form.submit)) {
+    const stays = Object.hasOwn(doc, name) ? isAsRead(name) : form.submit.method === 'PATCH' || form.keeps?.includes(name) === true;
+    values[name] ??= stays ? (before[name] ?? '') : '';
+    // A list is emptied in its field where the form knows of one: only there is it sent.
+    const empties = type === 'list' && same(kept[name], []) && (isUnread(form, name) || Array.isArray(readOf(form, read, name)));
+    if (empties) delete kept[name];
+  }
+  return { values, kept, replaced: new Set((form.unread ?? []).filter((name) => Object.hasOwn(doc, name))) };
+}
+
+/** What is sent of the body `doc` of a row form. A PUT is sent as it is written, and a PATCH without what is as it was
+ * `read`, none and null being the same; undefined when nothing else is in it. */
+export function writtenBody(form: RowForm, read: unknown, doc: Body): Body | undefined {
+  if (form.submit.method === 'PUT') return doc;
+  const known = bodyFields(form.submit).filter(({ name }) => !isUnread(form, name));
+  // What the row decides goes along with any change.
+  const isSame = (name: string, value: unknown) =>
+    form.submit.rowFields?.includes(name) === true ||
+    (known.some((field) => field.name === name) && same(readOf(form, read, name) ?? null, value));
+  const changed = Object.entries(doc).filter(([name, value]) => !isSame(name, value));
+  return changed.length === 0 ? undefined : Object.fromEntries(changed);
+}
+
+/** The document `read` of a row once `body` was written to it. The gateway returns every member it has, also those that
+ * are null: what is not in the read, such as a secret, will not be in the next one either. */
+export function writtenTo(form: RowForm, read: unknown, body: Body): unknown {
+  const gone =
+    form.submit.method === 'PATCH'
+      ? []
+      : bodyFields(form.submit).filter(({ name }) => !Object.hasOwn(body, name) && form.keeps?.includes(name) !== true);
+  const left = gone.reduce((doc, { name }) => writeAt(doc, placeOf(form, name), undefined), read);
+  return Object.entries(body)
+    .filter(([name]) => readOf(form, read, name) !== undefined)
+    .reduce((doc, [name, value]) => writeAt(doc, placeOf(form, name), value), left);
+}
+
 /** What a row form sends. A PUT replaces what is there, so it carries every field that is not blank. A
  * PATCH carries the fields that differ from `before`, and of those the gateway does not return the
  * ones in `replaced`; a cleared field that is no list is not sent but named in `kept`, since what
- * clears it differs from route to route, unless it says that `null` does (`clears`). A cleared list is sent empty. Nothing to send is no body. */
+ * clears it differs from route to route, unless it says that `null` does (`clears`). A cleared list is sent empty.
+ * The members that are `kept` from what was written as JSON go along where no field is filled in. Nothing to send is
+ * no body. */
 export function rowBody(
   form: RowForm,
   before: Values,
   values: Values,
   replaced: ReadonlySet<string>,
+  { kept: along = {} }: { kept?: Body } = {},
 ): { body: Record<string, unknown> | undefined; kept: readonly string[] } {
   const whole = form.submit.method === 'PUT';
   const body: Record<string, unknown> = {};
@@ -376,6 +466,7 @@ export function rowBody(
     const raw = values[field.name] ?? '';
     const blank = raw.trim() === '';
     if (blank && field.required === true) throw new FieldError(field.name);
+    if (blank && Object.hasOwn(along, field.name)) continue;
     const unread = form.unread?.includes(field.name) === true;
     if (!whole && (unread ? !replaced.has(field.name) : raw === (before[field.name] ?? ''))) continue;
     if (field.type === 'list') body[field.name] = entriesOf(raw);
@@ -383,7 +474,9 @@ export function rowBody(
     else if (!whole && field.clears === true) put(body, field, null);
     else if (!whole) kept.push(field.name);
   }
-  return { body: Object.keys(body).length === 0 ? undefined : body, kept };
+  // What the form makes stands first, and wins.
+  const all = { ...body, ...along, ...body };
+  return { body: Object.keys(all).length === 0 ? undefined : all, kept };
 }
 
 /** The version a document states in `field`, as an `If-Match` has it. */
@@ -402,6 +495,17 @@ export interface Done {
   data: unknown;
   /** The secret the reply carried, when the write names one. */
   secret: string | undefined;
+  /** The version that the write made, where the reply has it as its `ETag`. */
+  etag: string | undefined;
+}
+
+/** What is known of a row that was `read`, once `body` was written to it. It is at the version of the reply, which has it
+ * where the read has it, or still at the one that was read: a later one can be the work of somebody else. */
+export function readAfter(form: RowForm, read: Read, body: Body, { data, etag }: Done): Read {
+  const doc = writtenTo(form, read.doc, body);
+  if (form.version === undefined) return { ...read, doc };
+  if (form.version === 'etag') return { doc, etag: etag ?? read.etag };
+  return { ...read, doc: writeAt(doc, form.version, readAt(data, form.version) ?? readAt(read.doc, form.version)) };
 }
 
 /** Performs one write: a fresh `Idempotency-Key` on every POST, the `If-Match` from the last read
@@ -438,7 +542,7 @@ export async function perform(
   const reply = await request<unknown>(submit.method, path, opts);
   const secret =
     submit.secret === undefined ? undefined : stringField(reply.data, submit.secret);
-  return { data: reply.data, secret };
+  return { data: reply.data, secret, etag: reply.etag };
 }
 
 function stringField(data: unknown, name: string): string | undefined {

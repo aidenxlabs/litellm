@@ -36,6 +36,8 @@ export const setMembers: RowForm = {
     fields: [several('model_group_ids', { ids: 'model_group' }), several('mcp_server_ids', { ids: 'mcp_server' })],
   },
   version: 'etag',
+  // The gateway replaces each kind of member on its own.
+  keeps: ['model_group_ids', 'mcp_server_ids', 'claude_code_plugin_ids'],
 };
 
 /** The coding tools a team or a project can be limited to (`Harness`). */

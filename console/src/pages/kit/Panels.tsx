@@ -1,5 +1,5 @@
 import { Fragment, createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
+import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -22,6 +22,7 @@ import { heldPages, pageOpens } from '../../routes';
 import { Block, TitleActions, TitleSlot } from '../../shell/Layout';
 import { Failure, Notice, Reason, absentText } from './Failure';
 import { JsonView, OnlyInJson, ViewSwitch, firstMistake, foundOf, useFormOrJson } from './FormOrJson';
+import type { Found } from './FormOrJson';
 import { IntegrationForm } from './IntegrationForm';
 import { outcomeText, outcomeTone } from '../custom/requestOutcome';
 import type { LogRow } from '../custom/requestOutcome';
@@ -40,7 +41,7 @@ import { ModelPicker, ProviderPicker, useProviders } from './ProviderPicker';
 import type { CredentialOffer, DeploymentField, Provider } from './ProviderPicker';
 import { SecretOnce } from './SecretOnce';
 import { SectionScope, SettingForm, isConflict, useUnsaved } from './SettingForm';
-import { isDoc, readAt } from './settingDraft';
+import { isDoc, readAt, replay, same } from './settingDraft';
 import { TimeInput } from './TimeInput';
 import { useLoad } from './useLoad';
 import type { Load } from './useLoad';
@@ -75,6 +76,7 @@ import {
   documentOf,
   fieldsIn,
   fillPath,
+  fixedIn,
   hasTwoViews,
   isEmail,
   isSecret,
@@ -83,13 +85,18 @@ import {
   pathParams,
   perform,
   prefill,
+  readAfter,
+  readOf,
   restOf,
   rowBody,
+  rowDocument,
   takeBody,
+  takeRow,
   unfit,
   versionOf,
   withParam,
   withUsers,
+  writtenBody,
 } from './write';
 import type { Body, Misfit, Read, Taken, Taking, Values } from './write';
 import { WidgetView } from '../widgets/WidgetView';
@@ -310,7 +317,7 @@ export function FieldInput({
   beside?: Values;
   /** What a form of something that is there started with. */
   before?: Values | undefined;
-  /** What was written as JSON of something new, while its provider is the one that was written. */
+  /** What was written as JSON, while its provider is the one that was written. */
   written?: Values | undefined;
   /** Whether its payload is the identity of the gateway's own host. The form holds that, as it holds the values: the
    * control is not on show all the time. */
@@ -947,7 +954,7 @@ function ProviderParamsInput({
   providers: readonly Provider[] | undefined;
   beside: Values;
   before: Values | undefined;
-  /** Kept like what was there `before`, but asked for like something new. */
+  /** What was written as JSON is kept like what was there `before`, and stands for it here. */
   written: Values | undefined;
 }) {
   const { t } = useTranslation();
@@ -957,14 +964,14 @@ function ProviderParamsInput({
   const provider = providerNamed(providers, beside['provider']);
   if (provider === undefined) return null;
   const held = paramsIn(value);
-  const from = before ?? written;
+  const from = written ?? before;
   const was = { params: from?.[name] ?? '', provider: providerNamed(providers, from?.['provider']) };
   const dropped = unused(value, provider, was);
   const taken = provider.deployment_fields;
   const kept = Object.keys(held).filter((one) => !dropped.includes(one) && !taken.some((param) => param.name === one));
   if (taken.length + dropped.length + kept.length === 0) return null;
   // A deployment from before they were asked for can be changed in everything else.
-  const asks = before === undefined || value !== was.params || beside['provider'] !== before['provider'];
+  const asks = before === undefined || value !== (before[name] ?? '') || beside['provider'] !== before['provider'];
   const isOpen = (param: DeploymentField) => param.name in paramsIn(was.params) || param.name in paramsIn(seen.given);
   const folded = taken.filter(({ need }) => need === 'feature' || need === 'optional');
   const input = ({ name: one, input: type, options, need }: DeploymentField) => (
@@ -1238,11 +1245,11 @@ function unseenIn(
 }
 
 /** Whether the credential in `values` is of another provider or another kind than the one that was there `before`. While
- * either is chosen for the first time it is not, and what is only the start of a name of a provider is none. Where no
- * `providers` can be read nobody knows which is which, and only what was `written` as JSON is taken for one. */
+ * either is chosen for the first time it is not, and what is only the start of a name of a provider is none: one is what
+ * the gateway lists, and what was `written` as JSON, whether it is listed or not. */
 function isOther(before: Values, values: Values, providers: readonly Provider[] | undefined, written: Values | undefined): boolean {
   const [provider, kind] = [before['allowed_provider'], before['kind']];
-  const isNamed = providers?.some(({ id }) => id === provider) ?? isFilled(written?.['allowed_provider']);
+  const isNamed = isFilled(provider) && (provider === written?.['allowed_provider'] || providers?.some(({ id }) => id === provider) === true);
   return (isNamed && provider !== values['allowed_provider']) || (isFilled(kind) && kind !== values['kind']);
 }
 
@@ -1282,6 +1289,157 @@ function docIn(text: string): Body | undefined {
 /** The types of the fields whose control remembers more than the form holds of it: what is typed and is no entry yet, a
  * row that is half filled in, or how it is shown. */
 const REMEMBERING: readonly (FieldType | undefined)[] = ['limits', 'list', 'payload', 'time'];
+
+/** What a form is made of: its request, and what the gateway says of providers and of credentials. */
+interface Asking {
+  t: TFunction;
+  submit: Submit;
+  providers: Load<readonly Provider[]>;
+  kinds: Load<readonly PayloadKind[]>;
+}
+
+/** Whether what can be in the request is not known yet. */
+const isReading = ({ submit: { fields = [] }, providers, kinds }: Asking): boolean =>
+  (asksProvider(fields) && providers.status === 'loading') || (asksPayload(fields) && kinds.status === 'loading');
+
+const misfitOf = (found: Taken | Misfit): Misfit | undefined => ('path' in found ? found : undefined);
+
+/** What is said of a `doc` that is no JSON object, or in which `look` finds something. */
+function foundIn(t: TFunction, doc: unknown, look: (doc: Body) => Misfit | undefined): Found | undefined {
+  const found = isDoc(doc) ? look(doc) : { path: '', expected: 'object' };
+  return found && foundOf(found, t);
+}
+
+/** Why `doc` is not sent: something in it is not what is `settled`. */
+function rewrittenIn(settled: Body, doc: Body): Misfit | undefined {
+  const path = contradicts(settled, doc);
+  return path === undefined ? undefined : { path, expected: 'fixed' };
+}
+
+/** What a form makes so far, or the field whose text is no value yet. */
+function soFar(make: () => Body): { body: Body; wrong?: string } {
+  try {
+    return { body: make() };
+  } catch (error) {
+    if (!(error instanceof FieldError)) throw error;
+    return { body: {}, wrong: error.field };
+  }
+}
+
+/** What `take` makes of a document with the fields that are on show while the form holds `values`, or cannot show of it. */
+function taken<T extends Taken>(
+  { t, submit, providers, kinds }: Asking,
+  values: Values,
+  take: (shown: readonly Field[]) => T | Misfit,
+): T | Misfit {
+  const declared = submit.fields ?? [];
+  const { fields: asked, values: beside } = credentialForm(t, declared, values, providers, kinds);
+  // Which parameters there are is up to the provider.
+  const known = providerNamed(listedOf(providers), beside['provider']) !== undefined;
+  const found = take(asked.filter(({ type }) => type !== 'provider_params' || known));
+  const payload = declared.find(({ type }) => type === 'payload');
+  const raw = payload === undefined || 'path' in found ? '' : (found.values[payload.name] ?? '');
+  if (payload === undefined || 'path' in found || raw === '' || raw === OF_THE_HOST) return found;
+  // What is fixed in it is so, also where it was left out.
+  const { fixed = {} } = payloadOf(beside, providers, kinds) ?? {};
+  return { ...found, values: { ...found.values, [payload.name]: JSON.stringify({ ...(JSON.parse(raw) as Body), ...fixed }) } };
+}
+
+/** The body `doc` as the form has it once `take` put it in there. What the form knows besides it is `beyond`. */
+function entered<T extends Taken>(of: Asking, doc: Body, beyond: Values, take: (how: Taking) => T | Misfit): T | Misfit {
+  const { t, submit, providers, kinds } = of;
+  const declared = submit.fields ?? [];
+  const values = { ...beyond, ...textsIn(doc) };
+  const kind = declared.find(({ type }) => type === 'credential_kind')?.name;
+  const ways = waysOf(values, providers, kinds);
+  if (kind !== undefined && isFilled(values[kind]) && ways.status !== 'loading' && kindOutOf(ways, values[kind]) !== values[kind]) {
+    return { path: kind, expected: 'credential_kind' };
+  }
+  const within = withinOf(credentialForm(t, declared, values, providers, kinds).values, providers, kinds);
+  // Parameters are names and texts whatever the provider is, and nobody looks into them when one is chosen.
+  const params = declared.filter(({ type }) => type === 'provider_params');
+  return misfitIn(params, doc, within) ?? taken(of, values, (shown) => take({ shown, within }));
+}
+
+/** The form after `changed` was set to `value`, with what goes along with it. What was kept goes into the fields that
+ * are there for it by now, and is gone where the reader filled one in. `written` is what the JSON said when it last went
+ * into the form. */
+function after(
+  of: Asking,
+  before: Taken,
+  changed: Field,
+  value: string,
+  { host, written }: { host: boolean; written?: Values | undefined },
+): Taken {
+  const { submit, providers, kinds } = of;
+  const declared = submit.fields ?? [];
+  const next: Record<string, string> = {
+    ...followed(declared, changed, before.values, withValue(before.values, changed.name, value), providers, kinds, host),
+  };
+  const payload = declared.find(({ type }) => type === 'payload')?.name;
+  // A credential holds what it does for its provider and its kind.
+  const emptied = payload !== undefined && isOther(before.values, next, listedOf(providers), written) ? payload : undefined;
+  const kept: Record<string, unknown> = {};
+  const isChosen = changed.type === 'provider' || changed.type === 'credential_kind';
+  const unseen = payload === undefined || !isChosen ? {} : unseenIn(payload, before.values, providers, kinds);
+  for (const [name, one] of Object.entries({ ...before.kept, ...unseen })) {
+    const field = bodyFields(submit).find((asked) => asked.name === name);
+    if ((field !== undefined && isFilled(next[name])) || name === emptied) continue;
+    const found = taken(of, next, (shown) => takeBody(submit, { [name]: one }, { shown }));
+    if ('values' in found && name in found.values) next[name] = found.values[name] ?? '';
+    else kept[name] = one;
+  }
+  return { values: next, kept };
+}
+
+/** What was `written` as JSON while the provider in `values` is the one it was written for: until the reader chooses
+ * another one, its parameters stay as they were written. */
+const standing = (written: Values | undefined, values: Values): Values | undefined =>
+  written?.['provider'] === values['provider'] ? written : undefined;
+
+/** The way out of the view of a form, which is `ref`. What is wrong there is shown and has the focus: a mistake of a
+ * control, or the field whose text is no value (`wrong`), once `mark` has marked it. */
+function useWayOut(wrong: string | undefined, mark: (name: string) => void) {
+  const ref = useRef<HTMLFormElement>(null);
+  /** Set anew each time the field that is marked is to have the focus. */
+  const [pointed, setPointed] = useState<object | undefined>(undefined);
+  useEffect(() => {
+    if (pointed !== undefined) ref.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [pointed]);
+  function leaveForm(): boolean {
+    const mistake = ref.current === null ? undefined : firstMistake(ref.current);
+    if (mistake !== undefined) {
+      mistake.focus();
+      mistake.reportValidity();
+    } else if (wrong !== undefined) {
+      mark(wrong);
+      setPointed({});
+    }
+    return mistake === undefined && wrong === undefined;
+  }
+  return { ref, leaveForm };
+}
+
+/** How often (`round`) the form `ref` started anew, each time with new controls for what they remember themselves. */
+function useRounds(ref: RefObject<HTMLFormElement | null>) {
+  /** With the control that had the focus then, and its label. */
+  const [round, setRound] = useState<{ count: number; focused?: { control: HTMLInputElement; label: string | undefined } | undefined }>({
+    count: 0,
+  });
+  const controls = () => [...(ref.current?.querySelectorAll<HTMLInputElement>('input, select, textarea') ?? [])];
+  const labelOf = (control: HTMLInputElement) => control.labels?.[0]?.textContent ?? undefined;
+  // The focus goes on to the control in the place of one that is gone.
+  useEffect(() => {
+    const { focused } = round;
+    if (focused === undefined || focused.control.isConnected) return;
+    controls().find((control) => control.type === focused.control.type && labelOf(control) === focused.label)?.focus();
+  }, [round]);
+  function startAnew() {
+    const control = controls().find((one) => one === document.activeElement);
+    setRound(({ count }) => ({ count: count + 1, focused: control && { control, label: labelOf(control) } }));
+  }
+  return { round: round.count, startAnew };
+}
 
 /** A write form: its fields or its request as JSON, one button, the failure in words, a returned secret shown once. */
 export function WriteForm({
@@ -1331,11 +1489,10 @@ export function WriteForm({
   const declared = submit.fields ?? [];
   const providers = useProviders(asksProvider(declared));
   const kinds = useKinds(asksPayload(declared));
+  const asking: Asking = { t, submit, providers, kinds };
   const credential = credentialForm(t, declared, entry.values, providers, kinds);
   const fields = credential.fields.filter((field) => !(field.name in context));
   const held = credential.values;
-  // What can be in the request is known once these are read.
-  const isReading = (asksProvider(declared) && providers.status === 'loading') || (asksPayload(declared) && kinds.status === 'loading');
   useUnsaved(secret !== undefined);
 
   const inBody = bodyFields(submit).map(({ name }) => name);
@@ -1343,120 +1500,27 @@ export function WriteForm({
   const beyond = Object.fromEntries(Object.entries(entry.values).filter(([name]) => !inBody.includes(name)));
   /** What the row decides of the request: it goes along with it, and is not in its JSON. */
   const decided: Body = Object.fromEntries((submit.rowFields ?? []).map((name) => [name, { ...entry.values, ...context }[name]]));
-  // Parameters that were written stay until the reader chooses another provider than the one they were written for.
-  const base = written !== undefined && written['provider'] === held['provider'] ? written : undefined;
+  const base = standing(written, held);
 
   /** The body the form makes of `values`. A `partial` one leaves out what has to be there and is not. */
   const bodyWith = (values: Values, partial: boolean): Body | undefined =>
     bodyOf({ ...submit, fields: credential.fields }, withoutUnused(fields, values, base ?? {}, listedOf(providers)), { partial, kept: entry.kept });
 
-  /** What the form makes so far, or the field whose text is no value yet. */
-  function soFar(): { body: Body; wrong?: string } {
-    try {
-      return { body: bodyWith(held, true) ?? {} };
-    } catch (error) {
-      if (!(error instanceof FieldError)) throw error;
-      return { body: {}, wrong: error.field };
-    }
-  }
-  const { body: made, wrong } = soFar();
-
-  /** What the fields that are on show while the form holds `values` make of `doc`, or cannot show of it. */
-  function taken(doc: Body, values: Values, within?: NonNullable<Taking['within']>): Taken | Misfit {
-    const { fields: asked, values: beside } = credentialForm(t, declared, values, providers, kinds);
-    // Which parameters there are is up to the provider.
-    const known = providerNamed(listedOf(providers), beside['provider']) !== undefined;
-    const shown = asked.filter(({ type }) => type !== 'provider_params' || known);
-    const found = takeBody(submit, doc, { shown, settled: decided, ...(within && { within }) });
-    const payload = declared.find(({ type }) => type === 'payload');
-    const raw = payload === undefined || 'path' in found ? '' : (found.values[payload.name] ?? '');
-    if (payload === undefined || 'path' in found || raw === '' || raw === OF_THE_HOST) return found;
-    // What is fixed in it is so, also where it was left out.
-    const { fixed = {} } = payloadOf(beside, providers, kinds) ?? {};
-    return { ...found, values: { ...found.values, [payload.name]: JSON.stringify({ ...(JSON.parse(raw) as Body), ...fixed }) } };
-  }
+  const { body: made, wrong } = soFar(() => bodyWith(held, true) ?? {});
 
   /** The body `doc` as the form has it once it is in there. */
-  function read(doc: Body): Taken | Misfit {
-    const values = { ...beyond, ...textsIn(doc) };
-    const kind = declared.find(({ type }) => type === 'credential_kind')?.name;
-    const ways = waysOf(values, providers, kinds);
-    if (kind !== undefined && isFilled(values[kind]) && ways.status !== 'loading' && kindOutOf(ways, values[kind]) !== values[kind]) {
-      return { path: kind, expected: 'credential_kind' };
-    }
-    const within = withinOf(credentialForm(t, declared, values, providers, kinds).values, providers, kinds);
-    // Parameters are names and texts whatever the provider is, and nobody looks into them when one is chosen.
-    const params = declared.filter(({ type }) => type === 'provider_params');
-    return misfitIn(params, doc, within) ?? taken(doc, values, within);
-  }
+  const read = (doc: Body) => entered(asking, doc, beyond, (how) => takeBody(submit, doc, { ...how, settled: decided }));
 
-  /** The form after `changed` was set to `value`, with what goes along with it. What was kept goes into the fields that
-   * are there for it by now, and is gone where the reader filled one in. */
-  function after(before: Taken, changed: Field, value: string): Taken {
-    const next: Record<string, string> = {
-      ...followed(declared, changed, before.values, withValue(before.values, changed.name, value), providers, kinds, host),
-    };
-    const payload = declared.find(({ type }) => type === 'payload')?.name;
-    // A credential holds what it does for its provider and its kind.
-    const emptied = payload !== undefined && isOther(before.values, next, listedOf(providers), written) ? payload : undefined;
-    const kept: Record<string, unknown> = {};
-    const isChosen = changed.type === 'provider' || changed.type === 'credential_kind';
-    const unseen = payload === undefined || !isChosen ? {} : unseenIn(payload, before.values, providers, kinds);
-    for (const [name, one] of Object.entries({ ...before.kept, ...unseen })) {
-      const field = declared.find((asked) => asked.name === name && inBody.includes(name));
-      if ((field !== undefined && isFilled(next[name])) || name === emptied) continue;
-      const found = taken({ [name]: one }, next);
-      if ('values' in found && name in found.values) next[name] = found.values[name] ?? '';
-      else kept[name] = one;
-    }
-    return { values: next, kept };
-  }
-
-  const form = useRef<HTMLFormElement>(null);
-  /** Set anew each time the field that is `invalid` is to have the focus. */
-  const [pointed, setPointed] = useState<object | undefined>(undefined);
-  useEffect(() => {
-    if (pointed !== undefined) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-  }, [pointed]);
-  /** How often the form started anew, each time with new controls for what they remember themselves; and the control that
-   * had the focus then, with its label. */
-  const [round, setRound] = useState<{ count: number; focused?: { control: HTMLInputElement; label: string | undefined } | undefined }>({
-    count: 0,
-  });
-  const controls = () => [...(form.current?.querySelectorAll<HTMLInputElement>('input, select, textarea') ?? [])];
-  const labelOf = (control: HTMLInputElement) => control.labels?.[0]?.textContent ?? undefined;
-  // The focus goes on to the control in the place of one that is gone.
-  useEffect(() => {
-    const { focused } = round;
-    if (focused === undefined || focused.control.isConnected) return;
-    controls().find((control) => control.type === focused.control.type && labelOf(control) === focused.label)?.focus();
-  }, [round]);
+  const { ref: form, leaveForm } = useWayOut(wrong, setInvalid);
+  const { round, startAnew } = useRounds(form);
 
   const views = useFormOrJson({
     document: made,
     text,
     onText: setText,
-    leaveForm: () => {
-      const mistake = form.current === null ? undefined : firstMistake(form.current);
-      if (mistake !== undefined) {
-        mistake.focus();
-        mistake.reportValidity();
-      } else if (wrong !== undefined) {
-        setInvalid(wrong);
-        setPointed({});
-      }
-      return mistake === undefined && wrong === undefined;
-    },
-    judge: (doc) => {
-      if (!isDoc(doc)) return foundOf({ path: '', expected: 'object' }, t);
-      const found = read(doc);
-      return 'path' in found ? foundOf(found, t) : undefined;
-    },
-    refuse: (doc) => {
-      if (!isDoc(doc)) return foundOf({ path: '', expected: 'object' }, t);
-      const rewritten = contradicts(decided, doc);
-      return rewritten === undefined ? undefined : foundOf({ path: rewritten, expected: 'fixed' }, t);
-    },
+    leaveForm,
+    judge: (doc) => foundIn(t, doc, (body) => misfitOf(read(body))),
+    refuse: (doc) => foundIn(t, doc, (body) => rewrittenIn(decided, body)),
     take: (doc) => {
       // Nothing was found wrong with it.
       const { values, kept } = read(doc as Body) as Taken;
@@ -1516,8 +1580,7 @@ export function WriteForm({
       setText(undefined);
       setWritten(undefined);
       setHost(false);
-      const control = controls().find((one) => one === document.activeElement);
-      setRound(({ count }) => ({ count: count + 1, focused: control && { control, label: labelOf(control) } }));
+      startAnew();
       views.cover();
       onDone();
     } catch (error) {
@@ -1531,12 +1594,12 @@ export function WriteForm({
 
   const input = (field: Field) => (
     <FieldInput
-      key={REMEMBERING.includes(field.type) ? `${field.name} ${String(round.count)}` : field.name}
+      key={REMEMBERING.includes(field.type) ? `${field.name} ${String(round)}` : field.name}
       field={field}
       value={held[field.name] ?? ''}
       onChange={(value) => {
         setInvalid((mark) => (mark === field.name ? undefined : mark));
-        setEntry((before) => after(before, field, value));
+        setEntry((before) => after(asking, before, field, value, { host, written }));
       }}
       invalid={invalid === field.name}
       note={credential.notes[field.name]}
@@ -1565,7 +1628,7 @@ export function WriteForm({
     <form ref={form} onSubmit={(event) => void run(event)} aria-label={t(`actions.${actionKey}`)}>
       {hasTwoViews(submit) ? (
         <header className="form-head">
-          <ViewSwitch of={views} waiting={isReading} />
+          <ViewSwitch of={views} waiting={isReading(asking)} />
         </header>
       ) : null}
       {(asJson ? above : fields).map(input)}
@@ -2122,25 +2185,85 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
 const BODY_CHARS = 20_000;
 
 /** What a row form holds: what it was filled with, and what the reader made of it. */
-interface RowEdit {
+interface RowEdit extends Taken {
   read: Read;
   before: Values;
-  values: Values;
+  /** The fields the gateway does not return that the reader replaces. */
+  replaced: ReadonlySet<string>;
+  /** Whether the reader said that a credential is the identity of the host. */
+  host: boolean;
+  /** What is written as JSON; undefined while it is what the form makes. */
+  text?: string | undefined;
+  /** What the JSON said when it last went into the form. */
+  written?: Values | undefined;
 }
 
 const filled = (form: RowForm, read: Read): RowEdit => {
   const before = prefill(form, read.doc);
-  return { read, before, values: before };
+  return { read, before, values: before, kept: {}, replaced: new Set(), host: false };
 };
 
-/** `edit` on top of a later read. When the read changed what the reader typed over, the edit stays at
- * the version it was made at: saving it is answered with a conflict. */
+/** The JSON of a row that nobody changed. */
+const untouched = (form: RowForm, read: Read): Body => rowDocument(form, read.doc, filled(form, read));
+
+/** What `values` hold otherwise than they did `before`. */
+const changedFrom = (before: Values, values: Values): Values =>
+  Object.fromEntries(Object.entries(values).filter(([name, value]) => value !== (before[name] ?? '')));
+
+/** What is written as `text`, which began as `base`, on top of what the row holds by now, `fresh`. What is not whole yet
+ * stays as it is, and so does what says the same already. */
+function laidOver(text: string, base: Body, fresh: Body): string {
+  const doc = docIn(text);
+  if (doc === undefined) return text;
+  const next = replay(base, doc, fresh);
+  return same(next, doc) ? text : JSON.stringify(next, null, 2);
+}
+
+/** `edit` on top of a later read. When the read changed what the reader changed too, the edit stays at
+ * the version it was made at: saving it is answered with a conflict. So does a text that is not whole, as nobody
+ * knows what it changes. */
 function refilled(form: RowForm, edit: RowEdit, read: Read): RowEdit {
   const next = filled(form, read);
-  const changed = Object.entries(edit.values).filter(([name, value]) => value !== (edit.before[name] ?? ''));
-  if (changed.some(([name]) => (next.before[name] ?? '') !== (edit.before[name] ?? ''))) return edit;
-  return { ...next, values: { ...next.before, ...Object.fromEntries(changed) } };
+  const [base, fresh] = [untouched(form, edit.read), untouched(form, read)];
+  // A list that a PUT did not write has no entries, whether the read says so or has none.
+  const moved = (names: readonly string[]) =>
+    names.some((name) => !same(base[name] ?? readOf(form, edit.read.doc, name) ?? null, fresh[name] ?? readOf(form, read.doc, name) ?? null));
+  if (edit.text !== undefined) {
+    const doc = docIn(edit.text);
+    if (doc === undefined) return edit;
+    // To leave something out of a PATCH is to leave it alone.
+    const isLost = (name: string) => form.submit.method === 'PUT' && form.keeps?.includes(name) !== true;
+    const names = Object.keys({ ...base, ...doc }).filter((name) => (Object.hasOwn(doc, name) ? !same(base[name], doc[name]) : isLost(name)));
+    return moved(names) ? edit : { ...next, text: laidOver(edit.text, base, fresh), host: edit.host };
+  }
+  const changed = Object.keys(changedFrom(edit.before, edit.values));
+  if (moved([...changed, ...Object.keys(edit.kept)])) return edit;
+  const onto = (values: Values): Values => ({ ...next.before, ...Object.fromEntries(changed.map((name) => [name, values[name] ?? ''])) });
+  return { ...edit, read, before: next.before, values: onto(edit.values), written: edit.written && onto(edit.written) };
 }
+
+/** What a row form holds once it was saved: the row as it is `now`, and on top of that what the reader changed in
+ * `held` since the document `doc` was `sent`. */
+function carriedOn(form: RowForm, held: RowEdit, sent: RowEdit, doc: Body, now: RowEdit): RowEdit {
+  if (held.text !== undefined) {
+    if (held.text === sent.text) return now;
+    // What was left out of both is left out still.
+    const fresh = untouched(form, now.read);
+    return { ...now, text: laidOver(held.text, { ...fresh, ...doc }, fresh) };
+  }
+  const changed = changedFrom(sent.values, held.values);
+  return {
+    ...now,
+    values: { ...now.values, ...changed },
+    kept: Object.fromEntries(Object.entries(held.kept).filter(([name, value]) => !same(sent.kept[name], value))),
+    replaced: new Set([...held.replaced].filter((name) => name in changed || !sent.replaced.has(name))),
+    host: held.host && Object.keys(changed).length > 0,
+  };
+}
+
+/** Whether nothing is set in `value`, whatever is in it. */
+const isUnset = (value: unknown): boolean =>
+  value === null || value === '' || value === false || (typeof value === 'object' && Object.values(value).every(isUnset));
 
 /** One form in the details of a row. It keeps what is typed while the row is read again. */
 function RowFormView({
@@ -2164,13 +2287,12 @@ function RowFormView({
   const { t } = useTranslation();
   const id = useId();
   const [edit, setEdit] = useState<RowEdit>(() => filled(form, read));
-  const [replaced, setReplaced] = useState<ReadonlySet<string>>(new Set());
-  const [kept, setKept] = useState<readonly string[]>([]);
+  /** The fields that were left blank and are not cleared by that. */
+  const [uncleared, setUncleared] = useState<readonly string[]>([]);
   const [said, setSaid] = useState<string | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
   const [invalid, setInvalid] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
-  const [host, setHost] = useState(false);
   // Whether the reader is asked about what saving without a field removes.
   const [asking, setAsking] = useState(false);
   // Whether the next read takes the place of what was typed.
@@ -2182,59 +2304,123 @@ function RowFormView({
     if (drop) setFailure(undefined);
   }, [form, read]);
 
+  const { submit } = form;
+  const fields = submit.fields ?? [];
+  const providers = useProviders(asksProvider(fields));
+  const kinds = useKinds(asksPayload(fields));
+  const of: Asking = { t, submit, providers, kinds };
+  const clears = form.confirmClear;
+  const names = clears === undefined ? undefined : readAt(edit.read.doc, clears.held);
+  const losing = Array.isArray(names) ? names.map(String).join(', ') : '';
+  // What a row is, and whose, does not change with its payload, so no form asks for it again.
+  const about = Object.fromEntries(['kind', 'allowed_provider', 'owner_org_id'].map((name) => [name, scalar(readAt(edit.read.doc, name))]));
+  const beside: Values = { ...about, ...edit.values };
+  /** What the row decides of the request: it goes along with it, and is not in its JSON. */
+  const decided: Body = Object.fromEntries((submit.rowFields ?? []).map((name) => [name, context[name]]));
+  const base = standing(edit.written, edit.values);
+  const values = withoutUnused(fields, edit.values, base ?? edit.before, listedOf(providers));
+  const { body: made, wrong } = soFar(() => rowDocument(form, edit.read.doc, { ...edit, values }));
+
+  /** The body `doc` as the form has it once it is in there. */
+  function taking(doc: Body) {
+    // What is not written is as it was.
+    const beyond = Object.fromEntries(Object.entries({ ...about, ...edit.before }).filter(([name]) => !Object.hasOwn(doc, name)));
+    return entered(of, doc, beyond, (how) => takeRow(form, edit.read.doc, doc, { ...how, settled: decided }));
+  }
+
+  const { ref, leaveForm } = useWayOut(wrong, setInvalid);
+  const { round, startAnew } = useRounds(ref);
+  // What is typed by the time that an answer comes.
+  const latest = useRef(edit);
+  useEffect(() => {
+    latest.current = edit;
+  }, [edit]);
+  const views = useFormOrJson({
+    document: made,
+    text: edit.text,
+    onText: (text) => {
+      setSaid(undefined);
+      setEdit((held) => ({ ...held, text }));
+    },
+    leaveForm,
+    judge: (doc) => foundIn(t, doc, (body) => misfitOf(taking(body))),
+    refuse: (doc) =>
+      foundIn(t, doc, (body) => rewrittenIn({ ...fixedIn(form, edit.read.doc), ...decided }, body)) ??
+      (writtenBody(form, edit.read.doc, doc as Body) === undefined ? { path: '', message: t('kit.nothingToSave') } : undefined),
+    take: (doc) => {
+      // Nothing was found wrong with it.
+      const found = taking(doc as Body) as Exclude<ReturnType<typeof taking>, Misfit>;
+      setEdit((held) => ({ ...held, ...found, written: found.values }));
+    },
+    // What was said of one view is over once the other is on show, but for a conflict: that is one in both.
+    onShow: () => {
+      setFailure((held: unknown) => (isConflict(held) ? held : undefined));
+      setInvalid(undefined);
+      setSaid(undefined);
+      setUncleared([]);
+    },
+  });
+  const asJson = views.view === 'json';
+  const kind = about['kind'] ?? '';
+  const covers = useMemo(() => coversOf(submit, kinds, kind), [submit, kinds, kind]);
+
   function change(field: Field, value: string) {
     const { name } = field;
     setSaid(undefined);
     setInvalid((held) => (held === name ? undefined : held));
-    setKept((held) => held.filter((other) => other !== name));
-    setEdit((held) => ({ ...held, values: followed(fields, field, held.values, { ...held.values, [name]: value }, providers, kinds, host) }));
+    setUncleared((held) => held.filter((other) => other !== name));
+    setEdit((held) => ({ ...held, ...after(of, held, field, value, held) }));
   }
 
   function choose(name: string, replace: boolean) {
     setSaid(undefined);
-    setReplaced((held) => new Set(replace ? [...held, name] : [...held].filter((other) => other !== name)));
+    setEdit((held) => {
+      const others = <T,>(entries: Iterable<T>, nameOf: (entry: T) => string) => [...entries].filter((entry) => nameOf(entry) !== name);
+      return {
+        ...held,
+        replaced: new Set([...others(held.replaced, (one) => one), ...(replace ? [name] : [])]),
+        kept: Object.fromEntries(others(Object.entries(held.kept), ([one]) => one)),
+      };
+    });
   }
 
-  const fields = form.submit.fields ?? [];
-  const providers = useProviders(asksProvider(fields));
-  const kinds = useKinds(asksPayload(fields));
-  const clears = form.confirmClear;
-  const names = clears === undefined ? undefined : readAt(edit.read.doc, clears.held);
-  // What a row is, and whose, does not change with its payload, so no form asks for it again.
-  const beside: Values = {
-    ...Object.fromEntries(['kind', 'allowed_provider', 'owner_org_id'].map((name) => [name, scalar(readAt(edit.read.doc, name))])),
-    ...edit.values,
-  };
-  const losing = Array.isArray(names) ? names.map(String).join(', ') : '';
+  /** What the fields of the form make: the request, and the fields that it does not clear. */
+  function madeOfFields() {
+    requireWholeIds(fields.filter(({ name }) => edit.values[name] !== edit.before[name]), edit.values, listedOf(providers));
+    return rowBody(form, edit.before, values, edit.replaced, { kept: writtenBody(form, edit.read.doc, edit.kept) ?? {} });
+  }
 
-  /** Saves what is typed; what that would remove is asked about first, unless it was `confirmed`. */
+  /** Saves what is typed or written; what that would remove is asked about first, unless it was `confirmed`. */
   async function save(confirmed: boolean) {
     setAsking(false);
+    const doc = views.read()?.doc;
+    // Why it cannot be sent is said by its view.
+    if (!isDoc(doc)) return;
     setFailure(undefined);
     setInvalid(undefined);
     setSaid(undefined);
     setBusy(true);
     try {
-      requireWholeIds(fields.filter(({ name }) => edit.values[name] !== edit.before[name]), edit.values, listedOf(providers));
-      const values = withoutUnused(fields, edit.values, edit.before, listedOf(providers));
-      const { body, kept: left } = rowBody(form, edit.before, values, replaced);
-      if (clears !== undefined && losing !== '' && !confirmed && (edit.values[clears.field] ?? '').trim() === '') {
+      const { body, kept: left } = asJson ? { body: writtenBody(form, edit.read.doc, doc), kept: [] } : madeOfFields();
+      if (clears !== undefined && losing !== '' && !confirmed && (body?.[clears.field] ?? null) === null) {
         setAsking(true);
         return;
       }
-      setKept(left);
+      setUncleared(left);
       if (body === undefined) {
         setSaid('kit.nothingToSave');
         return;
       }
-      await perform(form.submit, {}, context, { body, ifMatch: versionOf(form, edit.read) });
-      // What was sent is what the gateway holds now; what was kept is as it was.
-      const now = { ...values, ...Object.fromEntries(left.map((name) => [name, edit.before[name] ?? ''])) };
-      for (const name of [...(form.unread ?? []), ...fields.filter(isSecret).map((field) => field.name)]) delete now[name];
-      // What was typed since it was sent is an edit on top of that.
-      const since = (held: Values) => Object.entries(held).filter(([name, value]) => value !== (edit.values[name] ?? ''));
-      setEdit((held) => ({ ...held, before: now, values: { ...now, ...Object.fromEntries(since(held.values)) } }));
-      setReplaced(new Set());
+      const done = await perform(submit, {}, context, { body, ifMatch: versionOf(form, edit.read) });
+      // What was sent is what the gateway holds now; what was not is as it was.
+      const now = filled(form, readAfter(form, edit.read, body, done));
+      // The reader may be back in the form, with what was sent as JSON.
+      const found = edit.text === undefined ? undefined : taking(doc);
+      const sent = found === undefined || 'path' in found ? edit : { ...edit, ...found };
+      setEdit((held) => carriedOn(form, held, sent, doc, now));
+      // Limits that were written as JSON are a form again, unless the reader is at them still.
+      if (Object.keys(changedFrom(sent.values, latest.current.values)).length === 0) startAnew();
+      views.cover();
       setSaid('kit.saved');
       onReread();
     } catch (error) {
@@ -2246,26 +2432,51 @@ function RowFormView({
   }
 
   const noteOf = (field: Field): string | undefined => {
-    if (kept.includes(field.name)) return t('kit.notCleared');
+    if (uncleared.includes(field.name)) return t('kit.notCleared');
     return field.name === clears?.field && losing !== '' ? t('kit.heldNames', { names: losing }) : undefined;
   };
+  const whole = submit.method === 'PUT';
+  const keeps = form.keeps ?? [];
+  const unread = [...(form.unread ?? []), ...fields.filter(isSecret).map(({ name }) => name), ...(submit.secrets ?? [])];
+  const notes = [
+    ...(submit.rowFields === undefined ? [] : [t('kit.sentAlong', { names: submit.rowFields.join(', ') })]),
+    ...(whole ? [] : [t('kit.unwrittenStays')]),
+    ...(whole && fields.some(({ name, required }) => required !== true && !keeps.includes(name)) ? [t('kit.unwrittenLost')] : []),
+    ...(keeps.length === 0 ? [] : [t('kit.unwrittenKept', { names: keeps.join(', ') })]),
+    ...(whole || unread.length === 0 ? [] : [t('kit.unwrittenUnread', { names: unread.join(', ') })]),
+    ...(clears === undefined || losing === '' ? [] : [t('kit.unwrittenHeld', { field: clears.field, names: losing })]),
+  ];
+  /** The paths of what a `field` holds and has no control for, but for what was read and sets nothing. */
+  function looseOf(field: Field): readonly string[] {
+    const raw = edit.values[field.name] ?? '';
+    const holds = { [field.name]: docIn(raw) };
+    const says = (path: string) => !isUnset(readAt(holds, path)) || !same(readAt(edit.read.doc, path), readAt(holds, path));
+    return looseIn(submit, field, raw, beside, providers, kinds).filter(says);
+  }
+  const onlyInJson = [...keptNames(submit, edit.kept), ...fields.flatMap(looseOf)];
   return (
     <form
+      ref={ref}
       onSubmit={(event) => {
         event.preventDefault();
         void save(false);
       }}
       aria-label={t(`actions.${form.action}`)}
     >
-      {form.notice === undefined ? null : <p className="hint">{t(form.notice)}</p>}
-      {form.submit.method === 'PUT' && fields.some((field) => field.required !== true) ? (
-        <p className="hint">{t('kit.savesEveryField')}</p>
+      {hasTwoViews(submit) ? (
+        <header className="form-head">
+          <ViewSwitch of={views} waiting={isReading(of)} />
+        </header>
       ) : null}
-      {fields.map((field) => {
+      {form.notice === undefined ? null : <p className="hint">{t(form.notice)}</p>}
+      {!asJson && whole && fields.some((field) => field.required !== true) ? <p className="hint">{t('kit.savesEveryField')}</p> : null}
+      {(asJson ? [] : fields).map((field) => {
         if (form.fixed?.includes(field.name) === true) return null;
+        // Of what a control remembers, only how limits are shown is over with a save. The row still has the other values:
+        // a list knows the names of what was chosen for it, and what is typed there meanwhile is no entry yet.
         const input = (
           <FieldInput
-            key={field.name}
+            key={field.type === 'limits' ? `${field.name} ${String(round)}` : field.name}
             field={field}
             value={edit.values[field.name] ?? ''}
             onChange={(value) => change(field, value)}
@@ -2275,12 +2486,13 @@ function RowFormView({
             kinds={kinds}
             beside={beside}
             before={edit.before}
-            host={host}
-            onHost={setHost}
+            written={base}
+            host={edit.host}
+            onHost={(host) => setEdit((held) => ({ ...held, host }))}
           />
         );
         if (form.unread?.includes(field.name) !== true) return input;
-        const chosen = replaced.has(field.name);
+        const chosen = edit.replaced.has(field.name);
         return (
           <fieldset key={field.name}>
             <legend>{t(`fields.${field.label ?? field.name}`)}</legend>
@@ -2303,6 +2515,8 @@ function RowFormView({
           </fieldset>
         );
       })}
+      {asJson ? <JsonView of={views} id={id} label={t('fields.body')} notes={notes} covers={covers} /> : null}
+      {asJson ? null : <OnlyInJson entries={onlyInJson.map((path) => ({ path }))} onOpen={() => views.show('json')} />}
       <footer className="form-foot">
         <button type="submit" className={lead ? 'primary' : undefined} disabled={busy || rereading}>
           {t(`actions.${form.action}`)}

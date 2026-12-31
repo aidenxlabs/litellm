@@ -3404,6 +3404,18 @@ describe('a form of something new that is JSON too', () => {
     expect(listed()).toEqual([]);
   });
 
+  it('json_view::a_provider_the_gateway_does_not_know_is_one_too', async () => {
+    const form = await open(CREDENTIAL);
+    await put(form, { allowed_provider: 'nobody', name: 'main', payload: { api_key: 'sk-1', x: 1 } });
+    expect(listed()).toEqual(['payload']);
+    // What was written for one is not sent to another.
+    await choose(form, /^Google Vertex AI/);
+    expect(await secret(form)).toHaveValue('');
+    expect(listed()).toEqual([]);
+    await see(form, 'JSON');
+    expect(written(form)).toEqual({ allowed_provider: 'vertex_ai', kind: 'api_key', name: 'main' });
+  });
+
   it('json_view::a_first_provider_empties_what_has_a_control', async () => {
     let form = await open(CREDENTIAL);
     // As it does without JSON: the key was filled in for something else.
@@ -3908,5 +3920,1144 @@ describe('a form of something new that is JSON too', () => {
       expect(form.queryByRole('group', { name: 'View' })).toBeNull();
       cleanup();
     }
+  });
+
+  describe('and the edit of a row', () => {
+    const ROW = '01ARZ3NDEKTSV4RRFFQ69G5FR1';
+    const TEAMS = '/admin/v1/teams';
+    const GROUPS = '/admin/v1/access-groups';
+    const MCP = '/admin/v1/mcp-servers';
+    const SAVE = 'Save changes';
+
+    beforeEach(() => {
+      caller.permissions = [
+        ...(caller.permissions ?? []),
+        'teams:write',
+        'limits:write',
+        'access_groups:read',
+        'access_groups:write',
+        'router_profiles:read',
+        'router_profiles:write',
+        'tools:read',
+        'tools:write',
+      ];
+    });
+
+    /** A row the gateway keeps in `list`, at version 3 to begin with. What is written to a path below its own changes it
+     * as `apply` says, and is refused at any other version. `kept.wait` is what the answer to a write waits for: it says
+     * what the row was once it was written, or what `kept.reply` says, whatever becomes of the row meanwhile. */
+    function keep(
+      list: string,
+      doc: Record<string, unknown> = {},
+      apply: (held: Record<string, unknown>, body: Record<string, unknown>) => object = (held, body) => ({ ...held, ...body }),
+    ) {
+      const path = `${list}/${ROW}`;
+      const kept = {
+        doc: { id: ROW, name: 'main', ...doc } as Record<string, unknown>,
+        version: 3,
+        wait: Promise.resolve(),
+        reply: undefined as (() => Response) | undefined,
+        path,
+      };
+      const rest = runtime.fetch;
+      runtime.fetch = async (input, init) => {
+        const other = await rest(input, init);
+        const { pathname } = new URL(String(input), 'http://gateway.test');
+        const now = () => ({ ...kept.doc, version: kept.version });
+        const said = () => {
+          const reply = json(now());
+          reply.headers.set('etag', `"${String(kept.version)}"`);
+          return reply;
+        };
+        if ((init?.method ?? 'GET') === 'GET') {
+          return pathname === list ? json({ items: [now()], next_cursor: null }) : pathname === path ? said() : other;
+        }
+        if (!pathname.startsWith(path) || init?.method === 'POST') return other;
+        const at = new Headers(init?.headers).get('if-match');
+        if (at !== null && at !== `"${String(kept.version)}"`) {
+          return json({ error: { code: 'version_conflict', message: 'no', details: null } }, 412);
+        }
+        kept.doc = apply(kept.doc, JSON.parse(String(init?.body)) as Record<string, unknown>) as Record<string, unknown>;
+        kept.version += 1;
+        const answered = kept.reply?.() ?? said();
+        await kept.wait;
+        return answered;
+      };
+      return kept;
+    }
+    /** What somebody else makes of the row meanwhile. */
+    function change(kept: ReturnType<typeof keep>, doc: object) {
+      kept.doc = { ...kept.doc, ...doc };
+      kept.version += 1;
+    }
+    /** Makes the answers to what is written wait until the function that comes back is called. */
+    function holdAnswers(kept: ReturnType<typeof keep>) {
+      let letGo: () => void = () => undefined;
+      kept.wait = new Promise<void>((done) => (letGo = done));
+      return () => act(async () => letGo());
+    }
+
+    /** The form called `name` in the details of the row on the page at `address`. */
+    async function edit(address: string, name = SAVE) {
+      renderApp(address);
+      await userEvent.click(await screen.findByRole('button', { name: new RegExp(`^Details .*${ROW}$`) }));
+      return opened(name);
+    }
+    /** What was written to a path of the row, with the version it was written at. */
+    const writes = () =>
+      asked.filter(({ method, path }) => (method === 'PATCH' || method === 'PUT') && path.includes(ROW)).map(({ body, ifMatch }) => [body, ifMatch]);
+    const last = () => writes().at(-1)?.[0];
+    const save = async (form: Form, name = SAVE) => {
+      await waitFor(() => expect(form.getByRole('button', { name })).toBeEnabled());
+      await send(form, name);
+    };
+    /** Saves, and waits until the row is read again. */
+    async function saved(form: Form, name = SAVE) {
+      const before = writes().length;
+      await save(form, name);
+      await waitFor(() => expect(writes()).toHaveLength(before + 1));
+      await waitFor(() => expect(form.getByRole('button', { name })).toBeEnabled());
+      await form.findByText('Saved');
+    }
+    const retype = async (box: HTMLElement, value: string) => {
+      await userEvent.clear(box);
+      if (value !== '') await userEvent.type(box, value);
+    };
+    const entries = (form: Form, name: string) =>
+      [...(form.queryByRole('list', { name: `${name}: added` })?.children ?? [])].map((item) => item.firstChild?.textContent);
+    const refusal = (form: Form) => form.getByRole('alert');
+
+    it('row_json::a_patch_sends_only_what_differs', async () => {
+      const kept = keep(TEAMS, { allowed_tags: ['eu'], default_tags: [], policies: ['p-1'], allowed_prompts: null });
+      const form = await edit('/teams');
+      isOn(form, 'Form');
+      await retype(form.getByLabelText('Name'), 'typed');
+      await see(form, 'JSON');
+      // With what is not saved yet, and without what has no value.
+      expect(written(form)).toEqual({ name: 'typed', allowed_tags: ['eu'], policies: ['p-1'] });
+      expect(editor(form)).toHaveAccessibleDescription('What is not written does not change.');
+      write(form, { name: 'other', allowed_tags: ['eu'], default_tags: [], allowed_prompts: null });
+      await saved(form);
+      expect(writes()).toEqual([[{ name: 'other' }, '"3"']]);
+      // It stays where it is, with what is there now.
+      isOn(form, 'JSON');
+      expect(written(form)).toEqual({ name: 'other', allowed_tags: ['eu'], policies: ['p-1'] });
+
+      await save(form);
+      expect(refusal(form)).toHaveTextContent('Nothing to save');
+      write(form, { name: 'other', allowed_prompts: null });
+      await save(form);
+      expect(refusal(form)).toHaveTextContent('Nothing to save');
+      expect(writes()).toHaveLength(1);
+
+      // What is written is sent, whether the form has a field for it or not.
+      const doc = { name: null, policies: [], allowed_tags: ['eu'], blocked: true };
+      write(form, doc);
+      await saved(form);
+      expect(writes()[1]).toEqual([{ name: null, policies: [], blocked: true }, '"4"']);
+      expect(kept.version).toBe(5);
+
+      // It is so from the form too: null where there is nothing is no change.
+      await put(form, { name: 'd', allowed_prompts: null });
+      expect(listed()).toEqual(['allowed_prompts']);
+      await saved(form);
+      expect(last()).toEqual({ name: 'd' });
+    });
+
+    it('row_json::only_an_object_is_sent', async () => {
+      keep(TEAMS);
+      const form = await edit('/teams');
+      await see(form, 'JSON');
+      for (const text of ['[]', 'null', '"a"', '5']) {
+        write(form, text);
+        await save(form);
+        expect(refusal(form)).toHaveTextContent('The document must be a JSON object.');
+        await see(form, 'Form');
+        isOn(form, 'JSON');
+      }
+      write(form, '{"name": ');
+      await save(form);
+      expect(refusal(form)).toBeInTheDocument();
+      expect(writes()).toEqual([]);
+    });
+
+    it('row_json::the_form_sends_what_was_written_with_what_it_has_fields_for', async () => {
+      keep(TEAMS, { allowed_tags: ['eu'], default_tags: ['eu'], policies: ['p-1'], allowed_prompts: ['q'] });
+      const form = await edit('/teams');
+      await put(form, { name: 'b', allowed_tags: [], policies: null, blocked: true });
+      expect(form.getByLabelText('Name')).toHaveValue('b');
+      // What a PATCH does not write is as it was.
+      expect(entries(form, 'Allowed tags')).toEqual([]);
+      expect(entries(form, 'Default tags')).toEqual(['eu']);
+      expect(listed()).toEqual(['policies', 'blocked']);
+      await retype(form.getByLabelText('Name'), 'c');
+      expect(listed()).toEqual(['policies', 'blocked']);
+      await saved(form);
+      expect(last()).toEqual({ name: 'c', allowed_tags: [], policies: null, blocked: true });
+      // It was saved, and is kept no longer.
+      expect(listed()).toEqual([]);
+
+      // What is filled in wins over what is kept.
+      await put(form, { allowed_prompts: null });
+      expect(listed()).toEqual(['allowed_prompts']);
+      await userEvent.type(form.getByLabelText('Policies'), 'p-2{Enter}');
+      await userEvent.type(form.getByLabelText('Allowed prompts'), 'r{Enter}');
+      expect(listed()).toEqual([]);
+      await saved(form);
+      expect(last()).toEqual({ policies: ['p-2'], allowed_prompts: ['r'] });
+    });
+
+    const SERVER = {
+      owner_org: null,
+      name: 'docs',
+      alias: 'd',
+      short_prefix: null,
+      transport: 'http',
+      url: 'https://mcp.test/mcp',
+      protocol_version: null,
+      stdio_spec_id: null,
+      openapi_spec_id: null,
+      auth: { kind: 'none' },
+      static_header_names: [],
+      forward_headers: ['x-a'],
+      visibility: 'granted',
+      network_exposure: 'public',
+      default_cost_per_query: '0.01',
+      credential_id: 'c-1',
+    };
+    const HELD = 'default_cost_per_query, credential_id, variables_credential_id, oauth_client, settings';
+
+    it('row_json::a_put_sends_what_is_written_and_says_what_is_lost', async () => {
+      keep(MCP, SERVER);
+      let form = await edit('/mcp-servers');
+      const EVERY = 'Every field is saved. One that is left blank is removed, or goes back to its default.';
+      expect(form.getByText(EVERY)).toBeInTheDocument();
+      await see(form, 'JSON');
+      // The form says of its fields what the JSON says of its members.
+      expect(form.queryByText(EVERY)).toBeNull();
+      const { owner_org: _, short_prefix: __, static_header_names: ___, credential_id: ____, ...rest } = SERVER;
+      expect(written(form)).toEqual(Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== null)));
+      expect(editor(form)).toHaveAccessibleDescription(
+        `What is not written is cleared or goes back to its default. Not written, these stay as they are: ${HELD}.`,
+      );
+      const doc = { name: 'docs', transport: 'http', auth: { kind: 'none' }, credential_id: null };
+      write(form, doc);
+      await see(form, 'Form');
+      // What is not written is lost, unless the gateway keeps it.
+      expect(form.getByLabelText('Alias')).toHaveValue('');
+      expect(entries(form, 'Forwarded headers')).toEqual([]);
+      expect(form.getByLabelText('Default price per call (0 if free)')).toHaveValue('0.01');
+      expect(listed()).toEqual(['credential_id']);
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({ ...doc, forward_headers: [], default_cost_per_query: '0.01' });
+      write(form, doc);
+      await saved(form);
+      expect(writes()).toEqual([[doc, '"3"']]);
+      cleanup();
+
+      // Where every member has to be there, nothing can be left out.
+      const TOOLS = '/admin/v1/tools';
+      keep(TOOLS, { policy: { policy: 'allow', version: 2 } });
+      form = await edit('/tool-policies', 'Replace policy');
+      await see(form, 'JSON');
+      expect(editor(form)).toHaveAccessibleDescription('');
+    });
+
+    const [FIRST, SECOND, SERVED_BY] = ['01ARZ3NDEKTSV4RRFFQ69G5FM1', '01ARZ3NDEKTSV4RRFFQ69G5FM2', '01ARZ3NDEKTSV4RRFFQ69G5FS1'];
+
+    it('row_json::what_a_put_keeps_is_shown_as_it_was_read', async () => {
+      const kept = keep(GROUPS, { model_group_ids: [FIRST], mcp_server_ids: [SERVED_BY] });
+      const form = await edit('/access-groups', 'Set members');
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({ model_group_ids: [FIRST], mcp_server_ids: [SERVED_BY] });
+      // No member is lost: each kind of them is left alone.
+      expect(editor(form)).toHaveAccessibleDescription(
+        'Not written, these stay as they are: model_group_ids, mcp_server_ids, claude_code_plugin_ids.',
+      );
+      write(form, { model_group_ids: [SECOND] });
+      await saved(form, 'Set members');
+      expect(writes()).toEqual([[{ model_group_ids: [SECOND] }, '"3"']]);
+      expect(kept.doc).toMatchObject({ model_group_ids: [SECOND], mcp_server_ids: [SERVED_BY] });
+
+      await put(form, { model_group_ids: [FIRST] });
+      expect(entries(form, 'MCP servers')).toEqual([SERVED_BY]);
+      await saved(form, 'Set members');
+      expect(last()).toEqual({ model_group_ids: [FIRST], mcp_server_ids: [SERVED_BY] });
+    });
+
+    it('row_json::a_cleared_field_is_said_the_way_it_is_sent', async () => {
+      const PROFILES = '/admin/v1/router-profiles';
+      keep(PROFILES, { kind: 'latency', config: { a: 1 }, default_target: 'chat', tags: ['eu'] });
+      const form = await edit('/models-and-endpoints?section=smart_router_config_test_validate');
+      await retype(form.getByLabelText('Name'), '');
+      await retype(form.getByLabelText('Default target model group'), '');
+      await userEvent.click(form.getByRole('button', { name: 'Remove eu' }));
+      await see(form, 'JSON');
+      // The form does not clear the name either.
+      const cleared = { config: { a: 1 }, default_target: null, tags: [] };
+      expect(written(form)).toEqual(cleared);
+      // The same when it was in the JSON on the way.
+      write(form, { ...cleared, config: { a: 2 } });
+      await see(form, 'Form');
+      expect(listed()).toEqual([]);
+      expect(form.getByLabelText('Name')).toHaveValue('main');
+      expect(form.getByLabelText('Default target model group')).toHaveValue('');
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({ ...cleared, name: 'main', config: { a: 2 } });
+      await see(form, 'Form');
+      await saved(form);
+      expect(last()).toEqual({ config: { a: 2 }, default_target: null, tags: [] });
+    });
+
+    it('row_json::what_the_gateway_does_not_return_is_named_and_replaced_when_written', async () => {
+      const { policies: _, ...rest } = { policies: 0, allowed_models: ['gpt-5'], allowed_tags: [], default_tags: [], team_id: TEAM, state: 'active' };
+      keep('/admin/v1/keys', rest, (held, { policies: __, ...body }) => ({ ...held, ...body }));
+      const form = await edit('/api-keys?section=edit_models_tags_limits_object_permissions');
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({ name: 'main', allowed_models: ['gpt-5'] });
+      expect(editor(form)).toHaveAccessibleDescription(
+        'What is not written does not change. The gateway does not return these, and they stay as they are unless they are written: policies, allowed_prompts, allowed_search_tools.',
+      );
+      write(form, { name: 'main', policies: ['p-1'] });
+      await see(form, 'Form');
+      const group = (name: string) => within(form.getByRole('group', { name }));
+      expect(group('Policies').getByRole('radio', { name: 'Replace' })).toBeChecked();
+      expect(entries(form, 'Policies')).toEqual(['p-1']);
+      expect(group('Allowed prompts').getByRole('radio', { name: 'Keep current' })).toBeChecked();
+      await saved(form);
+      expect(last()).toEqual({ policies: ['p-1'] });
+      // Written once: the next one leaves it alone again.
+      expect(group('Policies').getByRole('radio', { name: 'Keep current' })).toBeChecked();
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({ name: 'main', allowed_models: ['gpt-5'] });
+
+      // What is chosen in the form is in the JSON, and none of it is one too.
+      await see(form, 'Form');
+      await userEvent.click(group('Policies').getByRole('radio', { name: 'Replace' }));
+      await see(form, 'JSON');
+      expect(written(form)).toMatchObject({ policies: [] });
+      write(form, { policies: null });
+      await see(form, 'Form');
+      expect(group('Policies').getByRole('radio', { name: 'Replace' })).toBeChecked();
+      expect(listed()).toEqual(['policies']);
+      // To keep it is to write nothing of it.
+      await userEvent.click(group('Policies').getByRole('radio', { name: 'Keep current' }));
+      expect(listed()).toEqual([]);
+      await save(form);
+      await form.findByText('Nothing to save');
+      expect(writes()).toHaveLength(1);
+    });
+
+    it('row_json::saving_without_the_headers_asks_first', async () => {
+      keep(MCP, { ...SERVER, static_header_names: ['X-Key', 'X-Org'] }, (held, { static_headers: _, ...body }) => ({ ...held, ...body }));
+      const form = await edit('/mcp-servers');
+      const ask = async () => within(await screen.findByRole('dialog'));
+      await save(form);
+      await userEvent.click((await ask()).getByRole('button', { name: 'Cancel' }));
+      await see(form, 'JSON');
+      expect(editor(form)).toHaveAccessibleDescription(
+        /static_headers: The gateway has X-Key, X-Org and does not return the values\. Not written, they are removed\.$/,
+      );
+      await save(form);
+      const dialog = await ask();
+      expect(dialog.getByText(/X-Key, X-Org/)).toBeInTheDocument();
+      expect(writes()).toEqual([]);
+      const doc = written(form);
+      await userEvent.click(dialog.getByRole('button', { name: 'Confirm' }));
+      await form.findByText('Saved');
+      expect(writes()).toEqual([[doc, '"3"']]);
+
+      // Null takes them away too, from either view.
+      await waitFor(() => expect(form.getByRole('button', { name: SAVE })).toBeEnabled());
+      write(form, { ...(doc as object), static_headers: null });
+      await save(form);
+      await userEvent.click((await ask()).getByRole('button', { name: 'Cancel' }));
+      await see(form, 'Form');
+      expect(listed()).toEqual(['static_headers']);
+      await save(form);
+      await userEvent.click((await ask()).getByRole('button', { name: 'Cancel' }));
+
+      // There is nothing to ask when they are written.
+      await see(form, 'JSON');
+      write(form, { ...(doc as object), static_headers: { 'X-Key': 'v-1' } });
+      expect(covered()).toEqual(['"v-1"']);
+      await saved(form);
+      expect(last()).toMatchObject({ static_headers: { 'X-Key': 'v-1' } });
+      expect(editor(form).value).not.toContain('v-1');
+    });
+
+    /** Reads the row again: its other form is saved at a version that is gone, and loads the latest one. */
+    async function reread() {
+      const other = await opened('Replace limit policy');
+      await see(other, 'JSON');
+      write(other, { policy: null });
+      await save(other, 'Replace limit policy');
+      const reads = () => asked.filter(({ method, path }) => method === 'GET' && path === `${TEAMS}/${ROW}`).length;
+      const before = reads();
+      await userEvent.click(await other.findByRole('button', { name: 'Load the latest version' }));
+      await waitFor(() => expect(reads()).toBe(before + 1));
+      await waitFor(() => expect(other.getByRole('button', { name: 'Replace limit policy' })).toBeEnabled());
+    }
+    const conflicts = (form: Form) => form.findByText(/^This item changed since you opened it/);
+
+    it('row_json::a_reread_keeps_what_was_written', async () => {
+      const read = { allowed_tags: ['eu'], default_tags: ['eu'], policies: ['p-1'] };
+      let kept = keep(TEAMS, read);
+      let form = await edit('/teams');
+      await see(form, 'JSON');
+      // What was changed goes on top of what is there now, and what was left out stays so.
+      write(form, { name: 'main', allowed_tags: ['eu', 'us'], default_tags: ['eu'], blocked: true });
+      change(kept, { name: 'theirs' });
+      await reread();
+      expect(written(form)).toEqual({ name: 'theirs', allowed_tags: ['eu', 'us'], default_tags: ['eu'], blocked: true });
+      expect(editor(form).value).toContain('\n  "name": "theirs"');
+      await saved(form);
+      expect(last()).toEqual({ allowed_tags: ['eu', 'us'], blocked: true });
+      expect(writes().at(-1)?.[1]).toBe('"4"');
+      cleanup();
+
+      // What says the same already stays as it is laid out, and to leave something out is not to change it.
+      kept = keep(TEAMS, read);
+      form = await edit('/teams');
+      await see(form, 'JSON');
+      const own = '{ "name": "mine"\n}';
+      write(form, own);
+      change(kept, { allowed_tags: ['us'] });
+      await reread();
+      expect(editor(form).value).toBe(own);
+      await saved(form);
+      expect(writes().at(-1)).toEqual([{ name: 'mine' }, '"4"']);
+      cleanup();
+
+      // Both changed the same: the edit stays at the version it was made at.
+      kept = keep(TEAMS, read);
+      form = await edit('/teams');
+      await see(form, 'JSON');
+      write(form, { name: 'mine' });
+      let text = editor(form).value;
+      change(kept, { name: 'theirs' });
+      await reread();
+      expect(editor(form).value).toBe(text);
+      await save(form);
+      await conflicts(form);
+      expect(writes().at(-1)).toEqual([{ name: 'mine' }, '"3"']);
+      cleanup();
+
+      // What is not whole is left alone.
+      kept = keep(TEAMS, read);
+      form = await edit('/teams');
+      await see(form, 'JSON');
+      text = '{"allowed_tags": ["us"';
+      write(form, text);
+      change(kept, { name: 'theirs' });
+      await reread();
+      expect(editor(form).value).toBe(text);
+      write(form, `${text}]}`);
+      await save(form);
+      await conflicts(form);
+      expect(writes().at(-1)).toEqual([{ allowed_tags: ['us'] }, '"3"']);
+      cleanup();
+
+      // Nothing was written: the JSON is that of what is there now.
+      kept = keep(TEAMS, read);
+      form = await edit('/teams');
+      await see(form, 'JSON');
+      change(kept, { name: 'theirs' });
+      await reread();
+      expect(written(form)).toEqual({ name: 'theirs', ...read });
+    });
+
+    it('row_json::a_reread_keeps_what_went_into_the_form', async () => {
+      let kept = keep(TEAMS, { allowed_tags: ['eu'], policies: ['p-1'], blocked: false });
+      let form = await edit('/teams');
+      await put(form, { name: 'mine', policies: null, blocked: true });
+      change(kept, { allowed_tags: ['us'] });
+      await reread();
+      expect(form.getByLabelText('Name')).toHaveValue('mine');
+      expect(entries(form, 'Allowed tags')).toEqual(['us']);
+      expect(listed()).toEqual(['policies', 'blocked']);
+      await saved(form);
+      expect(writes().at(-1)).toEqual([{ name: 'mine', policies: null, blocked: true }, '"4"']);
+      cleanup();
+
+      // What is kept can be what somebody else changed too.
+      kept = keep(TEAMS, { blocked: false });
+      form = await edit('/teams');
+      await put(form, { blocked: true });
+      change(kept, { blocked: null });
+      await reread();
+      await save(form);
+      await conflicts(form);
+      expect(writes().at(-1)).toEqual([{ blocked: true }, '"3"']);
+      cleanup();
+
+      // So can what is typed.
+      kept = keep(TEAMS);
+      form = await edit('/teams');
+      await retype(form.getByLabelText('Name'), 'mine');
+      change(kept, { name: 'theirs' });
+      await reread();
+      await save(form);
+      await conflicts(form);
+      expect(writes().at(-1)).toEqual([{ name: 'mine' }, '"3"']);
+    });
+
+    it('row_json::what_is_left_out_of_a_put_is_a_change', async () => {
+      // What is not written is cleared, but for what the gateway keeps.
+      const cleared = { alias: null, url: null, protocol_version: null, forward_headers: [], visibility: 'granted', network_exposure: 'public' };
+      const kept = keep(MCP, SERVER, (held, body) => ({ ...held, ...cleared, ...body }));
+      const form = await edit('/mcp-servers');
+      const doc = { name: 'docs', transport: 'http', auth: { kind: 'none' }, url: 'https://mcp.test/mcp' };
+      await see(form, 'JSON');
+      write(form, doc);
+      let letGo = holdAnswers(kept);
+      await save(form);
+      write(form, { ...doc, alias: 'e' });
+      await letGo();
+      await form.findByText('Saved');
+      // What is saved that way is no conflict with itself.
+      await saved(form);
+      expect(writes()[0]).toEqual([doc, '"3"']);
+      expect(writes()[1]?.[0]).toMatchObject({ ...doc, alias: 'e' });
+      expect(writes()[1]?.[1]).toBe('"4"');
+
+      // Nor is a list that it left out what somebody else changed, who changed something else.
+      write(form, doc);
+      letGo = holdAnswers(kept);
+      await save(form);
+      write(form, { ...doc, alias: 'f' });
+      change(kept, { default_cost_per_query: '0.02' });
+      await letGo();
+      await form.findByText('Saved');
+      await saved(form);
+      expect(writes().at(-1)?.[0]).toMatchObject({ ...doc, alias: 'f' });
+      expect(writes().at(-1)?.[1]).toBe('"7"');
+
+      // Somebody else changed what the reader takes away.
+      write(form, doc);
+      letGo = holdAnswers(kept);
+      await save(form);
+      const { url: _, ...rest } = doc;
+      write(form, rest);
+      change(kept, { url: 'https://theirs.test/mcp' });
+      await letGo();
+      await form.findByText('Saved');
+      await save(form);
+      await conflicts(form);
+      expect(written(form)).toEqual(rest);
+      cleanup();
+
+      // What the gateway keeps is not taken away.
+      const group = keep(GROUPS, { model_group_ids: [FIRST], mcp_server_ids: [SERVED_BY] });
+      const members = await edit('/access-groups', 'Set members');
+      await see(members, 'JSON');
+      write(members, { model_group_ids: [SECOND] });
+      change(group, { mcp_server_ids: [] });
+      const other = await opened(SAVE);
+      await retype(other.getByLabelText('Name'), 'b');
+      await save(other);
+      await conflicts(other);
+      await userEvent.click(other.getByRole('button', { name: 'Load the latest version' }));
+      await waitFor(() => expect(other.getByLabelText('Name')).toHaveValue('main'));
+      await saved(members, 'Set members');
+      expect(last()).toEqual({ model_group_ids: [SECOND] });
+      expect(writes().at(-1)?.[1]).toBe('"4"');
+    });
+
+    it('row_json::what_is_changed_while_it_is_saved_is_kept', async () => {
+      const kept = keep(TEAMS, { allowed_tags: ['eu'], policies: ['p-1'] });
+      const form = await edit('/teams');
+      await see(form, 'JSON');
+      write(form, { name: 'b', allowed_tags: ['eu'] });
+      let letGo = holdAnswers(kept);
+      await save(form);
+      const typed = JSON.stringify({ name: 'b', allowed_tags: ['eu', 'us'] });
+      write(form, typed);
+      await letGo();
+      await form.findByText('Saved');
+      await waitFor(() => expect(form.getByRole('button', { name: SAVE })).toBeEnabled());
+      // As what was left out is left out still, it is as it was written.
+      expect(written(form)).toEqual({ name: 'b', allowed_tags: ['eu', 'us'] });
+      await saved(form);
+      expect(writes()).toEqual([
+        [{ name: 'b' }, '"3"'],
+        [{ allowed_tags: ['eu', 'us'] }, '"4"'],
+      ]);
+
+      // While it is not whole it stays too, and is no conflict with what was saved here.
+      write(form, { name: 'c' });
+      letGo = holdAnswers(kept);
+      await save(form);
+      write(form, '{"name": "c", "policies": [');
+      await letGo();
+      await form.findByText('Saved');
+      await waitFor(() => expect(form.getByRole('button', { name: SAVE })).toBeEnabled());
+      expect(editor(form).value).toBe('{"name": "c", "policies": [');
+      write(form, '{"name": "c", "policies": []}');
+      await saved(form);
+      expect(writes().at(-1)).toEqual([{ policies: [] }, '"6"']);
+
+      // The reader may be in the other view by then.
+      write(form, { name: 'd', blocked: true });
+      letGo = holdAnswers(kept);
+      await save(form);
+      await see(form, 'Form');
+      expect(form.getByLabelText('Name')).toHaveValue('d');
+      await userEvent.type(form.getByLabelText('Policies'), 'p-3{Enter}');
+      await letGo();
+      await form.findByText('Saved');
+      expect(listed()).toEqual([]);
+      await saved(form);
+      expect(writes().slice(-2)).toEqual([
+        [{ name: 'd', blocked: true }, '"7"'],
+        [{ policies: ['p-3'] }, '"8"'],
+      ]);
+    });
+
+    it('row_json::what_is_not_whole_is_saved_at_the_version_it_was_written_at', async () => {
+      // The form has no field for what both changed.
+      const kept = keep(TEAMS, { priority_class: null });
+      const form = await edit('/teams');
+      await see(form, 'JSON');
+      const text = '{"priority_class": "batch"';
+      write(form, text);
+      change(kept, { priority_class: 'interactive' });
+      await reread();
+      expect(editor(form).value).toBe(text);
+      write(form, `${text}}`);
+      await save(form);
+      await conflicts(form);
+      expect(writes().at(-1)).toEqual([{ priority_class: 'batch' }, '"3"']);
+      expect(editor(form).value).toBe(`${text}}`);
+      expect(kept.doc).toMatchObject({ priority_class: 'interactive' });
+    });
+
+    it('row_json::what_was_saved_is_at_the_version_of_the_reply', async () => {
+      /** Saves `first` and writes `text`, which lacks its last `}`, before the answer is there. */
+      async function goOn(form: Form, kept: ReturnType<typeof keep>, first: object, text: string, name = SAVE, meanwhile = () => undefined as void) {
+        write(form, first);
+        const letGo = holdAnswers(kept);
+        await save(form, name);
+        write(form, text);
+        meanwhile();
+        await letGo();
+        await form.findByText('Saved');
+        await waitFor(() => expect(form.getByRole('button', { name })).toBeEnabled());
+        expect(editor(form).value).toBe(text);
+        write(form, `${text}}`);
+      }
+
+      // Only the version says that somebody else changed what the gateway does not return.
+      const withoutPolicies = (held: object, { policies: _, ...body }: Record<string, unknown>) => ({ ...held, ...body });
+      let kept = keep('/admin/v1/keys', { allowed_models: [], team_id: TEAM, state: 'active' }, withoutPolicies);
+      let form = await edit('/api-keys?section=edit_models_tags_limits_object_permissions');
+      await see(form, 'JSON');
+      await goOn(form, kept, { name: 'b' }, '{"name": "b", "policies": ["p-1"]', SAVE, () => change(kept, {}));
+      await save(form);
+      await conflicts(form);
+      expect(writes()).toEqual([
+        [{ name: 'b' }, '"3"'],
+        [{ policies: ['p-1'] }, '"4"'],
+      ]);
+      expect(written(form)).toEqual({ name: 'b', policies: ['p-1'] });
+      cleanup();
+
+      // So it is where the version is a part of the document.
+      kept = keep(MCP, SERVER);
+      kept.reply = () => json({ ...kept.doc, version: kept.version });
+      form = await edit('/mcp-servers');
+      await see(form, 'JSON');
+      const doc = written(form) as Record<string, unknown>;
+      const text = JSON.stringify({ ...doc, alias: 'e' }).slice(0, -1);
+      let before = writes().length;
+      await goOn(form, kept, { ...doc, alias: 'd' }, text);
+      await saved(form);
+      expect(writes().slice(before).map(([, version]) => version)).toEqual(['"3"', '"4"']);
+      before = writes().length;
+      await goOn(form, kept, { ...doc, alias: 'f' }, text, SAVE, () => change(kept, { url: 'https://theirs.test/mcp' }));
+      await save(form);
+      await conflicts(form);
+      expect(writes().slice(before).map(([, version]) => version)).toEqual(['"5"', '"6"']);
+      cleanup();
+
+      // A reply without one leaves it at what was read: nobody knows whether the next one is the own one.
+      kept = keep(TEAMS);
+      kept.reply = () => json({ name: 'b' });
+      form = await edit('/teams');
+      await see(form, 'JSON');
+      await goOn(form, kept, { name: 'b' }, '{"name": "b", "policies": ["p-1"]');
+      await save(form);
+      await conflicts(form);
+      expect(writes().at(-1)).toEqual([{ policies: ['p-1'] }, '"3"']);
+      cleanup();
+      kept = keep('/admin/v1/tools', { policy: { policy: 'allow', version: 3 } }, (_, { policy }) => ({ id: ROW, name: 'main', policy: { policy, version: 4 } }));
+      kept.reply = () => json({ policy: 'deny', version: 4 });
+      form = await edit('/tool-policies', 'Replace policy');
+      await see(form, 'JSON');
+      await goOn(form, kept, { policy: 'deny' }, '{"policy": "require_approval"', 'Replace policy');
+      await save(form, 'Replace policy');
+      await conflicts(form);
+      expect(writes().at(-1)).toEqual([{ policy: 'require_approval' }, '"3"']);
+    });
+
+    it('row_json::what_is_replaced_while_it_is_saved_is_so_still', async () => {
+      const kept = keep('/admin/v1/keys', { allowed_models: [], team_id: TEAM, state: 'active' }, (held, { name = held['name'] }) => ({ ...held, name }));
+      const form = await edit('/api-keys?section=edit_models_tags_limits_object_permissions');
+      const group = (name: string) => within(form.getByRole('group', { name }));
+      const replace = (name: string) => userEvent.click(group(name).getByRole('radio', { name: 'Replace' }));
+      await replace('Policies');
+      await replace('Allowed search tools');
+      await userEvent.type(form.getByLabelText('Policies'), 'p-1{Enter}');
+      const letGo = holdAnswers(kept);
+      await save(form);
+      await userEvent.type(form.getByLabelText('Policies'), 'p-2{Enter}');
+      await replace('Allowed prompts');
+      await letGo();
+      await form.findByText('Saved');
+      expect(entries(form, 'Policies')).toEqual(['p-1', 'p-2']);
+      expect(group('Allowed search tools').getByRole('radio', { name: 'Keep current' })).toBeChecked();
+      await saved(form);
+      expect(writes().map(([body]) => body)).toEqual([
+        { policies: ['p-1'], allowed_search_tools: [] },
+        { policies: ['p-1', 'p-2'], allowed_prompts: [] },
+      ]);
+    });
+
+    it('row_json::what_is_kept_while_it_is_saved_is_kept_still', async () => {
+      const kept = keep(TEAMS, { policies: ['p-1'], x: 0, y: 0, z: 0 });
+      const form = await edit('/teams');
+      await put(form, { x: 1, y: 1 });
+      const letGo = holdAnswers(kept);
+      await save(form);
+      await put(form, { x: 2, y: 1, z: null });
+      expect(listed()).toEqual(['x', 'y', 'z']);
+      await letGo();
+      await form.findByText('Saved');
+      expect(listed()).toEqual(['x', 'z']);
+      await saved(form);
+      expect(writes().map(([body]) => body)).toEqual([{ x: 1, y: 1 }, { x: 2, z: null }]);
+    });
+
+    it('row_json::limits_are_a_form_again_once_they_are_saved', async () => {
+      const kept = keep(TEAMS, {}, (held) => held);
+      const form = await edit('/teams', 'Replace limit policy');
+      const name = 'Replace limit policy';
+      const asText = async () => {
+        await userEvent.click(form.getByRole('button', { name: 'Edit as JSON' }));
+        return form.getByLabelText<HTMLTextAreaElement>('Limit policy', { selector: 'textarea' });
+      };
+      const policy = { budget: { hard_limit: '10', period: 'month' } };
+      fireEvent.change(await asText(), { target: { value: JSON.stringify(policy) } });
+      await saved(form, name);
+      expect(last()).toEqual({ policy });
+      expect(form.getByLabelText('Budget')).toHaveValue('');
+
+      // Whoever goes on writing meanwhile is not disturbed.
+      const box = await asText();
+      fireEvent.change(box, { target: { value: JSON.stringify(policy) } });
+      const letGo = holdAnswers(kept);
+      await save(form, name);
+      fireEvent.change(box, { target: { value: '{"rate": {' } });
+      await letGo();
+      await form.findByText('Saved');
+      await waitFor(() => expect(form.getByRole('button', { name })).toBeEnabled());
+      expect(box).toBeInTheDocument();
+      expect(box).toHaveValue('{"rate": {');
+      // The gateway never says what the limits are, so it was not somebody else who changed them.
+      fireEvent.change(box, { target: { value: '{"rate": {"rpm": 5}}' } });
+      await saved(form, name);
+      expect(writes().at(-1)).toEqual([{ policy: { rate: { rpm: 5 } } }, '"5"']);
+    });
+
+    it('row_json::what_is_typed_while_it_is_saved_is_not_disturbed', async () => {
+      const kept = keep(TEAMS, { policies: ['p-1'] });
+      const form = await edit('/teams');
+      await retype(form.getByLabelText('Name'), 'b');
+      const letGo = holdAnswers(kept);
+      await save(form);
+      // It is no entry yet, so the form does not hold it.
+      const box = form.getByLabelText('Policies');
+      await userEvent.type(box, 'p-2');
+      await letGo();
+      await form.findByText('Saved');
+      await waitFor(() => expect(form.getByRole('button', { name: SAVE })).toBeEnabled());
+      expect(box).toBeInTheDocument();
+      expect(box).toHaveFocus();
+      expect(box).toHaveValue('p-2');
+    });
+
+    it('row_json::load_latest_drops_the_text', async () => {
+      const kept = keep(TEAMS, { policies: ['p-1'] });
+      const form = await edit('/teams');
+      await put(form, { name: 'mine', policies: null });
+      await see(form, 'JSON');
+      write(form, { name: 'mine too', blocked: true });
+      change(kept, { name: 'theirs' });
+      await save(form);
+      await conflicts(form);
+      // It can still be loaded once the other view is on show.
+      await see(form, 'Form');
+      await conflicts(form);
+      await see(form, 'JSON');
+      await userEvent.click(form.getByRole('button', { name: 'Load the latest version' }));
+      await waitFor(() => expect(written(form)).toEqual({ name: 'theirs', policies: ['p-1'] }));
+      expect(form.queryByText(/^This item changed/)).toBeNull();
+      await see(form, 'Form');
+      expect(form.getByLabelText('Name')).toHaveValue('theirs');
+      expect(listed()).toEqual([]);
+      await save(form);
+      await form.findByText('Nothing to save');
+      expect(writes()).toHaveLength(1);
+    });
+
+    it('row_json::a_member_is_called_as_the_request_calls_it', async () => {
+      const TOOLS = '/admin/v1/tools';
+      keep(TOOLS, { policy: { policy: 'allow', version: 3 } }, (_, { policy }) => ({ id: ROW, name: 'main', policy: { policy, version: 4 } }));
+      const form = await edit('/tool-policies', 'Replace policy');
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({ policy: 'allow' });
+      await put(form, { policy: 'deny' });
+      expect(form.getByLabelText(/^Policy/)).toHaveValue('deny');
+      await see(form, 'JSON');
+      write(form, { policy: 'require_approval' });
+      await saved(form, 'Replace policy');
+      expect(writes()).toEqual([[{ policy: 'require_approval' }, '"3"']]);
+      expect(written(form)).toEqual({ policy: 'require_approval' });
+    });
+
+    it('row_json::what_never_changes_cannot_be_rewritten', async () => {
+      keep(MCP, SERVER);
+      let form = await edit('/mcp-servers');
+      await see(form, 'JSON');
+      const doc = written(form) as Record<string, unknown>;
+      expect(doc).toMatchObject({ transport: 'http' });
+      const FIXED = 'it must be the value set for it, which cannot be changed';
+      for (const [name, value] of [['transport', 'sse'], ['stdio_spec_id', 's-1'], ['owner_org', ORG]] as const) {
+        write(form, { ...doc, [name]: value });
+        await save(form);
+        expect(refusal(form)).toHaveTextContent(`The form cannot show ${name}: ${FIXED}`);
+        await see(form, 'Form');
+        isOn(form, 'JSON');
+      }
+      expect(writes()).toEqual([]);
+      // The same value is none that changes, and what is left out comes back.
+      write(form, { ...doc, owner_org: null, alias: 'e' });
+      await see(form, 'Form');
+      expect(listed()).toEqual([]);
+      const { transport: _, ...without } = doc;
+      await put(form, without);
+      await saved(form);
+      expect(last()).toEqual(doc);
+      cleanup();
+
+      const DETECTORS = '/admin/v1/alert-detectors';
+      const row = { detector: 'spend', org_id: ORG, settings: { a: 1 } };
+      answer(DETECTORS, () => json({ items: [row], next_cursor: null }));
+      renderApp('/logging-and-alerts?section=alert_settings_thresholds_dedup_silence');
+      await userEvent.click(await screen.findByRole('button', { name: /^Details spend/ }));
+      form = await opened(SAVE);
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({ settings: { a: 1 } });
+      expect(editor(form)).toHaveAccessibleDescription('Added when it is sent: org_id What is not written does not change.');
+      write(form, { settings: { a: 2 }, org_id: TEAM });
+      await save(form);
+      expect(refusal(form)).toHaveTextContent(`The form cannot show org_id: ${FIXED}`);
+      await see(form, 'Form');
+      isOn(form, 'JSON');
+      write(form, { settings: { a: 1 }, org_id: ORG });
+      await save(form);
+      expect(refusal(form)).toHaveTextContent('Nothing to save');
+      write(form, { settings: { a: 2 }, org_id: ORG });
+      await send(form, SAVE);
+      await waitFor(() => expect(sentTo('PATCH', `${DETECTORS}/spend`)).toEqual([{ settings: { a: 2 }, org_id: ORG }]));
+    });
+
+    it('row_json::taking_the_limits_away_is_null', async () => {
+      keep(TEAMS, {}, (held) => held);
+      const form = await edit('/teams', 'Replace limit policy');
+      await userEvent.click(form.getByLabelText('Remove every limit'));
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({ policy: null });
+      write(form, '{ "policy": null }');
+      await see(form, 'Form');
+      expect(form.getByLabelText('Remove every limit')).toBeChecked();
+      expect(listed()).toEqual([]);
+      await saved(form, 'Replace limit policy');
+      expect(writes()).toEqual([[{ policy: null }, '"3"']]);
+      // What the gateway does not return is not asked for by its JSON either.
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({});
+    });
+
+    const DEPLOYMENT = {
+      provider: 'openai',
+      endpoint: { kind: 'url', base_url: 'https://api.openai.com/v1' },
+      upstream_model: 'gpt-5',
+      params: { provider: { project: 'p' }, params_remove: [], webrtc_allowed: false, max_call_seconds: null, tag_routing: { tag_regex: [], allow_fail_open: false } },
+      weight: 1,
+      tags: [],
+    };
+    const deployments = () => edit(MODELS);
+
+    it('row_json::parameters_that_were_written_stay_with_their_provider', async () => {
+      const kept = keep(DEPLOYMENTS, DEPLOYMENT);
+      const form = await deployments();
+      const params = (provider: object) => ({ ...DEPLOYMENT.params, provider });
+      // This provider takes no zone.
+      await put(form, { params: params({ project: 'p', zone: 'z' }) });
+      await see(form, 'JSON');
+      expect(written(form)).toMatchObject({ params: params({ project: 'p', zone: 'z' }) });
+      // They stay when somebody else changes something, and what was there before stays with them.
+      await see(form, 'Form');
+      await retype(form.getByLabelText('Upstream model'), 'gpt-6');
+      expect(form.getByText('Also set, and kept when you save: zone')).toBeInTheDocument();
+      await saved(form);
+      expect(last()).toEqual({ upstream_model: 'gpt-6', params: params({ project: 'p', zone: 'z' }) });
+      expect(kept.doc).toMatchObject({ params: params({ project: 'p', zone: 'z' }) });
+
+      // Another provider takes only its own.
+      await put(form, { params: params({ project: 'q', shelf: 's' }) });
+      await choose(form, /^Amazon Bedrock/);
+      await see(form, 'JSON');
+      expect(written(form)).toHaveProperty('provider', 'bedrock');
+      expect(written(form)).toHaveProperty('params', params({}));
+      cleanup();
+
+      keep(DEPLOYMENTS, DEPLOYMENT);
+      const other = await deployments();
+      // One that is written with its parameters has them.
+      await put(other, { provider: 'bedrock', params: params({ project: 'p', region: 'eu' }) });
+      expect(within(other.getByRole('group', { name: 'Amazon Bedrock settings' })).getByLabelText('Provider region')).toHaveValue('eu');
+      await saved(other);
+      expect(last()).toEqual({ provider: 'bedrock', params: params({ project: 'p', region: 'eu' }) });
+      cleanup();
+
+      // One from before its provider asked for a parameter is asked for it once its parameters change.
+      keep(DEPLOYMENTS, { ...DEPLOYMENT, provider: 'vertex_ai' });
+      const older = await deployments();
+      expect(older.getByLabelText('Location')).not.toBeRequired();
+      await put(older, { params: params({ shelf: 's' }) });
+      expect(older.getByLabelText('Location')).toBeRequired();
+    });
+
+    it('row_json::parameters_that_came_later_stay_too', async () => {
+      const kept = keep(DEPLOYMENTS, DEPLOYMENT);
+      const form = await deployments();
+      await put(form, { upstream_model: 'gpt-6' });
+      const zoned = { ...DEPLOYMENT.params, provider: { project: 'p', zone: 'z' } };
+      change(kept, { params: zoned });
+      // What is done to a row reads it again.
+      await userEvent.click(screen.getByRole('button', { name: /^Disable/ }));
+      await waitFor(() => expect(form.getByText(/zone/)).toBeInTheDocument());
+      await saved(form);
+      expect(writes()).toEqual([[{ upstream_model: 'gpt-6' }, '"4"']]);
+    });
+
+    it('row_json::what_has_no_control_is_named', async () => {
+      keep(DEPLOYMENTS, DEPLOYMENT);
+      const form = await deployments();
+      await form.findByRole('group', { name: 'OpenAI settings' });
+      // Nothing is set that only JSON can change.
+      expect(listed()).toEqual([]);
+      await put(form, { params: { ...DEPLOYMENT.params, max_call_seconds: 60, params_remove: ['seed'] }, weight: 1 });
+      expect(listed()).toEqual(['params.params_remove', 'params.max_call_seconds']);
+      await saved(form);
+      expect(listed()).toEqual(['params.params_remove', 'params.max_call_seconds']);
+      // What was set and is taken away is a change.
+      await put(form, { params: { ...DEPLOYMENT.params, max_call_seconds: null, params_remove: [] } });
+      expect(listed()).toEqual(['params.params_remove', 'params.max_call_seconds']);
+    });
+
+    it('row_json::parameters_without_a_known_provider_are_kept', async () => {
+      keep(DEPLOYMENTS, DEPLOYMENT);
+      const form = await deployments();
+      const params = { ...DEPLOYMENT.params, provider: { project: 'q' } };
+      await put(form, { provider: 'nobody', params, tags: [] });
+      expect(listed()).toEqual(['params']);
+      await choose(form, /^OpenAI/);
+      expect(form.getByLabelText('Project')).toHaveValue('q');
+      expect(listed()).toEqual([]);
+      // To write that there is none is not to leave it as it is.
+      await put(form, { provider: null, params });
+      expect(listed()).toEqual(['provider', 'params']);
+      await put(form, { params: { provider: { project: 5 } } });
+      isOn(form, 'JSON');
+      expect(refusal(form)).toHaveTextContent('The form cannot show params.provider.project: it must be');
+    });
+
+    const credentials = async (name: string) => edit(CREDENTIAL, name);
+
+    it('row_json::a_secret_is_covered_and_gone_once_it_is_saved', async () => {
+      const withoutPayload = (held: object, { payload: _, ...body }: Record<string, unknown>) => ({ ...held, ...body });
+      keep(CREDENTIALS, { kind: 'api_key', allowed_provider: null, owner_org_id: null }, withoutPayload);
+      let form = await credentials('Rename');
+      await see(form, 'JSON');
+      expect(editor(form)).toHaveAccessibleDescription(
+        'What is not written does not change. The gateway does not return these, and they stay as they are unless they are written: payload.',
+      );
+      // The form has no field for it, and neither view shows it.
+      write(form, { name: 'main', payload: { api_key: 'sk-1' } });
+      expect(covered()).toEqual(['"sk-1"']);
+      await userEvent.click(form.getByRole('button', { name: 'Show secrets' }));
+      expect(covered()).toEqual([]);
+      await see(form, 'Form');
+      expect(listed()).toEqual(['payload']);
+      await see(form, 'JSON');
+      expect(covered()).toEqual(['"sk-1"']);
+      await userEvent.click(form.getByRole('button', { name: 'Show secrets' }));
+      await saved(form, 'Rename');
+      expect(last()).toEqual({ payload: { api_key: 'sk-1' } });
+      expect(written(form)).toEqual({ name: 'main' });
+      expect(form.getByRole('button', { name: 'Show secrets' })).toHaveAttribute('aria-pressed', 'false');
+      cleanup();
+
+      form = await credentials('Replace payload');
+      await form.findByLabelText('API key');
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({});
+      // Written twice, the first one is a secret as well.
+      write(form, '{"payload": "sk-1", "payload": {"api_key": "sk-2"}}');
+      expect(covered()).toEqual(['"sk-1"', '"sk-2"']);
+      await see(form, 'Form');
+      expect(await secret(form)).toHaveValue('sk-2');
+      await saved(form, 'Replace payload');
+      expect(last()).toEqual({ payload: { api_key: 'sk-2' } });
+      expect(await secret(form)).toHaveValue('');
+    });
+
+    it('row_json::what_a_credential_holds_is_judged_by_its_kind', async () => {
+      keep(CREDENTIALS, { kind: 'workload_identity', allowed_provider: 'anthropic', owner_org_id: null });
+      const form = await credentials('Replace payload');
+      await form.findByLabelText('Key ID');
+      await see(form, 'JSON');
+      write(form, { payload: { provider: 'openai', key_id: 'k-1' } });
+      await see(form, 'Form');
+      isOn(form, 'JSON');
+      expect(refusal(form)).toHaveTextContent('The form cannot show payload.provider: it must be the value set for it');
+      write(form, { payload: { organization_id: 'o-1', key_id: 'k-1', x: 1 } });
+      // None of what the gateway names is a secret.
+      expect(covered()).toEqual(['1']);
+      await see(form, 'Form');
+      expect(form.getByLabelText('Key ID')).toHaveValue('k-1');
+      expect(listed()).toEqual(['payload.x']);
+      // What it can only be comes back.
+      await saved(form, 'Replace payload');
+      expect(last()).toEqual({ payload: { provider: 'anthropic', organization_id: 'o-1', key_id: 'k-1', x: 1 } });
+    });
+
+    it('row_json::the_identity_of_the_host_is_judged_anew', async () => {
+      const withoutPayload = (held: object) => held;
+      keep(CREDENTIALS, { kind: 'aws', allowed_provider: null, owner_org_id: null }, withoutPayload);
+      const form = await credentials('Replace payload');
+      const box = () => screen.findByRole('checkbox', { name: /identity of the host/ });
+      await userEvent.click(await box());
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({ payload: {} });
+      await saved(form, 'Replace payload');
+      // The next one is none until it is said to be.
+      write(form, { payload: { role_arn: 'arn' } });
+      await see(form, 'Form');
+      expect(await box()).not.toBeChecked();
+      await put(form, { payload: {} });
+      expect(await box()).toBeChecked();
+      cleanup();
+
+      // It stays said while the row is read again, and by whoever goes on writing while it is saved.
+      const kept = keep(CREDENTIALS, { kind: 'aws', allowed_provider: null, owner_org_id: null }, withoutPayload);
+      const next = await credentials('Replace payload');
+      await userEvent.click(await box());
+      await see(next, 'JSON');
+      write(next, { payload: { role_arn: 'arn' } });
+      const rename = await opened('Rename');
+      await retype(rename.getByLabelText('Name'), 'b');
+      await saved(rename, 'Rename');
+      await see(next, 'Form');
+      expect(await box()).toBeChecked();
+      const letGo = holdAnswers(kept);
+      await save(next, 'Replace payload');
+      await userEvent.type(next.getByLabelText('Role to assume (ARN)'), '-2');
+      await letGo();
+      await next.findByText('Saved');
+      expect(await box()).toBeChecked();
+      expect(next.getByLabelText('Role to assume (ARN)')).toHaveValue('arn-2');
+    });
+
+    it('row_json::the_form_waits_for_what_it_is_made_of', async () => {
+      let letGo: (reply: Response) => void = () => undefined;
+      const providers = new Promise<Response>((done) => (letGo = done));
+      const rest = runtime.fetch;
+      runtime.fetch = async (input, init) => {
+        const reply = await rest(input, init);
+        return String(input).endsWith('/admin/v1/meta/providers') ? providers : reply;
+      };
+      keep(DEPLOYMENTS, DEPLOYMENT);
+      const form = await deployments();
+      await see(form, 'JSON');
+      expect(view(form, 'Form')).toBeDisabled();
+      await act(async () => letGo(json({ providers: SERVED })));
+      await waitFor(() => expect(view(form, 'Form')).toBeEnabled());
+    });
+
+    it('row_json::a_form_with_a_mistake_is_not_left', async () => {
+      keep('/admin/v1/router-profiles', { config: { a: 1 }, tags: [] });
+      const form = await edit('/models-and-endpoints?section=smart_router_config_test_validate');
+      const config = form.getByLabelText('Configuration (JSON)');
+      fireEvent.change(config, { target: { value: '{"a":' } });
+      await see(form, 'JSON');
+      isOn(form, 'Form');
+      expect(config).toHaveFocus();
+      expect(refusal(form)).toBeInTheDocument();
+      fireEvent.change(config, { target: { value: '{"a":2}' } });
+      await see(form, 'JSON');
+      expect(written(form)).toEqual({ name: 'main', config: { a: 2 } });
+    });
+
+    it('row_json::what_was_said_of_a_view_is_over_with_it', async () => {
+      keep(TEAMS, { policies: ['p-1'] });
+      let form = await edit('/teams');
+      await retype(form.getByLabelText('Name'), '');
+      await save(form);
+      await form.findByText('Nothing to save');
+      expect(form.getByText('Kept as it was: an empty field does not clear it.')).toBeInTheDocument();
+      await see(form, 'JSON');
+      expect(form.queryByText('Nothing to save')).toBeNull();
+      write(form, { name: 'b' });
+      await see(form, 'Form');
+      expect(form.getByLabelText('Name')).toHaveValue('b');
+      expect(form.queryByText('Kept as it was: an empty field does not clear it.')).toBeNull();
+      await saved(form);
+      await see(form, 'JSON');
+      expect(form.queryByText('Saved')).toBeNull();
+      write(form, { name: 'b2' });
+      await saved(form);
+      write(form, { name: 'c' });
+      expect(form.queryByText('Saved')).toBeNull();
+      await see(form, 'Form');
+
+      const rest = runtime.fetch;
+      runtime.fetch = async (input, init) =>
+        init?.method === 'PATCH' ? json({ error: { code: 'invalid_request', message: 'no such name', details: null } }, 400) : rest(input, init);
+      await save(form);
+      expect(await form.findByText(/no such name/)).toBeInTheDocument();
+      await see(form, 'JSON');
+      expect(form.queryByText(/no such name/)).toBeNull();
+      cleanup();
+
+      keep(DEPLOYMENTS, DEPLOYMENT);
+      form = await deployments();
+      await retype(form.getByRole('combobox', { name: 'Provider' }), 'openr');
+      await save(form);
+      expect(form.getByText(/^Provider is not valid/)).toBeInTheDocument();
+      await put(form, { provider: 'bedrock' });
+      expect(form.queryByText(/^Provider is not valid/)).toBeNull();
+    });
+
+    it('row_json::a_form_of_one_document_has_no_switch', async () => {
+      const MEMORIES = '/admin/v1/memories';
+      caller.permissions = [...(caller.permissions ?? []), 'memories:read', 'memories:write'];
+      keep(MEMORIES, { user_id: 'u' });
+      const form = await edit('/memory');
+      expect(form.queryByRole('group', { name: 'View' })).toBeNull();
+    });
   });
 });

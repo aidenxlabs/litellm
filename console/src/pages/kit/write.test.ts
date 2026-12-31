@@ -3,9 +3,30 @@ import { describe, expect, it } from 'vitest';
 import en from '../../i18n/locales/en.json';
 import { choice, id, json, limits, num, several, text } from '../specs/helpers';
 import { same } from './settingDraft';
-import type { Field, FieldType, Submit } from './types';
-import { FieldError, bodyOf, contradicts, documentOf, fieldsIn, hasTwoViews, heldAs, keptNames, restOf, takeBody, typed, unfit } from './write';
-import type { Body, Taking, Values } from './write';
+import type { Field, FieldType, RowForm, Submit } from './types';
+import {
+  FieldError,
+  bodyOf,
+  contradicts,
+  documentOf,
+  fieldsIn,
+  hasTwoViews,
+  heldAs,
+  keptNames,
+  prefill,
+  readAfter,
+  restOf,
+  rowBody,
+  rowDocument,
+  takeBody,
+  takeRow,
+  typed,
+  unfit,
+  versionOf,
+  writtenBody,
+  writtenTo,
+} from './write';
+import type { Body, Read, Taking, Values } from './write';
 
 const post = (...fields: readonly Field[]): Submit => ({ method: 'POST', path: '/x', fields });
 const put = (...fields: readonly Field[]): Submit => ({ ...post(...fields), method: 'PUT' });
@@ -150,6 +171,8 @@ describe('a form and the body of its request', () => {
 
     // A PUT says itself that a list is empty, unless the list has to have something in it.
     expect(taken(put(tags), { tags: [] })).toEqual({ values: { tags: '' }, kept: {} });
+    // What empties a list of a PATCH is no value of its field: only `takeRow` knows that there is something to empty.
+    expect(taken(patch(tags), { tags: [] })).toEqual({ values: {}, kept: { tags: [] } });
     expect(again(put(tags), { tags: [] })).toEqual({ tags: [] });
     const needed = several('tags', 'free', true);
     expect(taken(put(needed), { tags: [] })).toEqual({ values: {}, kept: { tags: [] } });
@@ -329,5 +352,212 @@ describe('a document that is one value of a form', () => {
     expect(fieldsIn(fields, held)).toEqual({ scope: 'b' });
     expect(restOf(fields, held)).toEqual({ key: { a: 1 }, scopes: ['a', 5] });
     expect(JSON.parse(edited(fields, held, { key: 'k' }))).toEqual({ key: 'k', scopes: ['a', 5], scope: 'b' });
+  });
+});
+
+describe('the edit of a row and its JSON', () => {
+  const rowForm = (submit: Submit, rest: Partial<RowForm> = {}): RowForm => ({ action: 'save', submit, ...rest });
+  const FIELDS: readonly Field[] = [text('name', true), text('note'), num('weight'), tags, { ...text('until'), clears: true }, several('policies', 'free')];
+  const PATCHED = rowForm(patch(...FIELDS), { unread: ['policies'] });
+  const READ = { id: 'r-1', name: 'main', note: 'n', weight: 5, tags: ['a'], until: '2027', version: 3 };
+
+  /** What a row form holds that was filled with `read`, after the reader made `changed` of it. */
+  const editing = (form: RowForm, read: unknown, changed: Values = {}, more: { replaced?: readonly string[]; kept?: Body } = {}) => {
+    const before = prefill(form, read);
+    return { before, values: { ...before, ...changed }, replaced: new Set(more.replaced), kept: more.kept ?? {} };
+  };
+  const shown = (form: RowForm, read: unknown, ...edit: [changed?: Values, more?: Parameters<typeof editing>[3]]) =>
+    rowDocument(form, read, editing(form, read, ...edit));
+  /** What the form has once `doc` went into it. */
+  function entered(form: RowForm, read: unknown, doc: Body, how?: Taking) {
+    const found = takeRow(form, read, doc, how);
+    if ('path' in found) throw new Error(`${found.path} is not ${found.expected}`);
+    return found;
+  }
+  /** What the form sends once `doc` went into it. */
+  function sent(form: RowForm, read: unknown, doc: Body, how?: Taking) {
+    const { values, kept, replaced } = entered(form, read, doc, how);
+    return rowBody(form, prefill(form, read), values, replaced, { kept: writtenBody(form, read, kept) ?? {} }).body;
+  }
+
+  it('rowDocument_has_every_field_that_has_a_value', () => {
+    expect(shown(PATCHED, READ)).toEqual({ name: 'main', note: 'n', weight: 5, tags: ['a'], until: '2027' });
+    // With what is not saved yet, and without what is not one of the form.
+    expect(shown(PATCHED, READ, { name: 'other', weight: '7' })).toMatchObject({ name: 'other', weight: 7 });
+    expect(shown(PATCHED, { name: 'main', note: null, tags: [] })).toEqual({ name: 'main' });
+    // A PUT writes a list that has no entries.
+    expect(shown(rowForm(put(...FIELDS)), { name: 'main' })).toEqual({ name: 'main', tags: [], policies: [] });
+    expect(() => shown(PATCHED, READ, { weight: 'five' })).toThrow(new FieldError('weight'));
+    // What was not touched is what was read, also where a control would write it in another way.
+    expect(shown(rowForm(patch(text('label'), several('ids', 'free'))), { label: 5, ids: [1, 2] })).toEqual({ label: 5, ids: [1, 2] });
+  });
+
+  it('rowDocument_says_what_is_cleared_the_way_it_is_sent', () => {
+    expect(shown(PATCHED, READ, { note: '', weight: '', tags: '', until: '' })).toEqual({ name: 'main', tags: [], until: null });
+    expect(shown(rowForm(put(...FIELDS)), READ, { note: '', tags: '', until: '' })).toEqual({ name: 'main', weight: 5, tags: [], policies: [] });
+    // There was nothing to clear.
+    expect(shown(PATCHED, { name: 'main' }, { until: '' })).toEqual({ name: 'main' });
+  });
+
+  it('rowDocument_has_what_the_gateway_does_not_return_only_once_it_is_replaced', () => {
+    expect(shown(PATCHED, READ, { policies: '["p"]' })).not.toHaveProperty('policies');
+    expect(shown(PATCHED, READ, { policies: '["p"]' }, { replaced: ['policies'] })).toMatchObject({ policies: ['p'] });
+    expect(shown(PATCHED, READ, {}, { replaced: ['policies'] })).toMatchObject({ policies: [] });
+    const secret: Field = { name: 'key', type: 'password' };
+    expect(shown(rowForm(patch(text('name'), secret)), { name: 'main', key: 'sk-***' })).toEqual({ name: 'main' });
+  });
+
+  it('rowDocument_has_what_is_kept_and_what_never_changes', () => {
+    expect(shown(PATCHED, READ, { note: '' }, { kept: { note: null, x: 1 } })).toMatchObject({ note: null, x: 1 });
+    // What empties a field stays as it was written.
+    expect(shown(PATCHED, READ, { tags: '' }, { kept: { tags: null } })).toMatchObject({ tags: null });
+    // The form wins.
+    expect(shown(PATCHED, READ, { note: 'b' }, { kept: { note: null } })).toMatchObject({ note: 'b' });
+    expect(shown(rowForm(put(text('name', true), choice('way', ['a', 'b'], true)), { fixed: ['way'] }), { name: 'n', way: 'a' })).toEqual({ name: 'n', way: 'a' });
+  });
+
+  it('a_member_that_is_read_from_elsewhere_is_called_as_the_request_calls_it', () => {
+    const form = rowForm(patch(choice('policy', ['a', 'b'])), { from: { policy: 'policy.policy' } });
+    const read = { policy: { policy: 'a', version: 2 } };
+    expect(shown(form, read)).toEqual({ policy: 'a' });
+    expect(writtenBody(form, read, { policy: 'a' })).toBeUndefined();
+    expect(writtenBody(form, read, { policy: 'b' })).toEqual({ policy: 'b' });
+    expect(entered(form, read, {}).values).toEqual({ policy: 'a' });
+    expect(writtenTo(form, read, { policy: 'b' })).toEqual({ policy: { policy: 'b', version: 2 } });
+  });
+
+  it('writtenBody_of_a_PATCH_is_what_differs', () => {
+    expect(writtenBody(PATCHED, READ, { ...shown(PATCHED, READ), name: 'other' })).toEqual({ name: 'other' });
+    expect(writtenBody(PATCHED, READ, { name: 'other' })).toEqual({ name: 'other' });
+    // Nothing that is read is the same as null.
+    expect(writtenBody(PATCHED, { name: 'main' }, { note: null, until: null })).toBeUndefined();
+    expect(writtenBody(PATCHED, READ, { note: null, until: null, tags: [] })).toEqual({ note: null, until: null, tags: [] });
+    expect(writtenBody(PATCHED, READ, {})).toBeUndefined();
+    // What the gateway does not return, or the form has no field for, is sent whatever it is.
+    expect(writtenBody(PATCHED, READ, { policies: null })).toEqual({ policies: null });
+    expect(writtenBody(PATCHED, READ, { version: 3, x: null })).toEqual({ version: 3, x: null });
+    const secret: Field = { name: 'key', type: 'password' };
+    expect(writtenBody(rowForm(patch(secret)), { key: 'sk-***' }, { key: 'sk-***' })).toEqual({ key: 'sk-***' });
+    // What the row decides goes along with a change, and is none.
+    const ofOrg = rowForm({ ...patch(text('name')), rowFields: ['org_id'] });
+    expect(writtenBody(ofOrg, READ, { name: 'main', org_id: 'o-1' })).toBeUndefined();
+    expect(writtenBody(ofOrg, READ, { name: 'b', org_id: 'o-1' })).toEqual({ name: 'b' });
+  });
+
+  it('writtenBody_of_a_PUT_is_all_that_is_written', () => {
+    const form = rowForm(put(...FIELDS));
+    expect(writtenBody(form, READ, { name: 'main', note: null })).toEqual({ name: 'main', note: null });
+    expect(writtenBody(form, READ, {})).toEqual({});
+  });
+
+  it('takeRow_shows_what_a_PATCH_does_not_write_as_it_was_read', () => {
+    expect(entered(PATCHED, READ, { name: 'other' })).toEqual({
+      values: { name: 'other', note: 'n', weight: '5', tags: '["a"]', until: '2027', policies: '' },
+      kept: {},
+      replaced: new Set(),
+    });
+    expect(sent(PATCHED, READ, { name: 'other' })).toEqual({ name: 'other' });
+    expect(sent(PATCHED, READ, shown(PATCHED, READ))).toBeUndefined();
+  });
+
+  it('takeRow_shows_what_a_PUT_does_not_write_as_blank_unless_it_keeps_it', () => {
+    const form = rowForm(put(...FIELDS));
+    expect(entered(form, READ, { name: 'main' }).values).toEqual({ name: 'main', note: '', weight: '', tags: '', until: '', policies: '' });
+    expect(sent(form, READ, { name: 'main' })).toEqual({ name: 'main', tags: [], policies: [] });
+    const keeps = rowForm(put(...FIELDS), { keeps: ['tags', 'weight', 'other'] });
+    expect(entered(keeps, READ, { name: 'main' }).values).toMatchObject({ note: '', weight: '5', tags: '["a"]' });
+    expect(sent(keeps, READ, { name: 'main' })).toEqual({ name: 'main', weight: 5, tags: ['a'], policies: [] });
+    // What is written is so.
+    expect(sent(keeps, READ, { name: 'main', tags: [] })).toEqual({ name: 'main', weight: 5, tags: [], policies: [] });
+  });
+
+  it('takeRow_empties_what_is_written_as_empty', () => {
+    const doc = { tags: [], until: null, note: null };
+    expect(entered(PATCHED, READ, doc)).toMatchObject({ values: { tags: '', until: '', note: '' }, kept: { note: null } });
+    expect(sent(PATCHED, READ, doc)).toEqual(doc);
+    // No list at all is not one without entries.
+    expect(entered(PATCHED, { name: 'main' }, { tags: [] }).kept).toEqual({ tags: [] });
+    expect(sent(PATCHED, { name: 'main' }, { tags: [] })).toEqual({ tags: [] });
+    expect(sent(PATCHED, { name: 'main', tags: [] }, { tags: [] })).toBeUndefined();
+    // Nothing is taken away where there is nothing.
+    for (const read of [{ name: 'main' }, { name: 'main', note: null }]) expect(entered(PATCHED, read, { note: null }).kept).toEqual({ note: null });
+    expect(sent(PATCHED, { name: 'main' }, { note: null, until: null })).toBeUndefined();
+    // A PUT says so of what is stored with it.
+    expect(sent(rowForm(put(text('name', true), text('note'))), READ, { name: 'main', note: null, x: null })).toEqual({ name: 'main', note: null, x: null });
+  });
+
+  it('takeRow_replaces_what_the_gateway_does_not_return_once_it_is_written', () => {
+    expect(entered(PATCHED, READ, { policies: ['p'] })).toMatchObject({ values: { policies: '["p"]' }, replaced: new Set(['policies']) });
+    expect(sent(PATCHED, READ, { policies: ['p'] })).toEqual({ policies: ['p'] });
+    const emptied = entered(PATCHED, READ, { policies: [] });
+    expect(emptied).toMatchObject({ values: { policies: '' }, replaced: new Set(['policies']) });
+    expect(emptied.kept).toEqual({});
+    expect(sent(PATCHED, READ, { policies: [] })).toEqual({ policies: [] });
+    expect(entered(PATCHED, READ, { policies: null })).toMatchObject({ kept: { policies: null }, replaced: new Set(['policies']) });
+    expect(sent(PATCHED, READ, { policies: null })).toEqual({ policies: null });
+    const secret: Field = { name: 'key', type: 'password' };
+    expect(sent(rowForm(patch(text('name'), secret)), READ, { key: 'sk-1' })).toEqual({ key: 'sk-1' });
+  });
+
+  it('takeRow_leaves_what_was_read_alone_whatever_its_field_can_hold', () => {
+    const form = rowForm(patch(text('label'), text('name')));
+    expect(sent(form, { label: 5, name: 'a' }, { label: 5, name: 'b' })).toEqual({ name: 'b' });
+    expect(takeRow(form, { label: 5 }, { label: 6 })).toEqual({ path: 'label', expected: 'text' });
+    // Also while nothing of it is on show.
+    expect(entered(form, { label: 'x' }, { label: 'x' }, { shown: [] })).toEqual({ values: { label: 'x', name: '' }, kept: {}, replaced: new Set() });
+    expect(entered(form, { label: 'x' }, { label: 'y' }, { shown: [] })).toMatchObject({ values: { label: '' }, kept: { label: 'y' } });
+  });
+
+  it('takeRow_does_not_change_what_never_changes', () => {
+    const form = rowForm(put(text('name', true), text('owner'), text('note')), { fixed: ['name', 'owner'] });
+    const read = { name: 'main', owner: null };
+    expect(takeRow(form, read, { name: 'other' })).toEqual({ path: 'name', expected: 'fixed' });
+    expect(takeRow(form, read, { owner: 'o-1' })).toEqual({ path: 'owner', expected: 'fixed' });
+    expect(sent(form, read, { owner: null, note: 'n' })).toEqual({ name: 'main', note: 'n' });
+    expect(takeRow(form, read, { org_id: 'o-2' }, { settled: { org_id: 'o-1' } })).toEqual({ path: 'org_id', expected: 'fixed' });
+  });
+
+  it('rowBody_sends_what_is_kept_where_no_field_says_anything', () => {
+    const before = prefill(PATCHED, READ);
+    const body = (changed: Values, kept: Body) => rowBody(PATCHED, before, { ...before, ...changed }, new Set(), { kept });
+    expect(body({}, { x: 1 })).toEqual({ body: { x: 1 }, kept: [] });
+    // It is not said of a field that it is not cleared when that is written.
+    expect(body({ note: '' }, { note: null })).toEqual({ body: { note: null }, kept: [] });
+    expect(body({ note: '' }, {})).toEqual({ body: undefined, kept: ['note'] });
+    expect(body({ note: 'b' }, { note: null })).toEqual({ body: { note: 'b' }, kept: [] });
+    expect(() => body({ name: '' }, { name: null })).toThrow(new FieldError('name'));
+  });
+
+  it('writtenTo_is_the_row_as_it_was_written', () => {
+    expect(writtenTo(PATCHED, { ...READ, x: null }, { name: 'b', until: null, tags: [], x: 1 })).toEqual({ ...READ, name: 'b', until: null, tags: [], x: 1 });
+    // What was not in it is what the gateway does not return.
+    expect(writtenTo(PATCHED, READ, { name: 'b', y: 1 })).toEqual({ ...READ, name: 'b' });
+    // A PUT takes away what it does not write, unless it keeps it.
+    expect(writtenTo(rowForm(put(...FIELDS), { keeps: ['weight'] }), READ, { name: 'b' })).toEqual({ id: 'r-1', name: 'b', weight: 5, version: 3 });
+    // No secret stays behind.
+    const secret: Field = { name: 'key', type: 'password' };
+    expect(writtenTo(rowForm({ ...patch(text('name'), secret), secrets: ['payload'] }), READ, { name: 'b', key: 'sk-1', payload: { a: 'sk-2' } })).toEqual({
+      ...READ,
+      name: 'b',
+    });
+  });
+
+  it('readAfter_is_at_the_version_of_the_reply', () => {
+    const read: Read = { doc: READ, etag: '"3"' };
+    const after = (version: string | undefined, done: { data?: unknown; etag?: string }, from: Read = read) => {
+      const form: RowForm = { action: 'edit', submit: PATCHED.submit, ...(version === undefined ? {} : { version }) };
+      const held = readAfter(form, from, { name: 'b' }, { data: done.data, secret: undefined, etag: done.etag });
+      return { ...held, ifMatch: versionOf(form, held) };
+    };
+    // Where the read has it: the other one, which the reply may state too, is not asked.
+    expect(after('etag', { etag: '"7"', data: { version: 8 } })).toEqual({ doc: { ...READ, name: 'b' }, etag: '"7"', ifMatch: '"7"' });
+    expect(after('version', { etag: '"7"', data: { version: 8 } })).toEqual({ doc: { ...READ, name: 'b', version: 8 }, etag: '"3"', ifMatch: '"8"' });
+    // A reply without it does not say which one it is.
+    expect(after('etag', { data: { version: 8 } }).ifMatch).toBe('"3"');
+    expect(after('version', { etag: '"7"', data: { name: 'b' } }).ifMatch).toBe('"3"');
+    const inside = { doc: { ...READ, policy: { version: 3 } }, etag: undefined };
+    expect(after('policy.version', { data: { policy: { version: 4 }, version: 9 } }, inside).ifMatch).toBe('"4"');
+    expect(after('policy.version', { data: { policy: 'deny', version: 9 } }, inside).ifMatch).toBe('"3"');
+    expect(after(undefined, { etag: '"7"', data: { version: 8 } })).toEqual({ doc: { ...READ, name: 'b' }, etag: '"3"', ifMatch: undefined });
   });
 });

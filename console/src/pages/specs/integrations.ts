@@ -301,6 +301,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
             },
             version: 'version',
             fixed: ['name', 'owner_org', 'transport', 'stdio_spec_id', 'openapi_spec_id'],
+            keeps: ['default_cost_per_query', 'credential_id', 'variables_credential_id', 'oauth_client', 'settings'],
             confirmClear: { field: 'static_headers', held: 'static_header_names' },
           },
         ],
