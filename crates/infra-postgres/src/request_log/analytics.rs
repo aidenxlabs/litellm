@@ -86,7 +86,8 @@ async fn spend_scope(
 
 /// The counted rows with what the ledger billed for the same period, model group and provider. What
 /// it billed beside them (a request in flight, one whose log was dropped) keeps a row of its own
-/// with no requests, so the money of the report is the money of the ledger.
+/// with no requests, so the money of the report is the money of the ledger. An entry of nothing has
+/// none: an answer out of the cache is in the ledger too, with no provider and at no cost.
 fn with_spend(mut rows: Vec<Insight>, billed: impl Iterator<Item = Insight>) -> Vec<Insight> {
     for b in billed {
         let counted = rows.iter_mut().find(|row| {
@@ -100,6 +101,7 @@ fn with_spend(mut rows: Vec<Insight>, billed: impl Iterator<Item = Insight>) -> 
                 row.prompt_tokens = b.prompt_tokens;
                 row.completion_tokens = b.completion_tokens;
             }
+            None if b.spend.is_zero() && b.prompt_tokens == 0 && b.completion_tokens == 0 => {}
             None => rows.push(b),
         }
     }
