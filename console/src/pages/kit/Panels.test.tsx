@@ -1696,6 +1696,19 @@ describe('the address of a deployment and its credential', () => {
     expect(address(form)).toHaveValue('https://fabrikam.services.ai.azure.com/');
   });
 
+  it('comes with the provider that is chosen again, where it was typed before the providers were read', async () => {
+    const waiting: ((reply: Response) => void)[] = [];
+    answer('/admin/v1/meta/providers', () => new Promise<Response>((resolve) => waiting.push(resolve)));
+    const user = userEvent.setup();
+    const form = await openForm(user);
+    await user.type(await form.findByRole('combobox', { name: 'Provider' }), 'anthropic');
+    waiting.splice(0).forEach((resolve) => resolve(json({ providers: LISTED })));
+    const option = await screen.findByRole('option', { name: /^Anthropic/ });
+    expect(address(form)).toHaveValue('');
+    await user.click(option);
+    await waitFor(() => expect(address(form)).toHaveValue('https://api.anthropic.com'));
+  });
+
   it.each<[string, (user: User) => Promise<Form>]>([
     [
       'a new one',
@@ -2932,7 +2945,7 @@ describe('a credential', () => {
   });
 
   it('shows why the gateway refuses its address', async () => {
-    const reason = 'an organization deployment must not target an internal address or localhost';
+    const reason = 'an organization must not target an internal address or localhost';
     const before = runtime.fetch;
     runtime.fetch = async (input, init) => {
       const reply = await before(input, init);

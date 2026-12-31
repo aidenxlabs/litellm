@@ -366,9 +366,12 @@ export function addressed(
   providers: readonly Provider[] = [],
 ): Addressed {
   const endpoint = nameOf(fields, 'endpoint');
-  if (endpoint === undefined || held.values[changed.name] === before[changed.name]) return held;
+  if (endpoint === undefined) return held;
   const { values, offered } = held;
   const now = values[endpoint] ?? '';
+  // One that was named before the providers were known has filled in nothing yet: it does so when it is chosen again.
+  const isDue = changed.type === 'provider' && !isService(now) && addressIn(now) === '' && held.carries === undefined;
+  if (values[changed.name] === before[changed.name] && !isDue) return held;
   const provider = providerNamed(providers, values['provider']);
   if (changed.type === 'endpoint') {
     if (isService(now)) return untouched(values);

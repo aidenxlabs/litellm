@@ -495,6 +495,25 @@ describe('the address that the form of a deployment fills in', () => {
       expect(at(provide(regional, 'vertex_ai_agent_engine'))).toBe('https://us-central1-aiplatform.googleapis.com');
     });
 
+    it('comes with the provider that is chosen again, where it was named before the providers were known', () => {
+      const values = { provider: 'anthropic' };
+      const named = addressed(FIELDS, { name: 'provider', type: 'provider' }, {}, holding(values));
+      expect(named.values).toEqual(values);
+      const after = provide(named, 'anthropic');
+      expect(at(after)).toBe('https://api.anthropic.com');
+      expect(after.filled).toEqual({ address: 'https://api.anthropic.com', from: 'provider' });
+    });
+
+    it.each<[string, Addressed]>([
+      ['was written by hand', write(provide(holding(), 'azure_ai'), 'https://proxy.example')],
+      ['came with its credential', choose(provide(holding(), 'azure_ai'), CONTOSO)],
+      ['was taken away beside the one of its credential', write(choose(provide(holding(), 'azure_ai'), CONTOSO), '')],
+      ['a deployment had', holding({ provider: 'azure_ai', endpoint: addressOf('https://contoso.services.ai.azure.com/') })],
+      ['is a service of the cluster', holding({ provider: 'azure_ai', endpoint: SERVICE })],
+    ])('stays as it is where it %s and the same provider is chosen again', (_, before) => {
+      expect(provide(before, 'azure_ai')).toEqual(before);
+    });
+
     it('takes along no address of a credential, though the next one has the same', () => {
       const of = credential('g', 'vertex_ai', 'https://us-central1-aiplatform.googleapis.com/');
       const after = provideWith(choose(provide(holding(), 'vertex_ai'), of), 'vertex_ai_agent_engine', of);
