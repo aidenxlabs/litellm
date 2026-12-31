@@ -1088,6 +1088,9 @@ pub struct CredentialCreateBody {
     pub allowed_origins: ::std::vec::Vec<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub allowed_provider: ::std::option::Option<::std::string::String>,
+    #[doc = "The upstream address a new deployment with this credential is prefilled with; it needs\n`allowed_provider`."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub base_url: ::std::option::Option<::std::string::String>,
     pub kind: ::std::string::String,
     pub name: ::std::string::String,
     #[doc = "Absent: a platform credential."]
@@ -1253,6 +1256,9 @@ pub struct CredentialKindsReply {
 #[doc = "`CredentialPatchBody`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
 pub struct CredentialPatchBody {
+    #[doc = "The new upstream address; null clears it."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub base_url: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
     #[doc = "Replaces the payload; write-only."]
@@ -1280,6 +1286,8 @@ pub struct CredentialView {
     pub allowed_origins: ::std::vec::Vec<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub allowed_provider: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub base_url: ::std::option::Option<::std::string::String>,
     pub created_at: ::std::string::String,
     pub id: ::std::string::String,
     pub kind: ::std::string::String,

@@ -270,6 +270,7 @@ impl<R: SeedRepo, E: Envelope> SeedImporter<R, E> {
                 kind: credential_kind(seed)?,
                 allowed_provider: None,
                 allowed_origins: Vec::new(),
+                base_url: None,
                 sealed,
             });
         }

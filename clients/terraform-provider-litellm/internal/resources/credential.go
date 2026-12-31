@@ -13,6 +13,7 @@ var credentialSpec = &Spec{
 		object("payload_json", required, mutable, secretValue, wire("payload")),
 		list("allowed_origins"),
 		text("allowed_provider"),
+		text("base_url", mutable, address, desc("The upstream address a new deployment with this credential is prefilled with; no call reads it. It needs `allowed_provider`. Clear it with `base_url = \"\"`. One apply changes only one of the name, the payload and the address.")),
 		text("owner_org_id"),
 	},
 }

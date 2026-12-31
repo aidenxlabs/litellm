@@ -9,6 +9,8 @@ use std::sync::Arc;
 use litellm_domain::authz::{Action, AdminResource};
 use litellm_domain::credential::{CredentialError, CredentialKind};
 use litellm_domain::ids::{CredentialId, EventId, OrgId};
+use litellm_domain::integrations::binding::origin_matches;
+use litellm_domain::router::policy::Endpoint;
 use litellm_ports::admin::{CredentialAdminRepo, ListScope, ProviderDirectory};
 pub use litellm_ports::admin::{CredentialMeta, DeploymentRef};
 use litellm_ports::clock::IdGen;
@@ -18,6 +20,7 @@ use litellm_ports::provider::CredentialOffer;
 use litellm_ports::secrets::{Envelope, KekStore};
 use litellm_ports::tenancy::{Actor, AuditEntry, TenancyRepo};
 use litellm_util::secret::SecretValue;
+use url::Url;
 
 use super::failure::AdminFailure;
 use super::models::{Fields, allowed, field, list_scope, missing_write, repo_failure};
@@ -34,6 +37,8 @@ pub struct CredentialDraft {
     pub payload: SecretValue,
     pub allowed_provider: Option<String>,
     pub allowed_origins: Vec<String>,
+    /// The upstream address as written; `check_address` parses it.
+    pub base_url: Option<String>,
 }
 
 /// Names each required field that `payload` leaves out or blank; what a field holds is not repeated.
@@ -41,6 +46,27 @@ fn fail_blank(fields: &mut Fields, kind: CredentialKind, payload: &SecretValue) 
     for name in kind.blank_fields(payload.expose().as_bytes()) {
         fields.fail(&format!("payload.{name}"), "the field is required");
     }
+}
+
+/// The rules of a credential's upstream address; `Err` is why `base_url` is refused. The braces
+/// are looked for in `raw` because `Url` percent-encodes them.
+fn check_address(raw: &str, bound: bool, global: bool, origins: &[String]) -> Result<Url, String> {
+    if !bound {
+        return Err("an address needs `allowed_provider`".to_owned());
+    }
+    if raw.contains(['{', '}']) {
+        return Err("a placeholder of the address is not filled in".to_owned());
+    }
+    let url = Url::parse(raw).map_err(|e| format!("invalid base_url: {e}"))?;
+    Endpoint::Url {
+        base_url: url.clone(),
+    }
+    .validate(global)
+    .map_err(|e| e.to_string())?;
+    if !origins.is_empty() && !origins.iter().any(|entry| origin_matches(entry, &url)) {
+        return Err("the address is outside the origins the credential allows".to_owned());
+    }
+    Ok(url)
 }
 
 fn service_failure(error: CredentialServiceError) -> AdminFailure {
@@ -205,7 +231,7 @@ where
         ) {
             return Err(AdminFailure::Forbidden);
         }
-        let provider = self.check_draft(&draft)?;
+        let (provider, base_url) = self.check_draft(&draft)?;
         let scope = draft
             .owner_org
             .map_or(ConfigScope::Global, ConfigScope::Org);
@@ -220,6 +246,7 @@ where
                 draft.payload.expose().as_bytes(),
                 provider,
                 draft.allowed_origins,
+                base_url,
                 &kek,
             )
             .await
@@ -231,8 +258,12 @@ where
             .ok_or(AdminFailure::Persistence)
     }
 
-    /// The document rules of a new credential; returns the id of the provider it is bound to.
-    fn check_draft(&self, draft: &CredentialDraft) -> Result<Option<String>, AdminFailure> {
+    /// The document rules of a new credential; returns the id of the provider it is bound to and
+    /// its parsed address.
+    fn check_draft(
+        &self,
+        draft: &CredentialDraft,
+    ) -> Result<(Option<String>, Option<Url>), AdminFailure> {
         let mut fields = Fields::default();
         if draft.kind.creatable() {
             fail_blank(&mut fields, draft.kind, &draft.payload);
@@ -258,8 +289,18 @@ where
                 canonical
             }
         };
+        let base_url = draft.base_url.as_deref().and_then(|raw| {
+            check_address(
+                raw,
+                draft.allowed_provider.is_some(),
+                draft.owner_org.is_none(),
+                &draft.allowed_origins,
+            )
+            .map_err(|reason| fields.fail("base_url", &reason))
+            .ok()
+        });
         fields.finish()?;
-        Ok(provider)
+        Ok((provider, base_url))
     }
 
     /// Replaces the payload of a credential; returns the new version and nothing else.
@@ -309,6 +350,35 @@ where
         }
         self.repo
             .rename(&self.audit(actor), id, expected_version, name)
+            .await
+            .map_err(repo_failure)
+    }
+
+    /// Sets or, with `None`, clears the upstream address of a credential.
+    pub async fn set_base_url(
+        &self,
+        actor: &Actor,
+        id: CredentialId,
+        expected_version: u64,
+        base_url: Option<String>,
+    ) -> Result<u64, AdminFailure> {
+        let meta = self.writable(actor, id).await?;
+        if meta.version != expected_version {
+            return Err(AdminFailure::VersionConflict);
+        }
+        let base_url = base_url
+            .map(|raw| {
+                check_address(
+                    &raw,
+                    meta.allowed_provider.is_some(),
+                    meta.owner_org.is_none(),
+                    &meta.allowed_origins,
+                )
+            })
+            .transpose()
+            .map_err(|reason| field("base_url", &reason))?;
+        self.repo
+            .set_base_url(&self.audit(actor), id, expected_version, base_url.as_ref())
             .await
             .map_err(repo_failure)
     }
@@ -370,6 +440,13 @@ pub trait CredentialsFlows: Send + Sync + 'static {
         expected_version: u64,
         name: &str,
     ) -> impl Future<Output = Result<u64, AdminFailure>> + Send;
+    fn set_base_url(
+        &self,
+        actor: &Actor,
+        id: CredentialId,
+        expected_version: u64,
+        base_url: Option<String>,
+    ) -> impl Future<Output = Result<u64, AdminFailure>> + Send;
     fn delete(
         &self,
         actor: &Actor,
@@ -430,6 +507,16 @@ where
         name: &str,
     ) -> Result<u64, AdminFailure> {
         CredentialsAdmin::rename(self, actor, id, expected_version, name).await
+    }
+
+    async fn set_base_url(
+        &self,
+        actor: &Actor,
+        id: CredentialId,
+        expected_version: u64,
+        base_url: Option<String>,
+    ) -> Result<u64, AdminFailure> {
+        CredentialsAdmin::set_base_url(self, actor, id, expected_version, base_url).await
     }
 
     async fn delete(&self, actor: &Actor, id: CredentialId) -> Result<(), AdminFailure> {

@@ -23,6 +23,7 @@ use litellm_ports::tenancy::AuditEntry;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::{PgConnection, PgPool};
+use url::Url;
 use uuid::Uuid;
 
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
@@ -711,6 +712,7 @@ struct MetaColumns {
     credential_kind: String,
     allowed_provider: Option<String>,
     allowed_origins: Vec<String>,
+    base_url: Option<String>,
     version: i64,
     created_us: i64,
     updated_us: i64,
@@ -727,6 +729,7 @@ fn meta(c: MetaColumns) -> Result<CredentialMeta, ModelRepoError> {
             .map_err(|e| corrupt("credential_kind", e))?,
         allowed_provider: c.allowed_provider,
         allowed_origins: c.allowed_origins,
+        base_url: c.base_url,
         version: unsigned(c.version)?,
         created_at: ts_from_micros(c.created_us).map_err(db)?,
         updated_at: ts_from_micros(c.updated_us).map_err(db)?,
@@ -737,7 +740,7 @@ impl CredentialAdminRepo for PgModelAdminRepo {
     async fn credential(&self, id: CredentialId) -> Result<Option<CredentialMeta>, ModelRepoError> {
         sqlx::query_as!(
             MetaColumns,
-            r#"SELECT id, owner_org, name, credential_kind, allowed_provider, allowed_origins, version,
+            r#"SELECT id, owner_org, name, credential_kind, allowed_provider, allowed_origins, base_url, version,
                       (extract(epoch from created_at) * 1000000)::bigint AS "created_us!",
                       (extract(epoch from updated_at) * 1000000)::bigint AS "updated_us!"
                  FROM credentials WHERE id = $1 AND owner_user_id IS NULL"#,
@@ -759,7 +762,7 @@ impl CredentialAdminRepo for PgModelAdminRepo {
         let (all, orgs) = scope_args(scope);
         sqlx::query_as!(
             MetaColumns,
-            r#"SELECT id, owner_org, name, credential_kind, allowed_provider, allowed_origins, version,
+            r#"SELECT id, owner_org, name, credential_kind, allowed_provider, allowed_origins, base_url, version,
                       (extract(epoch from created_at) * 1000000)::bigint AS "created_us!",
                       (extract(epoch from updated_at) * 1000000)::bigint AS "updated_us!"
                  FROM credentials
@@ -804,6 +807,38 @@ impl CredentialAdminRepo for PgModelAdminRepo {
             audit,
             row.owner_org.map(org_id),
             "credential.rename",
+            "credential",
+            id.to_string(),
+        )
+        .await?;
+        tx.commit().await.map_err(db)?;
+        unsigned(row.version)
+    }
+
+    async fn set_base_url(
+        &self,
+        audit: &AuditEntry,
+        id: CredentialId,
+        expected_version: u64,
+        base_url: Option<&Url>,
+    ) -> Result<u64, ModelRepoError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let row = sqlx::query!(
+            "UPDATE credentials SET base_url = $3, version = version + 1, updated_at = now() \
+             WHERE id = $1 AND version = $2 AND owner_user_id IS NULL RETURNING owner_org, version",
+            to_uuid(id.ulid()),
+            signed(expected_version)?,
+            base_url.map(Url::as_str)
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(write_error)?
+        .ok_or(ModelRepoError::VersionConflict)?;
+        finish(
+            &mut tx,
+            audit,
+            row.owner_org.map(org_id),
+            "credential.set_base_url",
             "credential",
             id.to_string(),
         )

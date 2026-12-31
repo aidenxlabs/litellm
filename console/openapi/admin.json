@@ -29582,6 +29582,13 @@
               "null"
             ]
           },
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The upstream address a new deployment with this credential is prefilled with; it needs\n`allowed_provider`."
+          },
           "kind": {
             "type": "string"
           },
@@ -29737,6 +29744,13 @@
       "CredentialPatchBody": {
         "type": "object",
         "properties": {
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The new upstream address; null clears it."
+          },
           "name": {
             "type": [
               "string",
@@ -29810,6 +29824,12 @@
             }
           },
           "allowed_provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_url": {
             "type": [
               "string",
               "null"

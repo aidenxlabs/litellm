@@ -7731,6 +7731,11 @@ export interface components {
         CredentialCreateBody: {
             allowed_origins?: string[];
             allowed_provider?: string | null;
+            /**
+             * @description The upstream address a new deployment with this credential is prefilled with; it needs
+             *     `allowed_provider`.
+             */
+            base_url?: string | null;
             kind: string;
             name: string;
             /** @description Absent: a platform credential. */
@@ -7783,6 +7788,8 @@ export interface components {
             kinds: components["schemas"]["CredentialKindView"][];
         };
         CredentialPatchBody: {
+            /** @description The new upstream address; null clears it. */
+            base_url?: string | null;
             name?: string | null;
             /**
              * Format: password
@@ -7803,6 +7810,7 @@ export interface components {
         CredentialView: {
             allowed_origins: string[];
             allowed_provider?: string | null;
+            base_url?: string | null;
             created_at: string;
             id: string;
             kind: string;

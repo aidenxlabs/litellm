@@ -3,6 +3,7 @@ package resources
 import (
 	"context"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -246,5 +247,85 @@ func TestCreateWithASettingTheGatewayRefusesGivesADiagnosticAndNoClaimedSetting(
 	}
 	if !vals["joinable"].Null {
 		t.Fatalf("the state claims joinable = %+v that the gateway refused", vals["joinable"])
+	}
+}
+
+func TestCredentialAddressIsSetChangedAndCleared(t *testing.T) {
+	g := fakegateway.New()
+	defer g.Close()
+	r := newEngine(t, credentialSpec, g)
+	ctx := context.Background()
+	configured := Values{"name": sv("azure"), "kind": sv("api_key"), "payload_json": jv(`{"api_key":"sk-live"}`), "base_url": sv("https://one.example.test")}
+
+	vals, diags := r.create(ctx, planOf(credentialSpec, configured))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	// unchanged checks that the gateway's view leaves the state as configured, so the next plan
+	// has nothing to send.
+	unchanged := func(state Values, want string) {
+		t.Helper()
+		read, found, err := r.refresh(ctx, state)
+		if err != nil || !found {
+			t.Fatalf("read: found %v err %v", found, err)
+		}
+		if !read["base_url"].equal(sv(want)) {
+			t.Fatalf("base_url in state is %+v, configured %q", read["base_url"], want)
+		}
+		body, err := r.updateBody(cloneVals(read), read)
+		if err != nil || len(body) != 0 {
+			t.Fatalf("the next plan sends %v (%v)", body, err)
+		}
+	}
+	sent := func() map[string]any {
+		all := writes(g)
+		return all[len(all)-1].Body
+	}
+	if got := sent()["base_url"]; got != "https://one.example.test" {
+		t.Fatalf("create sent base_url %v", got)
+	}
+	unchanged(vals, "https://one.example.test")
+
+	for _, next := range []struct {
+		address string
+		body    map[string]any
+	}{
+		{"https://two.example.test", map[string]any{"base_url": "https://two.example.test"}},
+		{"", map[string]any{"base_url": nil}},
+	} {
+		plan := cloneVals(vals)
+		plan["base_url"] = sv(next.address)
+		updated, diags := r.update(ctx, plan, vals)
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		if got := sent(); !reflect.DeepEqual(got, next.body) {
+			t.Fatalf("update sent %v, want %v", got, next.body)
+		}
+		unchanged(updated, next.address)
+		vals = updated
+	}
+
+	// The gateway answers with the URL it parsed; the configured spelling stays.
+	for configured, returned := range map[string]string{
+		"https://one.example.test":       "https://one.example.test/",
+		"HTTPS://One.Example.test:443":   "https://one.example.test/",
+		"http://one.example.test:80/v1":  "http://one.example.test/v1",
+		"https://one.example.test:8443/": "https://one.example.test:8443/",
+	} {
+		g.Put("credentials", vals["id"].S, map[string]any{"name": "azure", "kind": "api_key", "base_url": returned})
+		state := cloneVals(vals)
+		state["base_url"] = sv(configured)
+		unchanged(state, configured)
+	}
+	// Another URL replaces what the state holds.
+	for _, other := range []string{"https://two.example.test/", "https://one.example.test/v1", "https://one.example.test:444/"} {
+		g.Put("credentials", vals["id"].S, map[string]any{"name": "azure", "kind": "api_key", "base_url": other})
+		state := cloneVals(vals)
+		state["base_url"] = sv("https://one.example.test")
+		read, _, err := r.refresh(ctx, state)
+		if err != nil || !read["base_url"].equal(sv(other)) {
+			t.Fatalf("state %+v (%v), want %q", read["base_url"], err, other)
+		}
 	}
 }

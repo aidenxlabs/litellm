@@ -315,6 +315,7 @@ impl Rig {
                     payload: SecretValue::new(r#"{"api_key":"sk-test-canary-0123456789"}"#),
                     allowed_provider: provider.map(str::to_owned),
                     allowed_origins: origins.iter().map(|o| (*o).to_owned()).collect(),
+                    base_url: None,
                 },
             )
             .await

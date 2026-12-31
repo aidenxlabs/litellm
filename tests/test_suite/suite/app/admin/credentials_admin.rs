@@ -43,6 +43,7 @@ async fn credential_payload_is_never_returned() {
                 payload: payload(),
                 allowed_provider: Some("aiohttp_openai".to_owned()),
                 allowed_origins: vec!["https://api.example.com".to_owned()],
+                base_url: None,
             },
         )
         .await
@@ -117,6 +118,7 @@ async fn credential_payload_is_never_returned() {
                 payload: SecretValue::new(r#"{"unknown":"sk-test-canary-bad"}"#),
                 allowed_provider: None,
                 allowed_origins: Vec::new(),
+                base_url: None,
             },
         )
         .await
@@ -210,6 +212,7 @@ async fn org_admin_cannot_read_or_use_global_credentials() {
                     payload: payload(),
                     allowed_provider: None,
                     allowed_origins: Vec::new(),
+                    base_url: None,
                 },
             )
             .await
@@ -232,6 +235,7 @@ async fn org_admin_cannot_read_or_use_global_credentials() {
                     payload: payload(),
                     allowed_provider: None,
                     allowed_origins: Vec::new(),
+                    base_url: None,
                 },
             )
             .await
@@ -314,6 +318,7 @@ async fn stale_kek_is_503_kek_rotating() {
                 payload: payload(),
                 allowed_provider: None,
                 allowed_origins: Vec::new(),
+                base_url: None,
             },
         )
         .await
@@ -340,6 +345,7 @@ async fn stale_kek_is_503_kek_rotating() {
                 payload: payload(),
                 allowed_provider: None,
                 allowed_origins: Vec::new(),
+                base_url: None,
             },
         )
         .await
@@ -494,6 +500,7 @@ fn platform(
         payload: SecretValue::new(payload),
         allowed_provider: provider.map(str::to_owned),
         allowed_origins: Vec::new(),
+        base_url: None,
     }
 }
 
@@ -628,4 +635,140 @@ async fn an_ibm_credential_of_no_provider_that_names_the_token_address_stays_edi
             .await
             .unwrap();
     }
+}
+
+/// Addresses no credential takes, each with the provider and origins it is refused under.
+const REFUSED_ADDRESSES: [(&str, Option<&str>, &[&str]); 10] = [
+    ("https://h.example.com", None, &[]),
+    ("", Some("openai"), &[]),
+    ("https://{resource}.openai.azure.com", Some("openai"), &[]),
+    ("https://h.example.com/{deployment}", Some("openai"), &[]),
+    ("https://u:p-secret@h.example.com", Some("openai"), &[]),
+    ("https://h.example.com/?a=1", Some("openai"), &[]),
+    ("ftp://h.example.com", Some("openai"), &[]),
+    ("http://10.0.0.1", Some("openai"), &[]),
+    ("http://localhost", Some("openai"), &[]),
+    (
+        "https://other.example.com",
+        Some("openai"),
+        &["https://api.example.com"],
+    ),
+];
+
+#[tokio::test]
+async fn an_address_is_checked_where_it_is_given() {
+    let rig = Rig::new("credentials_address", false).await;
+    let draft = |name: &str, provider: Option<&str>, origins: &[&str], address: Option<&str>| {
+        CredentialDraft {
+            owner_org: Some(rig.org_a),
+            name: name.to_owned(),
+            kind: CredentialKind::ApiKey,
+            payload: payload(),
+            allowed_provider: provider.map(str::to_owned),
+            allowed_origins: origins.iter().map(|o| (*o).to_owned()).collect(),
+            base_url: address.map(str::to_owned),
+        }
+    };
+    // On create nothing is written.
+    for (address, provider, origins) in REFUSED_ADDRESSES {
+        let error = rig
+            .credentials
+            .create(&rig.admin_a, draft("new", provider, origins, Some(address)))
+            .await
+            .expect_err(address);
+        assert!(!format!("{error:?}").contains("p-secret"));
+        assert_eq!(refused(&error), ["base_url"], "create {address:?}");
+    }
+    assert!(
+        rig.credentials
+            .list(&rig.root, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // On a change neither the row nor the audit log moves.
+    for (at, (address, provider, origins)) in REFUSED_ADDRESSES.into_iter().enumerate() {
+        let id = rig
+            .credentials
+            .create(
+                &rig.admin_a,
+                draft(&format!("stored-{at}"), provider, origins, None),
+            )
+            .await
+            .unwrap()
+            .id;
+        let error = rig
+            .credentials
+            .set_base_url(&rig.admin_a, id, 1, Some(address.to_owned()))
+            .await
+            .expect_err(address);
+        assert!(!format!("{error:?}").contains("p-secret"));
+        assert_eq!(refused(&error), ["base_url"], "change to {address:?}");
+        let kept = rig.credentials.get(&rig.admin_a, id).await.unwrap();
+        assert_eq!((kept.version, kept.base_url), (1, None), "{address:?}");
+    }
+    let actions = rig.audit_actions().await;
+    assert!(!actions.iter().any(|a| a == "credential.set_base_url"));
+    // An accepted address is stored as the URL it parses to, changed and cleared.
+    let created = rig
+        .credentials
+        .create(
+            &rig.admin_a,
+            draft(
+                "kept",
+                Some("openai"),
+                &[".example.com"],
+                Some("https://One.Example.com"),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        created.base_url.as_deref(),
+        Some("https://one.example.com/")
+    );
+    for (version, address) in [(1, Some("https://two.example.com/v1")), (2, None)] {
+        let next = rig
+            .credentials
+            .set_base_url(
+                &rig.admin_a,
+                created.id,
+                version,
+                address.map(str::to_owned),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next, version + 1);
+        let read = rig.credentials.get(&rig.admin_a, created.id).await.unwrap();
+        assert_eq!(read.base_url.as_deref(), address);
+    }
+    assert_eq!(
+        rig.credentials
+            .set_base_url(&rig.admin_a, created.id, 1, None)
+            .await
+            .unwrap_err(),
+        AdminFailure::VersionConflict
+    );
+    // A platform credential may name an internal address, on create and on change.
+    let internal = rig
+        .credentials
+        .create(
+            &rig.root,
+            CredentialDraft {
+                owner_org: None,
+                ..draft("internal", Some("openai"), &[], Some("http://10.0.0.1"))
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(internal.base_url.as_deref(), Some("http://10.0.0.1/"));
+    rig.credentials
+        .set_base_url(
+            &rig.root,
+            internal.id,
+            1,
+            Some("http://localhost:11434".to_owned()),
+        )
+        .await
+        .unwrap();
 }

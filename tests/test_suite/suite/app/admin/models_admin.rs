@@ -1385,6 +1385,7 @@ async fn stored(rig: &Rig, name: &str, kind: CredentialKind, payload: &str) -> C
         payload: SecretValue::new(payload),
         allowed_provider: None,
         allowed_origins: Vec::new(),
+        base_url: None,
     };
     rig.credentials.create(&rig.root, draft).await.unwrap().id
 }

@@ -447,6 +447,119 @@ async fn org_admin_manages_private_groups_and_credentials_only() {
     );
 }
 
+fn addressed_credential(name: &str, base_url: Option<&str>) -> Value {
+    let mut body = json!({
+        "name": name, "kind": "api_key", "allowed_provider": "openai",
+        "payload": {"api_key": CANARY}
+    });
+    if let Some(base_url) = base_url {
+        body["base_url"] = json!(base_url);
+    }
+    body
+}
+
+#[tokio::test]
+async fn a_credential_shows_its_address() {
+    let rig = AdminRig::new("models_http_address").await;
+    ensure_kek(&rig).await;
+    let c = cast(&rig).await;
+    let given = "https://contoso.services.ai.azure.com";
+    let stored = "https://contoso.services.ai.azure.com/";
+    for (name, sent, shown) in [
+        ("with", Some(given), json!(stored)),
+        ("without", None, Value::Null),
+    ] {
+        let created = post(
+            &rig,
+            &c.platform,
+            "/admin/v1/credentials",
+            &addressed_credential(name, sent),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{name}");
+        assert_eq!(created.body.get("base_url"), Some(&shown), "{name}");
+        let uri = format!("/admin/v1/credentials/{}", id(&created));
+        let read = get(&rig, &c.platform, &uri).await;
+        assert_eq!(read.body.get("base_url"), Some(&shown), "{name}");
+        let listed = get(&rig, &c.platform, "/admin/v1/credentials").await;
+        let item = listed.body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == name)
+            .unwrap();
+        assert_eq!(item.get("base_url"), Some(&shown), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_patch_changes_one_of_three() {
+    let rig = AdminRig::new("models_http_address_patch").await;
+    ensure_kek(&rig).await;
+    let c = cast(&rig).await;
+    let created = post(
+        &rig,
+        &c.platform,
+        "/admin/v1/credentials",
+        &addressed_credential("k", Some("https://one.example.com")),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let uri = format!("/admin/v1/credentials/{}", id(&created));
+    let patch = async |who: &Browser, body: Value, version: &str| {
+        call(&rig, who, Method::PATCH, &uri, Some(&body), Some(version)).await
+    };
+    for body in [
+        json!({}),
+        json!({"name": "n", "base_url": "https://two.example.com"}),
+        json!({"name": "n", "base_url": null}),
+        json!({"payload": {"api_key": CANARY}, "base_url": "https://two.example.com"}),
+    ] {
+        let refused = patch(&c.platform, body.clone(), "\"1\"").await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            refused.body["error"]["message"],
+            "send `name`, `payload` or `base_url`, one of the three"
+        );
+    }
+    // The role that may not rename may not change the address either.
+    for who in [&c.viewer, &c.member, &c.org_admin] {
+        let renamed = patch(who, json!({"name": "n"}), "\"1\"").await;
+        let moved = patch(who, json!({"base_url": "https://two.example.com"}), "\"1\"").await;
+        assert_eq!(renamed.status, StatusCode::FORBIDDEN);
+        assert_eq!(moved.status, renamed.status);
+        assert_eq!(code(&moved.body), code(&renamed.body));
+    }
+    let refused = patch(
+        &c.platform,
+        json!({"base_url": "ftp://two.example.com"}),
+        "\"1\"",
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        refused.body["error"]["details"]["fields"][0]["path"],
+        "base_url"
+    );
+    let moved = patch(
+        &c.platform,
+        json!({"base_url": "https://two.example.com"}),
+        "\"1\"",
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK);
+    assert_eq!(moved.etag.as_deref(), Some("\"2\""));
+    let stale = patch(&c.platform, json!({"base_url": null}), "\"1\"").await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    assert_eq!(code(&stale.body), "version_conflict");
+    let shown = get(&rig, &c.platform, &uri).await;
+    assert_eq!(shown.body["base_url"], "https://two.example.com/");
+    let cleared = patch(&c.platform, json!({"base_url": null}), "\"2\"").await;
+    assert_eq!(cleared.status, StatusCode::OK);
+    let shown = get(&rig, &c.platform, &uri).await;
+    assert_eq!(shown.body.get("base_url"), Some(&Value::Null));
+}
+
 #[tokio::test]
 async fn platform_viewer_reads_but_cannot_write() {
     let rig = AdminRig::new("models_http_viewer").await;
@@ -775,6 +888,7 @@ async fn credential_get_and_list_never_return_payload_fields() {
         "kind",
         "allowed_provider",
         "allowed_origins",
+        "base_url",
         "version",
         "created_at",
         "updated_at",
