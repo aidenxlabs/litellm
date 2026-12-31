@@ -171,6 +171,12 @@ const modelsCome = () =>
     expect(within(screen.getByRole('main')).getByLabelText(say('fields.model'))).toHaveValue('model-a'),
   );
 
+/** Another team has been chosen: its button takes the focus once it is drawn. */
+const changedTo = async (name: string) => {
+  const button = await teamButton(name);
+  await waitFor(() => expect(button).toHaveFocus());
+};
+
 /** The form at the foot of the conversation. */
 const composer = () => screen.getByRole('form', { name: say('actions.send') });
 const attachButton = () => within(composer()).getByRole('button', { name: say('fields.attachment') });
@@ -925,7 +931,7 @@ describe('top', () => {
       ]);
       expect((await whoAmI()).grants).toContainEqual({ role: 'member', scope: { type: 'team', id } });
       // What was chosen from is gone: the button that opens it again has the focus.
-      expect(await teamButton(name)).toHaveFocus();
+      await changedTo(name);
       const members = await request<{ items: { id: string; user_id: string }[] }>('GET', `/admin/v1/teams/${id}/members?limit=200`);
       const [from, to] = [-1, 1].map((hours) => new Date(Date.now() + hours * 3_600_000).toISOString());
       const logged = await request<{ items: object[] }>('GET', `/admin/v1/audit-logs?from=${from ?? ''}&to=${to ?? ''}&limit=200`);
@@ -997,7 +1003,7 @@ describe('top', () => {
       expect(screen.getByText(say('team.joins'))).toBeInTheDocument();
       const writes = watchWrites();
       await user.click(await teamListed(name));
-      expect(await teamButton(name)).toHaveFocus();
+      await changedTo(name);
       expect(writes.map(({ path }) => path)).toEqual([`/admin/v1/teams/${id}/join`, '/admin/v1/me/playground-keys']);
       expect((await whoAmI()).grants).toContainEqual({ role: 'member', scope: { type: 'team', id } });
       // The name it was chosen by is what it is called from then on, back in the other team and on the next visit.
@@ -1078,7 +1084,7 @@ describe('top', () => {
     await user.click(await teamButton(own));
     await user.type(teamField(), name);
     await user.click(await teamListed(name));
-    expect(await teamButton(name)).toHaveFocus();
+    await changedTo(name);
     expect(screen.queryByText('first answer')).toBeNull();
     expect(screen.getByLabelText(say('fields.message'))).toHaveValue('');
     expect(serversButton()).toBeInTheDocument();
