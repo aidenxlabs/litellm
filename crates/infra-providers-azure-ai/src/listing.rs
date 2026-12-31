@@ -7,7 +7,7 @@
 //! piece: the operation has no pagination, so one request is the whole list and a body larger
 //! than `MAX_LIST_BYTES` is not read.
 //!
-//! The resource root is the deployment's own (`resource_base`, as Responses uses it) and the
+//! What serves the route is the deployment's own (`openai_v1_base`, as Responses uses it) and the
 //! credential is the deployment's, mapped as every OpenAI-shape call maps it
 //! (`chat_credentials`): the `api-key` header on an Azure host, a bearer token elsewhere, an
 //! Azure AD token as a bearer and only to an Azure host over https (`pin_token_host`). The
@@ -30,7 +30,7 @@ use litellm_ports::provider::{
 };
 use serde::Deserialize;
 
-use crate::{AzureAiAdapter, chat_credentials, pin_token_host, refused, resource_base};
+use crate::{AzureAiAdapter, chat_credentials, openai_v1_base, pin_token_host, refused};
 
 const MODELS_PATH: &str = "/openai/v1/models";
 /// Largest list body read.
@@ -94,7 +94,7 @@ impl AzureAiAdapter {
         credentials: &ResolvedCredentials,
     ) -> Result<Vec<ListedModel>, UpstreamError> {
         pin_token_host(d, credentials)?;
-        let mut url = resource_base(d);
+        let mut url = openai_v1_base(d);
         let root = url.path().trim_end_matches('/').to_owned();
         url.set_path(&format!("{root}{MODELS_PATH}"));
         let mapped = chat_credentials(&url, credentials);

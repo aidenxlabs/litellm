@@ -50,6 +50,7 @@ use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 use url::Url;
 
+mod addresses;
 mod listing;
 
 pub(super) const KEY: &str = "test-key";
