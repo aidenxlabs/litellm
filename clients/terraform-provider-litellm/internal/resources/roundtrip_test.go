@@ -255,14 +255,14 @@ func TestCredentialAddressIsSetChangedAndCleared(t *testing.T) {
 	defer g.Close()
 	r := newEngine(t, credentialSpec, g)
 	ctx := context.Background()
-	configured := Values{"name": sv("azure"), "kind": sv("api_key"), "payload_json": jv(`{"api_key":"sk-live"}`), "base_url": sv("https://one.example.test")}
+	configured := Values{"name": sv("azure"), "kind": sv("api_key"), "payload_json": jv(`{"api_key":"sk-live"}`), "allowed_origins": lv(), "base_url": sv("https://one.example.test")}
 
 	vals, diags := r.create(ctx, planOf(credentialSpec, configured))
 	if diags.HasError() {
 		t.Fatal(diags)
 	}
-	// unchanged checks that the gateway's view leaves the state as configured, so the next plan
-	// has nothing to send.
+	// unchanged checks that the gateway's view leaves the state as configured, so the next plan of
+	// that configuration changes nothing.
 	unchanged := func(state Values, want string) {
 		t.Helper()
 		read, found, err := r.refresh(ctx, state)
@@ -272,9 +272,10 @@ func TestCredentialAddressIsSetChangedAndCleared(t *testing.T) {
 		if !read["base_url"].equal(sv(want)) {
 			t.Fatalf("base_url in state is %+v, configured %q", read["base_url"], want)
 		}
-		body, err := r.updateBody(cloneVals(read), read)
-		if err != nil || len(body) != 0 {
-			t.Fatalf("the next plan sends %v (%v)", body, err)
+		next := cloneVals(configured)
+		next["base_url"] = sv(want)
+		if changed := plannedChanges(t, credentialSpec, next, read); len(changed) != 0 {
+			t.Fatalf("the next plan changes %v", changed)
 		}
 	}
 	sent := func() map[string]any {
@@ -327,5 +328,30 @@ func TestCredentialAddressIsSetChangedAndCleared(t *testing.T) {
 		if err != nil || !read["base_url"].equal(sv(other)) {
 			t.Fatalf("state %+v (%v), want %q", read["base_url"], err, other)
 		}
+	}
+}
+
+func TestCredentialAddressLeftOutStaysOutOfTheNextPlan(t *testing.T) {
+	g := fakegateway.New()
+	defer g.Close()
+	r := newEngine(t, credentialSpec, g)
+	ctx := context.Background()
+	configured := Values{"name": sv("azure"), "kind": sv("api_key"), "payload_json": jv(`{"api_key":"sk-live"}`), "allowed_origins": lv()}
+
+	vals, diags := r.create(ctx, planOf(credentialSpec, configured))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if body := writes(g)[0].Body; body["base_url"] != nil {
+		t.Fatalf("create sent base_url %v", body["base_url"])
+	}
+	// The gateway's view names every attribute, with null for what the credential has not.
+	g.Put("credentials", vals["id"].S, map[string]any{"name": "azure", "kind": "api_key", "allowed_origins": []any{}, "allowed_provider": nil, "owner_org_id": nil, "base_url": nil})
+	read, found, err := r.refresh(ctx, vals)
+	if err != nil || !found {
+		t.Fatalf("read: found %v err %v", found, err)
+	}
+	if changed := plannedChanges(t, credentialSpec, configured, read); len(changed) != 0 {
+		t.Fatalf("the next plan changes %v", changed)
 	}
 }

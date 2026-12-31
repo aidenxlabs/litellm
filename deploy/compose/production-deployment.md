@@ -659,7 +659,7 @@ PostgreSQL 的参数改动：标注为可 reload 的参数执行 `docker compose
    docker image tag litellm-server:rollback litellm-server:0.1.0
    ```
 
-   从这里到窗口里启动新网关之前，`litellm-server:0.1.0` 与 `litellm-server:rollback` 是旧版本，`litellm-server:next` 是新版本。`db-init` 固定用 `litellm-server:0.1.0`，所以 `docker compose run … db-init` 执行的是旧程序；要用新程序执行的命令按下文写成 `docker run … litellm-server:next`。下面两次例外的升级，在窗口里脚本执行成功并核对完之后，才把新版本标回并启动（手册 "Schema upgrade that removes the license tables" 第 10 项，"Schema upgrade that adds the credential address" 第 11 项；两个脚本连跑时只在后者执行一次）。逐个实例启动，`healthcheck --ready` 退出 0 之后再做下一个：
+   从这里到窗口里启动新网关之前，`litellm-server:0.1.0` 与 `litellm-server:rollback` 是旧版本，`litellm-server:next` 是新版本。`db-init` 固定用 `litellm-server:0.1.0`，所以 `docker compose run … db-init` 执行的是旧程序；要用新程序执行的命令按下文写成 `docker run … litellm-server:next`。下面两次例外的升级，在窗口里脚本执行成功并核对完之后，才把新版本标回并启动（手册 "Schema upgrade that removes the license tables" 第 10 项，"Schema upgrade that adds the credential address" 第 11 项；两个脚本连跑时只在后者执行一次）。逐个实例启动，等它就绪之后再做下一个：`healthcheck --ready` 每次只查一遍，实例还在启动时输出非 0，隔 5 秒再执行同一条，直到输出 `exit=0`；最多等 5 分钟（与 `bootstrap.sh` 相同），仍未就绪就停下来看 `docker compose logs <实例>`，不要做下一个：
 
    ```sh
    docker image tag litellm-server:next litellm-server:0.1.0

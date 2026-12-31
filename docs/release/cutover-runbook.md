@@ -130,7 +130,9 @@ SELECT id, owner_org, provider, upstream_model, endpoint->>'base_url' AS base_ur
   FROM deployments
  WHERE deleted_at IS NULL
    AND ((provider = 'gigachat' AND endpoint->>'base_url' LIKE 'https://gigachat.devices.sberbank.ru/%')
-     OR (provider = 'valkey' AND endpoint->>'base_url' ~ '^https?://'))
+     OR (provider = 'valkey' AND endpoint->>'base_url' ~ '^https?://')
+     OR (provider = 'nvidia_riva' AND endpoint->>'base_url' ~ '^https?://grpc\.nvcf\.nvidia\.com(:|/|$)'
+         AND COALESCE(params->'provider'->>'nvcf_function_id', '') !~ '[^[:space:]]'))
  ORDER BY provider, id;
 ```
 
@@ -158,11 +160,13 @@ Stop every gateway before any of this.
 
 A database that was at `4f13ef8a…` has two ways back. Take the first one once the new gateway has served traffic: usage, spend records, keys and deployments written since the upgrade stay. Lost are the stored credential addresses and every `valkey` deployment on a `redis` or `rediss` address: those created since the upgrade, and also those that existed before it and were corrected from `http` or `https` afterwards. Create them again after going back, with an `http` or `https` address: the previous program takes no other there, and cannot call such a deployment.
 
-1. Delete the `valkey` deployments saved with a `redis` or `rediss` address. The previous program does not load them, and its deployment list fails on them. Action is the statements below (they write no audit row; before the gateways are stopped the same deployments can instead be deleted in the console). Expected result is one row for each such deployment from the query and the same ids from the update, possibly none; keep the rows of the query to create the deployments again.
+1. Delete the `valkey` deployments saved with a `redis` or `rediss` address. The previous program does not load them, and its deployment list fails on them. Action is the statements below (they write no audit row). Expected result is one row for each such deployment from the query and the same ids from the update, possibly none; keep the rows of the query: they hold every setting that creating the deployments again takes. Before the gateways are stopped the same deployments can instead be deleted in the console: run the query alone first and keep its rows, because a deleted deployment is no longer listed and has lost its credential.
 
 ```sql
 BEGIN;
-SELECT id, owner_org, model_group_id, upstream_model, credential_id, endpoint->>'base_url' AS base_url
+SELECT id, owner_org, model_group_id, upstream_model, credential_id, endpoint->>'base_url' AS base_url,
+       admin_state, weight, rpm, tpm, ptu_count, cost_per_ptu_per_hour, protocol, region, tags, params,
+       lar1_type, subscription_account_id
   FROM deployments
  WHERE deleted_at IS NULL AND provider = 'valkey' AND endpoint->>'base_url' ~ '^rediss?://'
  ORDER BY id;
@@ -192,6 +196,7 @@ A database that still had the license tables has only the second way, with the b
 - Deployments keep the address they have, and a request URL that works today stays the same. Two that did not work are corrected. On the official Azure hosts (`.services.ai.azure.com`, `.openai.azure.com`, `.cognitiveservices.azure.com`) some addresses were turned into request URLs the vendor does not serve: a pasted path such as `/openai`, `/openai/v1`, `/models` or `/anthropic` stayed in front of the endpoint's own path, and `azure_ai` chat and embeddings on the root of an `.openai.azure.com` or `.cognitiveservices.azure.com` resource went to a path it does not have. They are now built as design section 7.4.7 describes. A `soniox` realtime session of a deployment on a regional host now goes to the session host of that region.
 - A deployment on the old GigaChat address (`https://gigachat.devices.sberbank.ru/api/v1`) is not changed, and the vendor has retired that address: set it to `https://api.giga.chat/v1` by hand (item 5 lists it).
 - A `valkey` deployment on an `http` or `https` address still loads and still cannot be called (item 5 lists it): once the new program runs, change it to `rediss://<host>:<port>`, without a path (`redis://` is called only for a gateway-wide deployment on a loopback address or a private network the outbound policy allows). Until then a change of its upstream model, credential or parameters is refused.
+- An `nvidia_riva` deployment on NVIDIA's hosted service (host `grpc.nvcf.nvidia.com`) now needs the parameter `nvcf_function_id`, the NVCF function its calls are for. One saved without it (item 5 lists it) still loads, and can still be enabled, disabled and given another weight or limit. A change of its upstream model, credential or parameters, or of its address to another one on that host, is refused until the parameter is filled in, and a new deployment there is refused without it. Fill it in by hand; the previous program takes it too, so this can be done before the window.
 - A `nimble` or `xai` search tool without `params.api_base` uses the new address at once, `https://api.nimbleway.com/v2` or `https://api.grok.com/v1`: it takes the default address at each call. The old hosts still answered when this was written. The gateway does not check the `allowed_origins` of a search tool's credential, neither when the tool is saved nor when it is called, so the call is not refused and the key goes to the new host even when the list names only the old one. Where the key may only go to the old host, set `params.api_base` of the tool to it (`https://sdk.nimbleway.com/v2`, `https://api.x.ai/v1`) before the window.
 
 ## After the cut-over
