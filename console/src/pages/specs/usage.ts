@@ -13,7 +13,7 @@ const SHADOW_EVALS = '/admin/v1/shadow-evals';
 /** Analytics days, `to` included; the leak reports reach back at most 31 days. */
 export const DAYS: WindowSpec = { days: 7, maxDays: 366, inclusive: true };
 const MONTH: WindowSpec = { days: 7, maxDays: 31, inclusive: true };
-/** Spend rollups: `[from, to)` of whole days. */
+/** Spend rollups: whole days, of which the gateway leaves `to` out. */
 const SPEND: WindowSpec = { days: 30, maxDays: 366 };
 /** Request logs: instants, at most 31 days (a window over 7 days needs a narrowing filter). */
 const INSTANTS: WindowSpec = { days: 1, maxDays: 31, timestamps: true };

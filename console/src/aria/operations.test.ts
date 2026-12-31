@@ -11,8 +11,10 @@ describe('aria operations contract', () => {
     expect(url.pathname).toBe('/admin/v1/spend');
     expect(url.searchParams.get('scope_type')).toBe('user');
     expect(url.searchParams.get('scope_id')).toBe('me');
-    expect(url.searchParams.get('from')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(url.searchParams.get('to')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // Thirty days, today the last of them: the gateway leaves the day it is given as the end out.
+    const day = (ahead: number) => new Date(Date.now() + ahead * 86_400_000).toISOString().slice(0, 10);
+    expect(url.searchParams.get('from')).toBe(day(-29));
+    expect(url.searchParams.get('to')).toBe(day(1));
     expect(url.searchParams.get('group_by')).toBe('resource');
   });
 
