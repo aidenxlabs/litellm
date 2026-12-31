@@ -1,9 +1,14 @@
 import { request } from '../../api/request';
 import type { RequestOptions } from '../../api/request';
-import { readAt, writeAt } from './settingDraft';
+import { readAt, same, writeAt } from './settingDraft';
 import type { Field, FieldType, RowForm, Submit, When } from './types';
 
 export type Values = Readonly<Record<string, string>>;
+
+/** The JSON object of a request, or a part of one. */
+export type Body = Readonly<Record<string, unknown>>;
+
+const isBody = (value: unknown): value is Body => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** The path with each `{name}` taken from `source`, escaped as one path segment. */
 export function fillPath(path: string, source: Readonly<Record<string, unknown>>): string {
@@ -37,7 +42,24 @@ export const entriesOf = (raw: string): readonly string[] => (raw === '' ? [] : 
 /** What a form holds of a list with `entries`: '' for one that has none, as of any field that is not filled in. */
 export const heldList = (entries: readonly string[]): string => (entries.length === 0 ? '' : JSON.stringify(entries));
 
-function typed(field: Field, raw: string): unknown {
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/i;
+
+/** Whether `value` is a day of the calendar: February has no 30th, though a `Date` would take it for one in March. */
+function isDay(value: unknown): boolean {
+  if (typeof value !== 'string' || !DAY.test(value)) return false;
+  const at = new Date(value);
+  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === value;
+}
+
+const isInstant = (value: unknown): boolean =>
+  typeof value === 'string' && INSTANT.test(value) && isDay(value.slice(0, 10)) && !Number.isNaN(Date.parse(value));
+
+// A type of field is told apart here, in three functions that belong together: what goes out of the form, what
+// comes into it, and what cannot.
+
+/** The value of the request that the form's `raw` stands for. */
+export function typed(field: Field, raw: string): unknown {
   switch (field.type ?? 'text') {
     case 'number': {
       const value = Number(raw);
@@ -65,37 +87,173 @@ function typed(field: Field, raw: string): unknown {
   }
 }
 
+/** What the form holds of `value`, out of which `typed` makes it again; '' where there is none. */
+export function heldAs(field: Field, value: unknown): string {
+  if (value === undefined || value === null) return '';
+  switch (field.type ?? 'text') {
+    case 'list':
+      return Array.isArray(value) ? heldList(value.map(String)) : '';
+    case 'json':
+    case 'secret_json':
+    case 'limits':
+      return JSON.stringify(value, null, 2);
+    case 'endpoint':
+    case 'pairs':
+    case 'payload':
+    case 'provider_params':
+      return JSON.stringify(value);
+    default:
+      return String(value);
+  }
+}
+
+/** Why the form cannot hold `value`, which is not null: it has to be `kit.expected.<this>`. What is inside of a
+ * document that is one value is not looked into. */
+export function unfit(field: Field, value: unknown): string | undefined {
+  switch (field.type ?? 'text') {
+    case 'number':
+      return Number.isFinite(value) ? undefined : 'number';
+    case 'bool':
+      return typeof value === 'boolean' ? undefined : 'bool';
+    case 'list':
+      return Array.isArray(value) && value.every((entry) => typeof entry === 'string') ? undefined : 'list';
+    case 'day':
+      return isDay(value) ? undefined : 'day';
+    case 'time':
+      return isInstant(value) ? undefined : 'time';
+    case 'json':
+    case 'secret_json':
+      return undefined;
+    case 'pairs':
+      return isBody(value) && Object.entries(value).every(([name, held]) => name.trim() !== '' && typeof held === 'string' && held !== '')
+        ? undefined
+        : 'pairs';
+    case 'endpoint':
+    case 'payload':
+    case 'provider_params':
+    case 'limits':
+      return isBody(value) ? undefined : 'object';
+    default:
+      return typeof value === 'string' ? undefined : 'text';
+  }
+}
+
 /** Sets the value of `field` in `body`. A field named `body` holds the whole JSON object of the
  * request, for resources whose shape the gateway owns (provider kinds, policies). */
 function put(body: Record<string, unknown>, field: Field, value: unknown): void {
-  if (field.name === 'body' && field.type === 'json' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
+  if (field.name === 'body' && field.type === 'json' && isBody(value)) {
     Object.assign(body, value);
   } else {
     body[field.name] = value;
   }
 }
 
-/** The body a form makes: its typed, non-empty fields over the fixed body. Path fields stay out. */
-export function bodyOf(submit: Submit, values: Values): Record<string, unknown> | undefined {
-  const inPath = new Set(pathParams(submit.path));
-  if (submit.ifMatchFrom !== undefined) inPath.add(submit.ifMatchFrom);
+/** The fields of a form that are part of the body: not those that its path or its `If-Match` takes. */
+function bodyFields(submit: Submit): readonly Field[] {
+  const inPath = pathParams(submit.path);
+  return (submit.fields ?? []).filter(({ name }) => !inPath.includes(name) && name !== submit.ifMatchFrom);
+}
+
+/** Whether the body of a form can be written field by field or as JSON: one that is asked for as a whole is JSON
+ * already. */
+export const hasTwoViews = (submit: Submit): boolean => bodyFields(submit).some(({ name }) => name !== 'body');
+
+/** Whether a form says something of `field` while it is blank: that a box is not ticked, and, as a PUT replaces
+ * what is there, that a list has no entries. */
+const saysBlank = (submit: Submit, field: Field): boolean =>
+  field.type === 'bool' || (submit.method === 'PUT' && field.type === 'list' && field.required !== true);
+
+/** The body a form makes: its typed, non-empty fields over the fixed body. Path fields stay out. What is `kept`
+ * goes along with it where no field is filled in. A `partial` one leaves out what has to be there and is not. */
+export function bodyOf(
+  submit: Submit,
+  values: Values,
+  { partial = false, kept = {} }: { partial?: boolean; kept?: Body } = {},
+): Body | undefined {
   const body: Record<string, unknown> = { ...(submit.body ?? {}) };
-  for (const field of submit.fields ?? []) {
-    if (inPath.has(field.name)) continue;
+  for (const field of bodyFields(submit)) {
     const raw = values[field.name] ?? '';
-    if (raw.trim() === '' && field.type !== 'bool') {
-      if (field.required === true) throw new FieldError(field.name);
-      if (submit.method === 'PUT' && field.type === 'list') put(body, field, []);
-      continue;
-    }
-    put(body, field, typed(field, raw));
+    if (raw.trim() !== '') put(body, field, typed(field, raw));
+    else if (saysBlank(submit, field)) {
+      if (!Object.hasOwn(kept, field.name)) put(body, field, typed(field, ''));
+    } else if (field.required === true && !partial) throw new FieldError(field.name);
   }
   if (submit.prefix !== undefined) {
     const held = body[submit.prefix.field];
-    body[submit.prefix.field] = `${submit.prefix.value}${typeof held === 'string' ? held : ''}`;
+    if (typeof held === 'string') body[submit.prefix.field] = `${submit.prefix.value}${held}`;
   }
-  return Object.keys(body).length === 0 && submit.method !== 'POST' ? undefined : body;
+  // What the form makes stands first, and wins.
+  const whole = { ...body, ...kept, ...body };
+  return Object.keys(whole).length === 0 && submit.method !== 'POST' ? undefined : whole;
 }
+
+/** Where a document is not what the form can show, and the `kit.expected.<expected>` it has to be there. */
+export interface Misfit {
+  path: string;
+  expected: string;
+}
+
+/** A document as a form has it: what its fields hold, and the members that go along with that as they are. */
+export interface Taken {
+  values: Values;
+  kept: Body;
+}
+
+export interface Taking {
+  /** The fields that are on show; all of them when it is not said. */
+  shown?: readonly Field[];
+  /** What the reader does not decide besides the fixed body: what the row does, and fields that never change. */
+  settled?: Body;
+  /** What is wrong inside of the object that is the `value` of a field, by its path in the whole document. */
+  within?: (field: Field, value: Body) => Misfit | undefined;
+}
+
+/** The first member of `doc` that is not what is `settled`. None and null are the same. */
+export const contradicts = (settled: Body, doc: Body): string | undefined =>
+  Object.keys(doc).find((name) => Object.hasOwn(settled, name) && !same(settled[name] ?? null, doc[name] ?? null));
+
+/** The body `doc` as the form of `submit` has it, or the first member it cannot show. Nothing is lost: what no
+ * field on show would send again is kept as it is. */
+export function takeBody(submit: Submit, doc: Body, { shown, settled = {}, within }: Taking = {}): Taken | Misfit {
+  const always: Body = { ...submit.body, ...settled };
+  const rewritten = contradicts(always, doc);
+  if (rewritten !== undefined) return { path: rewritten, expected: 'fixed' };
+  const fields = bodyFields(submit);
+  const values: Record<string, string> = {};
+  for (const field of fields) if (Object.hasOwn(always, field.name)) values[field.name] = heldAs(field, always[field.name]);
+  const kept: [name: string, value: unknown][] = [];
+  for (const [name, value] of Object.entries(doc)) {
+    if (Object.hasOwn(always, name)) continue;
+    const field = fields.find((one) => one.name === name);
+    if (field === undefined || shown?.some((one) => one.name === name) === false) {
+      kept.push([name, value]);
+      continue;
+    }
+    if (value === null) {
+      // Limits have a control that takes them away; any other field of a PATCH says it by being emptied.
+      if (field.clears === true && field.type === 'limits') values[name] = 'null';
+      else if (field.clears === true && submit.method === 'PATCH') values[name] = '';
+      else kept.push([name, value]);
+      continue;
+    }
+    const expected = unfit(field, value);
+    if (expected !== undefined) return { path: name, expected };
+    const inner = isBody(value) ? within?.(field, value) : undefined;
+    if (inner !== undefined) return inner;
+    const prefix = submit.prefix?.field === name ? submit.prefix.value : '';
+    const held = heldAs(field, value);
+    if (held.trim() !== '' && !held.startsWith(prefix)) return { path: name, expected: 'prefixed' };
+    const raw = held.slice(prefix.length);
+    if (raw.trim() === '' && !saysBlank(submit, field)) kept.push([name, value]);
+    else values[name] = raw;
+  }
+  return { values, kept: Object.fromEntries(kept) };
+}
+
+/** The names of what is `kept` that the reader is told of. A POST means the same by null as by nothing; any other
+ * write may take away what is stored with it. */
+export const keptNames = (submit: Submit, kept: Body): readonly string[] =>
+  Object.keys(kept).filter((name) => submit.method !== 'POST' || kept[name] !== null);
 
 /** The `fields` that go with what `values` hold of the others. */
 export const applicable = (fields: readonly Field[], values: Values): readonly Field[] =>
@@ -115,9 +273,7 @@ export function fieldsIn(fields: readonly Field[], text: string): Values {
   return Object.fromEntries(
     fields.flatMap((field) => {
       const value = readAt(doc, field.name);
-      if (value === undefined || value === null) return [];
-      if (Array.isArray(value)) return [[field.name, heldList(value.map(String))]];
-      return [[field.name, typeof value === 'object' ? JSON.stringify(value) : String(value)]];
+      return value === undefined || value === null ? [] : [[field.name, heldAs(field, value)]];
     }),
   );
 }
@@ -182,10 +338,7 @@ export function prefill(form: RowForm, doc: unknown): Values {
   for (const field of form.submit.fields ?? []) {
     const value = readAt(doc, form.from?.[field.name] ?? field.name);
     if (value === undefined || value === null || isSecret(field)) continue;
-    if (field.type === 'list') values[field.name] = Array.isArray(value) ? heldList(value.map(String)) : '';
-    else if (field.type === 'json' || field.type === 'limits') values[field.name] = JSON.stringify(value, null, 2);
-    else if (field.type === 'endpoint' || field.type === 'provider_params') values[field.name] = JSON.stringify(value);
-    else values[field.name] = String(value);
+    values[field.name] = heldAs(field, value);
   }
   return values;
 }
