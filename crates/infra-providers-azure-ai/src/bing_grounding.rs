@@ -60,7 +60,7 @@ use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
     Call, Capabilities, CostBoundProvider, CredentialOffer, DeploymentView, FamilyPorts,
     FrozenRequest, ParamMatrix, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
-    ResolvedCredentials, TokenSourceError, UnaryResult, UpstreamError,
+    ProviderRegion, ResolvedCredentials, TokenSourceError, UnaryResult, UpstreamError,
 };
 use litellm_ports::search::SearchProvider;
 use litellm_protocol::{Extra, search};
@@ -424,6 +424,10 @@ impl Provider for BingGroundingAdapter {
             display_name: "Grounding with Bing Search".to_owned(),
             base_url: None,
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        agents::projects()
     }
 
     /// A stored key is an Azure key, sent in the `api-key` header.

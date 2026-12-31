@@ -1,21 +1,27 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use litellm_domain::credential::CredentialKind;
-use litellm_domain::ids::{CredentialId, OrgId, UserId};
+use litellm_domain::ids::{CredentialId, EventId, InstanceId, OrgId, UserId};
+use litellm_infra_postgres::admin_models::PgModelAdminRepo;
 use litellm_infra_postgres::credentials::PgCredentialRepo;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::kek::PgKekStore;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::revision::read_all;
-use litellm_ports::config::ConfigScope;
+use litellm_infra_postgres::seed::PgSeedRepo;
+use litellm_ports::admin::{CredentialAdminRepo, ListScope, ModelRepoError};
+use litellm_ports::config::{ConfigScope, SeedOutcome, SeedRepo, SeedRows};
 use litellm_ports::credentials::{
     CredentialOwner, CredentialRepo, CredentialRepoError, NewCredential,
 };
 use litellm_ports::secrets::{KekId, KekStore, SealedRecord};
+use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_util::secret::SecretValue;
 use sqlx::PgPool;
 use ulid::Ulid;
+use url::Url;
 
 use super::bounded;
 
@@ -96,6 +102,7 @@ fn new_credential(scope: ConfigScope, name: &str) -> NewCredential {
         kind: CredentialKind::ApiKey,
         allowed_provider: Some("openai".to_owned()),
         allowed_origins: vec!["https://api.openai.com".to_owned()],
+        base_url: None,
         sealed: sealed("v1"),
     }
 }
@@ -332,6 +339,166 @@ async fn concurrent_replace_sealed_has_exactly_one_winner() {
         assert_eq!(results[1], Err(CredentialRepoError::VersionConflict));
         assert_eq!(h.revisions().await.get(&ConfigScope::Org(a)), Some(2));
         assert_eq!(stored(&h.pool, c.id).await.1, 2);
+        h.close().await;
+    })
+    .await;
+}
+
+fn with_address(name: &str, address: &str) -> NewCredential {
+    let mut c = new_credential(ConfigScope::Global, name);
+    c.base_url = Some(Url::parse(address).unwrap());
+    c
+}
+
+fn audit() -> AuditEntry {
+    AuditEntry {
+        id: EventId::new(Ulid::new()),
+        actor_kind: AuditActorKind::MasterKey,
+        actor_id: "admin".to_owned(),
+        jwt_subject: None,
+    }
+}
+
+async fn user(pool: &PgPool) -> UserId {
+    let id = Ulid::new();
+    sqlx::query!(
+        "INSERT INTO users (id, email) VALUES ($1, $2)",
+        to_uuid(id),
+        format!("{id}@example.test")
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    UserId::new(id)
+}
+
+async fn address(repo: &PgModelAdminRepo, id: CredentialId) -> (u64, Option<String>) {
+    let meta = repo.credential(id).await.unwrap().unwrap();
+    (meta.version, meta.base_url)
+}
+
+#[tokio::test]
+async fn a_credential_keeps_its_address() {
+    bounded(async {
+        let h = harness("cred_repo_address").await;
+        let meta = PgModelAdminRepo::new(&h.pools);
+        let with = with_address("with", "https://llm.example.test/v1");
+        let without = new_credential(ConfigScope::Global, "without");
+        h.repo.insert(&with).await.unwrap();
+        h.repo.insert(&without).await.unwrap();
+        let imported = new_credential(ConfigScope::Global, "imported");
+        let rows = SeedRows {
+            credentials: vec![imported.clone()],
+            model_groups: Vec::new(),
+            deployments: Vec::new(),
+        };
+        let outcome = PgSeedRepo::new(&h.pools)
+            .import_once(&"0".repeat(64), InstanceId::new(Ulid::new()), &rows)
+            .await
+            .unwrap();
+        assert_eq!(outcome, SeedOutcome::Imported);
+        let kept = Some("https://llm.example.test/v1".to_owned());
+        assert_eq!(address(&meta, with.id).await.1, kept);
+        assert_eq!(address(&meta, without.id).await.1, None);
+        assert_eq!(address(&meta, imported.id).await.1, None);
+        let listed = meta.credentials(&ListScope::All, None, 10).await.unwrap();
+        let listed: BTreeMap<String, Option<String>> =
+            listed.into_iter().map(|c| (c.name, c.base_url)).collect();
+        assert_eq!(
+            listed,
+            BTreeMap::from([
+                ("imported".to_owned(), None),
+                ("with".to_owned(), kept),
+                ("without".to_owned(), None),
+            ])
+        );
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn set_base_url_moves_the_version_and_is_audited() {
+    bounded(async {
+        let h = harness("cred_repo_set_address").await;
+        let meta = PgModelAdminRepo::new(&h.pools);
+        let a = h.org("a").await;
+        let c = new_credential(ConfigScope::Org(a), "k");
+        h.repo.insert(&c).await.unwrap();
+        let first = Url::parse("https://one.example.test/v1").unwrap();
+        let second = Url::parse("https://two.example.test/v1").unwrap();
+
+        let entry = audit();
+        assert_eq!(
+            meta.set_base_url(&entry, c.id, 1, Some(&first))
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            address(&meta, c.id).await,
+            (2, Some(first.as_str().to_owned()))
+        );
+        let rows = sqlx::query!("SELECT id, action, target_kind, target_id, org_id FROM audit_log")
+            .fetch_all(&h.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, to_uuid(entry.id.ulid()));
+        assert_eq!(rows[0].action, "credential.set_base_url");
+        assert_eq!(rows[0].target_kind, "credential");
+        assert_eq!(rows[0].target_id, c.id.to_string());
+        assert_eq!(rows[0].org_id, Some(to_uuid(a.ulid())));
+        assert_eq!(h.revisions().await.get(&ConfigScope::Org(a)), Some(2));
+
+        let stale = meta.set_base_url(&audit(), c.id, 1, Some(&second)).await;
+        assert_eq!(stale, Err(ModelRepoError::VersionConflict));
+        assert_eq!(
+            address(&meta, c.id).await,
+            (2, Some(first.as_str().to_owned()))
+        );
+
+        assert_eq!(meta.set_base_url(&audit(), c.id, 2, None).await.unwrap(), 3);
+        assert_eq!(address(&meta, c.id).await, (3, None));
+
+        let mut personal = new_credential(ConfigScope::Org(a), "personal");
+        personal.owner_user = Some(user(&h.pool).await);
+        h.repo.insert(&personal).await.unwrap();
+        let foreign = meta
+            .set_base_url(&audit(), personal.id, 1, Some(&first))
+            .await;
+        assert_eq!(foreign, Err(ModelRepoError::VersionConflict));
+        assert_eq!(meta.credential(personal.id).await.unwrap(), None);
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_address_needs_a_provider_and_no_user() {
+    bounded(async {
+        let h = harness("cred_repo_address_owner").await;
+        let a = h.org("a").await;
+        let owner = user(&h.pool).await;
+        for (provider, owner_user) in [(None, None), (Some("openai"), Some(owner))] {
+            let refused = sqlx::query!(
+                "INSERT INTO credentials (id, owner_org, owner_user_id, name, credential_kind, \
+                 allowed_provider, ciphertext, wrapped_dek, kek_id, base_url) \
+                 VALUES ($1, $2, $3, 'k', 'api_key', $4, 'c', 'w', 'kek-1', \
+                 'https://llm.example.test/v1')",
+                to_uuid(Ulid::new()),
+                to_uuid(a.ulid()),
+                owner_user.map(|u: UserId| to_uuid(u.ulid())),
+                provider
+            )
+            .execute(&h.pool)
+            .await
+            .unwrap_err();
+            assert_eq!(
+                refused.as_database_error().and_then(|e| e.constraint()),
+                Some("credentials_base_url_owner")
+            );
+        }
         h.close().await;
     })
     .await;

@@ -34,6 +34,7 @@ mod guardrails;
 mod identity;
 mod ids;
 mod integrations;
+mod intl_prices;
 mod jobs;
 mod key_storage;
 mod keys;

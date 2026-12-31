@@ -41,7 +41,9 @@
 # counted from 452). Plus 1 for the Keycloak browser journey (verify-1212): 458. Minus 5 for ruling 270 (the
 # G21 p5_hf cases read the committed gpt2 fixture and no longer skip): 453. Plus 10 for ruling 271
 # (lane pkcs11-1215, group G13; register section "Live debts added 2026-12-15 for ruling 271"): 463 in
-# total. Minus 11 on 2026-12-28 (adr_056: the PKCS#11 cases went with what they covered): 452 in total.
+# total. Minus 11 on 2026-12-28 (adr_056: the PKCS#11 cases went with what they covered): 452 in total. Plus 10 on
+# 2026-12-31 for the international sites of BytePlus, DashScope and Tencent TokenHub (group G20; block at the end,
+# register section "Live debts added 2026-12-31 for the international provider sites"): 462 in total.
 
 [[debt]]
 test = "infra_cloud_auth::aws::aws_default_chain_signs_sts_get_caller_identity"
@@ -2074,7 +2076,7 @@ waived_by = ""
 test = "e2e::compat_endpoints_live::dashscope_messages"
 group = "G20"
 owner = "aidenpan"
-reason = "needs a DashScope API key and a Qwen model of the Anthropic route (LITELLM_TEST_DASHSCOPE_API_KEY, LITELLM_TEST_DASHSCOPE_MESSAGES_MODEL)"
+reason = "needs a DashScope API key and a Qwen model of the Anthropic route (LITELLM_TEST_DASHSCOPE_API_KEY, LITELLM_TEST_DASHSCOPE_MESSAGES_MODEL); still to confirm with a real call, not covered by this case: the streamed usage, whether input_tokens of a model other than Qwen4 includes the cache writes"
 waived_by = ""
 
 [[debt]]
@@ -2102,7 +2104,7 @@ waived_by = ""
 test = "e2e::compat_endpoints_live::tencent_messages"
 group = "G20"
 owner = "aidenpan"
-reason = "needs a Tencent TokenHub API key of the international site and a model (LITELLM_TEST_TENCENT_API_KEY, LITELLM_TEST_TENCENT_MESSAGES_MODEL); also settles the host the reference names (tencentcloudmaas) against the page's (tencentmaas)"
+reason = "needs a Tencent TokenHub API key of the international site and a model (LITELLM_TEST_TENCENT_API_KEY, LITELLM_TEST_TENCENT_MESSAGES_MODEL); also proves the host tokenhub-intl.tencentcloudmaas.com, which is from the vendor pages only; still to confirm with a real call, not covered by this case: the streamed usage, whether message_delta carries an input_tokens of 0, whether the breakdown of the cache writes can add up to less than their total, whether what it leaves out is one-hour writes"
 waived_by = ""
 
 [[debt]]
@@ -3314,4 +3316,78 @@ test = "http_mcp::oauth::full_browser_flow_with_keycloak_login_and_fake_upstream
 group = "G9"
 owner = "aidenpan"
 reason = "needs Keycloak 26 with JDK 21 and its master realm admin (LITELLM_TEST_KEYCLOAK_URL, _ADMIN_USER, _ADMIN_PASSWORD) and the Playwright browser"
+waived_by = ""
+
+# Added 2026-12-31 (international provider sites): no key of an international site exists, so none of these has run.
+# Register section "Live debts added 2026-12-31 for the international provider sites". Group G20. 10 rows, 462 in total.
+# These 10 cases call the vendor directly, not through the gateway: they prove the vendor's side only.
+
+[[debt]]
+test = "e2e::compat_endpoints_live::byteplus_messages"
+group = "G20"
+owner = "aidenpan"
+reason = "没有国际站密钥（LITELLM_TEST_BYTEPLUS_API_KEY, LITELLM_TEST_BYTEPLUS_MESSAGES_MODEL）：路径、x-api-key、回答与用量只有文档依据"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::byteplus_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "没有国际站密钥（LITELLM_TEST_BYTEPLUS_API_KEY, LITELLM_TEST_BYTEPLUS_RESPONSES_MODEL）：路径、store=false 与用量只有文档依据"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::dashscope_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "没有国际站密钥（LITELLM_TEST_DASHSCOPE_API_KEY, LITELLM_TEST_DASHSCOPE_RESPONSES_MODEL）：新加坡域名上的原生 Responses 是否接受转换路径原先丢掉、现在原样转发的字段；另待核对（本用例未覆盖）：官方 tool_choice 没列「指定某个函数」的写法，网关会原样转发；max_output_tokens 官方最小值是 16，更小的值会不会被拒"
+waived_by = ""
+
+[[debt]]
+test = "e2e::compat_endpoints_live::tencent_responses"
+group = "G20"
+owner = "aidenpan"
+reason = "没有国际站密钥（LITELLM_TEST_TENCENT_API_KEY, LITELLM_TEST_TENCENT_RESPONSES_MODEL）：原生 Responses 是否接受这组字段，以及是否拒绝推理强度 minimal、xhigh、max"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::byteplus_chat"
+group = "G20"
+owner = "aidenpan"
+reason = "没有国际站密钥（LITELLM_TEST_BYTEPLUS_API_KEY, LITELLM_TEST_BYTEPLUS_AUDIO_MODEL）：audio_tokens 是否包含缓存命中的音频（官方没写明，现在按包含计费）"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::byteplus_chat_video_sound"
+group = "G20"
+owner = "aidenpan"
+reason = "没有国际站密钥（LITELLM_TEST_BYTEPLUS_API_KEY, LITELLM_TEST_BYTEPLUS_VIDEO_URL）：没有音频价的 seed-2-0-pro 收到带声音的视频是否返回音频 token（若返回，会按整笔预留收费并暂停该部署的硬预算流量）；视频地址必须是带清晰语音的视频，否则用例会空过"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::byteplus_chat_output_cap"
+group = "G20"
+owner = "aidenpan"
+reason = "没有国际站密钥（LITELLM_TEST_BYTEPLUS_API_KEY）：DeepSeek V4.1 Flash 五个型号是否接受上限 131072（官方同一字段的范围写的是 [1, 65536]）"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::byteplus_images"
+group = "G20"
+owner = "aidenpan"
+reason = "没有国际站密钥（LITELLM_TEST_BYTEPLUS_API_KEY, LITELLM_TEST_BYTEPLUS_IMAGE_MODEL）：seededit-3-0-i2i-250628 能否调通（只出现在价格页）；图片回答里一张图都没有时的状态码和格式（用例只能触发请求级拒绝，现在按结果未知处理，预留一直占用，顶层 error.code 被丢掉；这些网关处理方式不由本用例证明）"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::tencent_embeddings"
+group = "G20"
+owner = "aidenpan"
+reason = "没有国际站密钥（LITELLM_TEST_TENCENT_API_KEY, LITELLM_TEST_TENCENT_EMBEDDING_MODEL）：新加坡域名上的 /v1/embeddings 与 float 向量只有文档依据"
+waived_by = ""
+
+[[debt]]
+test = "e2e::provider_families_live::dashscope_workspace_rerank"
+group = "G20"
+owner = "aidenpan"
+reason = "没有国际站密钥（LITELLM_TEST_DASHSCOPE_API_KEY, LITELLM_TEST_DASHSCOPE_WORKSPACE_BASE, LITELLM_TEST_DASHSCOPE_RERANK_MODEL）：工作空间域名上的重排路径没有探测过"
 waived_by = ""

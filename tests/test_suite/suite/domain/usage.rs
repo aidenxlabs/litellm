@@ -539,8 +539,37 @@ fn gemini_service_tier_strings() {
     assert_eq!(g.normalize().unwrap().service_tier, ServiceTier::Standard);
 }
 
+/// The total is what was written: writes its breakdown leaves out count as five-minute ones, as
+/// those of a total without a breakdown do.
 #[test]
-fn anthropic_cache_write_breakdown_must_match_total() {
+fn anthropic_cache_writes_left_out_of_the_breakdown_count_as_5m() {
+    let one_hour_only = json!({"ephemeral_1h_input_tokens": 3});
+    let five_minutes_only = json!({"ephemeral_5m_input_tokens": 3});
+    let both = json!({"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 3});
+    let zeros = json!({"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0});
+    for (breakdown, total, written) in [
+        (json!({}), 5, (5, 0)),
+        (zeros, 5, (5, 0)),
+        (one_hour_only, 5, (2, 3)),
+        (five_minutes_only, 5, (5, 0)),
+        (both.clone(), 5, (2, 3)),
+        (both, 4, (1, 3)),
+    ] {
+        let a: AnthropicUsage = parse(json!({
+            "input_tokens": 1, "output_tokens": 1,
+            "cache_creation_input_tokens": total, "cache_creation": breakdown
+        }));
+        let n = a.normalize().unwrap();
+        assert_eq!(
+            (n.cache_write_5m, n.cache_write_1h),
+            written,
+            "{breakdown} of {total}"
+        );
+    }
+}
+
+#[test]
+fn anthropic_cache_write_breakdown_must_not_exceed_total() {
     let mut v = fixture_json("anthropic_cache_write_1h.json");
     v["cache_creation_input_tokens"] = json!(9000);
     let a: AnthropicUsage = parse(v);
@@ -550,18 +579,6 @@ fn anthropic_cache_write_breakdown_must_match_total() {
             total: 9000,
             five_m: 2048,
             one_h: 7168
-        })
-    );
-    let empty: AnthropicUsage = parse(json!({
-        "input_tokens": 1, "output_tokens": 1,
-        "cache_creation_input_tokens": 5, "cache_creation": {}
-    }));
-    assert_eq!(
-        empty.normalize(),
-        Err(UsageError::CacheWriteMismatch {
-            total: 5,
-            five_m: 0,
-            one_h: 0
         })
     );
     let overflow: AnthropicUsage = parse(json!({

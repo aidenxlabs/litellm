@@ -16,6 +16,11 @@ trust = "builtin"
 base_url = "https://eastus.tts.speech.microsoft.com"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "regional"
+name = "Regional"
+base_url = "https://{region}.tts.speech.microsoft.com"
+
 [endpoint.paths]
 audio_speech = "/cognitiveservices/v1"
 

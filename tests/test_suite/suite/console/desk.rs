@@ -6,10 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use axum::{Json, Router};
 use litellm_domain::ids::OrgId;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::revision::bump;
@@ -18,13 +20,15 @@ use litellm_test_suite::fake_s3::{Auth, FakeObjectStore};
 use litellm_test_suite::fake_smtp::{FakeSmtp, TlsKind};
 use litellm_test_suite::mcp_fixture::{FakeMcpConfig, FakeMcpUpstream};
 use litellm_test_suite::recording_server::{RecordingServer, Reply};
+use litellm_test_suite::server::ServerProcess;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use ulid::Ulid;
 
-use super::figures::applied;
+use crate::server::wait_until_applied;
 
 /// What a stand-in for a provider is to answer: the document `json`, the `events` of a stream or
 /// the plain `text`.
@@ -187,13 +191,31 @@ fn broken(error: impl std::fmt::Display) -> Refused {
     (StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
+/// A document as JSON; this workspace builds `axum` without its own.
+struct Json<T>(T);
+
+impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Json<T> {
+    type Rejection = Refused;
+
+    async fn from_request(asked: Request, state: &S) -> Result<Json<T>, Refused> {
+        let body = Bytes::from_request(asked, state).await.map_err(broken)?;
+        serde_json::from_slice(&body).map(Json).map_err(broken)
+    }
+}
+
+impl IntoResponse for Json<Value> {
+    fn into_response(self) -> Response {
+        self.0.to_string().into_response()
+    }
+}
+
 fn unknown(what: &str) -> Refused {
     (StatusCode::NOT_FOUND, format!("the desk knows no {what}"))
 }
 
 struct Shared {
     pool: PgPool,
-    database: String,
+    server: Arc<ServerProcess>,
     stand_ins: Mutex<Vec<Arc<StandIn>>>,
     /// The defects each case found to be there still, by its title.
     lacking: Mutex<BTreeMap<String, BTreeSet<String>>>,
@@ -298,7 +320,8 @@ async fn rows(State(desk): State<Arc<Shared>>, Json(asked): Json<Rows>) -> Told 
 
 /// Answers once the gateway goes by everything that has been changed so far.
 async fn settled(State(desk): State<Arc<Shared>>) -> Told {
-    applied(&desk.database).await;
+    let mut conn = desk.pool.acquire().await.map_err(broken)?;
+    wait_until_applied(&mut conn, &desk.server).await;
     Ok(Json(Value::Null))
 }
 
@@ -383,12 +406,12 @@ pub(super) struct Desk {
 }
 
 impl Desk {
-    /// A desk for the gateway on `database`.
-    pub(super) async fn open(database: &str) -> Desk {
+    /// A desk for `server`, the gateway on `database`.
+    pub(super) async fn open(database: &str, server: Arc<ServerProcess>) -> Desk {
         let pool = PgPoolOptions::new().max_connections(2);
         let shared = Arc::new(Shared {
             pool: pool.connect(database).await.unwrap(),
-            database: database.to_owned(),
+            server,
             stand_ins: Mutex::default(),
             lacking: Mutex::default(),
         });

@@ -28,7 +28,8 @@ use litellm_ports::media::MediaBody;
 use litellm_ports::provider::{
     Call, CostBoundProvider, CredentialOffer, DeploymentField, DeploymentView, FamilyPorts,
     FrozenBody, FrozenRequest, Need, OcrProvider, ParamMatrix, Protocol, ProtocolSet, Provider,
-    ProviderId, ProviderOffer, ProviderPorts, UnaryResult, UpstreamError, upstream_model_of,
+    ProviderId, ProviderOffer, ProviderPorts, ProviderRegion, UnaryResult, UpstreamError,
+    upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, ocr};
 use serde::Deserialize;
@@ -38,7 +39,8 @@ use crate::bound::fail;
 use crate::s3::require_sigv4;
 use crate::transport::{Attempt, Host, Wire, missing_region};
 use crate::{
-    BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, PARAM_REGION, check_params, malformed, refused,
+    BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, PARAM_REGION, check_params, malformed,
+    refused, regional,
 };
 
 pub const PROVIDER_ID: &str = "aws_textract";
@@ -272,6 +274,10 @@ impl Provider for TextractAdapter {
             display_name: "Amazon Textract".to_owned(),
             base_url: None,
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        regional("https://textract.{region}.amazonaws.com")
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> litellm_ports::provider::Capabilities {

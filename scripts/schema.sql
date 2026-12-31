@@ -267,7 +267,10 @@ CREATE TABLE credentials (
   -- [实现期回写 2026-12-06：组织私有凭证 crypto-shred]（§6.1、§8.16）：组织删除后由 dek_crypto_shred 任务清空密文与包裹的 DEK 并置 shredded_at，
   -- 行保留（已软删除的 deployment 等仍以外键引用）；shred 后的行不参与 KEK rewrap 与在用 KEK 统计
   shredded_at timestamptz,
-  CHECK (shredded_at IS NULL OR (owner_org IS NOT NULL AND octet_length(ciphertext) = 0 AND octet_length(wrapped_dek) = 0))
+  CHECK (shredded_at IS NULL OR (owner_org IS NOT NULL AND octet_length(ciphertext) = 0 AND octet_length(wrapped_dek) = 0)),
+  -- 上游地址：只在新建部署时带出给部署用，调用时不读它（调用只看 deployments.endpoint）
+  base_url text,
+  CONSTRAINT credentials_base_url_owner CHECK (base_url IS NULL OR (allowed_provider IS NOT NULL AND owner_user_id IS NULL))
 );
 CREATE UNIQUE INDEX credentials_owner_name ON credentials (owner_org, name) NULLS NOT DISTINCT;
 CREATE INDEX credentials_kek ON credentials (kek_id);

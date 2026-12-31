@@ -652,6 +652,7 @@ fn azure_ad_token_is_a_bearer_and_pinned_to_azure_hosts() {
     assert!(allowed("https://res.cognitiveservices.azure.com/"));
     assert!(!allowed("http://res.openai.azure.com"));
     assert!(!allowed("https://openai.azure.com.evil.example"));
+    assert!(!allowed("https://res.openai.azure.com.evil.example/openai"));
     assert!(!allowed("https://evil.example"));
     assert!(!allowed("http://127.0.0.1:8080"));
 }

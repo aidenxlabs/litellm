@@ -1,5 +1,5 @@
 # QwenCloud, the DashScope brand outside mainland China (plan P5 Task 33a, batch D4). Evidence: https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope (checked 2026-11-15, doc, not recorded) for POST {base}/chat/completions, Bearer auth, the parameters and the enable_thinking, thinking_budget and preserve_thinking switches, completion_tokens_details.reasoning_tokens and the final usage chunk of stream_options.include_usage.
-# The page names the hosts dashscope.aliyuncs.com (Beijing), dashscope-intl.aliyuncs.com (Singapore), cn-hongkong.dashscope.aliyuncs.com and the per-workspace form https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1. A key is bound to the region it was created in, so the deployment writes the host of its key's region. The default is the reference's (litellm/llms/dashscope/common_utils.py). NOT implemented: the async task header X-DashScope-Async on chat (the page does not show it for chat; the video task below sends it), the Anthropic-shaped /apps/anthropic endpoint (no page read), the page's older tools-without-stream rule (not confirmed as current). The page does not say whether the output cap is enforced or counts thinking tokens.
+# The page names the hosts dashscope.aliyuncs.com (Beijing), dashscope-intl.aliyuncs.com (Singapore), cn-hongkong.dashscope.aliyuncs.com and the per-workspace form https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1. A key is bound to the region it was created in, so the deployment writes the host of its key's region. The default is the Singapore address of the brand's own list, one address per region (https://docs.qwencloud.com/developer-guides/getting-started/regions.md, read 2026-12-30). NOT implemented: the async task header X-DashScope-Async on chat (the page does not show it for chat; the video task below sends it), the Anthropic-shaped /apps/anthropic endpoint (no page read), the page's older tools-without-stream rule (not confirmed as current). The page does not say whether the output cap is enforced or counts thinking tokens.
 # Cost-bound matrix (gap-costmatrix-4, checked 2026-12-11): sources checked: W1 = https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope, max_tokens: "Specifies the maximum number of tokens the model can generate. For example, if the model's maximum output length is 2k, you can set it to 1k to prevent the model from generating overly long content. Different models have different output limits.". Under the coordinator evidence standard of 2026-12-11 (true only when the vendor states that generation stops at the cap, e.g. finish_reason "length", or that it is a hard ceiling it will not exceed): a stated maximum is not an enforcement statement, and the page does not say whether thinking tokens count toward it. Conclusion: no public evidence (2026-12-11) of an enforced cap; output_cap_enforced stays false (矩阵未核实).
 schema_version = 1
 id = "qwencloud"
@@ -8,8 +8,38 @@ family = "compat_config"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+base_url = "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1"
 base_url_override = "deployment"
+
+[[endpoint.regions]]
+id = "ap-southeast-1"
+name = "Singapore"
+base_url = "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1"
+
+[[endpoint.regions]]
+id = "cn-beijing"
+name = "China North 2 (Beijing)"
+base_url = "https://cn-beijing.maas.qwencloudapi.com/compatible-mode/v1"
+
+[[endpoint.regions]]
+id = "eu-central-1"
+name = "Germany (Frankfurt)"
+base_url = "https://eu-central-1.maas.qwencloudapi.com/compatible-mode/v1"
+
+[[endpoint.regions]]
+id = "cn-hongkong"
+name = "China (Hong Kong)"
+base_url = "https://cn-hongkong.maas.qwencloudapi.com/compatible-mode/v1"
+
+[[endpoint.regions]]
+id = "ap-northeast-1"
+name = "Japan (Tokyo)"
+base_url = "https://ap-northeast-1.maas.qwencloudapi.com/compatible-mode/v1"
+
+[[endpoint.regions]]
+id = "us-east-1"
+name = "US (Virginia)"
+base_url = "https://us-east-1.maas.qwencloudapi.com/compatible-mode/v1"
 
 [endpoint.paths]
 chat = "/chat/completions"

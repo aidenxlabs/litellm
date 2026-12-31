@@ -125,7 +125,11 @@ impl<R: SearchToolRepo, G: IdGen> SearchToolProbe<R, G> {
             return failed(ProbeCheck::BaseUrl);
         };
         let row = deployment_of(&tool, base_url.clone(), &*port);
-        if row.endpoint.validate(tool.owner_org.is_none()).is_err() {
+        let checked = row
+            .endpoint
+            .check_scheme(&tool.provider)
+            .and_then(|()| row.endpoint.validate(tool.owner_org.is_none()));
+        if checked.is_err() {
             return failed(ProbeCheck::BaseUrl);
         }
         let Ok(version) = price_version(&self.snapshot) else {

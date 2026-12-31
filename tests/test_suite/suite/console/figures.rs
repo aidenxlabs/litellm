@@ -33,13 +33,11 @@ use litellm_domain::usage::detail::UsageDetail;
 use litellm_infra_postgres::ids::{from_uuid, to_uuid};
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::request_log::PgAnalytics;
-use litellm_infra_postgres::revision::read_all;
 use litellm_infra_postgres::shadow_evals::PgShadowEvalRunRepo;
 use litellm_infra_postgres::smart_rollups::PgSmartRollupStore;
 use litellm_ports::billing_import::{
     BillingImportRepo, ImportOutcome, ImportedOperation, ImportedTag,
 };
-use litellm_ports::config::RevisionVector;
 use litellm_ports::request_log::{AnalyticsQuery, DayWindow, RequestGrouping, RequestLogSink};
 use litellm_ports::shadow_evals::{AttemptOutcome, NewAttempt, ShadowEvalRunRepo};
 use litellm_ports::smart_rollups::{RollupTurn, SmartRollupStore, TurnOutcome};
@@ -69,7 +67,7 @@ use crate::infra_postgres::billing::Ledger;
 use crate::infra_postgres::request_log_writer::{Mask, Writer, fast, record, start_writer};
 use crate::server::p3_wiring::{post_request, send, test_key};
 use crate::server::p6_wiring::{ADMIN_EMAIL, http, with_master_key};
-use crate::server::{Fixture, STARTUP, set};
+use crate::server::{Fixture, STARTUP, set, wait_until_applied};
 
 /// The layer whose values are what a reader sees, compared letter by letter.
 const PAGE: &str = "page";
@@ -1339,27 +1337,6 @@ pub(super) fn configured(fx: &Fixture) -> toml::Table {
     config
 }
 
-/// Waits until the gateway on `database` goes by everything that has been changed so far. It is not
-/// asked for its models: that would be one more request in its log each time.
-pub(super) async fn applied(database: &str) {
-    let mut conn = PgConnection::connect(database).await.unwrap();
-    let until = Instant::now() + STARTUP;
-    loop {
-        let changed = read_all(&mut conn).await.unwrap();
-        let applied = sqlx::query_scalar!(
-            "SELECT applied_revisions FROM instance_heartbeats ORDER BY started_at DESC LIMIT 1"
-        )
-        .fetch_one(&mut conn)
-        .await
-        .unwrap();
-        if serde_json::from_value::<RevisionVector>(applied).unwrap() == changed {
-            return;
-        }
-        assert!(Instant::now() < until, "{changed:?} is not applied");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 async fn open_world(test: &str, live: Vec<Live>) -> World {
     if let Some(wait) = until_a_long_day(jiff::Timestamp::now()) {
         tokio::time::sleep(wait).await;
@@ -1710,7 +1687,8 @@ impl World {
     }
 
     async fn wait_until_applied(&self) {
-        applied(&self.fx.db.url()).await;
+        let mut conn = PgConnection::connect(&self.fx.db.url()).await.unwrap();
+        wait_until_applied(&mut conn, &self.server).await;
     }
 
     /// Sends one request of `entry` and gives the status and the id it was answered with.

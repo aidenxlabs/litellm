@@ -1,7 +1,7 @@
 # 费用上界能力矩阵证据（lane gap-costmatrix-5）
 
 - 依据：用户裁定 252（2026-12-11），P5 OD-10 方案 B；P5 计划第 25 行"费用上界纪律"；设计 §7.3.8"样板 provider 费用上界与未知用量核对能力矩阵"的口径与 §7.4.5。
-- 核对日期：全部为 **2026-12-11**。只认 provider 自己的文档、OpenAPI 或官方 GitHub 源码。
+- 核对日期：除 byteplus 行（**2026-12-30**，其中 Messages 流式用量 **2026-12-31**）与 tencent 行的 Responses、向量、Messages 流式用量部分（**2026-12-31**）外全部为 **2026-12-11**。只认 provider 自己的文档、OpenAPI 或官方 GitHub 源码。
 - 摘录方式：标"直取"的摘录由 `curl` 取回页面原文后逐字检索得到；标"提取"的摘录来自 WebFetch 对页面的提取结果（子代理取得，未逐字复核），只用于值未改动的格。
 - 判定口径（协调方统一证据标准，2026-12-11 收紧）：`output_cap_enforced = true` 只在官方文本明确说明生成到该上限即停止（如 finish_reason = "length" / stop_reason = "max_tokens" 的说明，或明确的硬上限）时成立，"最大 token 数""上限""limit"之类参数描述不算执行声明；spec 若把 `max_completion_tokens` 改名为 `max_tokens` 发出，还必须有该上限约束推理 token 的证据，否则保持 false；`proven_zero` 只列官方明确说明不计费的状态。其余格无证据即保持保守值（`input = context_window`、`image_input/file_input = unbounded`、`server_tools = unbounded`、`proven_zero = []`），不借用同类 provider 的值。
 - 本表不改动设计 §17 矩阵表与 P5 计划 OD-10 行（由协调方汇总）。台账：`tests/test_suite/fixtures/provider_ledger.toml` 各行 `note`。
@@ -25,7 +25,7 @@
 | streamlake | chat | `max_tokens` / **false**（"Maximum Generation Length"，无停止说明）[L1] | 未见 | 示例末块带 usage，无文字说明 | [] | 无；目录价 | **上限参数 max_completion_tokens→max_tokens（文档只列 max_tokens）**；enforced 不变 | L1 |
 | synthetic | chat | `max_tokens` / **false**（无停止说明；改名且推理只对 max_completion_tokens 声明）[Y1] | `/v2/search` 独立端点，未声明 | 未写 include_usage | [] | Anthropic `count_tokens` 仅订阅用户；目录价 | 无（矩阵未核实） | Y1 |
 | tavily | search 服务 | 不适用 | — | — | [] | 1 / 2 API credits 每请求（直取） | 无 | — |
-| tencent | chat, msg（另 images 服务） | chat `max_tokens` / 有"超出后 finish_reason 为 length"[N1]，但未证推理计入且 spec 改名 → **chat 列入 output_cap_unenforced**；msg `max_tokens` / **true**，"达到上限时 stop_reason 为 max_tokens"，思维链计入 [N2] → reasoning_in_cap = true | web search 按次计费 → unbounded | `stream_options.include_usage` 有文档（提取） | []（错误页无不计费语义） | 无；目录价 | enforced false→true，新增 output_cap_unenforced = ["chat"]，reasoning_in_cap false→true | N1 N2 |
+| tencent | chat, resp, msg, emb（另 images 服务） | chat `max_tokens` / 有"超出后 finish_reason 为 length"[N1]，但未证推理计入且 spec 改名 → **chat 列入 output_cap_unenforced**；msg `max_tokens` / **true**，"达到上限时 stop_reason 为 max_tokens"，思维链计入 [N2] → reasoning_in_cap = true；resp `max_output_tokens` / **true**，上限含推理 token，到上限时 incomplete_details.reason 为 max_output_tokens [N3]（2026-12-31 新增，只对规格列出的 24 个原生型号）；emb 无输出，不适用 | web search 按次计费 → unbounded | chat 的 `stream_options.include_usage` 有文档（提取）；Messages 流式用量：always [N4]（https://www.tencentcloud.com/document/product/1300/82347 ，2026-12-31） | []（错误页无不计费语义） | 无；目录价 | enforced false→true，新增 output_cap_unenforced = ["chat"]，reasoning_in_cap false→true；2026-12-31 新增 responses、embeddings 协议，`[cost_bound]` 不变 | N1 N2 N3 N4 |
 | tensormesh | chat, resp | **false**（无 serverless API 文档）| 未核实 | 未核实 | [] | 未核实 | 无（头注记已查来源） | 矩阵未核实 |
 | text-completion-codestral | tc（FIM） | `max_tokens` / **false**（无停止说明）[M2] | 无 | 无 `stream_options` [M2] | []（只列 200/422） | 无；目录价 | 无（矩阵未核实） | M2 |
 | tinyfish | search 服务 | 不适用 | — | — | [] | Builder 计划每次 $0.005（直取） | 无 | — |
@@ -42,6 +42,7 @@
 | you_com | search 服务 | 不适用 | — | — | []（"whatever it returns" 均计费） | 每次调用计费（直取） | 无 | — |
 | zai | chat | `max_tokens` / **false**（"limit"与"may be truncated"非执行声明；推理未声明且 spec 改名）[Z1][Z2] | web search $0.01 / 次 → unbounded | 文档：usage 只在末块（提取），无 stream_options | []（错误页无不计费语义） | `/paas/v4/tokenizer` 存在，免费性未写；目录价 | 无（矩阵未核实） | Z1 Z2 |
 | zerogpu | chat, resp | **false**（chat schema 只有 model、messages、metadata；品牌已迁 herogpu）| 未核实 | 未核实 | [] | 未核实 | 无（头注记已查来源） | 矩阵未核实 |
+| byteplus | chat, resp, msg（另 video 服务） | chat `max_completion_tokens`、resp `max_output_tokens`：官方写明含思维链且到达即停 [BP1][BP2] → **true**，reasoning 计入；msg `max_tokens`：写明含思维链，未写到达后的停止原因 [BP3] → **false**（output_cap_unenforced） | 未核实 → unbounded | chat `stream_options.include_usage`（spec 已声明）；Messages 流式用量：always [BP4]（https://ai.byteplus.com/ark/region:ap-southeast-1/docs/messages-api ，2026-12-31） | [] | 目录价 | 新增 spec | BP1 BP2 BP3 BP4 |
 
 ## 2. 证据摘录（逐字）
 
@@ -56,6 +57,8 @@
 | Y1 | https://dev.synthetic.new/docs/openai/chat-completions | max_tokens："Maximum number of tokens to generate"；max_completion_tokens："Maximum tokens for completion (including reasoning tokens)" | 直取 |
 | N1 | https://cloud.tencent.com/document/product/1823/135872 | max_tokens："单次响应最大输出 Token 数。超出后 finish_reason 为 \"length\""（finish_reason、"length" 为页面行内代码）；"思考模式下推理 Token 会计入"（completion_tokens） | 直取 |
 | N2 | https://cloud.tencent.com/document/product/1823/135874 | max_tokens："模型单次输出的最大 Token 数上限。不同模型有各自上限；思维链消耗的 Token 计入此限制，因此开启 thinking 时须大于 budget_tokens。达到上限时 stop_reason 为 \"max_tokens\""（budget_tokens、stop_reason、"max_tokens" 为行内代码） | 直取 |
+| N3 | https://www.tencentcloud.com/document/product/1300/82346 （2026-12-31） | max_output_tokens："…including visible output tokens and reasoning tokens."、"Reasoning tokens from the reasoning model are also counted toward this limit."；incomplete_details："The `reason` field can be "max_output_tokens" or "content_filter""。页面没有逐字写到上限时 status 的取值 | WebFetch 取得，引文另经逐字核对（2026-12-31） |
+| N4 | https://www.tencentcloud.com/document/product/1300/82347 （2026-12-31） | Messages 流式用量："In streaming responses, the `message_start` event provides the initial `input_tokens` and cache tokens."、"The `message_delta` event provides the final `output_tokens`."。页面没有流式用量的 JSON 示例 | WebFetch 取得，引文另经逐字核对（2026-12-31） |
 | M2 | https://docs.mistral.ai/openapi.yaml（FIMCompletionRequest） | "The maximum number of tokens to generate in the completion. The token count of your prompt plus `max_tokens` cannot exceed the model's context length." | 直取 |
 | P1 | https://developer.topazlabs.com/getting-started/errors.md | "Requests rejected synchronously with a `4xx` are never charged."；页面列出 400、401、402、403、404、409、412、413、415、422、425、429 | 直取 |
 | P2 | https://developer.topazlabs.com/getting-started/model-pricing/image-models.md | "Image jobs are priced by **output megapixels**." | 直取 |
@@ -72,6 +75,10 @@
 | Z1 | https://docs.z.ai/api-reference/llm/chat-completion.md | max_tokens："The maximum number of tokens for model output. All models support a maximum output length of 128K."（minimum: 1） | 直取 |
 | Z2 | https://docs.z.ai/guides/overview/concept-param.md | "`max_tokens` is used to limit the maximum number of tokens the model can generate in a single call." | 直取 |
 | A1 | https://www.searchapi.io/pricing | "We only charge for successful searches, so failed requests are free." | 直取 |
+| BP1 | https://ai.byteplus.com/ark/region:ap-southeast-1/docs/chat-api | max_completion_tokens："Controls the maximum length of the model's output (including the length of the model's answer and model chain-of-thought content, unit: token)."；finish_reason："`length`: The model output is truncated because it reaches the model output limit, for the following reasons:"、"The `max_completion_tokens` limit is triggered (length limit of chain-of-thought content + answer content)." | 直取 |
+| BP2 | https://ai.byteplus.com/ark/region:ap-southeast-1/docs/create-model-responses-api | max_output_tokens："Controls the maximum length of the model output for this response (in tokens), including the model answer and chain-of-thought content."；output.status："`incomplete`: The message was not fully generated (for example, because the `max_output_tokens` limit was reached)." | 直取 |
+| BP3 | https://ai.byteplus.com/ark/region:ap-southeast-1/docs/messages-api | max_tokens："Controls the maximum length of the model output for this response (in tokens), including the model answer and chain-of-thought content."；页面的 stop_reason 字段没有写到达 max_tokens 时的取值 | 直取 |
+| BP4 | https://ai.byteplus.com/ark/region:ap-southeast-1/docs/messages-api （2026-12-31） | Messages 流式用量：`MessagesResponseStreamMessageStart.message.usage` 为 "Usage statistics for the current message."，`MessagesResponseStreamMessageDelta.usage` 为 "Usage information for the current delta."；页面的流式示例里两个事件都带 usage | 直取 |
 
 服务类其他直取摘录：tavily（https://docs.tavily.com/documentation/api-credits.md）"Each request costs **1 API credit**." / "Each request costs **2 API credits**."；you_com（https://you.com/pricing）"One request to an endpoint is one billable call, whatever it returns."，（https://you.com/docs/search/overview）"Each call is billed once, for up to 100 results."；stability（https://docs.stability.ai/pricing.md）"API usage is based on credits. 1 credit = $0.01."，（https://docs.stability.ai/api-reference/index.md）"Each successful request consumes credits."；soniox（https://soniox.com/pricing）"All API costs are calculated based on tokens."；tinyfish（https://docs.tinyfish.ai/search-api/reference）"On the Builder plan, each query costs $0.005."；typesafe（https://typesafe.ai/）"Per Billion input tokens."；venice / zai 的 server tool 价格见 E2、https://docs.z.ai/guides/overview/pricing.md（"Web Search \| $0.01 / use"）。
 
@@ -89,7 +96,7 @@
 
 1. **snowflake 缺陷（已修复）**：spec 的 chat 上限参数发送 `max_tokens`，而 K1 兼容表对所有模型族标 `max_tokens` 为 "Error (deprecated)"。根因：原 spec 只读到页面摘要（头注原文"The page names no output cap parameter, max_tokens is used and unverified"），没有读兼容表。改为发送 `max_completion_tokens`，用例 `infra_providers::p5_c1::snowflake_posts_the_openai_form_under_the_account_base_with_a_bearer_token_and_no_token_type` 改断言发送名（修复前失败）。
 2. **streamlake、xiaomi_mimo 上限参数名**：原值取自参考实现，与厂商文档的唯一参数名不一致（L1 只列 `max_tokens`；X1 的 chat schema 只有 `max_completion_tokens`），按文档更正发送名；streamlake 仍无执行声明，保持 false。通用用例 `the_output_cap_is_sent_under_the_name_the_spec_declares_whichever_name_the_client_used` 按 spec 取名，随之覆盖。
-3. **流式 usage 格未改**（本 lane 只改费用上界）：sambanova、tencent、venice 文档有 `stream_options.include_usage`，wandb 文档写末块总带 usage，zai 写 usage 只在末块，这些 spec 仍为 `stream_usage = "none"`（按估算结算，失败关闭方向）。是否改为 `stream_options`/`always` 需另行裁定并补录制用例。
+3. **流式 usage 格未改**（本 lane 只改费用上界）：sambanova、tencent（chat）、venice 文档有 `stream_options.include_usage`，wandb 文档写末块总带 usage，zai 写 usage 只在末块，这些 spec 仍为 `stream_usage = "none"`（按估算结算，失败关闭方向）。是否改为 `stream_options`/`always` 需另行裁定并补录制用例。
 4. **proven_zero**：topaz 已按 P1 写入同步 4xx；vercel_ai_gateway 的 G2 只说"provider error or rate limit"不收费，但同页说被安全拦截的响应仍可计费，未改，留待裁定是否写入 429。
 5. **server_tools**：sambanova（内置 web search 不支持）、scaleway（只支持 function 工具）、snowflake（工具客户端执行）文档支持 `server_tools = "none"`，未改（只影响带存储引用的 Responses 请求，这三份没有 Responses），保持保守值。
 6. **按收紧后的标准未翻 true 的 provider**：sambanova、sarvam、volcengine（chat）有 finish_reason "length" 的停止说明，但 spec 把 `max_completion_tokens` 改名为 `max_tokens` 发出且文档未证明该上限约束推理 token；若协调方接受"改发 `max_completion_tokens`"或"拒绝推理行为未知的模型"的方案，这三份可再评估。zai 只有"may be truncated"，不作执行声明。

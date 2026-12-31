@@ -902,6 +902,7 @@ impl Env {
                 kind: CredentialKind::ApiKey,
                 allowed_provider: Some("openai".to_owned()),
                 allowed_origins: vec!["https://api.openai.com".to_owned()],
+                base_url: None,
                 sealed,
             })
             .await

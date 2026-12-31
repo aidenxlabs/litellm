@@ -4,6 +4,7 @@
 mod aiml_images;
 mod azure_speech;
 mod black_forest_labs_images;
+mod byteplus_images;
 mod cloudflare_run;
 mod dashscope_images;
 mod dashscope_rerank;
@@ -121,6 +122,8 @@ static OPENROUTER_IMAGE_EDIT: openrouter_images::OpenrouterImageEdit =
     openrouter_images::OpenrouterImageEdit;
 static TENCENT_IMAGES: tencent_images::TencentImages = tencent_images::TencentImages;
 static TENCENT_IMAGE_EDIT: tencent_images::TencentImageEdit = tencent_images::TencentImageEdit;
+static BYTEPLUS_IMAGES: byteplus_images::ByteplusImages = byteplus_images::ByteplusImages;
+static BYTEPLUS_IMAGE_EDIT: byteplus_images::ByteplusImageEdit = byteplus_images::ByteplusImageEdit;
 static MINIMAX_VIDEO: minimax_video::MinimaxVideo = minimax_video::MinimaxVideo;
 static DASHSCOPE_VIDEO: dashscope_video::DashscopeVideo = dashscope_video::DashscopeVideo;
 static VOLCENGINE_VIDEO: volcengine_video::VolcengineVideo = volcengine_video::VolcengineVideo;
@@ -410,6 +413,8 @@ pub static SERVICE_IMPLS: ServiceRegistry = phf::phf_map! {
     "openrouter_image_edit" => &OPENROUTER_IMAGE_EDIT,
     "tencent_images" => &TENCENT_IMAGES,
     "tencent_image_edit" => &TENCENT_IMAGE_EDIT,
+    "byteplus_images" => &BYTEPLUS_IMAGES,
+    "byteplus_image_edit" => &BYTEPLUS_IMAGE_EDIT,
     "minimax_video" => &MINIMAX_VIDEO,
     "volcengine_video" => &VOLCENGINE_VIDEO,
     "hosted_vllm_video" => &HOSTED_VLLM_VIDEO,

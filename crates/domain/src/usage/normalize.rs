@@ -17,7 +17,7 @@ pub enum UsageError {
     HitMissMismatch { prompt: u64, hit: u64, miss: u64 },
     #[error("unknown service tier `{0}`")]
     UnknownServiceTier(String),
-    #[error("cache write total {total} != 5m {five_m} + 1h {one_h}")]
+    #[error("cache write 5m {five_m} + 1h {one_h} exceed total {total}")]
     CacheWriteMismatch { total: u64, five_m: u64, one_h: u64 },
     #[error("provider did not report required field `{0}`")]
     MissingField(&'static str),
@@ -151,17 +151,22 @@ impl AnthropicUsage {
             Some(detail) => {
                 let five_m = detail.ephemeral_5m_input_tokens.unwrap_or_default();
                 let one_h = detail.ephemeral_1h_input_tokens.unwrap_or_default();
-                let sum = five_m.checked_add(one_h).ok_or(UsageError::Overflow)?;
-                if let Some(total) = self.cache_creation_input_tokens
-                    && total != sum
-                {
-                    return Err(UsageError::CacheWriteMismatch {
-                        total,
-                        five_m,
-                        one_h,
-                    });
-                }
-                (five_m, one_h)
+                let named = five_m.checked_add(one_h).ok_or(UsageError::Overflow)?;
+                // The total is what was written. A breakdown may leave writes out, which count as
+                // five-minute ones, as those of a total without a breakdown do.
+                let left_out = match self.cache_creation_input_tokens {
+                    Some(total) => {
+                        total
+                            .checked_sub(named)
+                            .ok_or(UsageError::CacheWriteMismatch {
+                                total,
+                                five_m,
+                                one_h,
+                            })?
+                    }
+                    None => 0,
+                };
+                (five_m + left_out, one_h)
             }
             None => (self.cache_creation_input_tokens.unwrap_or_default(), 0),
         };

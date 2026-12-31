@@ -15,6 +15,16 @@ trust = "builtin"
 base_url = "https://api-inference.modelscope.cn/v1"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "cn"
+name = "China"
+base_url = "https://api-inference.modelscope.cn/v1"
+
+[[endpoint.regions]]
+id = "intl"
+name = "International"
+base_url = "https://api-inference.modelscope.ai/v1"
+
 [endpoint.paths]
 chat = "/chat/completions"
 image_generations = "/images/generations"

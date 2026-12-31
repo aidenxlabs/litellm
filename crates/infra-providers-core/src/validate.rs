@@ -7,6 +7,7 @@ use std::str::FromStr;
 use crate::error::ErrorRule;
 use globset::{Glob, GlobMatcher};
 use litellm_domain::router::UpstreamErrorClass;
+use litellm_domain::router::policy::Endpoint;
 use litellm_domain::usage::normalize::UsageMapping;
 use litellm_ports::provider::ProtocolSet;
 use url::Url;
@@ -15,10 +16,10 @@ use crate::params::ParamShape;
 use crate::quirks::QuirkRegistry;
 use crate::services::ServiceRegistry;
 use crate::spec::{
-    AuthKind, BaseUrlOverride, ExtraKind, Family, InputSource, JobEnd, KnownIds, MESSAGES_CAP,
-    ModelListingKind, ParamTable, ProviderSpec, RuleOverlap, SCHEMA_VERSION, ServiceSpec,
-    ServiceUnits, SpecError, SpecProtocol, SpecService, StreamUsage, Trust, UsageSourceSpec,
-    ValidatedSpec, spec_hash,
+    AuthKind, BaseUrlOverride, EndpointSpec, ExtraKind, Family, InputSource, JobEnd, KnownIds,
+    MESSAGES_CAP, ModelListingKind, ParamTable, ProviderSpec, RuleOverlap, SCHEMA_VERSION,
+    ServiceSpec, ServiceUnits, SpecError, SpecProtocol, SpecService, StreamUsage, Trust,
+    UsageSourceSpec, ValidatedSpec, spec_hash,
 };
 
 /// The built-in local-class specs that may reach a private network (§7.4.2, §8.14).
@@ -66,6 +67,7 @@ pub fn validate(
     let mut errors = Vec::new();
     structure(&spec, known, &mut errors);
     let base_url = url(&spec, &mut errors);
+    regions(&spec.endpoint, &mut errors);
     auth(&spec, &mut errors);
     credentials(&spec, &mut errors);
     params(&spec, &mut errors);
@@ -360,6 +362,97 @@ fn url(spec: &ProviderSpec, errors: &mut Vec<SpecError>) -> Option<Option<Url>> 
         errors.push(SpecError::InsecureBaseUrl);
     }
     Some(Some(base_url))
+}
+
+/// Rule 2 for the addresses a deployment may choose from.
+fn regions(endpoint: &EndpointSpec, errors: &mut Vec<SpecError>) {
+    if endpoint.regions.is_empty() {
+        return;
+    }
+    if endpoint.base_url_override == BaseUrlOverride::Never {
+        errors.push(SpecError::RegionsWithoutOverride);
+    }
+    let mut ids = BTreeSet::new();
+    let mut addresses = BTreeSet::new();
+    for (index, region) in endpoint.regions.iter().enumerate() {
+        if region.id.trim().is_empty() || region.name.trim().is_empty() {
+            errors.push(SpecError::UnnamedRegion(index));
+        }
+        if !ids.insert(&region.id) {
+            errors.push(SpecError::DuplicateRegionId(region.id.clone()));
+        }
+        let field = format!("endpoint.regions[{index}].base_url");
+        match region_address(field, &region.base_url) {
+            Ok(address) => {
+                if !addresses.insert(address) {
+                    errors.push(SpecError::DuplicateRegionAddress(region.id.clone()));
+                }
+            }
+            Err(error) => errors.push(error),
+        }
+    }
+    if let Some(own) = &endpoint.base_url
+        && !endpoint.regions.iter().any(|r| fits(&r.base_url, own))
+    {
+        errors.push(SpecError::BaseUrlNotInRegions);
+    }
+}
+
+/// The address of a region with `x` for each placeholder: one a deployment may have, over https.
+fn region_address(field: String, template: &str) -> Result<Url, SpecError> {
+    let Some(filled) = filled(template) else {
+        return Err(SpecError::RegionPlaceholder(field));
+    };
+    let Ok(address) = Url::parse(&filled) else {
+        return Err(SpecError::InvalidUrl(field));
+    };
+    let endpoint = Endpoint::Url {
+        base_url: address.clone(),
+    };
+    if address.scheme() == "https" && endpoint.validate(true).is_ok() {
+        Ok(address)
+    } else {
+        Err(SpecError::InvalidRegionAddress(field))
+    }
+}
+
+/// `template` with `x` for each `{placeholder}`; `None` where a brace is of none.
+fn filled(template: &str) -> Option<String> {
+    let mut address = String::new();
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once('{') {
+        let (name, tail) = after.split_once('}')?;
+        let named = !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        if !named || before.contains('}') {
+            return None;
+        }
+        address.push_str(before);
+        address.push('x');
+        rest = tail;
+    }
+    address.push_str(rest);
+    (!rest.contains('}')).then_some(address)
+}
+
+/// Whether `address` is `template` with one value for each `{placeholder}`: letters, digits and
+/// `-_.`, without `..`.
+fn fits(template: &str, address: &str) -> bool {
+    let Some((before, after)) = template.split_once('{') else {
+        return template == address;
+    };
+    let (Some((name, _)), Some(rest)) = (after.split_once('}'), address.strip_prefix(before))
+    else {
+        return false;
+    };
+    let placeholder = format!("{{{name}}}");
+    let longest = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || b"-_.".contains(b))
+        .count();
+    (1..=longest)
+        .filter_map(|end| rest.get(..end))
+        .take_while(|value| !value.contains(".."))
+        .any(|value| fits(&template.replace(&placeholder, value), address))
 }
 
 fn secret_like(value: &str) -> bool {
@@ -832,7 +925,13 @@ fn extra_params(
 }
 
 /// The meters of `Usage` a hook may set through `usage_extras`.
-pub const USAGE_EXTRA_METERS: [&str; 3] = ["input_uncached", "cache_read", "output_reasoning"];
+pub const USAGE_EXTRA_METERS: [&str; 5] = [
+    "input_uncached",
+    "cache_read",
+    "output_reasoning",
+    "audio_in",
+    "cache_read_audio",
+];
 
 /// Rule 5.
 fn usage(spec: &ProviderSpec, errors: &mut Vec<SpecError>) {

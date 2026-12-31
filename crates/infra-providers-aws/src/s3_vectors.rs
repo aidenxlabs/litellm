@@ -27,15 +27,16 @@ use litellm_ports::clock::Clock;
 use litellm_ports::provider::{
     Call, Capabilities, CostBoundProvider, CredentialOffer, DeploymentField, DeploymentView,
     FrozenRequest, Need, PARAM_EMBEDDING_MODEL, Provider, ProviderId, ProviderOffer,
-    ProviderResourceRef, UnaryResult, UpstreamError, VectorQuery, blank_param, blank_required,
+    ProviderRegion, ProviderResourceRef, UnaryResult, UpstreamError, VectorQuery, blank_param,
+    blank_required,
 };
 use litellm_protocol::vector_stores::{SearchRequest, SearchResponse};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::BedrockDeps;
 use crate::transport::PARAM_REGION;
+use crate::{BedrockDeps, regional};
 
 pub const PROVIDER_ID: &str = "s3_vectors";
 /// Deployment parameter: the vector bucket of an index named without one.
@@ -256,6 +257,10 @@ impl Provider for S3VectorsAdapter {
             display_name: "Amazon S3 Vectors".to_owned(),
             base_url: None,
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        regional("https://s3vectors.{region}.api.aws")
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

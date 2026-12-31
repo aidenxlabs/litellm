@@ -51,8 +51,8 @@ use litellm_infra_providers_core::exchange::{malformed, sent_failure};
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, CredentialOffer,
     DeploymentField, DeploymentView, FamilyPorts, FrozenRequest, Need, Outcome, ParamMatrix,
-    Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials,
-    UnaryResult, UpstreamError, upstream_model_of,
+    Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, ProviderRegion,
+    ResolvedCredentials, UnaryResult, UpstreamError, upstream_model_of,
 };
 use litellm_ports::search::SearchProvider;
 use litellm_protocol::a2a::result_text;
@@ -62,7 +62,9 @@ use serde_json::{Map, Value, json};
 
 use crate::decider::{SERVICE, SESSION_HEADER, runtime_checked, session_id};
 use crate::transport::{Attempt, Host, Wire, encode_segment, lacks_region, missing_region};
-use crate::{BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, PARAM_REGION, PROVEN_ZERO, refused};
+use crate::{
+    BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, PARAM_REGION, PROVEN_ZERO, refused, regional,
+};
 
 pub const PROVIDER_ID: &str = "agentcore";
 const SESSION_PREFIX: &str = "litellm-session-";
@@ -486,6 +488,10 @@ impl Provider for AgentCoreAdapter {
             display_name: "Amazon Bedrock AgentCore".to_owned(),
             base_url: None,
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        regional("https://bedrock-agentcore.{region}.amazonaws.com")
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

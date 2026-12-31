@@ -16,9 +16,12 @@ use litellm_domain::router::fallback::FallbackPolicy;
 use litellm_domain::router::policy::RoutingPolicy;
 use litellm_domain::usage::detail::EndpointFamily;
 use litellm_util::secret::SecretValue;
+use url::Url;
 
 use crate::config::DeploymentRow;
-use crate::provider::{CallerCredential, CredentialOffer, DeploymentField};
+use crate::provider::{
+    CallerCredential, CredentialOffer, DeploymentField, ProviderRegion, Retirement,
+};
 use crate::tenancy::AuditEntry;
 
 /// A stored, non-deleted model group with every setting decoded into its domain type.
@@ -52,6 +55,8 @@ pub struct CredentialMeta {
     pub kind: CredentialKind,
     pub allowed_provider: Option<String>,
     pub allowed_origins: Vec<String>,
+    /// As stored, not parsed: one bad row must not fail a whole list.
+    pub base_url: Option<String>,
     pub version: u64,
     pub created_at: jiff::Timestamp,
     pub updated_at: jiff::Timestamp,
@@ -249,6 +254,16 @@ pub trait CredentialAdminRepo: Send + Sync {
         name: &str,
     ) -> impl Future<Output = Result<u64, ModelRepoError>> + Send;
 
+    /// Sets or, with `None`, clears the address if the credential is still at `expected_version`;
+    /// returns the new version.
+    fn set_base_url(
+        &self,
+        audit: &AuditEntry,
+        id: CredentialId,
+        expected_version: u64,
+        base_url: Option<&Url>,
+    ) -> impl Future<Output = Result<u64, ModelRepoError>> + Send;
+
     /// The live deployments that reference `id`, of the organizations in `scope`.
     fn usage(
         &self,
@@ -328,6 +343,9 @@ pub struct ProviderEntry {
     pub deployment_fields: Vec<DeploymentField>,
     /// Whose credential its calls are made with.
     pub caller_credential: CallerCredential,
+    /// The addresses its vendor publishes, for a deployment to choose one of.
+    pub regions: Vec<ProviderRegion>,
+    pub retirement: Option<Retirement>,
 }
 
 /// What the management API knows of the adapters: which provider a name stands for, what its

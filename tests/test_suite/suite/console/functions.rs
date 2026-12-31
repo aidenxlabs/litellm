@@ -3,6 +3,7 @@
 //! runs one spec file and then holds what ran against what `proof.json` claims for its pages.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use litellm_test_suite::console::{ensure_browser_ready, run_playwright};
 
@@ -145,10 +146,10 @@ async fn prove(test: &str, batch: &str, more: &[(&str, toml::Value)]) {
     for (path, value) in more {
         set(&mut config, path, value.clone());
     }
-    let server = fx.spawn(test, &config, &[]);
+    let server = Arc::new(fx.spawn(test, &config, &[]));
     server.wait_ready(STARTUP).await.unwrap();
     let mut seed = seed_functions(&fx, &server).await;
-    let desk = Desk::open(&fx.db.url()).await;
+    let desk = Desk::open(&fx.db.url(), Arc::clone(&server)).await;
     seed["desk"] = desk.url().into();
     let seed = seed.to_string();
     let file = format!("functions-{batch}.spec.ts");

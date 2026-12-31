@@ -16,6 +16,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use litellm_domain::router::{Timeouts, UpstreamErrorClass};
 use litellm_domain::usage::UsageSource;
 use litellm_infra_http::{HttpClients, OutboundResponse, UrlPolicy};
+use litellm_infra_providers_core::azure_hosts::openai_v1_root;
 use litellm_infra_providers_core::deadline::stream_by;
 use litellm_infra_providers_core::events::{Parsed, sse_items, sse_named_items};
 use litellm_infra_providers_core::exchange::{
@@ -376,14 +377,17 @@ pub(crate) fn api_root(base: &Url, prefix: &[&str]) -> Result<Url, UpstreamError
 }
 
 impl OpenAiFamilies {
-    /// The API root of a deployment: its base URL, and below it `openai/v1` on Azure.
+    /// The API root of a deployment: its base URL, and on Azure `openai/v1` below it, or below what
+    /// an official host serves it at.
     pub(crate) fn root(&self, d: &DeploymentView<'_>) -> Result<Url, UpstreamError> {
-        let prefix: &[&str] = match self.flavor {
-            Flavor::Azure => &AZURE_PREFIX,
-            Flavor::PgVector => &PG_VECTOR_PREFIX,
-            Flavor::OpenAi => &[],
-        };
-        api_root(d.base_url, prefix)
+        match self.flavor {
+            Flavor::Azure => {
+                let official = openai_v1_root(d.base_url);
+                api_root(official.as_ref().unwrap_or(d.base_url), &AZURE_PREFIX)
+            }
+            Flavor::PgVector => api_root(d.base_url, &PG_VECTOR_PREFIX),
+            Flavor::OpenAi => api_root(d.base_url, &[]),
+        }
     }
 
     fn url(&self, ctx: &Ctx<'_>, spec: &Spec) -> Result<Url, UpstreamError> {

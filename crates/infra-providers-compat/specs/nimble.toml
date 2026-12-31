@@ -7,7 +7,7 @@ family = "compat_config"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://sdk.nimbleway.com/v2"
+base_url = "https://api.nimbleway.com/v2"
 base_url_override = "deployment"
 
 [endpoint.paths]

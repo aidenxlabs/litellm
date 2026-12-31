@@ -26,7 +26,7 @@ use litellm_ports::provider::{
     AudioProvider, Call, CallResult, Capabilities, CostBoundProvider, CredentialOffer,
     DeploymentField, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest, Need, Outcome,
     ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts,
-    UnaryResult, Upload, UpstreamError, upstream_model_of,
+    ProviderRegion, UnaryResult, Upload, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::audio;
 use serde_json::{Map, Value, json};
@@ -35,7 +35,8 @@ use crate::bound::fail;
 use crate::s3::require_sigv4;
 use crate::transport::{Attempt, Host, Wire, missing_region};
 use crate::{
-    BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, PARAM_REGION, check_params, malformed, refused,
+    BedrockAdapter, BedrockDeps, MAX_RESPONSE_BYTES, PARAM_REGION, check_params, malformed,
+    refused, regional,
 };
 
 pub const PROVIDER_ID: &str = "aws_polly";
@@ -334,6 +335,10 @@ impl Provider for PollyAdapter {
             display_name: "Amazon Polly".to_owned(),
             base_url: None,
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        regional("https://polly.{region}.amazonaws.com")
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

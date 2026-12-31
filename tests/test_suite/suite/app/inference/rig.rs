@@ -105,13 +105,14 @@ pub(in crate::app) const GATEWAY: &str = "litellm_proxy";
 pub(in crate::app) const SAFEGUARD_CLASSIFIER: &str = "safeguard-classifier";
 /// The group that writes the rig's `compact_20260112` summaries; a test that needs it creates it.
 pub(in crate::app) const CONTEXT_SUMMARY: &str = "context-summary";
-const IDS: [&str; 6] = [
+const IDS: [&str; 7] = [
     "mistral",
     "deepseek",
     "xai",
     "groq",
     "fireworks_ai",
     "together_ai",
+    "byteplus",
 ];
 
 /// The interval a call spent inside one service call.
@@ -2015,9 +2016,10 @@ pub(crate) struct StubChat {
     pub(in crate::app) bound_per_input_token: Mutex<rust_decimal::Decimal>,
     /// The refusal the cost bound answers instead of a bound (`None`: it bounds the call).
     pub(in crate::app) bound_refusal: Mutex<Option<litellm_domain::cost::bound::Unboundable>>,
-    /// The units the cost bound declares (empty: every family is bound at 0, so any reported
-    /// usage settles as a contract overage, R8, that pauses the deployment's hard-budget
-    /// admissions when the call is billable; a metered-only call's overage only alerts, ruling 261).
+    /// The units the cost bound declares. Empty: the bound promises nothing about the usage, so no
+    /// reported usage is a contract overage. Otherwise usage beyond them, or of a family they leave
+    /// out, settles as one (R8), which pauses the deployment's hard-budget admissions when the call
+    /// is billable; a metered-only call's overage only alerts (ruling 261).
     pub(in crate::app) bound_units:
         Mutex<BTreeMap<litellm_domain::cost::meter::Meter, litellm_domain::money::Quantity>>,
     /// The assistant messages the next complete calls answer with, one per call (a message that
