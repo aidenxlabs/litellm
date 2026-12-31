@@ -789,8 +789,10 @@ impl AnalyticsQuery for PgAnalytics {
         };
         let mut tx = self.begin().await?;
         let memberships = sqlx::query!(
-            r#"SELECT id, user_id
-                 FROM memberships
+            r#"SELECT id AS "id!", user_id AS "user_id!"
+                 FROM (SELECT id, user_id, org_id, team_id, project_id FROM memberships
+                       UNION ALL
+                       SELECT id, user_id, org_id, team_id, project_id FROM past_memberships) AS held
                 WHERE ($1 OR org_id = ANY($2) OR team_id = ANY($3) OR project_id = ANY($4)
                        OR (user_id = $5 AND team_id = ANY($6)))
                   AND ($7::uuid IS NULL OR org_id = $7)

@@ -104,6 +104,27 @@ In the window:
 
 The first step does not start on the upgraded database, and the second step does not start on the old one. After item 8 the only way back is to restore the backup of item 7 and start the first step again.
 
+## Schema upgrade that keeps removed memberships
+
+Spend is stored by membership. Until this version the row of a membership was deleted with it, and with the row the only link from a former member to what it spent. This version keeps removed memberships in `past_memberships`. The upgrade adds one table, one index and one trigger, and fills the table from the operations that are still there, in place and in one transaction. It is a maintenance event of its own. A database that still has the license tables takes the upgrade of the section above first.
+
+Before the window, with the gateways running:
+
+1. Confirm the database. Action is `SELECT schema_sha256 FROM schema_meta`. Expected result is `4f13ef8a8cd46faf1062bdf3a6f04a7bcfa43aac1d81f6c8d55f9a4e4a60183f`.
+2. Confirm the new program. Action is `litellm-server schema-hash`. Expected result is `04dad87727876a67f7bd17a1aefb8d7d4b67db0fa791c456d9259c449708ef4c`, the `new_sha256` of the upgrade script. With another value do not open the window: no instance would start after the upgrade.
+
+In the window:
+
+3. Drain and stop every gateway. Expected result is no gateway process and no session named `litellm_...` in `pg_stat_activity`.
+4. Take a full backup and check that it can be listed with `pg_restore --list`. Record the row count of `memberships` and the row count and the sum of `cost` of `spend_rollups`.
+5. Run `psql -X "<database URL>" -f scripts/upgrades/2026-12-31-past-memberships.sql`, with `psql` and as this one command only. Expected result is exit code 0. On any error the transaction is rolled back and the database is as it was. The script stops by itself when a gateway is still connected, when the database is at another schema version, and when a table stays locked for 10 seconds.
+6. Verify. Expected result is `schema_meta.schema_sha256` equal to the hash of item 2, and the counts and the sum of item 4 unchanged.
+7. Start the new version on one instance, then on the others. Expected result is `GET /health/ready` 200 on every instance.
+
+What the upgrade cannot restore: a membership whose operations were all archived before it stays unknown, and so does its spend by user. The memberships of an account that was merged into another before the upgrade stay with the merged account.
+
+The previous version does not start on the upgraded database. After item 5 the only way back is to restore the backup of item 4 and start the previous version again.
+
 ## After the cut-over
 
 1. On-call mode runs for 14 calendar days. Thresholds in `docs/parity/alert_baseline.toml` switch from `threshold_normal` to `threshold_on_call`, which is half of the normal value, and the implementation team stays on call. Expected result is the on-call handbook in `docs/release/oncall-handbook.md` in use and a dated entry for the start and the end of the period.

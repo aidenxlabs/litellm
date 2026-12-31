@@ -16,8 +16,8 @@ use litellm_domain::cost::apply::{PricingContext, apply};
 use litellm_domain::cost::bound::UpperBound;
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::ids::{
-    ApiKeyId, CatalogVersionId, DeploymentId, EndUserId, EventId, ModelGroupId, OperationId, OrgId,
-    RequestId, TeamId, UserId,
+    ApiKeyId, CatalogVersionId, DeploymentId, EndUserId, EventId, MembershipId, ModelGroupId,
+    OperationId, OrgId, RequestId, TeamId, UserId,
 };
 use litellm_domain::money::Money;
 use litellm_domain::usage::Usage;
@@ -2247,6 +2247,155 @@ async fn user_breakdown_sums_the_membership_rollups_of_the_visible_memberships()
         StatusCode::UNPROCESSABLE_ENTITY,
         "a limit above the cap is refused, not cut"
     );
+}
+
+/// What `user` spent today as `browser` reads it: by the spend of the user (`None` when that user is
+/// unknown to the caller) and by the ranking of the users.
+async fn spent_by(rig: &AdminRig, browser: &Browser, user: UserId) -> (Option<i64>, Vec<String>) {
+    let day = today();
+    let next = day.tomorrow().unwrap();
+    let uri = format!("/admin/v1/spend?scope_type=user&scope_id={user}&from={day}&to={next}");
+    let answer = browser.get(&uri).send(&rig.app).await;
+    let spend = match answer.status() {
+        StatusCode::NOT_FOUND => None,
+        status => {
+            assert_eq!(status, StatusCode::OK);
+            let page = body_json(answer).await;
+            let costs = field_of(&page, "cost");
+            Some(costs.iter().map(|cost| cost.parse::<i64>().unwrap()).sum())
+        }
+    };
+    let uri = format!("/admin/v1/analytics/users?from={day}&to={day}");
+    let ranking = body_json(browser.get(&uri).send(&rig.app).await).await;
+    let ranked = ranking["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["user_id"] == user.to_string())
+        .map(|row| row["spend"].as_str().unwrap().to_owned())
+        .collect();
+    (spend, ranked)
+}
+
+/// A member of the rig's own team that spent `cost` today, and its membership.
+async fn spender(rig: &AdminRig, email: &str, cost: i64) -> (UserId, MembershipId) {
+    let base = &rig.base;
+    let (user, _) = member_of(rig, email, Role::Member, base.org, Some(base.team)).await;
+    let membership = membership_of(rig, user).await;
+    spend_row(rig, "membership", membership.clone(), Ulid::new(), cost).await;
+    (user, membership.parse().unwrap())
+}
+
+/// Removing a member, or deleting its account, does not take its spend out of the reports.
+#[tokio::test]
+async fn the_spend_of_a_removed_member_can_still_be_read() {
+    let rig = AdminRig::new("rl_http_past_member").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let (ann, held) = spender(&rig, "ann@example.test", 4).await;
+    let (bob, _) = spender(&rig, "bob@example.test", 6).await;
+    let admin = rig.admin_browser().await;
+    let due = |cost: i64| (Some(cost), vec![cost.to_string()]);
+    assert_eq!(spent_by(&rig, &admin, ann).await, due(4));
+
+    base.tenancy.remove_member(&base.root, held).await.unwrap();
+    assert_eq!(spent_by(&rig, &admin, ann).await, due(4));
+
+    sqlx::query!(
+        "DELETE FROM memberships WHERE user_id = $1",
+        to_uuid(bob.ulid())
+    )
+    .execute(&base.pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE users SET deleted_at = now(), status = 'disabled' WHERE id = $1",
+        to_uuid(bob.ulid())
+    )
+    .execute(&base.pool)
+    .await
+    .unwrap();
+    assert_eq!(spent_by(&rig, &admin, bob).await, due(6));
+}
+
+/// Someone who left and came back has a membership of its own for each time: the spend of both, once.
+#[tokio::test]
+async fn a_member_who_came_back_has_both_parts_once() {
+    let rig = AdminRig::new("rl_http_past_and_present").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let (ann, held) = spender(&rig, "ann@example.test", 4).await;
+    base.tenancy.remove_member(&base.root, held).await.unwrap();
+    let back = NewMembership {
+        user: ann,
+        org: base.org,
+        team: Some(base.team),
+        project: None,
+        role: Role::Member,
+    };
+    let again = base
+        .tenancy
+        .add_membership(&base.root, back, None)
+        .await
+        .unwrap();
+    spend_row(&rig, "membership", again.to_string(), Ulid::new(), 3).await;
+    let admin = rig.admin_browser().await;
+    assert_eq!(
+        spent_by(&rig, &admin, ann).await,
+        (Some(7), vec!["7".to_owned()])
+    );
+}
+
+/// The past of a team is read by who may read the team: its administrator and that of its
+/// organization, not one of another team or another organization.
+#[tokio::test]
+async fn who_may_not_read_a_team_does_not_see_its_past_members() {
+    let rig = AdminRig::new("rl_http_past_scope").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let (other, other_team) = other_tenant(&rig).await;
+    let sibling = NewTeam {
+        org: base.org,
+        name: "sibling".into(),
+        limit_policy: None,
+        allowed_models: None,
+    };
+    let sibling = base.tenancy.create_team(&base.root, sibling).await.unwrap();
+    let (ann, held) = spender(&rig, "ann@example.test", 4).await;
+    base.tenancy.remove_member(&base.root, held).await.unwrap();
+    for (email, role, org, team, sees) in [
+        ("oa@example.test", Role::OrgAdmin, base.org, None, true),
+        (
+            "ta@example.test",
+            Role::TeamAdmin,
+            base.org,
+            Some(base.team),
+            true,
+        ),
+        (
+            "sa@example.test",
+            Role::TeamAdmin,
+            base.org,
+            Some(sibling),
+            false,
+        ),
+        ("xa@example.test", Role::OrgAdmin, other, None, false),
+        (
+            "xt@example.test",
+            Role::TeamAdmin,
+            other,
+            Some(other_team),
+            false,
+        ),
+    ] {
+        let (_, browser) = member_of(&rig, email, role, org, team).await;
+        let due = if sees {
+            (Some(4), vec!["4".to_owned()])
+        } else {
+            (None, Vec::new())
+        };
+        assert_eq!(spent_by(&rig, &browser, ann).await, due, "{email}");
+    }
 }
 
 #[tokio::test]

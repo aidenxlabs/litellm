@@ -9,7 +9,7 @@ use litellm_app::admin::tenancy::Tenancy;
 use litellm_domain::authz::Role;
 use litellm_domain::ids::{
     ApiKeyId, CredentialId, DeploymentId, EventId, GrantId, MembershipId, ModelGroupId, OrgId,
-    SandboxProfileId, ServiceAccountId, TeamId, UserId,
+    ProjectId, SandboxProfileId, ServiceAccountId, TeamId, UserId,
 };
 use litellm_infra_postgres::ids::{from_uuid, to_uuid};
 use litellm_infra_postgres::pools::{PgPools, PoolSizes, PoolsConfig};
@@ -1915,6 +1915,90 @@ async fn delete_org_retires_the_organizations_sandbox_profiles() {
             priced,
             BTreeSet::from([format!("sandbox_profile/{}", SandboxProfileId::new(theirs))])
         );
+    })
+    .await;
+}
+
+/// Whose membership `id` was and where it sat, once it is removed.
+async fn past(
+    pool: &PgPool,
+    id: MembershipId,
+) -> Option<(UserId, OrgId, Option<TeamId>, Option<ProjectId>)> {
+    sqlx::query!(
+        "SELECT user_id, org_id, team_id, project_id FROM past_memberships WHERE id = $1",
+        to_uuid(id.ulid())
+    )
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+    .map(|row| {
+        (
+            UserId::new(from_uuid(row.user_id)),
+            OrgId::new(from_uuid(row.org_id)),
+            row.team_id.map(|id| TeamId::new(from_uuid(id))),
+            row.project_id.map(|id| ProjectId::new(from_uuid(id))),
+        )
+    })
+}
+
+/// Spend is kept by membership, so one that goes, by whatever way it goes, leaves behind whose it was
+/// and where: removed alone, or with its project, its team or its organization.
+#[tokio::test]
+async fn a_removed_membership_is_remembered() {
+    bounded(async {
+        let h = harness("cascade_past_memberships").await;
+        let org = h.org("acme").await;
+        let team = h.team(org, "t").await;
+        let new = NewProject {
+            team,
+            name: "p".to_owned(),
+        };
+        let project = h.tenancy.create_project(&h.root, new).await.unwrap();
+        let user = h.user("u@example.test", None).await;
+        let other = h.user("v@example.test", None).await;
+        let in_org = membership(&h, user, org, None, Role::OrgAdmin).await;
+        let in_team = membership(&h, user, org, Some(team), Role::Member).await;
+        let alone = membership(&h, other, org, Some(team), Role::Member).await;
+        let in_project = h
+            .tenancy
+            .add_membership(
+                &h.root,
+                NewMembership {
+                    user,
+                    org,
+                    team: Some(team),
+                    project: Some(project),
+                    role: Role::ProjectAdmin,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        for id in [in_org, in_team, alone, in_project] {
+            assert_eq!(past(&h.pool, id).await, None);
+        }
+
+        h.tenancy.remove_member(&h.root, alone).await.unwrap();
+        assert_eq!(
+            past(&h.pool, alone).await,
+            Some((other, org, Some(team), None))
+        );
+        h.tenancy.delete_project(&h.root, project).await.unwrap();
+        assert_eq!(
+            past(&h.pool, in_project).await,
+            Some((user, org, Some(team), Some(project)))
+        );
+        h.tenancy
+            .delete_team(&h.root, team, CascadeMode::Reject)
+            .await
+            .unwrap();
+        assert_eq!(
+            past(&h.pool, in_team).await,
+            Some((user, org, Some(team), None))
+        );
+        assert_eq!(past(&h.pool, in_org).await, None);
+        h.tenancy.delete_org(&h.root, org).await.unwrap();
+        assert_eq!(past(&h.pool, in_org).await, Some((user, org, None, None)));
     })
     .await;
 }

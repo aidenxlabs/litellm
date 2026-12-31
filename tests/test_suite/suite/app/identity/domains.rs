@@ -1169,6 +1169,45 @@ async fn merge_moves_links_memberships_and_keys_in_one_step() {
     .await;
 }
 
+/// What the absorbed account held before the merge, and what the merge drops, is the past of the
+/// surviving one: its spend is read there.
+#[tokio::test]
+async fn merge_hands_over_the_past_memberships() {
+    bounded(async {
+        let rig = Rig::new("domains_merge_past").await;
+        let (a, team) = (rig.fx.org, rig.fx.team);
+        let left = rig.fx.h.team(a, "left").await;
+        let from = rig.user("from@example.test", Some(a)).await;
+        let into = rig.user("into@example.test", Some(a)).await;
+        rig.member(from, a, Some(left), "member").await;
+        sqlx::query!(
+            "DELETE FROM memberships WHERE user_id = $1",
+            to_uuid(from.ulid())
+        )
+        .execute(&rig.fx.h.pool)
+        .await
+        .unwrap();
+        rig.member(from, a, Some(team), "viewer").await;
+        rig.member(into, a, Some(team), "member").await;
+        rig.links.merge(rig.root(), from, into).await.unwrap();
+        let mut past = sqlx::query!("SELECT user_id, team_id FROM past_memberships")
+            .fetch_all(&rig.fx.h.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (Ulid::from(row.user_id), row.team_id.map(Ulid::from)))
+            .collect::<Vec<_>>();
+        past.sort();
+        let mut expected = vec![
+            (into.ulid(), Some(team.ulid())),
+            (into.ulid(), Some(left.ulid())),
+        ];
+        expected.sort();
+        assert_eq!(past, expected);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn merge_rules() {
     bounded(async {

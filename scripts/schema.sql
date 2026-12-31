@@ -95,6 +95,22 @@ CREATE TABLE memberships (
   CHECK ((role = 'org_admin') = (team_id IS NULL)), CHECK ((role = 'project_admin') = (project_id IS NOT NULL)),
   UNIQUE NULLS NOT DISTINCT (user_id, org_id, team_id, project_id)
 );
+-- 已移除的成员关系：花费汇总按成员关系 id 保存，移除之后仍要查得到是谁的花费。不建外键：团队或组织删除之后仍保留
+CREATE TABLE past_memberships (
+  id uuid PRIMARY KEY, user_id uuid NOT NULL, org_id uuid NOT NULL, team_id uuid, project_id uuid,
+  removed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX past_memberships_user ON past_memberships (user_id);
+-- 每条删除路径（移除成员、删除项目、团队、组织、停用或合并用户、登录同步）都由这一个触发器记下
+CREATE FUNCTION litellm_past_membership_row() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO past_memberships (id, user_id, org_id, team_id, project_id)
+  VALUES (OLD.id, OLD.user_id, OLD.org_id, OLD.team_id, OLD.project_id);
+  RETURN NULL;
+END
+$$;
+CREATE TRIGGER memberships_past_row AFTER DELETE ON memberships
+  FOR EACH ROW EXECUTE FUNCTION litellm_past_membership_row();
 CREATE TABLE service_accounts (
   id uuid PRIMARY KEY, org_id uuid NOT NULL, team_id uuid NOT NULL, name text NOT NULL,
   role text NOT NULL CHECK (role IN ('team_admin','project_admin','member','viewer')),

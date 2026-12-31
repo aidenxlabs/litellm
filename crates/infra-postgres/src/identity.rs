@@ -2039,6 +2039,15 @@ async fn move_memberships(
     .execute(&mut *conn)
     .await
     .map_err(merge_db)?;
+    // The spend of what `from` held before, and of the rows dropped here, is that of `into` now.
+    sqlx::query!(
+        "UPDATE past_memberships SET user_id = $2 WHERE user_id = $1",
+        from,
+        into
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(merge_db)?;
     let touched = rows.iter().map(|r| org_id(r.org_id)).collect();
     Ok((
         u64::try_from(keep.len()).map_err(merge_db)?,
