@@ -58,15 +58,15 @@ CREATE TRIGGER memberships_past_row AFTER DELETE ON memberships
 -- 3. The memberships removed before, as far as the operations billed to them still tell. An operation
 --    names the team and the project of its key, not those of the membership: a membership used in more
 --    than one team was one of the organization, so it gets no team and only who may read the
---    organization sees its spend. `removed_at` is the last use, the removal itself was not recorded.
---    Memberships whose operations were all archived cannot be told and stay without a row.
-INSERT INTO past_memberships (id, user_id, org_id, team_id, project_id, removed_at)
+--    organization sees its spend. Only the membership of a project administrator has a project, and an
+--    operation does not tell the role: none gets one, or the administrators of a project would see all
+--    that a member of the team spent. `removed_at` is the last use, the removal itself was not
+--    recorded. Memberships whose operations were all archived cannot be told and stay without a row.
+INSERT INTO past_memberships (id, user_id, org_id, team_id, removed_at)
 SELECT o.membership_id,
        (array_agg(o.user_id ORDER BY o.event_at DESC, o.id DESC))[1],
        (array_agg(o.org_id ORDER BY o.event_at DESC, o.id DESC))[1],
        CASE WHEN count(DISTINCT o.team_id) = 1 THEN (array_agg(o.team_id))[1] END,
-       CASE WHEN count(DISTINCT o.team_id) = 1 AND count(DISTINCT o.project_id) = 1 AND count(*) = count(o.project_id)
-            THEN (array_agg(o.project_id))[1] END,
        max(o.event_at)
   FROM billing_operations o
  WHERE o.membership_id IS NOT NULL AND o.user_id IS NOT NULL
