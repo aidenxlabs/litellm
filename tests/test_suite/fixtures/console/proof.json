@@ -226,31 +226,36 @@
       "defect": []
     },
     "api-keys/create_incl_service_account_and_agent_key": {
-      "status": "proven",
+      "status": "defective",
       "tests": [
         "a_key_is_what_was_filled_in_and_calls_what_it_may",
+        "the_models_an_organization_was_granted_are_there_to_choose",
         "the_limits_of_a_new_key_hold",
         "a_key_of_a_service_account_is_its_own",
         "a_key_of_an_agent_acts_as_it",
         "nobody_makes_a_key_they_may_not_make",
         "who_may_not_make_keys_is_not_offered_to"
       ],
-      "limits": "Against a stand-in for the provider. The key of an agent is made on the page of agents, not on this one. What the page has no field for (rotation, address ranges, routes) is not worked here.",
-      "defect": []
+      "limits": "Against a stand-in for the provider. The administrator of an organization is not offered the models it was granted, only those it made (D90), so a platform administrator chooses them here. The key of an agent is made on the page of agents, not on this one. What the page has no field for (rotation, address ranges, routes) is not worked here.",
+      "defect": [
+        "D90"
+      ]
     },
     "api-keys/edit_models_tags_limits_object_permissions": {
       "status": "defective",
       "tests": [
         "the_models_of_a_key_narrow_what_it_calls_until_they_are_taken_off",
-        "the_tags_of_a_key_are_the_only_ones_it_sends",
+        "the_models_an_organization_was_granted_are_there_to_add",
+        "a_key_sends_the_tags_it_or_its_team_allows",
         "lists_that_are_not_shown_are_kept_until_they_are_replaced",
         "a_save_over_a_later_one_is_refused_and_keeps_what_was_typed",
         "nobody_edits_a_key_they_may_not_edit",
         "the_limits_of_a_key_are_shown_and_changed"
       ],
-      "limits": "Against a stand-in for the provider. The policies, prompts and search tools a key names are proven to be kept, not to be applied. The limits of a key cannot be seen or changed once it is made (D28).",
+      "limits": "Against a stand-in for the provider. The policies, prompts and search tools a key names are proven to be kept, not to be applied. The limits of a key cannot be seen or changed once it is made (D28). The administrator of an organization has to type the names of the models it was granted (D90).",
       "defect": [
-        "D28"
+        "D28",
+        "D90"
       ]
     },
     "api-keys/rotate_claim_block_unblock_revoke": {

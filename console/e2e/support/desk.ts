@@ -35,7 +35,11 @@ async function tell<T>(path: string, body: unknown): Promise<T> {
 
 /** Registers a case of `fn`, `<page>/<function>` of `pages.json`. `what` is the name `proof.json` claims it by. */
 export function proves(fn: string, what: string, run: (page: Page) => Promise<void>): void {
-  test(`${fn} ${what}`, async ({ page }) => run(page));
+  test(`${fn} ${what}`, async ({ page }) => {
+    // What is not on the page is named, before the time of the case is over.
+    page.setDefaultTimeout(15_000);
+    await run(page);
+  });
 }
 
 const COLOURS = new RegExp(`${String.fromCharCode(27)}\\[\\d+m`, 'g');
@@ -295,8 +299,9 @@ export interface Model {
 }
 
 /** A model group `name` that `provider` answers for, which every team of the organization of `org_admin` may
- * call. What stands on this machine belongs to the platform: `admin` makes it. */
-export async function makeModel(admin: APIRequestContext, name: string, provider?: StandIn): Promise<Model> {
+ * call; `more` is what else its deployment has. What stands on this machine belongs to the platform: `admin`
+ * makes it. */
+export async function makeModel(admin: APIRequestContext, name: string, provider?: StandIn, more: Row = {}): Promise<Model> {
   const answers = provider ?? (await standIn(chatAnswer()));
   const owner_org_id = null;
   const credential = await done(admin, 'POST', '/admin/v1/credentials', {
@@ -310,6 +315,7 @@ export async function makeModel(admin: APIRequestContext, name: string, provider
       upstream_model: 'gpt-4o',
       endpoint: { kind: 'url', base_url: `${answers.url}/v1` },
       credential_id: credential.id,
+      ...more,
     },
   });
   await done(admin, 'POST', '/admin/v1/grants', {

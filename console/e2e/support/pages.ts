@@ -157,9 +157,45 @@ export async function openCreate(section: Locator, key = 'create'): Promise<Loca
   return section.getByRole('group', { name, exact: true });
 }
 
+/** Chooses `value` as the `label` whose parts `section` shows: it shows none before that. */
+export async function choose(section: Locator, label: string, value: string): Promise<void> {
+  const chooser = section.getByRole('form', { name: text('kit.chooser'), exact: true });
+  await chooser.getByLabel(label, { exact: true }).fill(value);
+}
+
+/** The buttons of row `id` of the list in `section` whose name starts with `words`. */
+export const rowButton = (section: Locator, words: string, id: string): Locator =>
+  section.getByRole('button', { name: new RegExp(`^${words} (.* )?${id}$`) });
+
+/** The ids of the rows of the list in `section`, in their order. */
+const rowIds = (section: Locator): Promise<string[]> =>
+  section
+    .getByRole('table')
+    .getByRole('button', { name: new RegExp(`^${text('actions.details')} `) })
+    .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')?.split(' ').at(-1) ?? ''));
+
+/** Turns the pages of the list in `section` until the one row `id` is on: a list starts with its oldest. */
+export async function turnToRow(section: Locator, id: string): Promise<void> {
+  const row = rowButton(section, text('actions.details'), id).first();
+  const next = section.getByRole('button', { name: text('kit.nextPage'), exact: true, disabled: false }).first();
+  for (;;) {
+    await expect(row.or(next).first()).toBeVisible();
+    if (await row.isVisible()) return;
+    const before = await rowIds(section);
+    await next.click();
+    await expect
+      .poll(async () => {
+        const ids = await rowIds(section);
+        return ids.length > 0 && ids.join() !== before.join();
+      })
+      .toBe(true);
+  }
+}
+
 /** Opens the details of row `id` of the list in `section`; their panel. */
 export async function openRow(section: Locator, id: string): Promise<Locator> {
-  await section.getByRole('button', { name: new RegExp(`^${text('actions.details')} (.* )?${id}$`) }).click();
+  await turnToRow(section, id);
+  await rowButton(section, text('actions.details'), id).click();
   // A request is named by its time.
   const request = text('logs.request_at').replace('{{time}}', '');
   return section.getByRole('group', { name: new RegExp(`^(${text('actions.details')}: |${request})`) });
@@ -167,9 +203,9 @@ export async function openRow(section: Locator, id: string): Promise<Locator> {
 
 /** The entry of action `key` in the menu of row `id`, opened. */
 export async function rowAction(section: Locator, key: string, id: string): Promise<Locator> {
-  const of = (words: string) => new RegExp(`^${words} (.* )?${id}$`);
-  await section.getByRole('button', { name: of(text('kit.actions')) }).click();
-  return section.getByRole('menuitem', { name: of(text(`actions.${key}`)) });
+  await turnToRow(section, id);
+  await rowButton(section, text('kit.actions'), id).click();
+  return section.getByRole('menuitem', { name: new RegExp(`^${text(`actions.${key}`)} (.* )?${id}$`) });
 }
 
 /** Presses the action `key` in the menu of row `id`, and says yes where it is asked about. */
@@ -198,7 +234,8 @@ export async function addNames(form: Locator, label: string, ...names: string[])
   for (const name of names) {
     await form.getByRole('combobox', { name: label, exact: true }).fill(name);
     await form.page().getByRole('option', { name, exact: true }).click();
-    await expect(form.getByRole('button', { name: `Remove ${name}`, exact: true })).toBeVisible();
+    const added = form.getByRole('list', { name: text('kit.entriesOf').replace('{{name}}', label), exact: true });
+    await expect(added.getByRole('button', { name: `Remove ${name}`, exact: true })).toBeVisible();
   }
 }
 
@@ -219,13 +256,6 @@ export async function searchFor(section: Locator, words: string): Promise<void> 
   await field.press('Enter');
 }
 
-/** The ids of the rows of the list in `section`, in their order. */
-async function rowIds(section: Locator): Promise<string[]> {
-  const opens = await section.getByRole('table').getByRole('button', { name: new RegExp(`^${text('actions.details')} `) }).all();
-  const names = await Promise.all(opens.map((button) => button.getAttribute('aria-label')));
-  return names.map((name) => name?.split(' ').at(-1) ?? '');
-}
-
 /** The ids of every row of the list in `section`, page after page, once `asks` has it read from `path`.
  * Each page shows what the gateway answered it with. */
 export async function everyRow(section: Locator, path: string, asks: () => Promise<unknown>): Promise<string[]> {
@@ -237,6 +267,8 @@ export async function everyRow(section: Locator, path: string, asks: () => Promi
     await expect.poll(() => rowIds(section)).toEqual(ids);
     return ids;
   };
+  // The list as it was opened has been answered: what is waited for is what `asks` brings.
+  await expect(section.getByRole('row').first()).toBeVisible();
   const ids = await read(asks);
   const next = section.getByRole('button', { name: text('kit.nextPage'), exact: true });
   while ((await next.count()) > 0 && (await next.isEnabled())) ids.push(...(await read(() => next.click())));

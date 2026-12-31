@@ -30,17 +30,19 @@ import { signIn } from './support/login';
 import {
   act,
   addNames,
+  choose,
   confirm,
   everyRow,
   filterBy,
   openCreate,
   openRow,
   openSection,
-  rowAction,
+  rowButton,
   searchFor,
   secretShown,
   tableFigures,
   text,
+  turnToRow,
 } from './support/pages';
 
 const KEYS = '/admin/v1/keys';
@@ -53,11 +55,28 @@ async function keysPage(page: Page): Promise<Locator> {
 
 const keyRow = (id: string): Promise<Row> => row('api_keys', { id: uuid(id) });
 
-/** Makes a key on its own page out of what `fill` types there. */
-async function keyFromPage(page: Page, name: string, fill: (form: Locator) => Promise<void>): Promise<{ id: string; secret: string }> {
+/** The page a key is made on, opened from the list; its form. */
+async function newKeyForm(page: Page): Promise<Locator> {
   await keysPage(page);
   await page.getByRole('link', { name: text('actions.create_key'), exact: true }).click();
-  const form = page.getByRole('form', { name: text('create_key.title'), exact: true });
+  return page.getByRole('form', { name: text('create_key.title'), exact: true });
+}
+
+/** Gives the organization of `org_admin` the `tags`. */
+async function makeTags(as: APIRequestContext, ...tags: string[]): Promise<void> {
+  for (const name of tags) await done(as, 'POST', '/admin/v1/tags', { body: { org_id: people().org_admin.org_id, name } });
+}
+
+/** Has the team of `org_admin` allow `allowed_tags` and no others: its keys may have no more than that. */
+async function teamAllows(as: APIRequestContext, ...allowed_tags: string[]): Promise<void> {
+  const path = `/admin/v1/teams/${people().org_admin.team_id}`;
+  const { version } = await done(as, 'GET', path);
+  await done(as, 'PATCH', path, { version, body: { allowed_tags } });
+}
+
+/** Makes a key on its own page out of what `fill` types there. */
+async function keyFromPage(page: Page, name: string, fill: (form: Locator) => Promise<void>): Promise<{ id: string; secret: string }> {
+  const form = await newKeyForm(page);
   await form.getByLabel('Name', { exact: true }).fill(name);
   await form.getByLabel('Team', { exact: true }).fill(people().org_admin.team_id);
   await fill(form);
@@ -186,10 +205,13 @@ const CREATE = 'api-keys/create_incl_service_account_and_agent_key';
 proves(CREATE, 'a_key_is_what_was_filled_in_and_calls_what_it_may', async (page) => {
   const admin = await sessionOf(people().admin);
   const [named, other] = [await makeModel(admin, 'made-named'), await makeModel(admin, 'made-other')];
-  await signIn(page, people().org_admin);
+  await signIn(page, people().admin);
   const { team_id, org_id, user_id } = people().org_admin;
-  for (const name of ['made-one', 'made-two']) await done(page.request, 'POST', '/admin/v1/tags', { body: { org_id, name } });
+  await makeTags(admin, 'made-one', 'made-two');
+  await teamAllows(admin, 'made-one', 'made-two');
   const { id, secret } = await keyFromPage(page, 'made-on-the-page', async (form) => {
+    await form.getByLabel(text('create_key.owner.user'), { exact: true }).check();
+    await form.getByLabel(text('create_key.member'), { exact: true }).selectOption({ value: user_id });
     await form.getByLabel(text('create_key.models'), { exact: true }).selectOption('choose');
     await form.getByRole('group', { name: text('create_key.models.names') }).getByLabel(named.name, { exact: true }).check();
     await form.getByLabel(text('create_key.expires'), { exact: true }).selectOption('date');
@@ -238,11 +260,26 @@ proves(CREATE, 'a_key_is_what_was_filled_in_and_calls_what_it_may', async (page)
 
   expect((await chat(`sk-${randomUUID()}`, named.name)).status).toBe(401);
   await chatIs(secret, named.name, 200);
-  await chatIs(secret, other.name, 403, 'model_not_allowed');
+  await chatIs(secret, other.name, 404, 'model_not_found');
   expect(await other.provider.asked()).toEqual([]);
   await act(await keysPage(page), 'revoke', id);
   await expect.poll(async () => (await keyRow(id))['state']).toBe('revoked');
   await chatIs(secret, named.name, 401);
+  await teamAllows(admin);
+});
+
+proves(CREATE, 'the_models_an_organization_was_granted_are_there_to_choose', async (page) => {
+  const model = await makeModel(await sessionOf(people().admin), 'made-granted');
+  await signIn(page, people().org_admin);
+  const key = await makeKey(page.request, 'calls-what-was-granted', { allowed_models: [model.name] });
+  await chatIs(key.secret, model.name, 200);
+  const form = await newKeyForm(page);
+  await form.getByLabel(text('create_key.models'), { exact: true }).selectOption('choose');
+  const names = form.getByRole('group', { name: text('create_key.models.names') });
+  await expect(names).toBeVisible();
+  await lacking('D90', /element\(s\) not found/, () =>
+    expect(names.getByLabel(model.name, { exact: true })).toBeVisible({ timeout: 3_000 }),
+  );
 });
 
 proves(CREATE, 'the_limits_of_a_new_key_hold', async (page) => {
@@ -292,16 +329,24 @@ proves(CREATE, 'a_key_of_an_agent_acts_as_it', async (page) => {
   const model = await makeModel(page.request, 'made-for-an-agent');
   const url = model.provider.url;
   const agent = await done(page.request, 'POST', '/admin/v1/agents', {
-    body: { name: 'keyed', backend_kind: 'a2a', backend_url: url, card: { name: 'keyed', url, protocolVersion: '0.3' }, card_version: '0.3' },
+    body: {
+      name: 'keyed',
+      backend_kind: 'a2a',
+      backend_url: url,
+      card: { name: 'keyed', url, protocolVersion: '0.3' },
+      card_version: '0.3',
+      price: { cost_per_query: '0' },
+    },
   });
   await page.goto(consoleUrl('/agents'));
-  const form = await openCreate(await openSection(page, 'agents', 'agent_keys'), 'create_agent_key');
-  await form.getByLabel(text('fields.id'), { exact: true }).fill(agent.id);
+  const section = await openSection(page, 'agents', 'agent_keys');
+  await choose(section, 'Agent', agent.id);
+  const form = section.getByRole('form', { name: text('actions.create_agent_key'), exact: true });
   await form.getByLabel('Name', { exact: true }).fill('of-the-agent');
   await form.getByLabel('Team', { exact: true }).fill(team_id);
   await form.getByLabel(text('create_key.scope.inference'), { exact: true }).check();
   await form.getByLabel(text('fields.owner'), { exact: true }).fill(JSON.stringify({ user_id }));
-  await form.getByRole('button', { name: text('actions.create_agent_key'), exact: true }).last().click();
+  await form.getByRole('button', { name: text('actions.create_agent_key'), exact: true }).click();
   const secret = await secretShown(page);
   const held = await row('api_keys', { name: 'of-the-agent' });
   expect(held).toMatchObject({ agent_id: uuid(agent.id), team_id: uuid(team_id), owner_user_id: uuid(user_id), scopes: ['inference'], key_prefix: secret.slice(3, 11) });
@@ -320,7 +365,7 @@ proves(CREATE, 'nobody_makes_a_key_they_may_not_make', async (page) => {
   await unchanged('api_keys', { org_id: uuid(org_id) }, async () => {
     await refused(by, 'POST', KEYS, 409, 'secret_already_issued', { body: { ...body, name: 'made-once' }, once });
     await refused(by, 'POST', KEYS, 422, 'idempotency_mismatch', { body, once });
-    await refused(by, 'POST', KEYS, 400, 'invalid_request', { body, once: null });
+    await refused(by, 'POST', KEYS, 400, 'idempotency_key_required', { body, once: null });
     await refused(by, 'POST', KEYS, 422, 'validation_failed', { body: { ...body, allowed_tags: ['never-registered'] } });
     await refused(member, 'POST', KEYS, 403, 'forbidden', { body: { ...body, owner: { user_id } } });
     for (const other of [who.platform_viewer, who.billing_admin]) {
@@ -353,8 +398,8 @@ const EDIT = 'api-keys/edit_models_tags_limits_object_permissions';
 proves(EDIT, 'the_models_of_a_key_narrow_what_it_calls_until_they_are_taken_off', async (page) => {
   const admin = await sessionOf(people().admin);
   const [kept, dropped] = [await makeModel(admin, 'edit-kept'), await makeModel(admin, 'edit-dropped')];
-  await signIn(page, people().org_admin);
-  const key = await makeKey(page.request, 'edited');
+  await signIn(page, people().admin);
+  const key = await makeKey(await sessionOf(people().org_admin), 'edited');
   await chatIs(key.secret, dropped.name, 200);
   const before = await keyRow(key.id);
 
@@ -364,7 +409,7 @@ proves(EDIT, 'the_models_of_a_key_narrow_what_it_calls_until_they_are_taken_off'
   const after = await keyRow(key.id);
   expect(steady(after)).toEqual({ ...steady(before), allowed_models: [kept.name] });
   expect(after['version']).toBe(Number(before['version']) + 1);
-  await chatIs(key.secret, dropped.name, 403, 'model_not_allowed');
+  await chatIs(key.secret, dropped.name, 404, 'model_not_found');
   await chatIs(key.secret, kept.name, 200);
 
   form = await editOf(await keysPage(page), key.id);
@@ -374,29 +419,58 @@ proves(EDIT, 'the_models_of_a_key_narrow_what_it_calls_until_they_are_taken_off'
   await chatIs(key.secret, dropped.name, 200);
 });
 
-proves(EDIT, 'the_tags_of_a_key_are_the_only_ones_it_sends', async (page) => {
-  const model = await makeModel(await sessionOf(people().admin), 'edit-tagged');
+proves(EDIT, 'the_models_an_organization_was_granted_are_there_to_add', async (page) => {
+  const model = await makeModel(await sessionOf(people().admin), 'edit-granted');
   await signIn(page, people().org_admin);
-  const { org_id } = people().org_admin;
-  for (const name of ['edit-one', 'edit-two']) await done(page.request, 'POST', '/admin/v1/tags', { body: { org_id, name } });
+  const key = await makeKey(page.request, 'edited-by-its-organization');
+  const form = await editOf(await keysPage(page), key.id);
+  const models = form.getByRole('combobox', { name: 'Allowed models', exact: true });
+  await models.fill(model.name);
+  await expect(models).toHaveAttribute('aria-expanded', 'true');
+  await expect(form.getByText(text('shell.loading'), { exact: true })).toHaveCount(0);
+  await lacking('D90', /element\(s\) not found/, () =>
+    expect(page.getByRole('option', { name: model.name, exact: true })).toBeVisible({ timeout: 3_000 }),
+  );
+  // A name that is not on the list is as good.
+  await models.press('Enter');
+  expect(await save(form)).toEqual({ allowed_models: [model.name] });
+  await chatIs(key.secret, model.name, 200);
+});
+
+proves(EDIT, 'a_key_sends_the_tags_it_or_its_team_allows', async (page) => {
+  // A request that names a tag goes to the deployments that have it, and to no others.
+  const model = await makeModel(await sessionOf(people().admin), 'edit-tagged', undefined, { tags: ['edit-one'] });
+  await signIn(page, people().org_admin);
+  await makeTags(page.request, 'edit-one', 'edit-two');
+  await teamAllows(page.request, 'edit-one');
   const key = await makeKey(page.request, 'tagged');
   const tagged = (tag: string) =>
     call(key.secret, '/v1/chat/completions', { model: model.name, messages: [{ role: 'user', content: 'hello' }] }, { 'x-litellm-tags': tag });
+  const answers = async (tag: string) => {
+    const { status, body } = await tagged(tag);
+    return status === 200 ? 200 : [status, body.error.code];
+  };
+  const refusal = [400, 'tag_not_allowed'];
+  const logged = () => rows('request_logs', { key_id: uuid(key.id), http_status: 200 });
+  const withTag = async () => (await logged()).filter(({ tags }) => (tags as string[] | null)?.includes('edit-one')).length;
+  await settled();
   await chatIs(key.secret, model.name, 200);
-  expect((await tagged('edit-two')).status).toBe(200);
+  // What its team allows it may send, and nothing is sent that it does not name.
+  expect([await answers('edit-one'), await answers('edit-two')]).toEqual([200, refusal]);
+  await expect.poll(async () => (await logged()).length).toBeGreaterThanOrEqual(2);
+  expect(await withTag()).toBe(1);
 
   let form = await editOf(await keysPage(page), key.id);
   await addNames(form, 'Allowed tags', 'edit-one');
   await addNames(form, 'Default tags', 'edit-one');
   expect(await save(form)).toEqual({ allowed_tags: ['edit-one'], default_tags: ['edit-one'] });
   expect(await keyRow(key.id)).toMatchObject({ allowed_tags: ['edit-one'], default_tags: ['edit-one'] });
+  await teamAllows(page.request);
   await settled();
-  await expect.poll(async () => (await tagged('edit-two')).status).toBe(400);
-  expect((await tagged('edit-two')).body.error.code).toBe('tag_not_allowed');
-  const plain = await chat(key.secret, model.name);
-  expect(plain.status).toBe(200);
-  const logged = () => rows('request_logs', { key_id: uuid(key.id), http_status: 200 });
-  await expect.poll(async () => (await logged()).filter(({ tags }) => (tags as string[] | null)?.includes('edit-one')).length).toBe(1);
+  // It has the tag from its own list now, and with every request.
+  expect([await answers('edit-one'), await answers('edit-two')]).toEqual([200, refusal]);
+  expect((await chat(key.secret, model.name)).status).toBe(200);
+  await expect.poll(withTag).toBe(3);
 
   form = await editOf(await keysPage(page), key.id);
   for (const label of ['Allowed tags', 'Default tags']) {
@@ -404,7 +478,10 @@ proves(EDIT, 'the_tags_of_a_key_are_the_only_ones_it_sends', async (page) => {
   }
   await save(form);
   await settled();
-  await expect.poll(async () => (await tagged('edit-two')).status).toBe(200);
+  expect(await answers('edit-one')).toEqual(refusal);
+  expect((await chat(key.secret, model.name)).status).toBe(200);
+  await expect.poll(async () => (await logged()).length).toBeGreaterThanOrEqual(5);
+  expect(await withTag()).toBe(3);
 });
 
 proves(EDIT, 'lists_that_are_not_shown_are_kept_until_they_are_replaced', async (page) => {
@@ -518,7 +595,8 @@ proves(ACTIONS, 'a_rotated_key_works_beside_its_successor_until_its_grace_is_ove
 proves(ACTIONS, 'a_revoked_key_never_works_again', async (page) => {
   const model = await makeModel(await sessionOf(people().admin), 'act-revoked');
   await signIn(page, people().org_admin);
-  const key = await makeKey(page.request, 'gone');
+  // Of somebody else: whoever owns a key may not take a block off it, whatever its state.
+  const key = await makeKey(page.request, 'gone', { owner: { user_id: people().member.user_id } });
   await chatIs(key.secret, model.name, 200);
   const section = await keysPage(page);
   await act(section, 'revoke', key.id);
@@ -529,7 +607,8 @@ proves(ACTIONS, 'a_revoked_key_never_works_again', async (page) => {
       await refused(page.request, 'POST', `${KEYS}/${key.id}/${action}`, 409, 'invalid_transition');
     }
   });
-  await expect(section.getByRole('button', { name: new RegExp(`^${text('kit.actions')} (.* )?${key.id}$`) })).toHaveCount(0);
+  await turnToRow(section, key.id);
+  await expect(rowButton(section, text('kit.actions'), key.id)).toHaveCount(0);
 });
 
 proves(ACTIONS, 'keys_that_are_selected_are_blocked_and_revoked_together', async (page) => {
@@ -544,12 +623,11 @@ proves(ACTIONS, 'keys_that_are_selected_are_blocked_and_revoked_together', async
   await everyRow(section, KEYS, () => searchFor(section, 'together-'));
   const states = () => Promise.all([one, two, out].map(async ({ id }) => (await keyRow(id))['state']));
   const pick = (name: string) => section.getByRole('checkbox', { name: `Select ${name}`, exact: true });
-  const press = (key: string) => section.getByRole('button', { name: text(`actions.${key}`), exact: true });
+  // What is done to several rows stands beside the title of the page.
+  const press = (key: string) => page.getByRole('main').getByRole('button', { name: text(`actions.${key}`), exact: true });
   for (const name of ['together-one', 'together-two', 'together-out']) await pick(name).check();
   await expect(section.getByText(text('unfit.block').replace('{{names}}', 'together-out'), { exact: true })).toBeVisible();
-  await press('block').click({ force: true });
-  await expect(page.getByRole('button', { name: text('dialog.confirm'), exact: true })).toHaveCount(0);
-  expect(await states()).toEqual(['active', 'active', 'blocked']);
+  await expect(press('block')).toBeDisabled();
   await pick('together-out').uncheck();
   await press('block').click();
   await confirm(page);
@@ -575,7 +653,7 @@ proves(ACTIONS, 'a_key_that_is_due_is_claimed_by_its_owner', async (page) => {
   const section = await keysPage(page);
   await everyRow(section, KEYS, () => searchFor(section, 'turns-over-by-itself'));
   await lacking('D34', /element\(s\) not found|Timeout/, () =>
-    expect(section.getByRole('button', { name: new RegExp(`^${text('kit.actions')} (.* )?${id}$`) })).toBeVisible({ timeout: 3_000 }),
+    expect(rowButton(section, text('kit.actions'), id)).toBeVisible({ timeout: 3_000 }),
   );
   await refused(await sessionOf(people().member), 'POST', `${KEYS}/${id}/claim`, 403, 'forbidden');
   const claimed = await done(page.request, 'POST', `${KEYS}/${id}/claim`);
@@ -596,7 +674,7 @@ proves(ACTIONS, 'nobody_acts_on_a_key_they_may_not_change', async (page) => {
         expect([403, 404], `${other.email} ${action}`).toContain(reply.status);
       }
     }
-    await refused(by, 'POST', `${KEYS}/${key.id}/rotate`, 400, 'invalid_request', { once: null });
+    await refused(by, 'POST', `${KEYS}/${key.id}/rotate`, 400, 'idempotency_key_required', { once: null });
     await signIn(page, who.platform_viewer);
     const section = await keysPage(page);
     await expect(section.getByRole('table')).toBeVisible();
@@ -636,7 +714,7 @@ proves(BULK, 'each_key_is_changed_alone', async (page) => {
   ]);
   expect(await keyRow(right.id)).toMatchObject({ allowed_models, version: now + 1 });
   expect(await keyRow(late.id)).toEqual(before);
-  await chatIs(right.secret, dropped.name, 403, 'model_not_allowed');
+  await chatIs(right.secret, dropped.name, 404, 'model_not_found');
   await chatIs(late.secret, dropped.name, 200);
   await runs(await Promise.all([right, late].map(async ({ id }) => ({ id, version: await versionOf(id), allowed_models: [] }))));
   for (const { secret } of [right, late]) await chatIs(secret, dropped.name, 200);
@@ -651,7 +729,7 @@ proves(BULK, 'a_list_that_is_none_changes_nothing', async (page) => {
   await unchanged('api_keys', { org_id: uuid(who.org_admin.org_id) }, async () => {
     await refused(page.request, 'POST', path, 400, 'invalid_request', { body: { items: [] } });
     await refused(page.request, 'POST', path, 400, 'invalid_request', { body: { items: Array.from({ length: 101 }, () => item) } });
-    await refused(page.request, 'POST', path, 400, 'invalid_request', { body: { items: [item] }, once: null });
+    await refused(page.request, 'POST', path, 400, 'idempotency_key_required', { body: { items: [item] }, once: null });
     for (const other of [who.platform_viewer, who.billing_admin, who.member]) {
       const reply = await send(await sessionOf(other), 'POST', path, { body: { items: [item] } });
       if (reply.status === 200) expect(reply.body.results).toMatchObject([{ id: key.id, ok: false }]);
@@ -698,11 +776,12 @@ proves('api-keys/period_spend', 'the_spend_of_a_key_is_what_its_requests_cost', 
     expect(Number(items[0][name]), name).toBe(Number(account[name]));
   }
   expect([items[0].period, items[0].period_start]).toEqual([account['period_type'], account['period_start']]);
-  const cells = await tableFigures((await spendOf(page, key.id)).getByRole('table').first(), []);
-  const shown = (column: RegExp) => Number(cells.find((cell) => column.test(cell.column))?.value.replace(/[^\d.]/g, ''));
-  expect(shown(/^settled/i)).toBe(0.007);
-  expect(shown(/^hard limit/i)).toBe(1);
-  expect(shown(/^soft limit/i)).toBe(0.5);
+  const table = (await spendOf(page, key.id)).getByRole('table').first();
+  const shown = async () => {
+    const cells = await tableFigures(table, []);
+    return ['Settled', 'Reserved', 'Adjustments', 'Hard limit', 'Soft limit'].map((name) => Number(cells.find(({ column }) => column === name)?.value));
+  };
+  await expect.poll(shown).toEqual([0.007, 0, 0, 1, 0.5]);
 });
 
 proves('api-keys/period_spend', 'nobody_reads_the_spend_of_what_they_may_not_see', async (page) => {
@@ -711,14 +790,15 @@ proves('api-keys/period_spend', 'nobody_reads_the_spend_of_what_they_may_not_see
   const key = await makeKey(by, 'unspent');
   const path = (type: string, id: string) => `/admin/v1/budget-balances?scope_type=${type}&scope_id=${id}`;
   expect((await done(by, 'GET', path('key', key.id))).items).toEqual([]);
-  await refused(by, 'GET', path('key', 'no-id'), 400, 'invalid_request');
-  await refused(by, 'GET', path('team', who.other_org.team_id), 404, 'not_found');
-  await refused(await sessionOf(who.member), 'GET', path('key', key.id), 404, 'not_found');
+  await refused(by, 'GET', path('key', 'no-id'), 404, 'not_found');
+  // Whether what they may not see is there is not told: nothing at all has the same answer.
+  for (const id of [who.other_org.team_id, '0'.repeat(26)]) await refused(by, 'GET', path('team', id), 403, 'forbidden');
+  await refused(await sessionOf(who.member), 'GET', path('key', key.id), 403, 'forbidden');
   for (const other of [who.admin, who.platform_viewer, who.billing_admin, who.team_admin]) {
     expect((await send(await sessionOf(other), 'GET', path('key', key.id))).status, other.email).toBe(200);
   }
   await signIn(page, who.org_admin);
-  await expect((await spendOf(page, key.id)).getByRole('table').getByRole('row')).toHaveCount(2);
+  await expect((await spendOf(page, key.id)).getByRole('table').getByRole('row')).toHaveText([text('table.empty')]);
 });
 
 const RESET = 'api-keys/reset_spend_via_adjustment';
@@ -763,7 +843,7 @@ proves(RESET, 'an_adjustment_that_is_none_changes_nothing', async (page) => {
     }
     await refused(page.request, 'POST', path, 404, 'not_found', { body: { ...body, period: 'day' } });
     await refused(page.request, 'POST', path, 403, 'forbidden', { body: { ...body, scope_type: 'model_group', scope_id: model.group } });
-    await refused(page.request, 'POST', path, 400, 'invalid_request', { body, once: null });
+    await refused(page.request, 'POST', path, 400, 'idempotency_key_required', { body, once: null });
     for (const other of [who.team_admin, who.member, who.platform_viewer]) {
       await refused(await sessionOf(other), 'POST', path, 403, 'forbidden', { body });
     }
