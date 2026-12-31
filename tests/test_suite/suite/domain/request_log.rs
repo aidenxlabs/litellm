@@ -734,8 +734,8 @@ fn a_rollup_count_that_does_not_fit_is_the_largest_that_does() {
     use litellm_domain::usage::Usage;
     let counts = RollupCounts::of(&RequestLogRecord {
         usage_summary: Some(Usage {
-            input_uncached: u64::MAX,
-            audio_in: 1,
+            input_uncached: 1,
+            audio_in: u64::MAX,
             ..Usage::default()
         }),
         ..record(Outcome::Success)
