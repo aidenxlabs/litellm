@@ -1339,7 +1339,12 @@ describe('tenancy', () => {
     const panel = await openRow(section, id);
     const form = await within(panel).findByRole('form', { name: say('actions.save') });
     const field = (key: string) => within(form).getByLabelText(say(`fields.${key}`));
-    const save = () => userEvent.click(within(form).getByRole('button', { name: say('actions.save') }));
+    /** Presses Save once it can be: it is off while the row is read again after a save. */
+    const save = async () => {
+      const button = within(form).getByRole('button', { name: say('actions.save') });
+      await waitFor(() => expect(button).toBeEnabled());
+      await userEvent.click(button);
+    };
     /** The entries of the list `key`, and the button that drops one. */
     const entries = (key: string) => {
       const list = within(form).queryByRole('list', { name: say('kit.entriesOf').replace('{{name}}', say(`fields.${key}`)) });
