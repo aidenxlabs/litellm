@@ -847,98 +847,153 @@
     "admin-panel/idp_crud_and_test": {
       "status": "unproven",
       "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "limits": "Its form is being changed on another branch, and is worked once that is merged.",
       "defect": []
     },
     "admin-panel/group_to_role_mapping": {
       "status": "unproven",
       "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "limits": "Its form is being changed on another branch, and is worked once that is merged.",
       "defect": []
     },
     "admin-panel/org_email_domains": {
       "status": "unproven",
       "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "limits": "Its form is being changed on another branch, and is worked once that is merged.",
       "defect": []
     },
     "admin-panel/platform_ip_allowlist_with_lockout_confirmation": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_list_of_no_addresses_or_a_late_one_or_one_of_somebody_else_is_refused",
+        "whoever_would_shut_themselves_out_is_asked_first",
+        "only_the_addresses_that_are_listed_call_and_sign_in"
+      ],
+      "limits": "The addresses are told apart by the header of a trusted proxy. One address without a range is refused, though the page asks for addresses or ranges (D143).",
+      "defect": [
+        "D143"
+      ]
     },
     "admin-panel/login_throttle_and_password_policy": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "wrong_passwords_shut_an_address_out_as_soon_and_as_long_as_is_set",
+        "a_new_password_has_to_be_what_the_policy_asks_for",
+        "rules_that_make_no_sense_or_come_late_or_of_somebody_else_are_refused"
+      ],
+      "limits": "The addresses are told apart by the header of a trusted proxy. That leaked passwords are refused is unproven: the switch is only proven to be kept, for the service that is asked is a fixed address outside.",
       "defect": []
     },
     "admin-panel/session_limits": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_session_is_good_for_as_long_as_is_set",
+        "limits_that_make_no_sense_or_come_late_or_of_somebody_else_are_refused",
+        "app::identity::local::idle_and_absolute_timeouts"
+      ],
+      "limits": "On a running gateway the settings are proven to be kept, and the longest life to be what a new session is given. That a session ends is proven with a clock of the test, by the limits nobody has changed: the shortest there are is five minutes.",
       "defect": []
     },
     "admin-panel/scim_tokens_shown_once": {
       "status": "unproven",
       "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "limits": "Its form is being changed on another branch, and is worked once that is merged.",
       "defect": []
     },
     "admin-panel/scim_guard_approve_reset": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_burst_of_leavers_is_stopped_until_it_is_approved_or_the_guard_is_reset",
+        "an_approval_that_is_out_of_range_or_of_somebody_else_is_refused",
+        "app::identity::scim::destructive_burst_trips_guard_with_503_and_alert"
+      ],
+      "limits": "The case itself is the client of SCIM, with a guard that lets two go. The administrator of an organization watches over the guard of its own provider by the API alone: the page is closed to them (D65).",
       "defect": []
     },
     "admin-panel/nav_visibility_and_page_access": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_lists_shape_what_others_are_shown_and_refuse_no_call",
+        "a_list_that_is_too_long_or_late_or_of_somebody_else_is_refused"
+      ],
+      "limits": "The lists shape what is shown, and are no permission. A list of pages to open that is too long is refused by the name of the other list (D141).",
+      "defect": [
+        "D141"
+      ]
     },
     "admin-panel/user_banner": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "everybody_who_signs_in_reads_the_banner_until_it_is_emptied",
+        "a_banner_that_is_too_long_or_late_or_of_somebody_else_is_refused"
+      ],
+      "limits": "One gateway. What is longer than the box takes is written in the view of the document.",
       "defect": []
     },
     "admin-panel/default_language": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_browser_that_chose_no_language_is_shown_the_one_that_is_set",
+        "a_language_there_is_not_or_a_late_choice_is_refused"
+      ],
+      "limits": "English and Simplified Chinese, the languages there are, in one kind of browser.",
       "defect": []
     },
     "admin-panel/body_mode_retention_redaction": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "what_is_kept_of_a_request_is_what_is_set",
+        "bounds_versions_and_rights_guard_what_is_kept"
+      ],
+      "limits": "How long bodies are kept is proven to be stored, not to be done: nothing outside the gateway starts its cleaning. Of keeping only what a guardrail masked it is proven that a request no guardrail touched leaves no body. That the request sent on to the provider is kept beside it is not so (D145). A body is cut before it is masked, so half of what has to be masked is kept in the clear when the cut goes through it (D146).",
+      "defect": [
+        "D145",
+        "D146"
+      ]
     },
     "admin-panel/org_and_team_overrides_only_tighten": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_words_of_a_request_are_kept_only_as_far_as_its_organization_and_its_team_both_allow",
+        "a_policy_is_refused_when_it_is_wrong_and_to_whoever_may_not_write_it",
+        "what_is_kept_of_requests_is_only_ever_tightened_below_the_platform",
+        "http_identity::admin_settings::request_logging_org_override_can_only_tighten"
+      ],
+      "limits": "What is kept of the words is what a guardrail that only looks at past requests reads of them; the destination, a stand-in for a generic one, is sent none of them, whatever is allowed (D133). What is kept in the log of requests is worked by the API: the page has no form for it below the platform.",
+      "defect": [
+        "D133"
+      ]
     },
     "admin-panel/read_only_status_and_test": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_backend_with_nothing_to_test_it_with_is_never_said_to_be_reachable",
+        "a_viewer_reads_the_backends_and_only_an_administrator_tests_them",
+        "http_identity::admin_settings_legacy_equivalents::secret_backend_status_reads_without_probing_and_the_probe_needs_write_rights"
+      ],
+      "limits": "With one AWS backend that has nothing to be tested with. That a backend that answers is found reachable is proven by the Rust case; that one that does not answer is found unreachable, and that the list is empty without any, is not tried here: the credentials of a backend come only from the environment, which the suite leaves alone, and a test of it would use those of the machine it runs on.",
       "defect": []
     },
     "admin-panel/plugin_list_and_enable": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_plugin_is_offered_framed_and_called_only_while_it_is_enabled",
+        "a_plugin_on_the_console_or_by_a_bad_name_or_an_old_row_is_refused"
+      ],
+      "limits": "Against a plugin that is served on this machine, which is the one origin the gateway is set up to frame.",
       "defect": []
     },
     "admin-panel/settings_read_write": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_search_of_the_web_is_done_by_the_gateway_only_as_the_settings_say",
+        "settings_that_make_no_sense_or_come_late_or_of_somebody_else_are_refused",
+        "app::sandbox::websearch_interception::the_models_search_is_answered_with_the_configured_tool_and_the_model_is_asked_again"
+      ],
+      "limits": "Against a stand-in for a provider of the OpenAI kind. A provider of searches has to be called over HTTPS, which no stand-in speaks, so here every search fails and the model is told so; that it is told what was found is proven inside the process. The provider's own kind of tool is handed to the client when nothing else in the chat tells its format (D144).",
+      "defect": [
+        "D144"
+      ]
     },
     "models-and-endpoints/group_and_deployment_crud_enable_disable": {
       "status": "unproven",
