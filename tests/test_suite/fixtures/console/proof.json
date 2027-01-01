@@ -546,27 +546,50 @@
       ]
     },
     "organizations/crud": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "an_organization_is_made_renamed_and_deleted_with_its_keys",
+        "only_the_platform_makes_and_deletes_organizations"
+      ],
+      "limits": "Made, renamed and deleted together with its keys on the page, as the platform; what deletion does to projects and service accounts of the organization is not looked at.",
+      "defect": [
+        "D55",
+        "D64"
+      ]
     },
     "organizations/members_add_remove_role": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "an_administrator_of_an_organization_is_made_and_unmade",
+        "an_email_of_nobody_makes_a_user_first",
+        "a_membership_is_only_changed_by_who_stands_above_it"
+      ],
+      "limits": "Adding by id and by email, the change of a role and the removal, each with what the person may do before and after; people who come from an identity provider are not covered.",
+      "defect": [
+        "D35"
+      ]
     },
     "organizations/models_limits_object_permissions": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "an_organization_calls_the_models_it_is_allowed",
+        "new_end_users_are_refused_at_the_cap",
+        "the_limits_of_an_organization_hold_until_they_are_removed",
+        "only_the_platform_changes_what_an_organization_may_do"
+      ],
+      "limits": "Allowed models, requests per minute, budget and the cap of end users are proven by requests; tokens per minute and concurrency are not set.",
+      "defect": [
+        "D50",
+        "D63"
+      ]
     },
     "organizations/teams_under_org": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_teams_of_an_organization_are_those_of_the_database",
+        "everyone_lists_the_teams_they_may_see"
+      ],
+      "limits": "The name, the state and the version of every team are compared with the database in the answer of the interface; the page is compared by the ids and by the lines of some of them.",
       "defect": []
     },
     "projects/crud": {
@@ -630,112 +653,196 @@
       "defect": []
     },
     "teams/crud": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_team_is_made_and_changed",
+        "the_tags_of_a_team_decide_which_tags_a_request_may_have",
+        "a_blocked_team_calls_nothing_and_a_limited_one_too_little",
+        "a_team_with_keys_is_only_deleted_together_with_them",
+        "only_administrators_of_the_organization_change_its_teams"
+      ],
+      "limits": "Making, changing, tags, blocking, limits and deletion with keys are proven by requests; service accounts and projects of a deleted team are not looked at.",
+      "defect": [
+        "D55"
+      ]
     },
     "teams/members_incl_bulk": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_member_gets_a_key_and_loses_it_with_the_membership",
+        "members_are_added_in_bulk_all_or_none",
+        "a_team_is_staffed_by_who_administers_it"
+      ],
+      "limits": "One member and several at a time, with the keys that end with a membership; the cap of 100 is only tried from above.",
+      "defect": [
+        "D130"
+      ]
     },
     "teams/member_permissions_read_only": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_permissions_of_a_member_are_those_of_the_role"
+      ],
+      "limits": "Every resource and what may be done to it is compared in words with the table of roles of the gateway; that each of them is really allowed is left to the cases of the pages they belong to.",
       "defect": []
     },
     "teams/member_budget_adjustment": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_member_out_of_budget_is_given_more"
+      ],
+      "limits": "A member who is out of budget calls again after the credit; what becomes of a credit in the next period is not proven. Nothing sets the limit of a member (D219): the case writes it into the database.",
+      "defect": [
+        "D219"
+      ]
     },
     "teams/models_and_aliases": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_team_calls_the_models_it_is_allowed_by_the_names_it_gave_them",
+        "the_models_of_a_team_are_not_changed_by_its_members"
+      ],
+      "limits": "Allowed models, also beyond those of the organization, and the names a team gave them are proven by requests to a chat model; other kinds of models are not tried.",
+      "defect": [
+        "D50"
+      ]
     },
     "teams/member_key_lifetime": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "no_key_of_a_member_outlives_the_cap",
+        "the_cap_is_changed_by_who_writes_the_keys_of_the_team"
+      ],
+      "limits": "The cap is proven by the expiry that new keys are given or refused; that a key ends at that time is not waited for.",
+      "defect": [
+        "D50"
+      ]
     },
     "teams/team_callbacks": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_policy_of_a_team_decides_what_is_kept_of_its_requests_for_others_to_read",
+        "a_policy_is_only_written_by_who_may_and_only_as_it_may_be"
+      ],
+      "limits": "None, redacted, full and no policy of its own are proven by what a guardrail that checks logged requests finds in what was kept; a destination is told of the requests, but not of what they said. How long and how much is kept is only stored.",
+      "defect": [
+        "D131",
+        "D133",
+        "D67"
+      ]
     },
     "teams/default_team_settings": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_new_team_starts_with_the_defaults",
+        "only_the_platform_sets_the_defaults_of_every_team"
+      ],
+      "limits": "Models and requests per minute are proven by requests in teams made before and after; of a default budget only one that contradicts itself is tried, which is refused.",
+      "defect": [
+        "D132"
+      ]
     },
     "teams/joinable_teams": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_team_that_can_be_joined_is_joined_from_the_page",
+        "whoever_is_in_the_organization_may_join",
+        "a_team_of_another_organization_is_neither_offered_nor_joined"
+      ],
+      "limits": "Joining on the page is proven as an administrator of a team, because members cannot open the page; members join over the API. A team of another organization that can be joined is not on the page and refuses who is not in that organization. Two at the same moment, of which one is refused, are not tried.",
+      "defect": [
+        "D30"
+      ]
     },
     "teams/team_keys": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_keys_of_a_team_are_those_of_the_database",
+        "nobody_lists_the_keys_of_others"
+      ],
+      "limits": "Sixty keys over two pages are compared with the database, and what every role is listed.",
       "defect": []
     },
     "teams/spend_by_member": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "what_each_member_spends_is_what_their_requests_cost"
+      ],
+      "limits": "The requests of today of two members, in the API, the page and the database; days are told by UTC and the change of a day is not tried.",
       "defect": []
     },
     "teams/deleted_teams_view": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_deleted_team_is_listed_with_the_deleted"
+      ],
+      "limits": "The list of the interface is compared with the database for every role; there is no way to bring a team back, so none is tried.",
       "defect": []
     },
     "users/crud": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_user_is_made_found_and_changed",
+        "a_blocked_user_is_out_until_unblocked",
+        "a_deleted_user_takes_keys_and_memberships_along",
+        "users_are_only_changed_by_who_stands_above_them"
+      ],
+      "limits": "Making, finding, changing, blocking with sessions and keys, and deletion are proven; the vector stores of a user are not changed here.",
+      "defect": [
+        "D55",
+        "D68"
+      ]
     },
     "users/bulk_create_and_update": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "users_are_made_and_changed_in_bulk",
+        "one_bad_item_keeps_all_of_them_out"
+      ],
+      "limits": "Three at a time on the page and one more than the cap over the API; a full hundred is not made.",
+      "defect": [
+        "D54",
+        "D68"
+      ]
     },
     "users/roles": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_table_of_roles_says_what_each_may_do"
+      ],
+      "limits": "Every permission of every role is compared in words with the gateway, and those of an administrator of the platform, one of an organization and a member with what they are told they may do; the other roles are not signed in for it.",
       "defect": []
     },
     "users/invite_and_resend": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "an_invitation_reaches_its_reader_who_sets_a_password",
+        "a_link_ends_with_the_next_one_and_with_the_invitation",
+        "nobody_is_invited_who_may_not_be_or_cannot_be_told"
+      ],
+      "limits": "The mail is read at a server of the tests and its link is claimed with the name of the parameter the page looks for. Organizations that require single sign-on and the end of an invitation after a week are not proven.",
+      "defect": [
+        "D21"
+      ]
     },
     "users/default_user_settings": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_new_user_starts_with_the_default_role",
+        "only_the_platform_sets_the_default_role"
+      ],
+      "limits": "The one role that can be a default is given to users made on the page and over the API; users who come from an identity provider are not covered.",
       "defect": []
     },
     "users/user_detail": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_user_is_shown_as_the_database_has_them"
+      ],
+      "limits": "Every field of the answer is compared with the page and the database for a user with a membership, and refused for every role that may not see them. The keys, the teams and the spend of the user are not there (D218).",
+      "defect": [
+        "D218"
+      ]
     },
     "admin-panel/idp_crud_and_test": {
       "status": "unproven",
