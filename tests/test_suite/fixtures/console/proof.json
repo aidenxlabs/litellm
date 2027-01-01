@@ -1,46 +1,84 @@
 {
   "functions": {
     "login/local_login": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "each_role_lands_on_its_page_stays_over_a_reload_and_is_out_once_signed_out",
+        "the_page_that_was_asked_for_is_opened_and_none_of_another_site",
+        "a_wrong_password_makes_no_session_and_leaves_the_account_alone"
+      ],
+      "limits": "One gateway and one browser, over plain HTTP on this machine: the cookies are marked for TLS only, and that other browsers keep to it is theirs. A session is in Redis, so it is proven by what it lets its holder do.",
       "defect": []
     },
     "login/sso_redirect": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_provider_is_offered_signs_a_person_in_and_is_gone_once_it_is_off",
+        "a_refusal_a_foreign_state_and_an_unknown_provider_sign_nobody_in",
+        "the_page_that_was_asked_for_is_opened_after_a_single_sign_on"
+      ],
+      "limits": "OpenID Connect only, against a stand-in for the provider that signs its tokens for real; SAML is not worked here. A failed sign-in is not explained on the page (D51), and the page that was asked for is lost on the way (D81).",
+      "defect": [
+        "D51",
+        "D81"
+      ]
     },
     "login/bootstrap_wizard": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "console::functions::the_first_administrator_is_made_on_the_page",
+        "app::auth::bootstrap_without_a_master_key_is_forbidden"
+      ],
+      "limits": "Worked apart from the other functions of the page, on a gateway of its own that has no user at all; a gateway without a master key is proven below the page.",
       "defect": []
     },
     "login/login_error_codes": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_wrong_password_and_a_gateway_that_cannot_answer_are_told_apart",
+        "a_blocked_account_is_refused_until_it_is_unblocked",
+        "an_organization_that_asks_for_single_sign_on_refuses_passwords_but_not_the_administrators",
+        "an_address_that_is_not_allowed_is_refused_until_it_is",
+        "too_many_wrong_passwords_shut_the_address_out_for_a_while"
+      ],
+      "limits": "The refusals 401, 403 and 429 are the gateway's own. The 503 is put in the place of its answer in the browser, so of that one only what the page says is proven. The limit is lowered for the case, and every sign-in comes from one address.",
       "defect": []
     },
     "onboarding/get_token_and_set_password": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_mailed_link_sets_a_password_and_joins_the_team",
+        "a_weak_password_and_a_link_that_is_over_make_no_account"
+      ],
+      "limits": "Against a stand-in for the mail server. The link of the mail does not open the form (D21), so its token is given to the page by the name the page reads. The page does not give the reason of a refusal (D101), and calls a link that was used an item that changed (D55).",
+      "defect": [
+        "D21",
+        "D55",
+        "D101"
+      ]
     },
     "onboarding/existing_account_accept": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "an_account_of_a_provider_takes_the_membership_and_no_second_account_is_made",
+        "a_password_session_another_address_a_bad_link_and_a_member_are_refused"
+      ],
+      "limits": "Against stand-ins for the identity provider and the mail server. The form does not take the link of the mail (D100), only the token in it. An account that is a member already is told that an item changed (D55).",
+      "defect": [
+        "D55",
+        "D100"
+      ]
     },
     "onboarding/sso_link_for_enforced_org": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "an_organization_that_asks_for_single_sign_on_turns_its_links_into_sign_ins",
+        "app::identity::onboarding::sso_enforced_org_gets_sso_link"
+      ],
+      "limits": "Against stand-ins for the mail server and for a provider of the whole gateway, which takes the invitation up. The provider of an organization has to be reached over HTTPS at a public address, so the mailed link to it is proven and the sign-in there is not; the page does not list that provider (D22).",
+      "defect": [
+        "D22"
+      ]
     },
     "chat/model_select": {
       "status": "unproven",
@@ -205,16 +243,24 @@
       "defect": []
     },
     "moyai/not_applicable_notice": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "everyone_is_told_that_it_is_not_connected_and_nothing_is_asked_for"
+      ],
+      "limits": "A notice and nothing else: it is the same for three roles, no menu names it and it asks the gateway for nothing.",
       "defect": []
     },
     "change-password/change_password": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_new_password_ends_the_other_sessions_and_keeps_the_account_and_its_keys",
+        "a_wrong_a_weak_and_a_mistyped_password_change_nothing",
+        "wrong_passwords_in_a_row_are_held_back"
+      ],
+      "limits": "The administrator of the whole gateway is in no team and has no key to try; the keys of the other two are tried. The statuses of a wrong current password and of a call with a key (403) are asserted as they are: no document names them. The page tells whoever mistypes the current password that they have no permission (D102).",
+      "defect": [
+        "D102"
+      ]
     },
     "api-keys/list_filter_search": {
       "status": "proven",
@@ -721,16 +767,24 @@
       "defect": []
     },
     "api-reference/admin_and_data_plane_documents": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "every_operation_of_both_documents_is_listed_and_the_documents_are_those_of_the_gateway"
+      ],
+      "limits": "Both documents are compared with those the running gateway answers with. An operation without a summary is only proven to be named, not by which words.",
       "defect": []
     },
     "transform-request/preview_transformed_request_with_redacted_credentials": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_preview_is_what_the_provider_is_sent_and_sends_and_costs_nothing",
+        "a_request_that_cannot_be_read_or_served_and_a_stranger_of_the_team_are_refused",
+        "app::inference::utils::utils_transform_request_is_refused_without_the_transform_debug_capability"
+      ],
+      "limits": "Against stand-ins for an OpenAI provider, an Anthropic one and one that takes no chat, on a gateway that has the preview switched on: by default it is off for everybody (D25), and that refusal is proven below the page. The preview has no address and no headers to show. What it shows is the request before the provider's own conversion (D104): an OpenAI provider is sent max_completion_tokens where it says max_tokens, and an Anthropic one a messages request where it says a chat; only across a bridge is the body the one that is sent.",
+      "defect": [
+        "D104"
+      ]
     },
     "home/overview_cards": {
       "status": "unproven",
@@ -1213,16 +1267,25 @@
       "defect": []
     },
     "telemetry/not_applicable_notice": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "everyone_is_told_that_none_is_sent_and_nothing_is_asked_for"
+      ],
+      "limits": "A notice and nothing else: it is the same for three roles, no menu names it and it asks the gateway for nothing.",
       "defect": []
     },
     "ui-theme/theme_color_logo_favicon": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_colors_the_logo_and_the_icon_are_kept_and_shown_to_everybody",
+        "a_drawing_a_large_picture_an_unknown_scheme_and_an_old_version_change_nothing",
+        "who_may_only_read_it_changes_nothing_and_the_rest_do_not_see_it"
+      ],
+      "limits": "Pictures in PNG, one gateway and one browser. That a tab shows the icon is taken from the link in the document. A logo or an icon cannot be taken away again (D84), so the gateway keeps those of the case. A color scheme that is not known is refused with 422, and the design says 400 (D103).",
+      "defect": [
+        "D84",
+        "D103"
+      ]
     },
     "playground/chat_compare_agent_builder_compliance_systemone": {
       "status": "unproven",
