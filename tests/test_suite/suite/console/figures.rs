@@ -1317,6 +1317,8 @@ pub(super) fn configured(fx: &Fixture) -> toml::Table {
     let dist = console_dir().join("dist");
     let loopback = toml::Value::Array(vec![text("127.0.0.0/8")]);
     let tools = toml::Value::Array(vec![text("127.0.0.1")]);
+    // The console calls tools from a page of the gateway itself, and an empty list admits no page.
+    let console = toml::Value::Array(vec![text(&format!("http://{own}"))]);
     // One run reads and writes more than a caller may in a minute, and the imported months stay
     // however long ago they are.
     for (path, value) in [
@@ -1330,6 +1332,7 @@ pub(super) fn configured(fx: &Fixture) -> toml::Table {
         ("admin.rate_limit.write_per_min", 100_000.into()),
         ("http.egress.allow_private_cidrs", loopback),
         ("mcp.allowed_hosts", tools),
+        ("mcp.allowed_origins", console),
         ("billing.retention.spend_events", text("1200 months")),
     ] {
         set(&mut config, path, value);

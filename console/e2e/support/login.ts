@@ -40,3 +40,9 @@ export async function signIn(page: Page, who: Credentials): Promise<void> {
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(accountButton(page)).toBeVisible();
 }
+
+/** Signs `who` in on `page`, whoever was before. */
+export async function become(page: Page, who: Credentials): Promise<void> {
+  await page.context().clearCookies();
+  await signIn(page, who);
+}

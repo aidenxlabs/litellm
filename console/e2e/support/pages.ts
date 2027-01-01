@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs';
 
 import { expect, test } from '@playwright/test';
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
 
 import { placeOf } from '../../src/test/places';
+import { lacking } from './desk';
+import type { Reply } from './desk';
 import { consoleUrl, seed } from './gateway';
 import type { Credentials } from './gateway';
-import { accountButton, openMenu, signIn } from './login';
+import { accountButton, become, openMenu, signIn } from './login';
 
 /** One page of `console/pages.json`, the registry the console itself is built from. */
 export interface PageEntry {
@@ -157,6 +159,47 @@ export async function openCreate(section: Locator, key = 'create'): Promise<Loca
   return section.getByRole('group', { name, exact: true });
 }
 
+/** One of the panels of `section`, by the key of its title. */
+export const blockOf = (section: Locator, key: string): Locator =>
+  section.getByRole('region', { name: text(`blocks.${key}`), exact: true });
+
+/** The form in `place` that `action` sends. */
+export const formOf = (place: Locator, action: string): Locator =>
+  place.getByRole('form', { name: text(`actions.${action}`), exact: true });
+
+export const fieldOf = (place: Locator, name: string): Locator =>
+  place.getByLabel(text(`fields.${name}`), { exact: true });
+
+export const press = (place: Locator, action: string): Promise<void> =>
+  place.getByRole('button', { name: text(`actions.${action}`), exact: true }).click();
+
+/** The form says that what it sent was kept. */
+export const saved = (form: Locator): Promise<void> =>
+  expect(form.getByRole('status').filter({ hasText: text('kit.saved') })).toBeVisible();
+
+export interface Written {
+  readonly sent: unknown;
+  readonly status: number;
+  readonly body: Reply['body'];
+}
+
+/** What `asks` has the page write to `path`, and what the gateway said to it. */
+export async function wrote(page: Page, path: string, asks: () => Promise<unknown>): Promise<Written> {
+  const [reply] = await Promise.all([
+    page.waitForResponse((one) => one.request().method() !== 'GET' && new URL(one.url()).pathname === path),
+    asks(),
+  ]);
+  const said = reply.status() === 204 ? '' : await reply.text();
+  return { sent: reply.request().postDataJSON(), status: reply.status(), body: said === '' ? null : JSON.parse(said) };
+}
+
+/** The ids of the rows that are on the page of the list in `place`, in their order. */
+export const idsIn = (place: Locator): Promise<string[]> =>
+  place
+    .getByRole('table')
+    .getByRole('button', { name: new RegExp(`^${text('actions.details')} `) })
+    .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')?.split(' ').at(-1) ?? ''));
+
 /** Chooses `value` as the `label` whose parts `section` shows: it shows none before that. */
 export async function choose(section: Locator, label: string, value: string): Promise<void> {
   const chooser = section.getByRole('form', { name: text('kit.chooser'), exact: true });
@@ -167,13 +210,6 @@ export async function choose(section: Locator, label: string, value: string): Pr
 export const rowButton = (section: Locator, words: string, id: string): Locator =>
   section.getByRole('button', { name: new RegExp(`^${words} (.* )?${id}$`) });
 
-/** The ids of the rows of the list in `section`, in their order. */
-const rowIds = (section: Locator): Promise<string[]> =>
-  section
-    .getByRole('table')
-    .getByRole('button', { name: new RegExp(`^${text('actions.details')} `) })
-    .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')?.split(' ').at(-1) ?? ''));
-
 /** Turns the pages of the list in `section` until the one row `id` is on: a list starts with its oldest. */
 export async function turnToRow(section: Locator, id: string): Promise<void> {
   const row = rowButton(section, text('actions.details'), id).first();
@@ -181,11 +217,11 @@ export async function turnToRow(section: Locator, id: string): Promise<void> {
   for (;;) {
     await expect(row.or(next).first()).toBeVisible();
     if (await row.isVisible()) return;
-    const before = await rowIds(section);
+    const before = await idsIn(section);
     await next.click();
     await expect
       .poll(async () => {
-        const ids = await rowIds(section);
+        const ids = await idsIn(section);
         return ids.length > 0 && ids.join() !== before.join();
       })
       .toBe(true);
@@ -199,6 +235,23 @@ export async function openRow(section: Locator, id: string): Promise<Locator> {
   // A request is named by its time.
   const request = text('logs.request_at').replace('{{time}}', '');
   return section.getByRole('group', { name: new RegExp(`^(${text('actions.details')}: |${request})`) });
+}
+
+/** Opens the details of row `id` of the list in `section`, and waits until they are read; their panel. Until then
+ * it has the name of the row and none of its forms, so only after that is a form that is not there known to be absent. */
+export async function openedRow(section: Locator, id: string): Promise<Locator> {
+  const panel = await openRow(section, id);
+  await expect(panel.getByRole('definition').first()).toBeVisible();
+  return panel;
+}
+
+/** Has `asks` load a page anew, and waits until it shows what the gateway tells everybody of itself: the title and
+ * the form of the page to sign in on are there before that, a banner, a logo and the providers are not. */
+export async function configRead(page: Page, asks: () => Promise<unknown>): Promise<void> {
+  const answered = page.waitForResponse((reply) => new URL(reply.url()).pathname === '/ui/v1/config' && reply.ok());
+  await asks();
+  await (await answered).finished();
+  await page.waitForLoadState('networkidle');
 }
 
 /** The entry of action `key` in the menu of row `id`, opened. */
@@ -264,7 +317,7 @@ export async function everyRow(section: Locator, path: string, asks: () => Promi
     await press();
     const { items } = (await (await answered).json()) as { items: { id: string }[] };
     const ids = items.map(({ id }) => id);
-    await expect.poll(() => rowIds(section)).toEqual(ids);
+    await expect.poll(() => idsIn(section)).toEqual(ids);
     return ids;
   };
   // The list as it was opened has been answered: what is waited for is what `asks` brings.
@@ -402,4 +455,91 @@ export function definePageBatch(batch: string): void {
     const caller = await callerOf(page);
     for (const entry of entries) await expectOutcome(page, entry, caller);
   });
+}
+
+/** Nobody changed what was refused here: the reason that is shown has to be another one. */
+export async function saysWhy(place: Locator): Promise<void> {
+  await expect(place.getByRole('alert').first()).toBeVisible();
+  await lacking('D55', /Received: +[1-9]/, () =>
+    expect(place.getByRole('alert').filter({ hasText: text('shell.conflict') })).toHaveCount(0, { timeout: 3_000 }),
+  );
+}
+
+/** What the list in `place` has of row `id`, by the heads of its columns. */
+export async function saysOf(place: Locator, id: string): Promise<Record<string, string>> {
+  await turnToRow(place, id);
+  const cells = await tableFigures(place.getByRole('table'), []);
+  return Object.fromEntries(cells.filter(({ row: at }) => at[0] === id).map(({ column, value }) => [column, value]));
+}
+
+/** Section `fn` of page `id`, opened afresh. */
+export async function openFresh(page: Page, id: string, fn: string): Promise<Locator> {
+  await page.goto(consoleUrl(`/${id}`));
+  return openSection(page, id, fn);
+}
+
+/** Every request to `path` the page sends while `does` runs. */
+export async function sentTo(page: Page, path: string, does: () => Promise<unknown>): Promise<string[]> {
+  const sent: string[] = [];
+  const note = (request: Request) => {
+    if (new URL(request.url()).pathname === path) sent.push(`${request.method()} ${request.url()}`);
+  };
+  page.on('request', note);
+  await does();
+  page.off('request', note);
+  return sent;
+}
+
+/** What the page reads from `path` with `query` once `asks` is done; `undefined` is what it does not ask for. */
+export async function asked(
+  page: Page,
+  path: string,
+  query: Readonly<Record<string, string | undefined>>,
+  asks: () => Promise<unknown>,
+): Promise<{ query: Record<string, string>; status: number; body: Reply['body'] }> {
+  const answered = page.waitForResponse((reply) => {
+    const url = new URL(reply.url());
+    return (
+      reply.request().method() === 'GET' &&
+      url.pathname === path &&
+      Object.entries(query).every(([name, value]) => (url.searchParams.get(name) ?? undefined) === value)
+    );
+  });
+  await asks();
+  const reply = await answered;
+  return { query: Object.fromEntries(new URL(reply.url()).searchParams), status: reply.status(), body: await reply.json() };
+}
+
+/** Sets the time range of the list in `place`. */
+export async function dates(place: Locator, from: string, to: string): Promise<void> {
+  await place.getByLabel(text('kit.window'), { exact: true }).selectOption('dates');
+  await fieldOf(place, 'from').fill(from);
+  await fieldOf(place, 'to').fill(to);
+  await press(place, 'apply_window');
+}
+
+/** The cells under `column` of `table`, row by row. */
+export const under = async (table: Locator, column: string): Promise<string[]> =>
+  (await tableFigures(table, [])).filter((cell) => cell.column === column).map(({ value }) => value);
+
+/** The line of `id` in the list in `section`. */
+export const lineOf = (section: Locator, id: string): Locator =>
+  section
+    .getByRole('row')
+    .filter({ has: section.page().getByRole('button', { name: new RegExp(`^${text('actions.details')} (.* )?${id}$`) }) });
+
+/** The page `id` is in the menu of `reader`, and of none of `others`, who find nothing at its address. */
+export async function shutTo(page: Page, id: string, reader: Credentials, ...others: readonly Credentials[]): Promise<void> {
+  const entryOf = async (who: Credentials): Promise<Locator> => {
+    await become(page, who);
+    const menu = await openMenu(page);
+    await expect(menu.getByRole('link').first()).toBeVisible();
+    return menu.getByRole('link', { name: text(`nav.${id}`), exact: true });
+  };
+  await expect(await entryOf(reader)).toBeVisible();
+  for (const who of others) {
+    await expect(await entryOf(who), who.email).toHaveCount(0);
+    await page.goto(consoleUrl(`/${id}`));
+    await expect(page.getByRole('alert').filter({ hasText: text('shell.forbidden') }), who.email).toBeVisible();
+  }
 }

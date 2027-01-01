@@ -4,13 +4,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use litellm_test_suite::console::{ensure_browser_ready, run_playwright};
+use litellm_test_suite::recording_server::{RecordingServer, Reply};
+use litellm_test_suite::server::ServerProcess;
+use serde_json::{Value, json};
 
 use super::desk::Desk;
 use super::e2e::build_console;
 use super::figures::{Claim, Status, configured, proof, wanting};
 use super::gateway_seed::seed_functions;
+use crate::server::p6_wiring::MASTER;
 use crate::server::{Fixture, STARTUP, set};
 
 /// The pages each spec file `functions-<name>.spec.ts` works.
@@ -135,36 +140,75 @@ fn apart(claims: &Claims, ran: &Ran) -> Vec<String> {
     said
 }
 
-/// Works the pages of `batch` with a gateway of its own, whose settings `more` adds to.
-async fn prove(test: &str, batch: &str, more: &[(&str, toml::Value)]) {
-    if !ensure_browser_ready(test).unwrap() {
-        return;
-    }
+/// A path in the configuration of the gateway, and what is there.
+type Setting = (&'static str, toml::Value);
+
+/// The stand-ins that the settings of a batch point at: they are up before its gateway is.
+#[derive(Default)]
+struct Ahead {
+    /// Where the gateway reads its prices.
+    prices: Option<RecordingServer>,
+    /// What the console may frame.
+    plugin: Option<RecordingServer>,
+}
+
+/// A gateway of its own for `test`, whose settings `more` adds to.
+async fn opened(fx: &Fixture, test: &str, more: &[Setting]) -> Arc<ServerProcess> {
     build_console();
-    let fx = Fixture::new(test);
-    let mut config = configured(&fx);
+    let mut config = configured(fx);
+    // Nothing outside this machine is read.
+    set(&mut config, "public_catalog.offline", true.into());
     for (path, value) in more {
         set(&mut config, path, value.clone());
     }
     let server = Arc::new(fx.spawn(test, &config, &[]));
     server.wait_ready(STARTUP).await.unwrap();
-    let mut seed = seed_functions(&fx, &server).await;
-    let desk = Desk::open(&fx.db.url(), Arc::clone(&server)).await;
+    server
+}
+
+/// What ran of the spec file `functions-<name>.spec.ts`, all of which has to pass. It is handed
+/// `seed` and the address of `desk`.
+async fn worked(desk: &Desk, mut seed: Value, name: &str) -> Ran {
     seed["desk"] = desk.url().into();
     let seed = seed.to_string();
-    let file = format!("functions-{batch}.spec.ts");
+    let file = format!("functions-{name}.spec.ts");
     let run = move || run_playwright(&file, &[("LITELLM_CONSOLE_SEED", seed.as_str())]).unwrap();
     let report = tokio::task::spawn_blocking(run).await.unwrap();
     assert_eq!(report.failed, 0, "{}", report.failures.join("\n\n"));
     assert_eq!(report.skipped, 0);
     let mut lacking = desk.lacking();
     let names = report.names.into_iter();
-    let ran: Ran = names
+    names
         .map(|name| {
             let found = lacking.remove(&name).unwrap_or_default();
             (name, found)
         })
-        .collect();
+        .collect()
+}
+
+/// Works the pages of `batch`, with the settings that `more` makes and the stand-ins of `ahead`.
+async fn prove(test: &str, batch: &str, more: impl FnOnce(&Fixture) -> Vec<Setting>, ahead: Ahead) {
+    if !ensure_browser_ready(test).unwrap() {
+        return;
+    }
+    let fx = Fixture::new(test);
+    let server = opened(&fx, test, &more(&fx)).await;
+    let mut seed = seed_functions(&fx, &server).await;
+    let desk = Desk::open(&fx.db.url(), server).await;
+    if let Some(plugin) = ahead.plugin {
+        seed["plugin"] = desk.hand_over(plugin);
+    }
+    if let Some(prices) = ahead.prices {
+        // The gateway reads them once when it starts; what a case has it answer is for the case.
+        let asked = async {
+            while prices.requests().is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(STARTUP, asked).await.unwrap();
+        seed["catalog_source"] = desk.hand_over(prices);
+    }
+    let ran = worked(&desk, seed, batch).await;
     let said = apart(&claims_of(&proof().functions, pages_of(batch)), &ran);
     assert_eq!(said, Vec::<String>::new());
 }
@@ -176,14 +220,111 @@ macro_rules! batches {
         #[tokio::test(flavor = "multi_thread")]
         async fn $case() {
             let _heavy = litellm_test_suite::pg::heavy_slot();
-            let more = [$(($path, toml::Value::from($value))),*];
-            prove(&litellm_test_suite::test_id!(), $batch, &more).await;
+            let more = |_: &Fixture| vec![$(($path, toml::Value::from($value))),*];
+            prove(&litellm_test_suite::test_id!(), $batch, more, Ahead::default()).await;
         }
     )+};
 }
 
 batches! {
+    sign_in "sign-in" ["inference.capabilities" = vec!["transform_debug"]];
+    chat "chat" [];
     keys "keys" ["keys.rotation_grace" = "20s"];
+    tenants "tenants" [];
+    usage "usage" [];
+    logging "logging" [];
+    guardrails "guardrails" ["prompts.sync_interval" = "30s"];
+    tools "tools" [
+        "mcp.health_check_interval" = "30s",
+        "mcp.public_registry.enabled" = true,
+        "system.egress_ips" = vec!["203.0.113.7", "203.0.113.8"]
+    ];
+    agents "agents" ["public_catalog.rate_limit_window" = "10s"];
+}
+
+/// The gateway signs tokens of its own, without which it answers no sign-in that comes back to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn connect() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let more = |fx: &Fixture| {
+        vec![
+            ("mcp.public_registry.enabled", true.into()),
+            ("oauth.signing_keys", fx.oauth_signing_keys("connect")),
+            ("public_catalog.rate_limit_window", "10s".into()),
+        ]
+    };
+    let test = litellm_test_suite::test_id!();
+    prove(&test, "connect", more, Ahead::default()).await;
+}
+
+/// The console may frame a stand-in, and a case says which address it calls from. The secret backend
+/// is one that is asked nothing, for it names no reference to test it with.
+#[tokio::test(flavor = "multi_thread")]
+async fn admin_panel() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let plugin = RecordingServer::start().await.unwrap();
+    let origin = plugin.base_url();
+    let more = move |_: &Fixture| {
+        vec![
+            ("console.frame_origins", vec![origin].into()),
+            ("search.interception", true.into()),
+            ("secrets.aws.region", "us-east-1".into()),
+            ("server.trusted_proxies.cidrs", vec!["127.0.0.0/8"].into()),
+        ]
+    };
+    let ahead = Ahead {
+        plugin: Some(plugin),
+        ..Ahead::default()
+    };
+    prove(&litellm_test_suite::test_id!(), "admin-panel", more, ahead).await;
+}
+
+/// The price catalog comes from a stand-in, which has none until a case gives it one.
+#[tokio::test(flavor = "multi_thread")]
+async fn models() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let prices = RecordingServer::start().await.unwrap();
+    prices.queue(Reply {
+        status: 404,
+        ..Reply::bytes("text/plain", b"")
+    });
+    let url = prices.base_url();
+    let more = move |_: &Fixture| {
+        vec![
+            // Room for a few answers: a flush clears Redis only, so a case has to push them out.
+            ("cache.l1_capacity_bytes", 1_048_576.into()),
+            ("catalog.refresh_enabled", true.into()),
+            ("catalog.refresh_url", url.into()),
+            ("catalog.refresh_interval", "30days".into()),
+            ("catalog.allow_private_cidrs", vec!["127.0.0.0/8"].into()),
+        ]
+    };
+    let ahead = Ahead {
+        prices: Some(prices),
+        ..Ahead::default()
+    };
+    prove(&litellm_test_suite::test_id!(), "models", more, ahead).await;
+}
+
+/// Nothing is seeded: the gateway has no administrator yet, and the page makes the first one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_administrator_is_made_on_the_page() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let test = litellm_test_suite::test_id!();
+    if !ensure_browser_ready(&test).unwrap() {
+        return;
+    }
+    let fx = Fixture::new(&test);
+    let server = opened(&fx, &test, &[]).await;
+    let seed = json!({"base_url": server.base_url(), "master_key": MASTER});
+    let desk = Desk::open(&fx.db.url(), server).await;
+    let ran = worked(&desk, seed, "first-administrator").await;
+    let what = [
+        "a_refused_attempt_makes_nobody",
+        "the_first_administrator_is_made_once",
+    ];
+    let due = what.map(|what| (format!("login/bootstrap_wizard {what}"), BTreeSet::new()));
+    assert_eq!(ran, Ran::from(due));
 }
 
 fn claim(status: Status, tests: &[&str], defect: &[&str]) -> Claim<String> {

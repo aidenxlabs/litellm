@@ -98,8 +98,19 @@ export function ulid(id: string): string {
   return digits;
 }
 
+/** The ids of `some` rows as the management API writes them, in order. */
+export const idsOf = (some: readonly Row[]): string[] => some.map((one) => ulid(String(one['id']))).sort();
+
+export const keyRow = (id: string): Promise<Row> => row('api_keys', { id: uuid(id) });
+
+/** What of a row a write may change without having been asked to. */
+export const steady = ({ version: _version, updated_at: _updated, ...rest }: Row): Row => rest;
+
 /** Waits until the gateway goes by everything that has been changed so far. */
 export const settled = (): Promise<void> => tell('/settled', {});
+
+/** How many keys Redis says that it holds. */
+export const redisKeys = (): Promise<number> => tell('/redis-keys', {});
 
 /** What a service of somebody else answers: a document, the events of a stream or plain text. */
 export interface Answer {
@@ -156,14 +167,10 @@ export async function toolServer(authorization?: string): Promise<Pick<StandIn, 
   return { url, asked: () => askedOf(id) };
 }
 
-export async function mailServer(): Promise<{ port: number; ca: string; mails: () => Promise<Mail[]> }> {
-  const { id, port = 0, ca_pem: ca = '' } = await tell<Place>('/stand-ins', { kind: 'mail' });
-  return { port, ca, mails: () => askedOf(id) };
-}
-
-export async function objectStore(): Promise<Pick<StandIn, 'url' | 'asked'>> {
-  const { id, url } = await tell<Place>('/stand-ins', { kind: 'objects' });
-  return { url, asked: () => askedOf(id) };
+export async function mailServer(): Promise<{ host: string; port: number; ca: string; mails: () => Promise<Mail[]> }> {
+  const { id, url, port = 0, ca_pem: ca = '' } = await tell<Place>('/stand-ins', { kind: 'mail' });
+  const [host = ''] = url.split(':');
+  return { host, port, ca, mails: () => askedOf(id) };
 }
 
 /** Gives a membership a budget of its own, which nothing in the management API does. */
@@ -334,4 +341,82 @@ export async function makeKey(
     body: { team_id: people().org_admin.team_id, name, scopes: ['inference'], ...more },
   });
   return { id: made.key_id, secret: made.secret };
+}
+
+/** The day `days` from now, as the gateway counts them. */
+export const dayIn = (days: number): string => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+export const instantIn = (days: number): string => encodeURIComponent(new Date(Date.now() + days * 86_400_000).toISOString());
+
+/** The moment `days` from now, as a field of the clock of the reader takes it. */
+export function momentIn(days: number): string {
+  const at = new Date(Date.now() + days * 86_400_000);
+  return new Date(at.getTime() - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+export const isPast = (at: unknown): boolean => typeof at === 'string' && Date.parse(at) <= Date.now();
+
+/** What the filter of the states of keys in the management API has, on the rows of the database. */
+export const KEY_STATES: Readonly<Record<string, (key: Row) => boolean>> = {
+  active: (key) => key['state'] === 'active' && !isPast(key['expires_at']),
+  expired: (key) => key['state'] === 'expired' || (key['state'] === 'active' && isPast(key['expires_at'])),
+  rotating: (key) => key['state'] === 'rotating',
+  blocked: (key) => key['state'] === 'blocked',
+  revoked: (key) => key['state'] === 'revoked',
+};
+
+export const isListedKey = (key: Row): boolean => key['deleted_at'] === null && key['state'] !== 'pending_claim';
+
+/** Refuses what is said with `word` in it, once it is in force. */
+export const banning = (name: string, word: string, more: Row = {}): Row => ({
+  name,
+  driver: 'banned_keywords',
+  modes: ['pre_call'],
+  params: { keywords: [word] },
+  default_on: true,
+  ...more,
+});
+
+export const serverBody = (name: string, url: string, more: Row = {}): Row => ({
+  name,
+  transport: 'http',
+  url,
+  auth: { kind: 'none' },
+  visibility: 'all_keys',
+  default_cost_per_query: '0',
+  ...more,
+});
+
+/** A server of the platform at `url`, which everybody may use unless `more` says otherwise; its id. */
+export const makeServer = async (admin: APIRequestContext, name: string, url: string, more: Row = {}): Promise<string> =>
+  (await done(admin, 'POST', '/admin/v1/mcp-servers', { body: serverBody(name, url, more) })).id;
+
+/** The names of the tools `secret` may use. */
+export async function toolsOf(secret: string): Promise<string[]> {
+  const names: string[] = [];
+  for (let cursor = ''; ; ) {
+    const { status, body } = await call(secret, `/mcp-rest/tools/list${cursor === '' ? '' : `?cursor=${encodeURIComponent(cursor)}`}`);
+    expect(status, JSON.stringify(body)).toBe(200);
+    names.push(...body.tools.map(({ name }: { name: string }) => name));
+    if (typeof body.nextCursor !== 'string') return names;
+    cursor = body.nextCursor;
+  }
+}
+
+/** Waits until the tools of server `prefix` that `secret` may use are `names`. */
+export async function offers(secret: string, prefix: string, names: string[]): Promise<void> {
+  await settled();
+  await expect
+    .poll(async () => (await toolsOf(secret)).filter((name) => name.startsWith(`${prefix}-`)).sort())
+    .toEqual(names.map((name) => `${prefix}-${name}`).sort());
+}
+
+export const HUB = '/admin/v1/hub-settings';
+
+export const CLOSED_HUB: Row = { public_catalog: false, introduction: null, useful_links: [] };
+
+/** Keeps `value` for the catalog. Before it was ever written there is no version to write against. */
+export async function hubIs(admin: APIRequestContext, value: Row): Promise<void> {
+  const { status, body } = await send(admin, 'GET', HUB);
+  await done(admin, 'PUT', HUB, { ...(status === 404 ? {} : { version: body.version }), body: value });
 }

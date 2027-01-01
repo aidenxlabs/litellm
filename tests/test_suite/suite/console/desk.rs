@@ -9,14 +9,14 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use litellm_domain::ids::OrgId;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::revision::bump;
 use litellm_ports::config::ConfigScope;
-use litellm_test_suite::fake_s3::{Auth, FakeObjectStore};
+use litellm_test_suite::env::TestEnv;
 use litellm_test_suite::fake_smtp::{FakeSmtp, TlsKind};
 use litellm_test_suite::mcp_fixture::{FakeMcpConfig, FakeMcpUpstream};
 use litellm_test_suite::recording_server::{RecordingServer, Reply};
@@ -77,28 +77,14 @@ enum Wanted {
     Http { answers: Vec<Answer> },
     /// An MCP server with the tools `echo` and `whoami`.
     Tools { authorization: Option<String> },
-    /// A mail server that speaks TLS from the first byte.
+    /// A mail server that asks for TLS before it takes a message.
     Mail {},
-    /// An object store.
-    Objects {},
 }
 
 enum StandIn {
     Http(RecordingServer),
     Tools(FakeMcpUpstream),
     Mail(FakeSmtp),
-    Objects(FakeObjectStore),
-}
-
-/// Header names in lower case; of a name that comes twice the last.
-fn named(headers: &HeaderMap) -> BTreeMap<&str, String> {
-    let headers = headers.iter();
-    headers
-        .map(|(name, value)| {
-            let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            (name.as_str(), value)
-        })
-        .collect()
 }
 
 impl StandIn {
@@ -119,10 +105,7 @@ impl StandIn {
                 StandIn::Tools(FakeMcpUpstream::start(config).await.map_err(broken)?)
             }
             Wanted::Mail {} => {
-                StandIn::Mail(FakeSmtp::start(TlsKind::Implicit).await.map_err(broken)?)
-            }
-            Wanted::Objects {} => {
-                StandIn::Objects(FakeObjectStore::start(Auth::None).await.map_err(broken)?)
+                StandIn::Mail(FakeSmtp::start(TlsKind::Starttls).await.map_err(broken)?)
             }
         })
     }
@@ -133,11 +116,10 @@ impl StandIn {
             StandIn::Http(server) => json!({"url": server.base_url()}),
             StandIn::Tools(server) => json!({"url": server.url().map_err(broken)?}),
             StandIn::Mail(server) => json!({
-                "url": format!("localhost:{}", server.port()),
+                "url": format!("127.0.0.1:{}", server.port()),
                 "port": server.port(),
                 "ca_pem": server.ca_pem(),
             }),
-            StandIn::Objects(server) => json!({"url": server.endpoint()}),
         })
     }
 
@@ -169,17 +151,6 @@ impl StandIn {
                 messages
                     .map(|mail| json!({"from": mail.from, "to": mail.to, "text": mail.data}))
                     .collect()
-            }
-            StandIn::Objects(server) => {
-                let received = server.received().into_iter();
-                let told = received.map(|request| {
-                    json!({
-                        "method": request.method.as_str(), "path": request.uri,
-                        "headers": named(&request.headers),
-                        "text": String::from_utf8_lossy(&request.body),
-                    })
-                });
-                told.collect()
             }
         }
     }
@@ -230,6 +201,15 @@ impl Shared {
         let known = locked(&self.stand_ins).get(id).cloned();
         known.ok_or_else(|| unknown(&format!("stand-in {id}")))
     }
+
+    /// Keeps `made` for the cases: where it is and the id they ask about it by.
+    fn keep(&self, made: StandIn) -> Result<Value, Refused> {
+        let mut place = made.place()?;
+        let mut known = locked(&self.stand_ins);
+        place["id"] = known.len().into();
+        known.push(Arc::new(made));
+        Ok(place)
+    }
 }
 
 /// Defines `rows_of` for the tables the cases look into: every name makes a query of its own, which
@@ -260,22 +240,22 @@ macro_rules! tables {
 tables! {
     "access_group_members" "access_groups" "agent_identities" "agents" "alert_channels"
     "alert_deliveries" "alert_detector_settings" "alert_routes" "alert_silences" "api_keys"
-    "audit_log" "billing_operations" "bootstrap_state" "budget_accounts" "budget_adjustments"
-    "catalog_versions" "claude_code_plugins" "content_filter_lists" "cost_adjustments"
-    "credentials" "deployment_health_checks" "deployments" "email_event_settings" "export_runs"
-    "grants" "guardrail_configs" "guardrail_results" "identity_providers" "idp_role_mappings"
-    "integrations" "invitations" "limit_policy_templates" "managed_resources"
-    "mcp_openapi_specs" "mcp_server_health" "mcp_servers" "mcp_settings" "mcp_toolset_tools"
-    "mcp_toolsets" "mcp_user_credentials" "mcp_user_variables" "memberships" "memories"
-    "model_groups" "org_email_domains" "organizations" "passthrough_endpoints"
-    "past_memberships" "platform_settings" "plugin_consents" "plugins" "policies"
-    "policy_attachments" "price_override_versions" "projects" "prompt_sync_runs"
-    "prompt_versions" "prompts" "request_log_bodies" "request_logs" "request_rollups"
-    "router_profiles" "scim_change_guard" "scim_tokens" "search_tools" "settings"
+    "audit_log" "billing_operations" "blobs" "bootstrap_state" "budget_accounts"
+    "budget_adjustments" "catalog_versions" "claude_code_plugins" "content_filter_lists"
+    "cost_adjustments" "credentials" "deployment_health_checks" "deployments"
+    "email_event_settings" "export_runs" "grants" "guardrail_configs" "guardrail_results"
+    "identity_providers" "idp_role_mappings" "integration_cursors" "integrations" "invitations"
+    "job_runs" "limit_policy_templates" "managed_resources" "mcp_openapi_specs" "mcp_server_health"
+    "mcp_servers" "mcp_settings" "mcp_toolset_tools" "mcp_toolsets" "mcp_user_credentials"
+    "mcp_user_variables" "memberships" "memories" "model_groups" "org_email_domains"
+    "organizations" "passthrough_endpoints" "past_memberships" "platform_settings"
+    "plugin_consents" "plugins" "policies" "policy_attachments" "price_override_versions"
+    "projects" "prompt_sync_runs" "prompt_versions" "prompts" "request_log_bodies" "request_logs"
+    "request_rollups" "router_profiles" "scim_change_guard" "scim_tokens" "search_tools" "settings"
     "shadow_eval_attempts" "shadow_eval_jobs" "skills" "spend_events" "spend_exports"
-    "spend_rollups" "subscription_accounts" "tags" "teams" "tool_policies"
-    "tool_policy_overrides" "tools" "ui_assets" "ui_plugins" "user_identities"
-    "user_provider_connections" "users" "workflow_events" "workflow_messages" "workflow_runs"
+    "spend_rollups" "subscription_accounts" "tags" "teams" "tool_policies" "tool_policy_overrides"
+    "tools" "ui_assets" "ui_plugins" "user_identities" "user_provider_connections" "users"
+    "workflow_events" "workflow_messages" "workflow_runs"
 }
 
 #[derive(Debug, Deserialize)]
@@ -325,13 +305,24 @@ async fn settled(State(desk): State<Arc<Shared>>) -> Told {
     Ok(Json(Value::Null))
 }
 
+/// How many keys Redis says that it holds.
+async fn redis_keys() -> Told {
+    let env = TestEnv::get().map_err(broken)?;
+    let client = redis::Client::open(env.redis_url.as_str()).map_err(broken)?;
+    let mut conn = client
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(broken)?;
+    let held: u64 = redis::cmd("DBSIZE")
+        .query_async(&mut conn)
+        .await
+        .map_err(broken)?;
+    Ok(Json(held.into()))
+}
+
 async fn stand_in(State(desk): State<Arc<Shared>>, Json(wanted): Json<Wanted>) -> Told {
     let made = StandIn::start(wanted).await?;
-    let mut place = made.place()?;
-    let mut known = locked(&desk.stand_ins);
-    place["id"] = known.len().into();
-    known.push(Arc::new(made));
-    Ok(Json(place))
+    desk.keep(made).map(Json)
 }
 
 async fn asked(State(desk): State<Arc<Shared>>, Path(id): Path<usize>) -> Told {
@@ -350,9 +341,7 @@ async fn answers(
             }
             Ok(Json(Value::Null))
         }
-        StandIn::Tools(_) | StandIn::Mail(_) | StandIn::Objects(_) => {
-            Err(unknown(&format!("answers for stand-in {id}")))
-        }
+        StandIn::Tools(_) | StandIn::Mail(_) => Err(unknown(&format!("answers for stand-in {id}"))),
     }
 }
 
@@ -418,6 +407,7 @@ impl Desk {
         let app = Router::new()
             .route("/rows", post(rows))
             .route("/settled", post(settled))
+            .route("/redis-keys", post(redis_keys))
             .route("/stand-ins", post(stand_in))
             .route("/stand-ins/{id}/asked", post(asked))
             .route("/stand-ins/{id}/answers", post(answers))
@@ -433,6 +423,11 @@ impl Desk {
 
     pub(super) fn url(&self) -> &str {
         &self.url
+    }
+
+    /// Hands the cases a service that the gateway was told of when it started.
+    pub(super) fn hand_over(&self, service: RecordingServer) -> Value {
+        self.shared.keep(StandIn::Http(service)).unwrap()
     }
 
     /// The defects each case found to be there still, by its title.
