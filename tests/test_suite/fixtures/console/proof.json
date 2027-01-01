@@ -81,94 +81,166 @@
       ]
     },
     "chat/model_select": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "each_message_goes_to_the_model_that_is_chosen",
+        "an_administrator_of_the_platform_chats_as_a_member_of_a_team",
+        "a_team_without_a_model_is_told_so_and_sends_nothing",
+        "who_is_in_no_team_is_told_whom_to_ask"
+      ],
+      "limits": "Against stand-ins for the providers. Who is in no team is told so and gets no key; nobody but a member, the administrators above them and a platform administrator who joins is worked on the page.",
       "defect": []
     },
     "chat/multi_turn_stream": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_conversation_so_far_goes_with_each_message",
+        "another_team_starts_another_conversation",
+        "an_answer_that_fails_is_told_and_the_next_one_comes",
+        "an_answer_that_breaks_off_is_not_shown_as_a_whole_one"
+      ],
+      "limits": "Against stand-ins for the providers, which send all events of a stream at once: that the words come one by one on the page is not proven. An answer that failed stays in the conversation as an empty one (D23), and one that breaks off is shown as if it were whole (D110). The log of a request that failed does not tell the status the provider answered with (D114).",
+      "defect": [
+        "D23",
+        "D110",
+        "D114"
+      ]
     },
     "chat/mcp_attach": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_tools_of_a_server_are_offered_and_called_while_it_is_attached",
+        "a_tool_that_fails_is_a_line_and_the_conversation_goes_on",
+        "who_has_no_server_to_attach_is_told_so"
+      ],
+      "limits": "Against a tool server of the suite without credentials. A server that needs a credential of each user is worked on the pages of the servers. The gateway of the cases lists its own origin in `mcp.allowed_origins`: without that it takes no tool call of its own pages. The words for somebody in no organization cannot be met on this page: whoever is in no team is told of that first.",
       "defect": []
     },
     "chat/attachments": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "an_image_goes_with_the_one_message_it_was_chosen_for",
+        "a_model_that_takes_no_image_says_why",
+        "a_file_that_is_gone_does_not_hold_up_the_conversation"
+      ],
+      "limits": "One PNG against a stand-in for the provider. A file that is gone when it is sent leaves the page busy (D23).",
+      "defect": [
+        "D23"
+      ]
     },
     "chat/playground_key_in_memory_only": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_key_lives_an_hour_and_in_the_page_alone",
+        "a_key_is_only_for_a_team_of_whoever_is_signed_in"
+      ],
+      "limits": "The hour of the key is read from the database, not waited for. The storage of the browser, its cookies and the address of the page are searched for the key; its memory is not.",
       "defect": []
     },
     "chat-api-keys/list": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "each_state_lists_the_keys_of_the_reader_and_nobody_elses",
+        "a_row_tells_what_the_key_spent_and_its_details_are_those_of_the_key",
+        "who_has_no_key_to_read_has_no_page_and_an_empty_list"
+      ],
+      "limits": "One gateway and one browser. The spend of a key is compared with one that is counted by hand from the price of the model. The page has no filter of the states: each row is compared with the state of its key, and the filter is proven on the interface behind the page. A key of the reader in a team they have left is not listed, as the gateway tells only of the teams one is in; the page was opened by a member.",
       "defect": []
     },
     "chat-api-keys/create": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_key_of_ones_own_is_what_was_filled_in_and_calls_what_it_may",
+        "a_key_that_may_not_be_is_not_made"
+      ],
+      "limits": "Against a stand-in for the provider. Members type the names of the models. The page itself refuses a team the reader is not in, so the refusal of the gateway is proven for somebody who is taken out of the team while the page is open.",
       "defect": []
     },
     "chat-api-keys/revoke": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_revoked_key_stops_calling_and_no_other_does",
+        "nobody_revokes_the_key_of_somebody_above_or_beside_them"
+      ],
+      "limits": "Against a stand-in for the provider.",
       "defect": []
     },
     "chat-usage/my_usage": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_spend_is_that_of_the_reader_by_model_and_provider_by_day_and_month",
+        "who_is_in_no_team_or_has_no_role_is_told_so"
+      ],
+      "limits": "Against stand-ins for the providers, for spend of today: no spend of an earlier day or month can be made. Who has no role sees an error instead of being told so (D62). The code validation_failed of a range that is too long has no source and is asserted as it stands.",
+      "defect": [
+        "D62"
+      ]
     },
     "chat-usage/budget_remaining": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "what_is_left_goes_down_with_each_call_until_none_is_answered",
+        "who_has_no_role_is_told_so"
+      ],
+      "limits": "Against a stand-in for the provider. That a budget starts anew after its period is not waited for. Who has no role sees an error instead of being told so (D62).",
+      "defect": [
+        "D62"
+      ]
     },
     "chat-models/models_with_price_and_context": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_list_is_what_the_team_may_call_and_changes_with_it",
+        "a_team_without_models_and_one_that_refuses_are_told_apart"
+      ],
+      "limits": "Against stand-ins for the providers. The page has the names of the models only: neither the price nor the context the name of the function speaks of (D83).",
+      "defect": [
+        "D83"
+      ]
     },
     "chat-integrations/setup_instructions": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_instructions_are_there_and_lead_to_a_key_that_works"
+      ],
+      "limits": "The address and the key are used the way the instructions say with requests of the suite; the tools themselves are not started.",
+      "defect": [
+        "D215"
+      ]
     },
     "chat-integrations/one_click_key_with_integration_prefix": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_key_for_a_tool_is_named_for_it_and_does_what_was_ticked",
+        "a_key_for_a_tool_may_do_no_more_than_its_owner"
+      ],
+      "limits": "Against a stand-in for the provider; the tools themselves are not started. The name starts with `integration-` where the design has `integration:` (D115).",
+      "defect": [
+        "D115"
+      ]
     },
     "chat-logs/my_request_logs": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "every_request_of_the_reader_is_there_the_latest_first_and_no_other",
+        "a_range_no_day_of_which_has_a_request_is_empty_and_one_too_long_is_not_asked_for",
+        "a_reader_of_more_sees_only_their_own_here_and_nobody_reads_what_is_not_theirs"
+      ],
+      "limits": "Requests of today: none of an earlier day can be made, so an earlier range is proven to be empty. That a limit out of range is a 422 has no source and is asserted as it stands. Requests of a team the reader has left are not listed.",
       "defect": []
     },
     "chat-credentials/list_connections": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_credential_each_user_connects_for_themselves_can_be_made_and_is_listed",
+        "what_is_not_to_be_connected_is_refused_and_leaves_nothing",
+        "app::admin::provider_connections::only_credentials_marked_per_user_oauth_can_be_connected",
+        "app::admin::provider_connections::other_users_connections_are_hidden"
+      ],
+      "limits": "The credential that a personal connection needs cannot be made (D111), so the list is proven to be empty for everybody and no more. What comes after that (connecting an account, the state of a connection, ending it) needs the pages of the provider on the internet and is not proven here; that a connection is kept, listed and hidden from others is proven by cases of the application alone.",
+      "defect": [
+        "D111"
+      ]
     },
     "connect/pick_server": {
       "status": "unproven",
@@ -787,21 +859,32 @@
       ]
     },
     "home/overview_cards": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "each_request_adds_one_to_the_counts_of_the_last_week",
+        "each_reader_has_the_counts_of_what_they_may_read",
+        "counts_that_cannot_be_read_are_said_to_be_and_leave_the_rest_of_the_page"
+      ],
+      "limits": "Requests of today: none from before the last week can be made, so that they are left out is not proven. The 503 of counts that cannot be read is an answer replaced in the browser: that the gateway gives it is not proven. The code validation_failed of a range that is too long has no source and is asserted as it stands.",
+      "defect": [
+        "D216"
+      ]
     },
     "home/recent_requests": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_last_ten_requests_are_there_and_the_one_just_sent_is_the_first",
+        "each_reader_has_the_last_requests_of_what_they_may_read"
+      ],
+      "limits": "Against stand-ins for the providers, with requests of today. Requests of a team the reader has left are not listed.",
       "defect": []
     },
     "home/bundled_release_notes_without_network": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_notes_of_the_build_are_there_without_asking_for_anything"
+      ],
+      "limits": "The build has no release notes yet, so the page is proven to say that there are none, and to ask nobody for them.",
       "defect": []
     },
     "usage/cost_models_keys_users_mcp_endpoints_errors_tabs": {
@@ -949,16 +1032,28 @@
       "defect": []
     },
     "lens/basic_trace_browser_by_trace_id_and_session": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_trace_and_a_session_have_their_requests_page_by_page_and_no_others",
+        "a_request_of_a_trace_tells_its_operation_its_cost_and_what_judged_it",
+        "http_identity::admin_request_logs::a_session_lists_the_last_seven_days_unless_a_window_is_given",
+        "http_identity::admin_request_logs::get_includes_operations_spend_events_guardrail_decisions_and_trace_link"
+      ],
+      "limits": "Requests of today: that a session lists the last seven days unless a window is given is proven by a case of the interface alone; that the page does not say so is D52.",
+      "defect": [
+        "D52"
+      ]
     },
     "lens/jump_to_own_otel_backend_via_template": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_template_makes_the_links_to_traces_until_it_is_taken_away",
+        "a_template_that_makes_no_link_and_one_of_an_older_version_are_not_kept"
+      ],
+      "limits": "The link is compared with the template; what it leads to is answered in the browser, no backend is opened. The details of a request have no link (D112). That the page refuses to open a template that is not safe is not proven here: the gateway keeps no such template. The 422 of such a template has no source and is asserted as it stands.",
+      "defect": [
+        "D112"
+      ]
     },
     "logging-and-alerts/callback_instances_crud_and_test": {
       "status": "unproven",
@@ -1207,10 +1302,18 @@
       "defect": []
     },
     "memory/list_edit_delete_by_user_and_team": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_list_has_the_memories_of_whom_it_is_narrowed_to_and_no_values",
+        "a_memory_that_is_changed_or_deleted_is_so_for_who_recalls_it",
+        "a_change_that_may_not_be_leaves_the_memory_as_it_was",
+        "app::platform::admin_resources::an_oversized_value_is_refused_and_a_deleted_row_is_gone",
+        "app::platform::admin_resources::team_roles_and_members_are_refused_the_administrators_view"
+      ],
+      "limits": "One gateway. A memory above one MiB is refused with the wrong code, and one of just under that cannot be saved on the page although the data plane keeps it (D113). The code invalid_request of a change without anything in it has no source and is asserted as it stands.",
+      "defect": [
+        "D113"
+      ]
     },
     "skills/plugin_marketplace_register_toggle_delete": {
       "status": "unproven",
@@ -1225,10 +1328,20 @@
       "defect": []
     },
     "workflows/runs_list_detail_events_messages": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_run_is_followed_from_its_start_to_its_end",
+        "the_events_and_the_messages_of_one_run_are_there_in_their_order",
+        "each_reader_has_the_runs_of_what_they_may_read",
+        "the_runs_and_events_beyond_the_first_page_can_be_reached",
+        "http_identity::admin_workflows_compliance::a_member_reads_only_its_own_runs_and_a_viewer_or_a_roleless_user_none",
+        "api_http::workflows_routes::runs_events_and_messages_round_trip_over_http"
+      ],
+      "limits": "The runs are recorded through the data plane, as a tool would. Only administrators and service accounts record runs, so that a member reads a run of their own is proven by a case of the interface alone. More than 50 runs cannot be reached (D82), and who may not read is shown an error (D60). The code invalid_request of a limit out of range has no source for these lists and is asserted as it stands.",
+      "defect": [
+        "D60",
+        "D82"
+      ]
     },
     "search-tools/crud": {
       "status": "unproven",
@@ -1288,22 +1401,48 @@
       ]
     },
     "playground/chat_compare_agent_builder_compliance_systemone": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "each_conversation_goes_to_its_own_model_and_knows_nothing_of_the_other",
+        "decisions_are_those_of_the_model_and_the_checks_go_by_what_they_are_told",
+        "an_agent_answers_from_when_it_is_built_until_it_is_switched_off_or_deleted",
+        "an_agent_that_may_not_be_is_refused_and_a_member_builds_only_their_own",
+        "api_http::decisions::every_path_serves_its_endpoint_and_answers_in_the_callers_format",
+        "api_http::compliance_routes::both_checks_answer_any_key_with_the_rules_of_the_reference"
+      ],
+      "limits": "Against stand-ins for the providers and a tool server of the suite; the model that decides has a price of its own. The gateway as it runs answers a 500 to every decision (D116), so that a decision is that of the model and is paid for is proven by cases of the interface alone. A name that is taken is told as a change of somebody else (D55). Without a source and asserted as they stand: the code invalid_request of an agent without a model, and the 400 of a check without a request id.",
+      "defect": [
+        "D55",
+        "D116"
+      ]
     },
     "playground/endpoint_matrix_chat_responses_messages_images_audio_embeddings_realtime": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "each_endpoint_reaches_its_provider_and_is_paid_for_at_its_price",
+        "a_request_that_goes_wrong_is_told_and_no_answer_is_paid_for",
+        "a_realtime_session_is_opened_and_closed_and_its_key_is_not_in_the_address",
+        "api_http::realtime_routes::websocket_accepts_the_key_in_the_sdk_subprotocol_on_every_route",
+        "api_http::realtime_routes::a_realtime_session_is_recorded_with_the_cost_of_all_its_turns"
+      ],
+      "limits": "Against stand-ins for the providers. No stand-in speaks WebSocket, so the page is proven to connect, to send and to be told of the end of a session, but not to show an event of the provider; what goes through a session and what it costs is proven by cases of the interface alone. The log files pictures and speech under other, asserted as it stands. What the page says of a request that goes wrong is compared with the gateway's own answer, whatever its code. The picture has a price of its own by the picture: one that the catalog prices by the token is refused (D117). The log of a request that failed does not tell the status the provider answered with (D114).",
+      "defect": [
+        "D114",
+        "D117"
+      ]
     },
     "playground/attach_mcp_vector_guardrail_policy": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_server_that_is_attached_is_there_for_both_conversations_until_it_is_taken_away",
+        "the_stores_a_reader_may_see_are_listed_and_a_search_finds_what_the_provider_finds",
+        "a_guardrail_and_a_pipeline_are_tried_on_a_text_and_nothing_comes_into_force",
+        "whoever_may_not_search_or_try_is_offered_neither"
+      ],
+      "limits": "Against stand-ins for the providers and the guardrail service. The form that searches refuses every store (D190), so what a search finds is proven through the route behind it. A store that is not there or not theirs is a 403 there by line 3303 of the design, a 404 only for a key (line 4266). Without a source and asserted as they stand: the code invalid_request of a search without words, of a pipeline that is none and of a trial without an organization.",
+      "defect": [
+        "D190"
+      ]
     }
   },
   "figures": {
