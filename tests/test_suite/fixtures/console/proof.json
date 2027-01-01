@@ -1846,81 +1846,154 @@
       ]
     },
     "mcp-servers/server_crud_import_discover_openapi": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_server_made_on_the_page_answers_keys_until_it_is_deleted",
+        "clearing_the_static_headers_asks_first_and_nothing_else_changes",
+        "what_somebody_else_saved_meanwhile_is_not_overwritten",
+        "what_is_no_server_is_refused_and_nothing_is_made",
+        "servers_are_imported_all_of_them_or_none",
+        "a_specification_is_read_from_its_address_refreshed_and_its_tools_listed",
+        "the_catalog_shows_what_the_gateway_knows_narrowed_by_words_and_category",
+        "the_list_is_whole_page_after_page_and_narrowed_by_organization",
+        "who_may_not_write_changes_nothing_and_sees_no_more_than_theirs"
+      ],
+      "limits": "Against stand-ins for the tool servers and the source of a specification. The form has no field for a credential, so a server whose auth needs one cannot be made here, and the sign-in to a draft needs the id of a draft no page makes. Static headers are proven in the database, not at the upstream; the master key is not tried.",
+      "defect": [
+        "D55",
+        "D58",
+        "D59"
+      ]
     },
     "mcp-servers/health_status": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_page_shows_what_the_last_check_of_a_server_found",
+        "a_server_that_is_gone_or_of_others_is_not_there"
+      ],
+      "limits": "The page only shows the stored result: the checks are started through the interface, and by the job of every half minute. That only the kind of a failure is told, and nothing of what the server said, is not asserted.",
       "defect": []
     },
     "mcp-servers/submissions_and_toolsets": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_submitted_server_is_offered_to_keys_from_its_approval_to_its_end",
+        "only_a_waiting_server_is_reviewed_and_only_by_who_may",
+        "a_toolset_gives_its_tools_to_the_keys_it_is_granted_to",
+        "a_toolset_holds_only_what_its_owner_sees_and_is_made_by_who_may",
+        "http_mcp::admin_servers::a_submission_missing_a_configured_required_field_is_refused_with_422_naming_it"
+      ],
+      "limits": "An organization's server may not point at this machine, so the submitted one is made of an OpenAPI document: its tools are offered after the approval and gone after the deletion, but not called. A toolset is granted through the interface, not on this page.",
+      "defect": [
+        "D44",
+        "D55",
+        "D77"
+      ]
     },
     "mcp-servers/sessions_list_terminate": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_terminated_session_is_over_and_a_new_one_works",
+        "what_names_no_session_of_theirs_ends_none",
+        "http_mcp::admin::sessions::sessions_delete_requires_a_selector_and_resolves_a_unique_prefix"
+      ],
+      "limits": "The ids of sessions are random, so two that share the eight characters shown cannot be made here: the refusal of an ambiguous prefix is proven in Rust.",
+      "defect": [
+        "D76"
+      ]
     },
     "mcp-servers/user_credentials_and_variables": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_revoked_credential_ends_the_calls_of_its_user_until_a_new_one",
+        "only_who_administers_all_of_a_user_revokes_what_the_user_stored"
+      ],
+      "limits": "Against a stand-in for the tool server, with a key the user brings. The credential is stored through the interface, and the variables of users are not on this page.",
+      "defect": [
+        "D76"
+      ]
     },
     "mcp-servers/semantic_filter_and_tool_search_settings": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_model_is_sent_the_tools_nearest_to_the_question_while_it_is_on",
+        "what_cannot_work_or_was_changed_meanwhile_is_not_saved",
+        "only_who_runs_the_platform_changes_it"
+      ],
+      "limits": "The embedding model is a stand-in that gives chosen vectors. The page has no setting of the tool search its name speaks of.",
+      "defect": [
+        "D58"
+      ]
     },
     "mcp-servers/tool_test_list_call": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_page_shows_the_tools_a_server_announces",
+        "a_server_that_cannot_be_asked_says_of_what_kind_it_is_and_no_more"
+      ],
+      "limits": "Against a stand-in for the tool server. The page lists the tools of a server and cannot call one; a stdio server is not tried.",
+      "defect": [
+        "D75"
+      ]
     },
     "mcp-servers/gateway_egress_ip": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "every_address_of_the_gateway_is_shown_to_who_connects_servers"
+      ],
+      "limits": "The addresses are those of the configuration of this run; what the gateway calls from is not measured.",
+      "defect": [
+        "D46"
+      ]
     },
     "mcp-servers/make_public": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_published_server_is_in_the_public_lists_until_it_is_taken_back",
+        "only_the_platform_publishes_only_its_own_and_only_what_it_read"
+      ],
+      "limits": "The public catalog is switched on through the interface and the configuration of this run: no page does it.",
       "defect": []
     },
     "vector-stores/register_create_edit_delete": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_deleted_store_is_gone_for_its_keys_and_its_files_with_it",
+        "stores_are_seen_and_deleted_only_by_those_over_them",
+        "app::resources::vector_stores::an_org_admin_lists_reads_and_deletes_the_stores_of_its_own_organization"
+      ],
+      "limits": "Against a stand-in for the provider. By the design (8.11.7) a store is neither registered, made nor edited on this page.",
       "defect": []
     },
     "vector-stores/rag_ingest": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_document_is_found_from_when_it_is_added_until_it_is_deleted",
+        "a_document_without_one_source_or_from_who_may_not_is_not_added"
+      ],
+      "limits": "Against a stand-in for the provider, which is told what a search finds. The form refuses every store (D190) and the route behind it refuses every document (D191), so the effect of a document is proven with one the key of the owner adds; what an administrator adds, its audit entry and who pays for it are not proven. That a document has exactly one source is a rule of the design (line 3303) and of the document of the API; the words of its refusal are in neither and are taken as they stand.",
+      "defect": [
+        "D190",
+        "D191"
+      ]
     },
     "vector-stores/retrieval_test": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_search_finds_what_a_key_finds_and_is_paid_for_by_the_owner",
+        "who_may_not_search_or_asks_nothing_is_refused_and_pays_nothing"
+      ],
+      "limits": "Against a stand-in for the provider. The form refuses every store (D190), so the results and what they cost are proven through the route behind it.",
+      "defect": [
+        "D190"
+      ]
     },
     "vector-stores/credentials_selector": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_credentials_are_listed_and_never_what_is_in_them"
+      ],
+      "limits": "The section is a list: nothing is chosen in it, and it changes no call. A credential that is gone is answered with a 404 by the interface; the page has nothing that asks for one.",
       "defect": []
     },
     "agents/registry_crud": {
@@ -2025,21 +2098,36 @@
       ]
     },
     "search-tools/crud": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_tool_made_on_the_page_is_there_for_keys_until_it_is_deleted",
+        "what_is_no_search_tool_is_refused_and_nothing_is_made",
+        "the_tools_are_shown_to_those_they_are_for_and_changed_by_who_may"
+      ],
+      "limits": "The address of a provider has to be https, which the stand-ins do not speak: a search is proven to be let through and to fail at an address where nobody listens, not to be answered. The page cannot change a tool.",
+      "defect": [
+        "D55",
+        "D80"
+      ]
     },
     "search-tools/providers_list": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "every_provider_the_gateway_serves_is_named"
+      ],
+      "limits": "The names are compared with the interface, not with the providers themselves.",
+      "defect": [
+        "D45",
+        "D192"
+      ]
     },
     "search-tools/connection_test": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_page_says_whether_a_tool_is_ready_or_what_it_lacks",
+        "a_tool_is_not_tested_at_once_again_nor_when_gone_nor_by_who_may_not"
+      ],
+      "limits": "The test never asks the provider: that a tool is ready says only that its provider, address, price and credential are there.",
       "defect": []
     },
     "model-hub-table/visibility_toggles_for_groups_agents_servers": {
