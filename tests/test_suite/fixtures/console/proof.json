@@ -1684,88 +1684,166 @@
       ]
     },
     "guardrails/instance_crud": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_guardrail_judges_the_calls_of_an_organization_that_consents",
+        "an_enforced_guardrail_stops_an_organization_that_did_not_consent",
+        "the_administrator_of_an_organization_makes_one_that_waits_for_review",
+        "everyone_lists_the_guardrails_they_may_see",
+        "what_is_refused_leaves_every_guardrail_and_consent_as_it_was"
+      ],
+      "limits": "With the driver banned_keywords, which works inside the gateway, and a stand-in for the model provider: no guardrail of a vendor is asked. The page cannot change a guardrail and does not mount one, so that neither is worked here. A name that is taken is said to be a change by somebody else (D55).",
+      "defect": [
+        "D55"
+      ]
     },
     "guardrails/provider_param_schema": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "every_driver_is_shown_as_the_gateway_lists_it",
+        "a_list_that_cannot_be_read_says_so_and_is_read_again",
+        "api_http::guardrails::driver_listing_matches_the_manifest_and_marks_p7_owned_entries"
+      ],
+      "limits": "The page lists the drivers and the data each needs, and nothing tells what each is set up with (D217). That the list is that of the manifest is proven by the Rust case. That the list cannot be read is played in the browser, for the gateway serves the page too.",
+      "defect": [
+        "D217"
+      ]
     },
     "guardrails/test_apply": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_draft_is_tried_and_nothing_is_stored",
+        "a_draft_that_cannot_run_is_refused_by_its_field"
+      ],
+      "limits": "With the driver banned_keywords, which works inside the gateway: no draft of a guardrail of a vendor is tried.",
       "defect": []
     },
     "guardrails/cel_rule_test": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_rule_judges_the_texts_it_is_tried_on",
+        "a_rule_that_costs_too_much_or_cannot_be_read_is_refused"
+      ],
+      "limits": "One program is tried on a text it blocks and on one it allows, one that costs too much and one that cannot be read; the rest of the language is not worked here. Who may try one is proven with the trial of a draft, which goes the same way.",
       "defect": []
     },
     "guardrails/blocked_words_validate": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_lists_and_what_they_hold_are_shown_to_whom_they_belong",
+        "a_list_is_checked_and_not_stored"
+      ],
+      "limits": "The page shows and checks lists but does not make or delete them: they are made by the management API here.",
       "defect": []
     },
     "guardrails/submissions_approve_reject": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_submission_judges_calls_once_it_is_approved",
+        "a_rejected_submission_judges_nothing",
+        "only_the_platform_reviews_a_submission"
+      ],
+      "limits": "With the driver banned_keywords and a stand-in for the model provider. The page still offers to approve and reject what has been reviewed (D77), and says that it was changed by somebody else (D55).",
+      "defect": [
+        "D55",
+        "D77"
+      ]
     },
     "guardrails/realtime_test": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_transcript_is_judged_by_a_draft"
+      ],
+      "limits": "Only the trial of a draft on a text is proven. That a guardrail stops a realtime session is not worked on this page and takes a realtime stand-in for the provider. Who may try one is proven with the trial of a draft, which goes the same way.",
       "defect": []
     },
     "policies/policy_versions_draft_publish_archive": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_policy_applies_while_a_version_of_it_is_in_production",
+        "a_draft_is_deleted_and_a_version_in_production_is_not",
+        "what_a_policy_may_not_be_leaves_it_as_it_was",
+        "everyone_lists_the_policies_they_may_see",
+        "http_identity::admin_policies::a_production_version_cannot_be_deleted_and_a_seed_policy_cannot_be_changed"
+      ],
+      "limits": "There is no state for an archived policy: a version is withdrawn by setting it back to published. The page cannot change the content of a draft. That a policy of the seed import cannot be changed is proven by the Rust suite alone, for the management API cannot make one. Every conflict is said to be a change by somebody else (D55).",
+      "defect": [
+        "D55"
+      ]
     },
     "policies/attachments_and_impact_estimate": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "an_attachment_applies_its_policy_to_the_models_it_names",
+        "an_estimate_counts_the_requests_it_would_apply_to",
+        "what_an_attachment_may_not_be_is_refused"
+      ],
+      "limits": "The page cannot change an attachment. An attachment is proven on real calls by the names of models only; an estimate by models and by tags. The list is compared with the database for the whole gateway and for one organization.",
       "defect": []
     },
     "policies/resolve_and_pipeline_test": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "what_is_resolved_is_what_a_call_gets",
+        "a_pipeline_is_tried_on_a_text_and_nothing_is_stored",
+        "whoever_only_reads_policies_resolves_them_and_tries_none"
+      ],
+      "limits": "With the driver banned_keywords and a stand-in for the model provider. Whoever only reads policies is offered to resolve them and is refused (D75).",
+      "defect": [
+        "D75"
+      ]
     },
     "policies/templates_enrich_suggest_test": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "every_template_is_shown_as_the_gateway_lists_it",
+        "a_template_is_enriched_by_a_model",
+        "templates_are_suggested_by_a_model_that_is_asked_to",
+        "the_guardrails_of_a_template_are_tried_on_a_text",
+        "whoever_only_reads_policies_is_offered_no_template"
+      ],
+      "limits": "A stand-in answers for the model, so that nothing is proven of how good its suggestions are. Whoever only reads policies is offered to enrich and suggest templates and is refused (D75). A model that takes no tools is said to be an unavailable service (D181).",
+      "defect": [
+        "D75",
+        "D181"
+      ]
     },
     "prompts/crud_versions_environments": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_prompt_is_made_brings_its_messages_and_is_deleted",
+        "a_prompt_of_the_platform_is_for_whom_it_is_granted_to",
+        "what_a_prompt_may_not_be_is_refused",
+        "everyone_lists_the_prompts_they_may_see"
+      ],
+      "limits": "Against a stand-in for the model provider. The page cannot add a version or an environment to a prompt that is there, so that each has one version. A prompt of the platform can be made but not granted, so that no key can use it (D180). A name that is taken is said to be a change by somebody else (D55).",
+      "defect": [
+        "D180",
+        "D55"
+      ]
     },
     "prompts/dotprompt_convert": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "what_is_converted_can_be_made_into_a_prompt",
+        "only_whoever_writes_prompts_converts_one"
+      ],
+      "limits": "Against a stand-in for the model provider. The page is for those who write prompts, but the management API converts for anybody who is signed in (D78).",
+      "defect": [
+        "D78"
+      ]
     },
     "prompts/external_source_sync_status": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_last_run_of_every_source_is_shown",
+        "a_source_is_neither_made_nor_deleted_on_the_page"
+      ],
+      "limits": "Of the kinds of sources only generic_api is worked, against a stand-in on this machine. The prompts are made by the management API, for the page cannot make one that is kept elsewhere (D42), and nothing can delete it (D43).",
+      "defect": [
+        "D42",
+        "D43"
+      ]
     },
     "mcp-servers/server_crud_import_discover_openapi": {
       "status": "unproven",
