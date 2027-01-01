@@ -996,135 +996,253 @@
       ]
     },
     "models-and-endpoints/group_and_deployment_crud_enable_disable": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_model_made_on_the_page_answers_until_it_is_disabled_or_deleted",
+        "a_deployment_is_stored_as_typed_and_one_change_leaves_the_rest",
+        "what_would_break_a_model_is_refused_and_changes_nothing",
+        "only_who_may_write_models_does_and_an_organization_only_its_own"
+      ],
+      "limits": "The provider is a stand-in on this machine. A group of the kind wildcard is only shown to be refused by the page. A model is deleted only once nobody is given it any more, so a call to it already fails before that.",
+      "defect": [
+        "D151",
+        "D155",
+        "D55",
+        "D89"
+      ]
     },
     "models-and-endpoints/credentials_without_payload_readback": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_provider_gets_what_was_typed_last_and_nobody_reads_it_back",
+        "a_credential_in_use_or_named_twice_or_empty_is_refused",
+        "nobody_else_writes_a_credential"
+      ],
+      "limits": "The provider that is sent the key is a stand-in on this machine; of the ways to authenticate only an API key is typed.",
+      "defect": [
+        "D55"
+      ]
     },
     "models-and-endpoints/health_manual_latest_history": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_check_asks_the_provider_once_and_is_shown_as_it_is_kept",
+        "who_only_reads_may_not_check_and_what_is_gone_is_not_checked"
+      ],
+      "limits": "The provider is a stand-in on this machine. The checks are the ones asked for by hand, not those the gateway makes at intervals.",
+      "defect": [
+        "D150"
+      ]
     },
     "models-and-endpoints/test_connection": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_stored_and_a_drafted_address_are_asked_once_and_nothing_is_kept",
+        "an_address_that_may_not_or_cannot_be_asked_is_named",
+        "who_may_not_write_models_has_no_address_asked"
+      ],
+      "limits": "The provider is a stand-in on this machine. No real provider is connected to.",
+      "defect": [
+        "D40",
+        "D56"
+      ]
     },
     "models-and-endpoints/catalog_source_and_reload": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_catalog_that_is_fetched_prices_the_next_request_and_a_failure_changes_nothing",
+        "app::admin::catalog_admin::refresh_failure_keeps_the_active_version"
+      ],
+      "limits": "The source of the catalog is a stand-in on this machine. The gateway of the page has a source, so that one without any refuses the refresh is shown in Rust only. Who may not refresh the catalog, and is not offered it, is shown with the versions of it (`cost-tracking/catalog_versions_activate_rollback`).",
       "defect": []
     },
     "models-and-endpoints/per_group_routing_policy_and_fallbacks": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "what_stands_in_for_a_model_answers_until_it_is_taken_off",
+        "each_chain_is_for_the_error_it_names",
+        "a_request_is_tried_again_as_often_as_the_policy_says",
+        "the_strategy_chooses_the_deployment",
+        "a_chain_that_leads_nowhere_is_refused_and_a_late_one_is_kept_as_typed",
+        "only_who_may_write_routing_changes_it"
+      ],
+      "limits": "The provider is a stand-in on this machine. Of the strategies only those are followed by requests whose choice does not depend on chance or on measured times, and of the errors that are tried again only an answer of 500. The chain of the content policy is followed for Azure, the only one of the two that has a rule for such a refusal: a deployment of OpenAI itself is not shown to follow it.",
+      "defect": [
+        "D154",
+        "D155"
+      ]
     },
     "models-and-endpoints/smart_router_config_test_validate": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_router_sends_requests_where_its_page_says",
+        "a_configuration_is_judged_before_and_when_it_is_saved",
+        "who_reads_who_writes_and_who_tests_a_router"
+      ],
+      "limits": "Neither the page nor the API makes a model that uses a router (D39), so the one that is called is written to the database directly.",
+      "defect": [
+        "D39",
+        "D55"
+      ]
     },
     "models-and-endpoints/passthrough_endpoints": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_route_passes_requests_on_with_its_credential_and_its_price",
+        "a_key_uses_the_routes_it_is_left",
+        "a_route_that_may_not_be_is_refused"
+      ],
+      "limits": "The target is a stand-in on this machine.",
+      "defect": [
+        "D152"
+      ]
     },
     "models-and-endpoints/team_model_aliases": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_team_calls_a_model_by_the_name_it_gave_it",
+        "a_name_for_nothing_or_no_document_or_an_old_version_is_refused",
+        "nobody_else_names_the_models_of_a_team"
+      ],
+      "limits": "The provider is a stand-in on this machine. The design does not say by which code an alias of nothing is refused; the case holds the one there is.",
+      "defect": [
+        "D153",
+        "D156"
+      ]
     },
     "models-and-endpoints/access_group_assignment": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "what_is_put_into_a_group_is_there_for_whom_the_group_is_granted_to",
+        "a_group_takes_nothing_of_another_organization_and_no_late_write"
+      ],
+      "limits": "The provider is a stand-in on this machine. The design does not say by which code a model of another organization is refused; the case holds the one there is.",
+      "defect": [
+        "D32"
+      ]
     },
     "models-and-endpoints/k8s_pods_poll_every_10s": {
       "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "tests": [
+        "the_pods_are_asked_for_every_ten_seconds_until_the_page_is_left",
+        "the_addresses_behind_a_name_are_listed_and_none_is_no_failure",
+        "who_may_see_the_pods_of_a_deployment"
+      ],
+      "limits": "There is no Kubernetes cluster here: a name that has an address on this machine stands in for a service, and one without any for a service without pods. That the page asks every ten seconds, what it says of a name that cannot be looked up and who may read them are shown; the pods of a real cluster are not.",
+      "defect": [
+        "D71"
+      ]
     },
     "models-and-endpoints/per_model_spend": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_models_of_one_scope_are_listed_as_the_rollups_have_them",
+        "what_a_reader_may_not_see_or_asks_wrongly_is_refused"
+      ],
+      "limits": "The requests that are summed are answered by a stand-in on this machine; the figures themselves are proven by the case of the figures. On the page only the spend of a key was chosen; who reads the whole gateway and who keeps the organization are told the same by the interface.",
       "defect": []
     },
     "router-settings/global_defaults": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_defaults_are_kept_as_typed_and_go_for_every_model",
+        "a_default_that_cannot_be_is_refused_and_a_late_one_is_kept_as_typed",
+        "the_defaults_are_of_the_whole_gateway"
+      ],
+      "limits": "The provider is a stand-in on this machine. Of the defaults the fallback after any other error is followed by a request; the others are shown to be stored as typed.",
+      "defect": [
+        "D37"
+      ]
     },
     "router-settings/fields_schema": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_reference_shows_what_the_gateway_says_of_its_fields",
+        "whoever_is_signed_in_may_read_it_and_a_lost_gateway_is_said"
+      ],
+      "limits": "The reference is compared with what the gateway answers, not with every field a policy takes.",
+      "defect": [
+        "D85"
+      ]
     },
     "cost-tracking/margin_and_discount": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_margin_is_added_while_it_is_there",
+        "an_adjustment_that_cannot_be_is_refused"
+      ],
+      "limits": "The provider is a stand-in on this machine. The adjustments are of one model; one of a whole provider is not made, as it would change what every other case is billed.",
       "defect": []
     },
     "cost-tracking/cost_estimator": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "an_estimate_is_what_a_request_is_billed_and_bills_nothing",
+        "what_has_no_price_or_no_usage_is_said"
+      ],
+      "limits": "The estimate is compared with the bill of a request that a stand-in on this machine answered, for tokens read and written only.",
       "defect": []
     },
     "cost-tracking/price_overrides": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_price_of_the_gateway_goes_for_the_next_request_until_it_is_removed",
+        "the_price_of_an_organization_is_for_its_own_models_alone",
+        "a_price_twice_or_without_a_field_or_of_somebody_else_is_refused",
+        "app::admin::pricing_admin::an_org_override_prices_its_own_private_deployment_and_no_other"
+      ],
+      "limits": "The provider is a stand-in on this machine. What an organization has may not stand on this machine, so what its own price does to its own model is shown on the page by the estimate, and to a bill in Rust only.",
       "defect": []
     },
     "cost-tracking/catalog_versions_activate_rollback": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_version_with_none_before_it_cannot_be_rolled_back",
+        "the_version_that_is_active_prices_requests",
+        "app::admin::catalog_admin::rollback_without_an_earlier_version_is_refused"
+      ],
+      "limits": "The versions come from a stand-in on this machine, and requests are followed for the catalog of prices only, not for that of beta headers. Only one roll back is proven: a second one in a row returns to the version that was just rolled back, and the design does not say what it should do.",
+      "defect": [
+        "D55",
+        "D86"
+      ]
     },
     "caching/per_group_ttl_and_switch": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_reply_is_kept_while_the_page_says_so_and_costs_nothing",
+        "a_prompt_is_marked_and_ordered_for_the_cache_of_the_provider",
+        "a_policy_out_of_range_or_late_or_of_somebody_else_is_refused",
+        "app::cache::semantic::score_at_the_threshold_hits_and_just_below_misses"
+      ],
+      "limits": "The provider is a stand-in on this machine. That similar requests are matched needs a model of embeddings and is shown in Rust only; on the page only the range of the similarity is.",
       "defect": []
     },
     "caching/hit_rate": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_dates_on_the_page_are_the_ones_the_hits_are_counted_for",
+        "who_may_read_how_often_the_cache_was_hit"
+      ],
+      "limits": "The requests that are counted are answered by a stand-in on this machine or by the cache; the figures themselves are proven by the case of the figures.",
       "defect": []
     },
     "caching/flush_namespace": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_replies_of_one_team_are_forgotten_and_no_others"
+      ],
+      "limits": "The provider is a stand-in on this machine. A flush leaves what the gateway holds in its own memory until that expires, as the design says, so the case has Redis alone hold the replies before it. Redis is not taken away, so what the page says of a flush without it is not shown.",
       "defect": []
     },
     "caching/redis_status": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_state_and_the_contents_are_what_the_gateway_says",
+        "only_the_whole_gateway_reads_the_state_of_its_cache",
+        "app::admin::cache_admin::ping_reports_unavailable_when_redis_is_down"
+      ],
+      "limits": "Redis is not taken away here: that the gateway then says so is shown in Rust only. The number of keys is compared with that of Redis itself; its memory and its hits are shown as the gateway tells them.",
       "defect": []
     },
     "api-reference/admin_and_data_plane_documents": {
