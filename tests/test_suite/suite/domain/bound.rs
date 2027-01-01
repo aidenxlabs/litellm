@@ -1087,6 +1087,22 @@ fn exceeds_bounds_unnamed_meters_at_zero_and_skips_per_call_counts() {
     );
 }
 
+/// A bound without any unit promised nothing about the usage: the placeholder of a call nothing
+/// could bound, or an agent task capped by its cost alone. Without the early return of `exceeds`
+/// every family is bound at 0 and the first assertion fails.
+#[test]
+fn exceeds_finds_nothing_beyond_a_bound_without_units() {
+    let usage = Usage {
+        input_uncached: 1000,
+        output_text: 400,
+        ..Usage::default()
+    };
+    assert!(exceeds(&upper(&[]), &usage).is_empty());
+    // One named unit makes it a bound again: the families it leaves out are bound at 0.
+    let input_only = upper(&[(Meter::TEXT_INPUT, 1000)]);
+    assert_eq!(exceeds(&input_only, &usage), vec![OUT_TEXT]);
+}
+
 #[test]
 fn exceeds_sums_image_and_video_output_across_labels() {
     let image = |size: &str| Meter::Output(OutputUnit::Image(Some(ImageSize::new(size))));

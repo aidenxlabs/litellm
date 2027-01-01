@@ -224,6 +224,7 @@ impl<'a> Tenant<'a> {
                 kind,
                 allowed_provider: None,
                 allowed_origins: Vec::new(),
+                base_url: None,
                 sealed,
             })
             .await

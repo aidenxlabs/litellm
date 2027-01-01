@@ -48,24 +48,29 @@ fn budgeted() -> Setup {
     }
 }
 
-/// The stub's cost bound declares the text tokens its usage reports, as a real adapter's bound
-/// does: with no units every family is bound at 0, so each settlement would be a contract overage
-/// (R8); an uncovered call's overage pauses the next hard-budget admission once the backlog guard
-/// refreshes (a covered one only alerts, ruling 261: `overage_beyond_the_bound`).
-fn bound_covers_the_usage(rig: &Rig) {
-    let usage = &rig.stub.usage;
+/// The stub's cost bound declares `input` and `output` text tokens, as a real adapter's bound
+/// does. Usage beyond them is a contract overage (R8); an uncovered call's overage pauses the next
+/// hard-budget admission once the backlog guard refreshes (a covered one only alerts, ruling 261:
+/// `overage_beyond_the_bound`).
+fn declare_bound(rig: &Rig, input: u64, output: u64) {
     *rig.stub.bound_units.lock().unwrap() = [
         (
             Meter::Input(InputUnit::Token(TokenKind::Text)),
-            Quantity::from_u64(usage.input_uncached),
+            Quantity::from_u64(input),
         ),
         (
             Meter::Output(OutputUnit::Token(TokenKind::Text)),
-            Quantity::from_u64(usage.output_text),
+            Quantity::from_u64(output),
         ),
     ]
     .into_iter()
     .collect();
+}
+
+/// The bound declares exactly the text tokens the stub's usage reports: no overage.
+fn bound_covers_the_usage(rig: &Rig) {
+    let usage = &rig.stub.usage;
+    declare_bound(rig, usage.input_uncached, usage.output_text);
 }
 
 async fn served(rig: &mut Rig, name: &str, covered: bool) -> litellm_domain::ids::RequestId {
@@ -98,15 +103,16 @@ async fn charge_policy(rig: &Rig, request: litellm_domain::ids::RequestId) -> (S
     (row.charge_policy, row.cost)
 }
 
-/// One call through a new deployment whose stub bound declares no units, so the usage it reports
-/// is beyond the contract bound (R8): the `contract_overage` rows written and the deployment's
-/// pauses.
+/// One call through a new deployment whose stub bound declares one output token less than the usage
+/// it reports, so that usage is beyond the contract bound (R8): the `contract_overage` rows written
+/// and the deployment's pauses. (A bound without units would promise nothing to go beyond.)
 async fn overage_beyond_the_bound(
     rig: &mut Rig,
     name: &str,
     covered: bool,
 ) -> (DeploymentId, Vec<serde_json::Value>, usize) {
-    rig.stub.bound_units.lock().unwrap().clear();
+    let usage = &rig.stub.usage;
+    declare_bound(rig, usage.input_uncached, usage.output_text - 1);
     let group = rig
         .group(name, ModelGroupKind::Exact, GroupPolicy::default())
         .await;

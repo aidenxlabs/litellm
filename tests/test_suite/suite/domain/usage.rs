@@ -328,6 +328,58 @@ fn prompt_total_sums_input_side_fields_and_fails_closed() {
     assert_eq!(overflow.prompt_total(), Err(UsageError::Overflow));
 }
 
+/// Every count of a usage at `n`; a field that is added has to be named here.
+fn counted(n: u64) -> Usage {
+    Usage {
+        input_uncached: n,
+        cache_read: n,
+        cache_write_5m: n,
+        cache_write_1h: n,
+        cache_write_12h: n,
+        output_text: n,
+        output_reasoning: n,
+        audio_in: n,
+        audio_out: n,
+        image_in: n,
+        image_out: n,
+        video_in: n,
+        cache_read_audio: n,
+        cache_read_image: n,
+        citation: n,
+        server_tool_calls: BTreeMap::from([(ServerToolKind::GoogleMaps, n)]),
+        requests: n,
+        service: BTreeMap::from([(ServiceUnit::OcrPages, Quantity::from_u64(n))]),
+        service_tier: ServiceTier::Batch,
+        region_class: Some(RegionClass::Eu),
+        usage_source: UsageSource::Upstream,
+    }
+}
+
+#[test]
+fn a_sum_takes_every_count_and_fails_when_one_does_not_fit() {
+    let mut sum = counted(2);
+    sum.checked_add(&counted(3)).unwrap();
+    assert_eq!(sum, counted(5));
+
+    // What only one of the two counted is in the sum as well; what a usage is stays.
+    let mut sum = Usage::default();
+    sum.checked_add(&counted(3)).unwrap();
+    assert_eq!(
+        sum,
+        Usage {
+            service_tier: ServiceTier::Standard,
+            region_class: None,
+            ..counted(3)
+        }
+    );
+
+    let mut full = u(|usage| usage.output_text = u64::MAX);
+    assert!(matches!(
+        full.checked_add(&counted(1)),
+        Err(UsageError::Overflow)
+    ));
+}
+
 #[test]
 fn defaults_and_vocabulary() {
     let d = Usage::default();
@@ -487,8 +539,37 @@ fn gemini_service_tier_strings() {
     assert_eq!(g.normalize().unwrap().service_tier, ServiceTier::Standard);
 }
 
+/// The total is what was written: writes its breakdown leaves out count as five-minute ones, as
+/// those of a total without a breakdown do.
 #[test]
-fn anthropic_cache_write_breakdown_must_match_total() {
+fn anthropic_cache_writes_left_out_of_the_breakdown_count_as_5m() {
+    let one_hour_only = json!({"ephemeral_1h_input_tokens": 3});
+    let five_minutes_only = json!({"ephemeral_5m_input_tokens": 3});
+    let both = json!({"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 3});
+    let zeros = json!({"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0});
+    for (breakdown, total, written) in [
+        (json!({}), 5, (5, 0)),
+        (zeros, 5, (5, 0)),
+        (one_hour_only, 5, (2, 3)),
+        (five_minutes_only, 5, (5, 0)),
+        (both.clone(), 5, (2, 3)),
+        (both, 4, (1, 3)),
+    ] {
+        let a: AnthropicUsage = parse(json!({
+            "input_tokens": 1, "output_tokens": 1,
+            "cache_creation_input_tokens": total, "cache_creation": breakdown
+        }));
+        let n = a.normalize().unwrap();
+        assert_eq!(
+            (n.cache_write_5m, n.cache_write_1h),
+            written,
+            "{breakdown} of {total}"
+        );
+    }
+}
+
+#[test]
+fn anthropic_cache_write_breakdown_must_not_exceed_total() {
     let mut v = fixture_json("anthropic_cache_write_1h.json");
     v["cache_creation_input_tokens"] = json!(9000);
     let a: AnthropicUsage = parse(v);
@@ -498,18 +579,6 @@ fn anthropic_cache_write_breakdown_must_match_total() {
             total: 9000,
             five_m: 2048,
             one_h: 7168
-        })
-    );
-    let empty: AnthropicUsage = parse(json!({
-        "input_tokens": 1, "output_tokens": 1,
-        "cache_creation_input_tokens": 5, "cache_creation": {}
-    }));
-    assert_eq!(
-        empty.normalize(),
-        Err(UsageError::CacheWriteMismatch {
-            total: 5,
-            five_m: 0,
-            one_h: 0
         })
     );
     let overflow: AnthropicUsage = parse(json!({

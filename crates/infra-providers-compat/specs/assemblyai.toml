@@ -1,4 +1,4 @@
-# AssemblyAI LLM Gateway (write-back 2026-12-04). Evidence: reference litellm/llms/openai_like/providers.json (the pre-rewrite gateway) names the base https://llm-gateway.assemblyai.com/v1 and a plain OpenAI client, which sends the key as `Authorization: Bearer`; that is the declared auth. AssemblyAI's own gateway pages show the key as a raw `Authorization` value, which was not re-read, so a Bearer key the gateway refuses is a 401 in the live register, not a guess made safe here.
+# AssemblyAI LLM Gateway (write-back 2026-12-04). Evidence: reference litellm/llms/openai_like/providers.json (the pre-rewrite gateway) names a plain OpenAI client, which sends the key as `Authorization: Bearer`; that is the declared auth. AssemblyAI's own gateway pages show the key as a raw `Authorization` value, which was not re-read, so a Bearer key the gateway refuses is a 401 in the live register, not a guess made safe here. The default base is the US address of https://www.assemblyai.com/docs/llm-gateway/cloud-endpoints-and-data-residency.md (read 2026-12-30).
 # The reference passes every OpenAI parameter through unfiltered and lists no model endpoint; no vendor page was read for the parameter list, so the matrix is the smallest common set, streamed usage is not assumed and nothing settles at zero on a status alone. The transcription API (an async upload, create and poll job) has no handler in the reference, only the pass-through route `/assemblyai/{endpoint}` and its logging handler, so it is not declared here.
 # Cost-bound matrix (ruling 252, checked 2026-12-11). Y1 = https://www.assemblyai.com/docs/api-reference/specs/llm-gateway.yaml
 # (AssemblyAI's OpenAPI document of the LLM Gateway): max_tokens "The maximum number of tokens to generate in the
@@ -11,8 +11,18 @@ family = "compat_config"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://llm-gateway.assemblyai.com/v1"
+base_url = "https://llmgw.us.assemblyai.com/v1"
 base_url_override = "deployment"
+
+[[endpoint.regions]]
+id = "us"
+name = "United States"
+base_url = "https://llmgw.us.assemblyai.com/v1"
+
+[[endpoint.regions]]
+id = "eu"
+name = "Europe"
+base_url = "https://llmgw.eu.assemblyai.com/v1"
 
 [endpoint.paths]
 chat = "/chat/completions"

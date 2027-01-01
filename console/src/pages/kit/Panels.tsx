@@ -1,5 +1,5 @@
-import { Fragment, createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
+import { Fragment, createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Dispatch, FormEvent, KeyboardEvent, ReactNode, RefObject, SetStateAction } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -37,7 +37,7 @@ import type { Addressed, ListState } from './listAddress';
 import { ObjectPicker, WHOLE_ID, addsMember, fieldText, listNeeds, objectKindOf, useObjectNames, withValue } from './ObjectPicker';
 import type { ObjectKind } from './ObjectPicker';
 import { ModelPicker, ProviderPicker, useProviders } from './ProviderPicker';
-import type { CredentialOffer, DeploymentField, Provider } from './ProviderPicker';
+import type { CredentialOffer, DeploymentField, Provider, ProviderRegion } from './ProviderPicker';
 import { SecretOnce } from './SecretOnce';
 import { SectionScope, SettingForm, isConflict, useUnsaved } from './SettingForm';
 import { isDoc, readAt, replay, same } from './settingDraft';
@@ -65,39 +65,59 @@ import type {
 } from './types';
 import { windowQuery } from './window';
 import {
+  ADDRESS,
   DAY,
   FieldError,
+  accepted,
+  addressIn,
+  addressOf,
+  addressed,
   applicable,
   applies,
   bodyFields,
   bodyOf,
+  carried,
   contradicts,
   documentOf,
   fieldsIn,
   fillPath,
+  filledIn,
+  filledNow,
   fixedIn,
   hasTwoViews,
+  heardLate,
   isEmail,
+  isPart,
   isSecret,
+  isService,
   keptNames,
+  officialOf,
   paramsIn,
+  paramsOf,
   pathParams,
   perform,
+  placeholdersOf,
   prefill,
+  providerNamed,
   readAfter,
   readOf,
   restOf,
+  rewritten,
   rowBody,
   rowDocument,
+  settled,
+  sharedParts,
   takeBody,
   takeRow,
   unfit,
+  untouched,
   versionOf,
+  withAddress,
   withParam,
   withUsers,
   writtenBody,
 } from './write';
-import type { Body, Misfit, Read, Taken, Taking, Values } from './write';
+import type { Addressed as AddressedForm, Body, Misfit, Read, ReadCredential, Taken, Taking, Values } from './write';
 import { WidgetView } from '../widgets/WidgetView';
 
 type Row = Record<string, unknown>;
@@ -295,6 +315,7 @@ export function FieldInput({
   written,
   host = false,
   onHost = () => undefined,
+  address,
 }: {
   field: Field;
   value: string;
@@ -322,6 +343,8 @@ export function FieldInput({
    * control is not on show all the time. */
   host?: boolean;
   onHost?: (on: boolean) => void;
+  /** What the form says of the address of an `endpoint`. */
+  address?: AddressBeside;
 }): ReactNode {
   const { t } = useTranslation();
   const id = useId();
@@ -348,7 +371,15 @@ export function FieldInput({
   };
   if (field.type === 'endpoint') {
     const chosenProvider = listed?.find((one) => one.id === beside['provider']);
-    return <EndpointInput label={label} value={value} onChange={onChange} provider={chosenProvider} />;
+    return <EndpointInput label={label} value={value} onChange={onChange} invalid={invalid} provider={chosenProvider} beside={address} />;
+  }
+  if (field.type === 'address') {
+    // A credential that is there may name its provider by another of its names.
+    const bound = providerNamed(listed, beside['allowed_provider']);
+    const standsIn =
+      bound === undefined ? undefined : bound.base_url === null ? t('kit.addressSuggested') : t('kit.addressDefault', { address: bound.base_url });
+    const said = [note, standsIn, t('kit.addressCarried')].filter((text) => text !== undefined).join(' ');
+    return <AddressInput provider={bound} value={value} onChange={onChange} required={common.required} invalid={invalid} note={said} />;
   }
   if (field.type === 'payload') {
     return (
@@ -590,7 +621,109 @@ function DocumentFields({
   ));
 }
 
-const ADDRESS: readonly Field[] = [{ name: 'base_url', label: 'address', required: true }];
+/** What an address was made of: the official one it is, if any, and what was typed for the parts of that. */
+interface AddressDraft {
+  provider: Provider | undefined;
+  value: string;
+  region: ProviderRegion | undefined;
+  parts: Values;
+}
+
+function draftOf(provider: Provider | undefined, value: string): AddressDraft {
+  const official = provider === undefined ? undefined : officialOf(provider, value);
+  return { provider, value, region: official?.region, parts: official?.parts ?? {} };
+}
+
+/** The address a `provider` is called at: one of its official ones, with the parts that differ between its
+ * customers filled in, or any other. A part that is still missing stands in it as `{name}`. */
+export function AddressInput({
+  provider,
+  value,
+  onChange,
+  required,
+  invalid,
+  note,
+  asked = [],
+}: {
+  provider: Provider | undefined;
+  value: string;
+  onChange: (value: string) => void;
+  required: boolean;
+  /** Whether it was refused: what is wrong with it is marked. */
+  invalid: boolean;
+  /** Said of the address by the form, before what is said of the provider's. */
+  note?: string | undefined;
+  /** The parts that the form has a field of their own for. */
+  asked?: readonly string[] | undefined;
+}) {
+  const { t, i18n } = useTranslation();
+  const id = useId();
+  // What is typed for a part is kept as it is, also where it cannot be one.
+  const [draft, setDraft] = useState(() => draftOf(provider, value));
+  if (draft.provider !== provider || draft.value !== value) setDraft(draftOf(provider, value));
+  const { region, parts } = draft;
+  const regions = provider?.regions ?? [];
+  const template = region?.base_url ?? '';
+  const names = placeholdersOf(template).filter((name) => !asked.includes(name));
+  const isWrong = (name: string) => (invalid || (parts[name] ?? '') !== '') && !isPart(template, name, parts[name] ?? '');
+  const own = `addressNotes.${provider?.id ?? ''}`;
+  const notes = [note, i18n.exists(own) ? t(own) : undefined].filter((text) => text !== undefined);
+
+  function fill(chosen: ProviderRegion, filled: Values) {
+    const fitting = Object.entries(filled).filter(([name, part]) => isPart(chosen.base_url, name, part));
+    const made = filledIn(chosen.base_url, Object.fromEntries(fitting));
+    setDraft({ provider, value: made, region: chosen, parts: filled });
+    onChange(made);
+  }
+
+  return (
+    <>
+      {regions.length === 0 ? null : (
+        <div>
+          <label htmlFor={id}>{t('fields.official_address')}</label>
+          <select
+            id={id}
+            value={region?.id ?? ''}
+            onChange={(event) => {
+              const chosen = regions.find((one) => one.id === event.target.value);
+              if (chosen === undefined) onChange('');
+              else fill(chosen, {});
+            }}
+          >
+            {regions.map((one) => (
+              <option key={one.id} value={one.id}>
+                {`${one.name} · ${one.id}`}
+              </option>
+            ))}
+            <option value="">{t('kit.customAddress')}</option>
+          </select>
+        </div>
+      )}
+      {region === undefined
+        ? null
+        : names.map((name) => (
+            <FieldInput
+              key={name}
+              field={{ name, label: `address_part.${name}`, required: true }}
+              value={parts[name] ?? ''}
+              onChange={(next) => fill(region, { ...parts, [name]: next })}
+              invalid={isWrong(name)}
+              note={isWrong(name) ? t('kit.onlyThisPart') : undefined}
+              kind={null}
+            />
+          ))}
+      <FieldInput
+        field={{ name: 'base_url', label: 'address', required }}
+        value={value}
+        onChange={onChange}
+        invalid={invalid && !names.some(isWrong)}
+        note={notes.length === 0 ? undefined : notes.join(' ')}
+        kind={null}
+      />
+    </>
+  );
+}
+
 const SERVICE: readonly Field[] = [
   { name: 'scheme', type: 'choice', options: ['http', 'https'], required: true },
   { name: 'service_host', required: true },
@@ -605,8 +738,17 @@ const SERVICE: readonly Field[] = [
 const ENDPOINT_KIND: Field = { name: 'endpoint_kind', type: 'choice', options: ['url', 'k8s_service'], required: true };
 const NO_SERVICE = JSON.stringify({ kind: 'k8s_service' });
 
-const addressOf = (url: string, rest?: Body): string => documentOf(ADDRESS, { base_url: url }, { kind: 'url' }, rest);
-const isService = (endpoint: string): boolean => endpoint !== '' && readAt(JSON.parse(endpoint), 'kind') === 'k8s_service';
+/** What the form of a deployment says beside its address. */
+interface AddressBeside {
+  /** The parts of the address that the form has a field of their own for. */
+  asked: readonly string[];
+  /** Said of the address itself. */
+  note: string | undefined;
+  /** What the address has to do with the credential. */
+  said: string | undefined;
+  /** Takes the address of the credential, where that is another. */
+  onAccept: (() => void) | undefined;
+}
 
 /** Where a deployment is: at a URL, which most `provider`s have one of for everybody, or behind a service of the
  * gateway's own cluster, which no organization can name. */
@@ -614,22 +756,28 @@ function EndpointInput({
   label,
   value,
   onChange,
+  invalid,
   provider,
+  beside,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
+  invalid: boolean;
   provider: Provider | undefined;
+  beside: AddressBeside | undefined;
 }) {
   const { t } = useTranslation();
   const { organization } = useMe();
+  const id = useId();
+  const said = useRef<HTMLParagraphElement>(null);
   const service = isService(value);
   /** Makes it one of `kind`: what the other has a control for is gone, and what had none there stays. */
   function change(kind: string) {
     const other = service ? SERVICE : ADDRESS;
     const rest = restOf(other, value, other.map(({ name }) => name));
     if (kind === 'k8s_service') onChange(JSON.stringify({ ...rest, kind }));
-    else onChange(addressOf(fieldsIn(ADDRESS, value)['base_url'] || (provider?.base_url ?? ''), rest));
+    else onChange(addressOf(addressIn(value) || (provider?.base_url ?? ''), rest));
   }
   return (
     <fieldset>
@@ -651,14 +799,35 @@ function EndpointInput({
           onChange={(next) => onChange(next === '' ? NO_SERVICE : next)}
         />
       ) : (
-        <DocumentFields
-          key="address"
-          fields={ADDRESS}
-          fixed={{ kind: 'url' }}
-          value={value}
-          onChange={onChange}
-          noteOf={() => (provider?.base_url === null ? t('kit.ownAddress', { provider: provider.display_name }) : undefined)}
+        <AddressInput
+          provider={provider}
+          value={addressIn(value)}
+          onChange={(address) => onChange(withAddress(value, address))}
+          required
+          invalid={invalid}
+          note={beside?.note}
+          asked={beside?.asked}
         />
+      )}
+      {beside?.said === undefined ? null : (
+        <div>
+          <p id={id} role="status" tabIndex={-1} ref={said} className="hint">
+            {beside.said}
+          </p>
+          {beside.onAccept === undefined ? null : (
+            <button
+              type="button"
+              aria-describedby={id}
+              onClick={() => {
+                // The button is gone once it was used, and the focus with it.
+                said.current?.focus();
+                beside.onAccept?.();
+              }}
+            >
+              {t('actions.use_credential_address')}
+            </button>
+          )}
+        </div>
       )}
     </fieldset>
   );
@@ -699,10 +868,6 @@ function useKinds(wanted: boolean): Load<readonly PayloadKind[]> {
     wanted ? KINDS : '',
   ).state;
 }
-
-/** The provider that is called `name`, which can be another name of it than its id. */
-const providerNamed = (providers: readonly Provider[] | undefined, name = ''): Provider | undefined =>
-  providers?.find(({ id, aliases }) => id === name || aliases.includes(name));
 
 const isFilled = (value: string | undefined): boolean => (value ?? '').trim() !== '';
 
@@ -1063,43 +1228,113 @@ function PairsInput({ value, onChange }: { value: string; onChange: (value: stri
 const pairsIn = (text: string): readonly (readonly [string, string])[] =>
   text === '' ? NO_PAIR : Object.entries(JSON.parse(text) as Record<string, string>);
 
-/** `values` after `changed` was, out of what they were `before`, with what goes along with it. What a credential
- * holds is of the provider and the kind it was filled in for, and the identity of the `host` is of no organization. */
+/** `held` after its `changed` became what it is in `values`, with what goes along with it. What a credential
+ * holds is of the provider and the kind it was filled in for, and its address of the provider. The identity of the
+ * `host` is of no organization. */
 function followed(
   fields: readonly Field[],
   changed: Field,
-  before: Values,
+  held: AddressedForm,
   values: Values,
   providers: Load<readonly Provider[]>,
   kinds: Load<readonly PayloadKind[]>,
   host: boolean,
-): Values {
+): AddressedForm {
+  const before = held.values;
+  const next = { ...held, values };
   const payload = fields.find(({ type }) => type === 'payload')?.name;
   const kind = fields.find(({ type }) => type === 'credential_kind')?.name;
-  if (payload === undefined || kind === undefined) return withAddress(fields, changed, values, listedOf(providers));
+  if (payload === undefined || kind === undefined) return addressed(fields, changed, before, next, listedOf(providers));
+  const address = fields.find(({ type }) => type === 'address')?.name;
   const owned = changed.name === 'owner_org_id';
-  if (values[changed.name] === before[changed.name] || (changed.type !== 'provider' && changed.name !== kind && !owned)) return values;
+  if (values[changed.name] === before[changed.name] || (changed.type !== 'provider' && changed.name !== kind && !owned)) return next;
   // The only kind there was for one owner stays the one it is when there are more for another.
   const only = owned ? kindOutOf(waysOf(before, providers, kinds), values[kind]) : '';
-  const held = only === '' ? (values[kind] ?? '') : only;
+  const chosen = only === '' ? (values[kind] ?? '') : only;
   const ways = waysOf(values, providers, kinds);
-  const lost = ways.status === 'ready' && held !== '' && !ways.kinds.includes(held);
+  const lost = ways.status === 'ready' && chosen !== '' && !ways.kinds.includes(chosen);
+  const left = changed.type === 'provider' && address !== undefined ? { [address]: '' } : {};
   const kept = owned && !lost && !(host && isFilled(values['owner_org_id']));
-  return { ...values, [kind]: lost ? '' : held, ...(kept ? {} : { [payload]: '' }) };
+  return { ...held, values: { ...values, [kind]: lost ? '' : chosen, ...(kept ? {} : { [payload]: '' }), ...left } };
 }
 
-/** `values` after `changed` was: with a provider comes its address, unless the reader wrote one that no provider
- * has. The gateway writes a URL in its own way, so they are compared as URLs. */
-function withAddress(fields: readonly Field[], changed: Field, values: Values, providers: readonly Provider[] = []): Values {
-  const chosen = changed.type === 'provider' ? providers.find(({ id }) => id === values[changed.name]) : undefined;
-  const endpoint = fields.find(({ type }) => type === 'endpoint')?.name;
-  if (chosen === undefined || endpoint === undefined) return values;
-  const held = values[endpoint] ?? '';
-  if (isService(held)) return values;
-  const written = fieldsIn(ADDRESS, held)['base_url'] ?? '';
-  const url = URL.parse(written)?.href;
-  const given = !isFilled(written) || (url !== undefined && providers.some(({ base_url }) => base_url !== null && URL.parse(base_url)?.href === url));
-  return given ? { ...values, [endpoint]: addressOf(chosen.base_url ?? '', restOf(ADDRESS, held)) } : values;
+/** Reads the credential that is chosen for a deployment, where that is asked for, and has `update` take in its
+ * address. Only what is said of the credential that is chosen now counts. `reading` says that it is not there yet.
+ * While the form `isWritten` over as JSON, an answer waits: it is for what the form holds, and not for what is written.
+ * An address that was refused is no longer `setInvalid` once it is another. */
+function useCredentialAddress(
+  fields: readonly Field[],
+  held: AddressedForm,
+  providers: Load<readonly Provider[]>,
+  isWritten: boolean,
+  update: (next: (held: AddressedForm) => AddressedForm) => void,
+  setInvalid: Dispatch<SetStateAction<string | undefined>>,
+): { beside: AddressBeside; reading: boolean; takeIn: (values: Values, made: Values) => AddressedForm } {
+  const { t } = useTranslation();
+  const chosen = held.values['credential_id'] ?? '';
+  const id = held.asks && WHOLE_ID.test(chosen) ? chosen : '';
+  const { state } = useLoad(async (signal) => {
+    if (id === '') return undefined;
+    const { data } = await request<ReadCredential>('GET', fillPath('/admin/v1/credentials/{id}', { id }), { signal });
+    return { id, credential: data };
+  }, id);
+  // For a moment after another is chosen, the answer that is there is still the one of the last.
+  const credential = state.status === 'ready' && state.data?.id === id ? state.data.credential : undefined;
+  const listed = listedOf(providers);
+  /** Whether there is an answer that the form did not take in yet. */
+  const waits = useRef(false);
+  useLayoutEffect(() => {
+    waits.current = credential !== undefined;
+  }, [credential, listed, held.values['provider']]);
+  // Before anything is shown of the answer: the form can be sent again with it.
+  useLayoutEffect(() => {
+    if (credential === undefined || isWritten || !waits.current) return;
+    waits.current = false;
+    update((now) => carried(fields, now, credential, listed));
+  }, [credential, listed, held.values['provider'], isWritten]);
+  const endpoint = fields.find(({ type }) => type === 'endpoint')?.name ?? '';
+  const there = held.values[endpoint] ?? '';
+  useEffect(() => setInvalid((wrong) => (wrong === endpoint ? undefined : wrong)), [there]);
+
+  const provider = providerNamed(listed, held.values['provider']);
+  const asked = provider === undefined ? [] : sharedParts(fields, provider);
+  const params = paramsOf(fields, held.values);
+  const missing = placeholdersOf(addressIn(there)).filter((name) => asked.includes(name));
+  const empty = missing.filter((name) => !isFilled(params[name]));
+  const notes = [
+    ...(empty.length === 0 ? [] : [t('kit.partOfParameter', { names: empty.map((name) => t(`fields.param.${name}`)).join(', ') })]),
+    ...(empty.length === missing.length ? [] : [t('kit.onlyThisPart')]),
+  ];
+  const from = filledNow(fields, held)?.name;
+  const reading = id !== '' && (providers.status === 'loading' || (credential === undefined && state.status !== 'error'));
+  // Whose address it is cannot be told where the providers could not be read.
+  const isUnknown = credential !== undefined && listed === undefined && isFilled(held.values['provider']);
+  const said = () => {
+    if (reading) return t('kit.addressReading');
+    if (id !== '' && state.status === 'error') return t('kit.addressUnread');
+    if (held.offered !== undefined) return t('kit.addressDiffers', held.offered);
+    if (from !== undefined) return t('kit.addressFrom', { name: from });
+    return isUnknown ? t('kit.addressUnread') : undefined;
+  };
+  return {
+    beside: {
+      asked,
+      note: notes.length === 0 ? undefined : notes.join(' '),
+      said: said(),
+      onAccept: held.offered === undefined ? undefined : () => update((now) => accepted(fields, now, listed)),
+    },
+    reading,
+    /** What the form holds once `values` came into it out of the JSON that was written over what it `made`. An answer
+     * that came meanwhile fills nothing in any more: its address is offered beside the one there is. Where there is
+     * none, that credential is read again when it is chosen again. */
+    takeIn: (values, made) => {
+      const next = rewritten(fields, { ...held, values: made }, values);
+      // Where the JSON says something else of it, nothing is asked for any more.
+      const isLate = next.asks && credential !== undefined && waits.current;
+      const { filled, carries, offered, asks } = isLate ? heardLate(fields, next, credential, listed) : next;
+      return { values, filled, carries, offered, asks: asks && credential === undefined };
+    },
+  };
 }
 
 /** Refuses a name that is still being typed where one of `fields` asks for the id of an object, or for one of
@@ -1116,7 +1351,7 @@ function requireWholeIds(fields: readonly Field[], values: Values, providers: re
 }
 
 const asksProvider = (fields: readonly Field[]): boolean =>
-  fields.some(({ type }) => type === 'provider' || type === 'payload' || type === 'provider_params');
+  fields.some(({ type }) => type === 'provider' || type === 'address' || type === 'payload' || type === 'provider_params');
 
 const asksPayload = (fields: readonly Field[]): boolean => fields.some(({ type }) => type === 'payload');
 
@@ -1126,7 +1361,7 @@ const listedOf = (providers: Load<readonly Provider[]> | undefined): readonly Pr
 
 /** The `fields` of a form with what `values` hold, as they are where it makes a credential: of the only kind
  * there is, with the addresses that kind needs, or none beyond the provider that takes no credential, and why
- * (`none`). Those of any other form are as they were. */
+ * (`none`). An address is asked for only of a provider that takes one. Those of any other form are as they were. */
 function credentialForm(
   t: TFunction,
   fields: readonly Field[],
@@ -1143,13 +1378,14 @@ function credentialForm(
   const named = provider === undefined ? undefined : t('kit.onlyForProvider', { provider: provider.display_name });
   if (provider !== undefined && ways.status === 'ready' && ways.kinds.length === 0) {
     const none = t(NO_CREDENTIAL[provider.caller_credential], { provider: provider.display_name });
-    return { fields: fields.slice(0, at), values, notes: {}, none };
+    return { fields: fields.slice(0, at).filter(({ type }) => type !== 'address'), values, notes: {}, none };
   }
   const needsOrigins = kinds.status === 'ready' && kinds.data.find((one) => one.kind === kind)?.needs_origins === true;
   return {
     // What it holds is not asked for before it is known what that can be.
     fields: fields
       .filter(({ type }) => type !== 'payload' || ways.status === 'ready' || ways.status === 'unread')
+      .filter(({ type }) => type !== 'address' || provider !== undefined)
       .map((field) => (field.name === 'allowed_origins' ? { ...field, required: needsOrigins } : field)),
     values: { ...values, [asked.name]: kind },
     notes: { allowed_provider: named, allowed_origins: needsOrigins ? t('kit.needsOrigins') : undefined },
@@ -1178,12 +1414,12 @@ const withinOf =
     switch (field.type) {
       case 'endpoint':
         if (value['kind'] !== 'url' && value['kind'] !== 'k8s_service') return inside({ path: 'kind', expected: 'address_kind' });
-        return inside(misfitIn([...ADDRESS, ...SERVICE], value));
+        return inside(misfitIn([...ADDRESS.map((field): Field => ({ ...field, type: 'address' })), ...SERVICE], value));
       case 'payload': {
         const holds = payloadOf(beside, providers, kinds);
         if (holds === undefined) return undefined;
-        const rewritten = contradicts(holds.fixed, value);
-        return inside(rewritten === undefined ? misfitIn(holds.asked, value) : { path: rewritten, expected: 'fixed' });
+        const changed = contradicts(holds.fixed, value);
+        return inside(changed === undefined ? misfitIn(holds.asked, value) : { path: changed, expected: 'fixed' });
       }
       case 'provider_params': {
         const params = value['provider'] ?? null;
@@ -1243,13 +1479,20 @@ function unseenIn(
   return holds.asked.length > 0 && Object.keys(rest).length === 0 ? {} : { [payload]: rest };
 }
 
-/** Whether the credential in `values` is of another provider or another kind than the one that was there `before`. While
- * either is chosen for the first time it is not, and what is only the start of a name of a provider is none: one is what
- * the gateway lists, and what was `written` as JSON, whether it is listed or not. */
-function isOther(before: Values, values: Values, providers: readonly Provider[] | undefined, written: Values | undefined): boolean {
+/** The types of the fields that are lost once the credential in `values` is another than the one that was there `before`:
+ * what it holds is of its provider and its kind, and its address of its provider. While either is chosen for the first
+ * time nothing is lost, and what is only the start of a name of a provider is none: one is what the gateway lists, and
+ * what was `written` as JSON, whether it is listed or not. */
+function lostWith(
+  before: Values,
+  values: Values,
+  providers: readonly Provider[] | undefined,
+  written: Values | undefined,
+): readonly (FieldType | undefined)[] {
   const [provider, kind] = [before['allowed_provider'], before['kind']];
   const isNamed = isFilled(provider) && (provider === written?.['allowed_provider'] || providers?.some(({ id }) => id === provider) === true);
-  return (isNamed && provider !== values['allowed_provider']) || (isFilled(kind) && kind !== values['kind']);
+  if (isNamed && provider !== values['allowed_provider']) return ['payload', 'address'];
+  return isFilled(kind) && kind !== values['kind'] ? ['payload'] : [];
 }
 
 /** Which paths in the JSON of a request hold secrets; undefined when none can. Of what a credential of the `kind`
@@ -1288,6 +1531,15 @@ function docIn(text: string): Body | undefined {
 /** The types of the fields whose control remembers more than the form holds of it: what is typed and is no entry yet, a
  * row that is half filled in, or how it is shown. */
 const REMEMBERING: readonly (FieldType | undefined)[] = ['limits', 'list', 'payload', 'time'];
+
+/** What a form holds: its fields, with the address of a deployment and where that is from, and what is kept beside them. */
+interface Entry extends Taken, AddressedForm {}
+
+/** `held` without what was kept for a field that is filled in by now. */
+function withoutFilled<T extends Taken>(submit: Submit, held: T): T {
+  const isIn = (name: string) => bodyFields(submit).some((field) => field.name === name) && isFilled(held.values[name]);
+  return { ...held, kept: Object.fromEntries(Object.entries(held.kept).filter(([name]) => !isIn(name))) };
+}
 
 /** What a form is made of: its request, and what the gateway says of providers and of credentials. */
 interface Asking {
@@ -1359,30 +1611,29 @@ function entered<T extends Taken>(of: Asking, doc: Body, beyond: Values, take: (
  * into the form. */
 function after(
   of: Asking,
-  before: Taken,
+  before: Entry,
   changed: Field,
   value: string,
   { host, written }: { host: boolean; written?: Values | undefined },
-): Taken {
+): Entry {
   const { submit, providers, kinds } = of;
   const declared = submit.fields ?? [];
-  const next: Record<string, string> = {
-    ...followed(declared, changed, before.values, withValue(before.values, changed.name, value), providers, kinds, host),
-  };
+  const along = followed(declared, changed, before, withValue(before.values, changed.name, value), providers, kinds, host);
+  const next: Record<string, string> = { ...along.values };
   const payload = declared.find(({ type }) => type === 'payload')?.name;
-  // A credential holds what it does for its provider and its kind.
-  const emptied = payload !== undefined && isOther(before.values, next, listedOf(providers), written) ? payload : undefined;
+  const lost = lostWith(before.values, next, listedOf(providers), written);
   const kept: Record<string, unknown> = {};
   const isChosen = changed.type === 'provider' || changed.type === 'credential_kind';
   const unseen = payload === undefined || !isChosen ? {} : unseenIn(payload, before.values, providers, kinds);
-  for (const [name, one] of Object.entries({ ...before.kept, ...unseen })) {
+  const beside = withoutFilled(submit, { values: next, kept: { ...before.kept, ...unseen } });
+  for (const [name, one] of Object.entries(beside.kept)) {
     const field = bodyFields(submit).find((asked) => asked.name === name);
-    if ((field !== undefined && isFilled(next[name])) || name === emptied) continue;
+    if (field !== undefined && lost.includes(field.type)) continue;
     const found = taken(of, next, (shown) => takeBody(submit, { [name]: one }, { shown }));
     if ('values' in found && name in found.values) next[name] = found.values[name] ?? '';
     else kept[name] = one;
   }
-  return { values: next, kept };
+  return { ...along, values: next, kept };
 }
 
 /** What was `written` as JSON while the provider in `values` is the one it was written for: until the reader chooses
@@ -1462,7 +1713,7 @@ export function WriteForm({
       ? chosen
       : { org_id: organization, owner_org_id: organization, owner_org: organization, ...chosen };
   /** What the fields hold, and what was written as JSON that none of those on show can hold. */
-  const [entry, setEntry] = useState<Taken>({ values: given, kept: {} });
+  const [entry, setEntry] = useState<Entry>(() => ({ ...untouched(given), kept: {} }));
   /** What is written as JSON; undefined while it is what the form makes. */
   const [text, setText] = useState<string | undefined>(undefined);
   /** What the JSON said when it last went into the form. */
@@ -1478,6 +1729,14 @@ export function WriteForm({
   const declared = submit.fields ?? [];
   const providers = useProviders(asksProvider(declared));
   const kinds = useKinds(asksPayload(declared));
+  const address = useCredentialAddress(
+    declared,
+    entry,
+    providers,
+    text !== undefined,
+    (next) => setEntry((now) => withoutFilled(submit, { ...now, ...next(now) })),
+    setInvalid,
+  );
   const asking: Asking = { t, submit, providers, kinds };
   const credential = credentialForm(t, declared, entry.values, providers, kinds);
   const fields = credential.fields.filter((field) => !(field.name in context));
@@ -1490,10 +1749,12 @@ export function WriteForm({
   /** What the row decides of the request: it goes along with it, and is not in its JSON. */
   const decided: Body = Object.fromEntries((submit.rowFields ?? []).map((name) => [name, { ...entry.values, ...context }[name]]));
   const base = standing(written, held);
+  /** What the provider has a use for of `values`. */
+  const used = (values: Values): Values => withoutUnused(fields, values, base ?? {}, listedOf(providers));
 
   /** The body the form makes of `values`. A `partial` one leaves out what has to be there and is not. */
   const bodyWith = (values: Values, partial: boolean): Body | undefined =>
-    bodyOf({ ...submit, fields: credential.fields }, withoutUnused(fields, values, base ?? {}, listedOf(providers)), { partial, kept: entry.kept });
+    bodyOf({ ...submit, fields: credential.fields }, used(values), { partial, kept: entry.kept });
 
   const { body: made, wrong } = soFar(() => bodyWith(held, true) ?? {});
 
@@ -1513,7 +1774,7 @@ export function WriteForm({
     take: (doc) => {
       // Nothing was found wrong with it.
       const { values, kept } = read(doc as Body) as Taken;
-      setEntry({ values: { ...beyond, ...values }, kept });
+      setEntry({ ...address.takeIn({ ...beyond, ...values }, used(held)), kept });
       setWritten(values);
     },
     // What was said of one view is over once the other is on show.
@@ -1565,7 +1826,7 @@ export function WriteForm({
       const outcome = await perform(submit, sent, context, { body, ifMatch: undefined });
       setSecret(outcome.secret);
       setDone(outcome.secret === undefined ? outcome.data : undefined);
-      setEntry({ values: given, kept: {} });
+      setEntry({ ...untouched(given), kept: {} });
       setText(undefined);
       setWritten(undefined);
       setHost(false);
@@ -1601,6 +1862,7 @@ export function WriteForm({
       written={base}
       host={host}
       onHost={setHost}
+      address={address.beside}
     />
   );
   const people = declared.filter(byEmail).map(({ name }) => name);
@@ -1626,7 +1888,7 @@ export function WriteForm({
       {asJson || credential.none === undefined ? null : <p role="status" className="hint">{credential.none}</p>}
       <footer className="form-foot">
         {asJson || credential.none === undefined ? (
-          <button type="submit" className={lead ? 'primary' : undefined} disabled={busy || secret !== undefined}>
+          <button type="submit" className={lead ? 'primary' : undefined} disabled={busy || (text === undefined && (address.reading || (asJson && wrong !== undefined))) || secret !== undefined}>
             {t(`actions.${actionKey}`)}
           </button>
         ) : null}
@@ -2174,7 +2436,7 @@ function ReplyTables({ data, caption }: { data: unknown; caption: string }) {
 const BODY_CHARS = 20_000;
 
 /** What a row form holds: what it was filled with, and what the reader made of it. */
-interface RowEdit extends Taken {
+interface RowEdit extends Entry {
   read: Read;
   before: Values;
   /** The fields the gateway does not return that the reader replaces. */
@@ -2189,11 +2451,11 @@ interface RowEdit extends Taken {
 
 const filled = (form: RowForm, read: Read): RowEdit => {
   const before = prefill(form, read.doc);
-  return { read, before, values: before, kept: {}, replaced: new Set(), host: false };
+  return { ...untouched(before), read, before, kept: {}, replaced: new Set(), host: false };
 };
 
 /** The JSON of a row that nobody changed. */
-const untouched = (form: RowForm, read: Read): Body => rowDocument(form, read.doc, filled(form, read));
+const unchanged = (form: RowForm, read: Read): Body => rowDocument(form, read.doc, filled(form, read));
 
 /** What `values` hold otherwise than they did `before`. */
 const changedFrom = (before: Values, values: Values): Values =>
@@ -2213,7 +2475,7 @@ function laidOver(text: string, base: Body, fresh: Body): string {
  * knows what it changes. */
 function refilled(form: RowForm, edit: RowEdit, read: Read): RowEdit {
   const next = filled(form, read);
-  const [base, fresh] = [untouched(form, edit.read), untouched(form, read)];
+  const [base, fresh] = [unchanged(form, edit.read), unchanged(form, read)];
   // A list that a PUT did not write has no entries, whether the read says so or has none.
   const moved = (names: readonly string[]) =>
     names.some((name) => !same(base[name] ?? readOf(form, edit.read.doc, name) ?? null, fresh[name] ?? readOf(form, read.doc, name) ?? null));
@@ -2237,12 +2499,17 @@ function carriedOn(form: RowForm, held: RowEdit, sent: RowEdit, doc: Body, now: 
   if (held.text !== undefined) {
     if (held.text === sent.text) return now;
     // What was left out of both is left out still.
-    const fresh = untouched(form, now.read);
+    const fresh = unchanged(form, now.read);
     return { ...now, text: laidOver(held.text, { ...fresh, ...doc }, fresh) };
   }
   const changed = changedFrom(sent.values, held.values);
+  const { filled: own, carries, offered, asks } = settled(form.submit.fields ?? [], held, sent.values);
   return {
     ...now,
+    filled: own,
+    carries,
+    offered,
+    asks,
     values: { ...now.values, ...changed },
     kept: Object.fromEntries(Object.entries(held.kept).filter(([name, value]) => !same(sent.kept[name], value))),
     replaced: new Set([...held.replaced].filter((name) => name in changed || !sent.replaced.has(name))),
@@ -2298,6 +2565,14 @@ function RowFormView({
   const providers = useProviders(asksProvider(fields));
   const kinds = useKinds(asksPayload(fields));
   const of: Asking = { t, submit, providers, kinds };
+  const address = useCredentialAddress(
+    fields,
+    edit,
+    providers,
+    edit.text !== undefined,
+    (next) => setEdit((held) => withoutFilled(submit, { ...held, ...next(held) })),
+    setInvalid,
+  );
   const clears = form.confirmClear;
   const names = clears === undefined ? undefined : readAt(edit.read.doc, clears.held);
   const losing = Array.isArray(names) ? names.map(String).join(', ') : '';
@@ -2339,7 +2614,7 @@ function RowFormView({
     take: (doc) => {
       // Nothing was found wrong with it.
       const found = taking(doc as Body) as Exclude<ReturnType<typeof taking>, Misfit>;
-      setEdit((held) => ({ ...held, ...found, written: found.values }));
+      setEdit((held) => ({ ...held, ...found, ...address.takeIn(found.values, values), written: found.values }));
     },
     // What was said of one view is over once the other is on show, but for a conflict: that is one in both.
     onShow: () => {
@@ -2478,6 +2753,7 @@ function RowFormView({
             written={base}
             host={edit.host}
             onHost={(host) => setEdit((held) => ({ ...held, host }))}
+            address={address.beside}
           />
         );
         if (form.unread?.includes(field.name) !== true) return input;
@@ -2507,7 +2783,7 @@ function RowFormView({
       {asJson ? <JsonView of={views} id={id} label={t('fields.body')} notes={notes} covers={covers} /> : null}
       {asJson ? null : <OnlyInJson entries={onlyInJson.map((path) => ({ path }))} onOpen={() => views.show('json')} />}
       <footer className="form-foot">
-        <button type="submit" className={lead ? 'primary' : undefined} disabled={busy || rereading}>
+        <button type="submit" className={lead ? 'primary' : undefined} disabled={busy || rereading || (edit.text === undefined && (address.reading || (asJson && wrong !== undefined)))}>
           {t(`actions.${form.action}`)}
         </button>
         {said === undefined ? null : <p role="status">{t(said)}</p>}

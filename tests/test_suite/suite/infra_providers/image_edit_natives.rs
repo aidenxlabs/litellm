@@ -70,7 +70,7 @@ fn refusal(error: &UpstreamError) -> (UpstreamErrorClass, bool) {
     (error.class, error.sent)
 }
 
-fn staged(model_fields: Value) -> FrozenBody {
+pub(super) fn staged(model_fields: Value) -> FrozenBody {
     let mut fields = json!({"model": "client", "prompt": "p"});
     fields
         .as_object_mut()

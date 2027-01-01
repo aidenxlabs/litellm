@@ -37,8 +37,8 @@ use litellm_ports::media::MediaBody;
 use litellm_ports::provider::{
     Call, Capabilities, CostBoundProvider, DeploymentField, DeploymentView, FamilyPorts,
     FrozenBody, FrozenRequest, Need, OcrProvider, ParamMatrix, Protocol, ProtocolSet, Provider,
-    ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials, UnaryResult, UpstreamError,
-    upstream_model_of,
+    ProviderId, ProviderOffer, ProviderPorts, ProviderRegion, ResolvedCredentials, UnaryResult,
+    UpstreamError, upstream_model_of,
 };
 use litellm_protocol::{Extra, Nullable, ocr};
 use litellm_util::secret::SecretValue;
@@ -53,6 +53,14 @@ use crate::rest::{
 };
 
 pub const PROVIDER_ID: &str = "reducto";
+/// The address a customer of the vendor calls unless its account is of another region.
+const API_BASE: &str = "https://platform.reducto.ai";
+/// The vendor's regions, each by its id, its name and its address.
+const REGIONS: [(&str, &str, &str); 3] = [
+    ("us", "United States", API_BASE),
+    ("eu", "Europe", "https://eu.platform.reducto.ai"),
+    ("au", "Australia", "https://au.platform.reducto.ai"),
+];
 /// Deployment parameter: the `settings.model` every parse is sent with.
 pub const PARAM_SETTINGS_MODEL: &str = "settings_model";
 const SETTINGS_MODELS: [&str; 3] = ["r-1", "r-1-mini", "legacy"];
@@ -407,8 +415,19 @@ impl Provider for ReductoAdapter {
     fn offer(&self) -> ProviderOffer {
         ProviderOffer {
             display_name: "Reducto".to_owned(),
-            base_url: None,
+            base_url: Some(API_BASE.to_owned()),
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        REGIONS
+            .into_iter()
+            .map(|(id, name, base_url)| ProviderRegion {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                base_url: base_url.to_owned(),
+            })
+            .collect()
     }
 
     fn capabilities(&self, _: &DeploymentView<'_>) -> Capabilities {

@@ -1,5 +1,5 @@
 import { request } from '../api/request';
-import { defaultWindow } from '../pages/kit/window';
+import { defaultWindow, windowQuery } from '../pages/kit/window';
 
 /** What the assistant may do on the management API. The catalog is an allowlist: a call the
  * model names outside it, or with an argument the entry does not declare, is refused before any
@@ -86,7 +86,7 @@ export const OPERATIONS: readonly Operation[] = [
         if (scopeType === 'user') query.set('scope_id', 'me');
         else throw new OperationError('missing argument: scope_id');
       }
-      fillWindow(query, defaultWindow({ days: 30, maxDays: 366 }));
+      fillWindow(query, windowQuery({ days: 30, maxDays: 366 }));
       if (query.get('group_by') === 'model') query.set('group_by', 'resource');
     },
     idempotent: false,

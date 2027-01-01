@@ -29582,6 +29582,13 @@
               "null"
             ]
           },
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The upstream address a new deployment with this credential is prefilled with; it needs\n`allowed_provider`."
+          },
           "kind": {
             "type": "string"
           },
@@ -29737,6 +29744,13 @@
       "CredentialPatchBody": {
         "type": "object",
         "properties": {
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The new upstream address; null clears it."
+          },
           "name": {
             "type": [
               "string",
@@ -29810,6 +29824,12 @@
             }
           },
           "allowed_provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_url": {
             "type": [
               "string",
               "null"
@@ -39979,6 +39999,73 @@
         },
         "additionalProperties": false
       },
+      "ProviderRegionView": {
+        "type": "object",
+        "description": "One of the addresses a vendor publishes.",
+        "required": [
+          "id",
+          "name",
+          "base_url"
+        ],
+        "properties": {
+          "base_url": {
+            "type": "string",
+            "description": "A `{placeholder}` stands for what differs between the vendor's customers and is replaced\nbefore the address is saved."
+          },
+          "id": {
+            "type": "string",
+            "description": "The vendor's id for it, or one of the gateway's own where the vendor has none."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ProviderRetirementView": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The vendor said that it ends the service, on the day `on`; null where it named none.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "announced"
+                ]
+              },
+              "on": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The service did not answer on the day it was `checked`; the vendor announced nothing.",
+            "required": [
+              "checked",
+              "kind"
+            ],
+            "properties": {
+              "checked": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "unreachable"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What is known of the end of a vendor's service."
+      },
       "ProviderView": {
         "type": "object",
         "description": "A provider of the gateway and the names that stand for it.",
@@ -39988,7 +40075,8 @@
           "aliases",
           "credentials",
           "deployment_fields",
-          "caller_credential"
+          "caller_credential",
+          "regions"
         ],
         "properties": {
           "aliases": {
@@ -40027,6 +40115,24 @@
           },
           "id": {
             "type": "string"
+          },
+          "regions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderRegionView"
+            },
+            "description": "The addresses its vendor publishes, for a deployment to choose one of; none where it\npublishes a single one or none at all."
+          },
+          "retirement": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderRetirementView",
+                "description": "Null for a provider whose service is offered."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

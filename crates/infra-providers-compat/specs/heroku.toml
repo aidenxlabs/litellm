@@ -1,4 +1,4 @@
-# Heroku Managed Inference (plan P5 Task 30, batch D1). Evidence: https://devcenter.heroku.com/articles/heroku-inference-api-v1-chat-completions (checked 2026-11-16, doc, not recorded) for POST /v1/chat/completions on the app's INFERENCE_URL, Bearer INFERENCE_KEY, the parameter table, tool_choice, the content types (text, image_url) and the usage fields. The base address is only known to the deployment (the add-on's INFERENCE_URL), so base_url_override = "required" pins none.
+# Heroku Managed Inference (plan P5 Task 30, batch D1). Evidence: https://devcenter.heroku.com/articles/heroku-inference-api-v1-chat-completions (checked 2026-11-16, doc, not recorded) for POST /v1/chat/completions on the app's INFERENCE_URL, Bearer INFERENCE_KEY, the parameter table, tool_choice, the content types (text, image_url) and the usage fields. The default base is the US address of https://devcenter.heroku.com/articles/openai-compatibility-chat-completions (read 2026-12-30); an app whose INFERENCE_URL is another address writes it on the deployment.
 # The reference flattens every content list to a string and drops non-text parts, the page lists image_url as a content type, so the hook flattens a list of text parts only and sends any list with another part as it is. The page documents no streamed usage and no error codes, so usage is estimated for streams and nothing settles at zero; the cap: matrix note below. frequency_penalty and logprobs are accepted and ignored upstream and are not declared. temperature is documented as 0.0 to 1.0, a larger value is the upstream's 400. top_k and extended_thinking are the page's own parameters.
 # Cost-bound matrix (ruling 252, checked 2026-12-11, doc, not recorded): K1 = https://devcenter.heroku.com/articles/heroku-inference-api-v1-chat-completions,
 # the max_completion_tokens row: "maximum tokens the model can generate before stopping (each token typically represents
@@ -16,7 +16,8 @@ quirks = "heroku"
 trust = "builtin"
 
 [endpoint]
-base_url_override = "required"
+base_url = "https://us.inference.heroku.com"
+base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/v1/chat/completions"

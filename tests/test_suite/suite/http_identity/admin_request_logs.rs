@@ -570,6 +570,87 @@ async fn analytics_money_comes_from_the_ledger_and_windows_are_bounded() {
     assert_eq!(requests["items"][0]["requests"], 4);
 }
 
+/// What one team spent on `group` today, as a settlement writes it: the counts of the log, and the
+/// amount in the row of the team and in the one of its organization.
+async fn insight_rows(rig: &AdminRig, org: OrgId, team: TeamId, group: Ulid, cost: i64) {
+    sqlx::query!(
+        r#"INSERT INTO request_rollups (day, org_id, team_id, served_group_id, provider, route_family, http_status,
+                                        cache_hit, client_kind, requests, errors)
+           VALUES (current_date, $1, $2, $3, 'openai', 'chat', 200, false, 'curl', 4, 1)"#,
+        to_uuid(org.ulid()),
+        to_uuid(team.ulid()),
+        to_uuid(group)
+    )
+    .execute(&rig.base.pool)
+    .await
+    .unwrap();
+    spend_row(rig, "team", team.to_string(), group, cost).await;
+    spend_row(rig, "org", org.to_string(), group, cost).await;
+}
+
+#[tokio::test]
+async fn model_insights_show_each_role_the_spend_of_its_scope_once() {
+    let rig = AdminRig::new("rl_http_insights_scope").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let (other, other_team) = other_tenant(&rig).await;
+    let (own, foreign) = (Ulid::new(), Ulid::new());
+    insight_rows(&rig, base.org, base.team, own, 5).await;
+    insight_rows(&rig, other, other_team, foreign, 3).await;
+    let (_, org_admin) = member_of(&rig, "oa@example.test", Role::OrgAdmin, base.org, None).await;
+    let (_, team_admin) = member_of(
+        &rig,
+        "ta@example.test",
+        Role::TeamAdmin,
+        base.org,
+        Some(base.team),
+    )
+    .await;
+    let (both, _) = member_of(&rig, "both@example.test", Role::OrgAdmin, base.org, None).await;
+    // It also runs a team of its own organization, whose spend the organization has already, and one
+    // of another.
+    for (org, team) in [(base.org, base.team), (other, other_team)] {
+        let membership = NewMembership {
+            user: both,
+            org,
+            team: Some(team),
+            project: None,
+            role: Role::TeamAdmin,
+        };
+        base.tenancy
+            .add_membership(&base.root, membership, None)
+            .await
+            .unwrap();
+    }
+    let two_roles = rig.login("both@example.test", PASSWORD).await;
+    let admin = rig.admin_browser().await;
+    let day = today();
+    let uri = format!("/admin/v1/analytics/model-insights?from={day}&to={day}");
+    let (own, foreign) = (own.to_string(), foreign.to_string());
+    for (who, browser, due) in [
+        ("platform", &admin, vec![(&own, "5"), (&foreign, "3")]),
+        ("organization", &org_admin, vec![(&own, "5")]),
+        ("team", &team_admin, vec![(&own, "5")]),
+        ("two roles", &two_roles, vec![(&own, "5"), (&foreign, "3")]),
+    ] {
+        let report = body_json(browser.get(&uri).send(&rig.app).await).await;
+        assert_eq!(
+            report["items"].as_array().unwrap().len(),
+            due.len(),
+            "{who}"
+        );
+        for (group, spend) in due {
+            let row = find(&report, "model_group_id", group);
+            assert_eq!(row["spend"], spend, "{who}");
+            assert_eq!(
+                (&row["prompt_tokens"], &row["completion_tokens"]),
+                (&json!(10), &json!(20)),
+                "{who}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 // Each case sets the one column its filter reads, so the UPDATE is built from the case.
 #[allow(clippy::disallowed_methods)]

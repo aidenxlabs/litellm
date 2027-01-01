@@ -1,5 +1,6 @@
 # Anyscale (plan P5 Task 24, batch C1). Evidence: reference litellm_core_utils/get_llm_provider_logic.py (anyscale branch).
-# Upstream availability is judged by a live case with a credential.
+# The shared Endpoints API is closed (404 on 2026-12-30) and every service has an address of its own
+# (https://docs.anyscale.com/services/query.md, read 2026-12-30), so no default is declared.
 # Cost-bound matrix (ruling 252, checked 2026-12-11). Sources tried: https://docs.anyscale.com/endpoints/intro (now the
 # general Anyscale documentation landing page) and https://docs.anyscale.com/llms.txt (Ray Serve self-hosting only, no
 # Endpoints API). Conclusion: no public evidence (2026-12-11), every cell stays conservative (matrix unverified).
@@ -10,8 +11,7 @@ family = "compat_config"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://api.endpoints.anyscale.com/v1"
-base_url_override = "deployment"
+base_url_override = "required"
 
 [endpoint.paths]
 chat = "/chat/completions"

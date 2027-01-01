@@ -23,8 +23,18 @@ quirks = "xai"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://api.x.ai/v1"
+base_url = "https://api.grok.com/v1"
 base_url_override = "deployment"
+
+[[endpoint.regions]]
+id = "global"
+name = "Global"
+base_url = "https://api.grok.com/v1"
+
+[[endpoint.regions]]
+id = "us"
+name = "United States"
+base_url = "https://us.api.grok.com/v1"
 
 [endpoint.paths]
 chat = "/chat/completions"

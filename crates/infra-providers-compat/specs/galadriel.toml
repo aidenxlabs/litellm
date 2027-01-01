@@ -7,6 +7,10 @@ display_name = "Galadriel"
 family = "compat_config"
 trust = "builtin"
 
+[retirement]
+kind = "unreachable"
+date = "2026-12-30"
+
 [endpoint]
 base_url = "https://api.galadriel.com/v1"
 base_url_override = "deployment"

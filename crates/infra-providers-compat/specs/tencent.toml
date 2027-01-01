@@ -1,7 +1,10 @@
-# Tencent TokenHub (plan P5 Task 33a, batch D4). Evidence: https://cloud.tencent.com/document/product/1823/130079 and /131208 (checked 2026-11-15, doc, not recorded) for the hosts https://tokenhub.tencentmaas.com/v1 (Guangzhou) and https://tokenhub-intl.tencentmaas.com/v1 (Singapore), POST /chat/completions, Bearer auth, the thinking object {type: enabled | disabled | adaptive} and reasoning_effort, a separate parameter whose values differ per model.
-# The reference (litellm/llms/tencent) names tokenhub-intl.tencentcloudmaas.com, a host the page does not show: the page's host is declared and the difference is in the live register. A key works only on the site it was created on, so a deployment of the other site writes its base. The output cap is max_tokens, see the cost-bound matrix note below. The hook turns reasoning_effort into thinking as the reference does (lossy: the level is dropped) leaves an explicit thinking object as sent and turns enabled into adaptive for a model whose catalog entry supports adaptive thinking. A model the catalog does not list is taken as a closable thinking model. Images and image edit are declared below.
-# Anthropic messages [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference (git a713ed6bab): litellm/utils.py:10137-10142 picks TencentAnthropicMessagesConfig, tencent/messages/transformation.py:65-84 posts the Anthropic body untranslated to the base with its /v1 removed plus /v1/messages, i.e. {base}/messages below the /v1 base, with the key as x-api-key and anthropic-version 2023-06-01 (the native Anthropic config). The hook rewrites chat only, a Messages body passes it unchanged. Messages are priced from the catalog by their token counts like chat; streamed usage is estimated.
-# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence standard: true only where the vendor states generation stops at the cap (finish_reason "length" or a hard ceiling) and, when max_completion_tokens is renamed to max_tokens, that the cap also bounds reasoning; evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): N1 = https://cloud.tencent.com/document/product/1823/135872 (Chat Completions fields): max_tokens "单次响应最大输出 Token 数。超出后 finish_reason 为 "length"" but nothing says reasoning counts toward max_tokens ("思考模式下推理 Token 会计入 completion_tokens" is about usage) and this spec renames max_completion_tokens to max_tokens, so chat is listed in output_cap_unenforced. N2 = https://cloud.tencent.com/document/product/1823/135874 (Anthropic Messages fields): max_tokens "模型单次输出的最大 Token 数上限。不同模型有各自上限；思维链消耗的 Token 计入此限制，因此开启 thinking 时须大于 budget_tokens。达到上限时 stop_reason 为 "max_tokens"", so messages are enforced with reasoning counted: output_cap_enforced = true, reasoning_in_cap = true (it only acts on messages, chat is unenforced). Web search is billed per search, server_tools stays unbounded.
+# Tencent TokenHub (plan P5 Task 33a, batch D4). Evidence: https://cloud.tencent.com/document/product/1823/130079 and /131208 (checked 2026-11-15, doc, not recorded) for POST /chat/completions, Bearer auth, the thinking object {type: enabled | disabled | adaptive} and reasoning_effort, a separate parameter whose values differ per model.
+# Hosts (checked 2026-12-31): https://www.tencentcloud.com/document/product/1300/80632 names https://tokenhub-intl.tencentcloudmaas.com/v1 (Singapore, the default, which the reference litellm/llms/tencent names too), https://tokenhub.tencentcloudmaas.com/v1 (Guangzhou) and https://tokenhub-us.tencentcloudmaas.com/v1 (Silicon Valley). A key works only on the site it was created on: endpoint.regions lists Singapore and Silicon Valley to choose from, and a deployment of the Guangzhou site writes its base. The output cap is max_tokens, see the cost-bound matrix note below. The hook turns reasoning_effort into thinking as the reference does (lossy: the level is dropped) leaves an explicit thinking object as sent and turns enabled into adaptive for a model whose catalog entry supports adaptive thinking. A model the catalog does not list is taken as a closable thinking model. Images and image edit are declared below.
+# Anthropic messages [协调方按推荐裁定 2026-12-07：ruling 189] follow the reference (git a713ed6bab): litellm/utils.py:10137-10142 picks TencentAnthropicMessagesConfig, tencent/messages/transformation.py:65-84 posts the Anthropic body untranslated to the base with its /v1 removed plus /v1/messages, i.e. {base}/messages below the /v1 base, with the key as x-api-key and anthropic-version 2023-06-01 (the native Anthropic config). The hook rewrites chat only, a Messages body passes it unchanged. Messages are priced from the catalog by their token counts like chat.
+# Streamed Messages usage (checked 2026-12-31): https://www.tencentcloud.com/document/product/1300/82347: "In streaming responses, the message_start event provides the initial input_tokens and cache tokens.", "The message_delta event provides the final output_tokens."; input_tokens, cache_read_input_tokens and cache_creation_input_tokens "are mutually exclusive", and output_tokens is "Output tokens (including thinking content)". The figures of the upstream are billed; a stream without any is estimated. Prompt caching is supported in part only: "details such as top-level `cache_control`, document block-level cache, `ttl:"1h"` specifics, and `cache_creation.ephemeral_1h_input_tokens` are generally incomplete.", "Interpret this as "partial support for Prompt Caching". Do not rely on complete Anthropic TTL / usage details."
+# Cost-bound matrix (user ruling 252, checked 2026-12-11, evidence standard: true only where the vendor states generation stops at the cap (finish_reason "length" or a hard ceiling) and, when max_completion_tokens is renamed to max_tokens, that the cap also bounds reasoning; evidence table docs/parity/cost_bound_evidence/gap-costmatrix-5.md): N1 = https://cloud.tencent.com/document/product/1823/135872 (Chat Completions fields): max_tokens "单次响应最大输出 Token 数。超出后 finish_reason 为 "length"" but nothing says reasoning counts toward max_tokens ("思考模式下推理 Token 会计入 completion_tokens" is about usage) and this spec renames max_completion_tokens to max_tokens, so chat is listed in output_cap_unenforced. N2 = https://cloud.tencent.com/document/product/1823/135874 (Anthropic Messages fields): max_tokens "模型单次输出的最大 Token 数上限。不同模型有各自上限；思维链消耗的 Token 计入此限制，因此开启 thinking 时须大于 budget_tokens。达到上限时 stop_reason 为 "max_tokens"", so messages are enforced with reasoning counted: output_cap_enforced = true, reasoning_in_cap = true (they act on messages and Responses, chat is unenforced). N3 = https://www.tencentcloud.com/document/product/1300/82346 (Responses fields, checked 2026-12-31): max_output_tokens is an upper bound "including visible output tokens and reasoning tokens", and incomplete_details.reason is "max_output_tokens" for a response cut there, so Responses are enforced with reasoning counted. Web search is billed per search, server_tools stays unbounded.
+# Responses (checked 2026-12-31): POST {base}/responses, cap max_output_tokens. The protocol table (https://www.tencentcloud.com/document/product/1300/80632) marks each model native, in compatible mode or not served. The model rules serve Responses natively for the models that are native there and have a price; every other model, an endpoint of the customer (ep-...) included, is bridged. By the same table hy-mt* answers on chat alone; kinfra-text-embedding-* are the vector models (below).
+# include, truncation, metadata, store and parallel_tool_calls are on the field page (N3); stream_options, prompt_cache_key and user are on the page of the compatible mode of the same endpoint (https://www.tencentcloud.com/document/product/1300/81385). safety_identifier is on neither and is refused, though the translated path dropped it: a deployment whose clients send it sets its unsupported parameters to drop. service_tier stays refused.
 schema_version = 1
 id = "tencent"
 display_name = "Tencent TokenHub"
@@ -10,14 +13,26 @@ quirks = "tencent"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://tokenhub-intl.tencentmaas.com/v1"
+base_url = "https://tokenhub-intl.tencentcloudmaas.com/v1"
 base_url_override = "deployment"
 
 [endpoint.paths]
 chat = "/chat/completions"
+responses = "/responses"
 messages = "/messages"
+embeddings = "/embeddings"
 image_generations = "/wand/si-image/generation"
 image_edits = "/wand/si-image/generation"
+
+[[endpoint.regions]]
+id = "singapore"
+name = "Singapore"
+base_url = "https://tokenhub-intl.tencentcloudmaas.com/v1"
+
+[[endpoint.regions]]
+id = "silicon-valley"
+name = "US (Silicon Valley)"
+base_url = "https://tokenhub-us.tencentcloudmaas.com/v1"
 
 [auth]
 kind = "header"
@@ -32,9 +47,34 @@ static_headers = { "anthropic-version" = "2023-06-01" }
 stream = true
 stream_usage = "none"
 
+# message_start carries the input and cache tokens, message_delta the final output (header).
 [protocols.messages]
 stream = true
-stream_usage = "none"
+stream_usage = "always"
+
+[protocols.responses]
+stream = true
+
+# The last matching rule wins (header, Responses).
+[[protocols.model_rules]]
+match = "*"
+endpoints = ["chat", "messages"]
+
+[[protocols.model_rules]]
+match = "{hy3,hy4,hy4-flash,deepseek/deepseek-flash,deepseek-v4.1-flash,deepseek-v4.1-flash-1214,deepseek-v4.1-flash-1017,deepseek-v4-pro-0813,glm-5.2,glm-5.3,glm-5.3-flash,glm-5.3-flashx,glm-5.4,kimi-k2.5,kimi-k2.6,kimi-k3.1-pro,kimi-k3.1-pro-highspeed,minimax-m3,minimax-m3.1-flash,minimax-m4,minimax-m4-highspeed,mimo-v2.6-pro,mimo-v2.6-flash,step-5}"
+endpoints = ["chat", "responses", "messages"]
+
+[[protocols.model_rules]]
+match = "kinfra-text-embedding-*"
+endpoints = ["embeddings"]
+
+[[protocols.model_rules]]
+match = "hy-mt*"
+endpoints = ["chat"]
+
+# Embeddings (checked 2026-12-31): https://www.tencentcloud.com/document/product/1300/81297, POST {base}/embeddings with the Bearer key, OpenAI shaped. The page takes encoding_format float alone, so allowed_values below refuses base64 before anything is sent; the length of a vector is fixed for each model, so dimensions is refused like every other field.
+[protocols.embeddings]
+encoding_formats = ["float"]
 
 [params.chat]
 output_cap = "max_tokens"
@@ -54,6 +94,20 @@ type = "object"
 supported = [
   "stop_sequences", "stream", "temperature", "top_p", "thinking", "tools", "tool_choice", "metadata",
 ]
+
+[params.responses]
+output_cap = "max_output_tokens"
+supported = [
+  "max_output_tokens", "instructions", "previous_response_id", "tools", "tool_choice", "parallel_tool_calls",
+  "temperature", "top_p", "stream", "store", "reasoning", "text", "include", "truncation", "stream_options",
+  "prompt_cache_key", "metadata", "user",
+]
+
+[params.embeddings]
+supported = ["encoding_format"]
+
+[params.embeddings.allowed_values]
+encoding_format = ["float"]
 
 [usage]
 source = "upstream"

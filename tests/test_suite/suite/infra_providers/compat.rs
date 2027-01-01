@@ -44,8 +44,9 @@ use ulid::Ulid;
 use url::Url;
 
 const KEY: &str = "test-key";
-const PART_D_QUIRKS: [&str; 19] = [
+const PART_D_QUIRKS: [&str; 20] = [
     "bigmodel",
+    "byteplus",
     "chatgpt",
     "deepinfra",
     "docker_model_runner",
@@ -353,7 +354,12 @@ fn builtin_specs_validate() {
         .collect();
     let expected: BTreeSet<&str> = IDS.into_iter().chain(PART_D_QUIRKS).collect();
     assert_eq!(ids, expected);
-    assert_eq!(builtin_registry().len(), expected.len());
+    let hooks: BTreeSet<&str> = set
+        .iter()
+        .filter(|s| s.spec().family == Family::CompatQuirks)
+        .filter_map(|s| s.spec().quirks.as_deref())
+        .collect();
+    assert_eq!(builtin_registry().len(), hooks.len());
     for (id, text) in BUILTIN_SPECS.iter().filter(|(id, _)| IDS.contains(id)) {
         let spec = set.get(id).unwrap();
         assert_eq!(spec.spec().family, Family::CompatQuirks);

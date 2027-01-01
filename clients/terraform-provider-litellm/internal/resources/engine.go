@@ -329,6 +329,9 @@ func valToJSON(a Attr, v Val) (any, error) {
 		}
 		return out, nil
 	default:
+		if a.Address && v.S == "" {
+			return nil, nil
+		}
 		return v.S, nil
 	}
 }
@@ -403,6 +406,43 @@ func fromJSON(a Attr, raw any) (Val, error) {
 	return Val{}, fmt.Errorf("attribute %q has an unexpected type in the gateway's answer", a.Name)
 }
 
+// addressValue is the state value of an address the gateway answered with.
+func addressValue(cur, got Val) Val {
+	if got.Null {
+		return str("")
+	}
+	if !cur.Null && !cur.Unknown && sameURL(cur.S, got.S) {
+		return cur
+	}
+	return got
+}
+
+// sameURL reports whether two spellings name one URL: the gateway lower-cases the scheme and the
+// host, drops the default port and writes an empty path as "/".
+func sameURL(a, b string) bool {
+	x, okA := canonicalURL(a)
+	y, okB := canonicalURL(b)
+	return okA && okB && x == y
+}
+
+func canonicalURL(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	u.Host = strings.ToLower(u.Host)
+	switch u.Scheme {
+	case "http":
+		u.Host = strings.TrimSuffix(u.Host, ":80")
+	case "https":
+		u.Host = strings.TrimSuffix(u.Host, ":443")
+	}
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	return u.String(), true
+}
+
 // ApplyView copies a gateway view into vals. Write-only attributes and, once set, JSON attributes
 // are left as they are; an attribute the view does not carry keeps its value (or becomes null when
 // it was still unknown).
@@ -422,6 +462,9 @@ func ApplyView(s *Spec, vals Values, view map[string]any) error {
 				return err
 			}
 			v, present = parsed, true
+		}
+		if a.Address && present {
+			v = addressValue(cur, v)
 		}
 		switch {
 		case !present:

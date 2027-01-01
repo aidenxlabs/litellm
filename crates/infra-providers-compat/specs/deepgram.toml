@@ -10,6 +10,31 @@ trust = "builtin"
 base_url = "https://api.deepgram.com/v1"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "global"
+name = "Global"
+base_url = "https://api.deepgram.com/v1"
+
+[[endpoint.regions]]
+id = "us"
+name = "United States"
+base_url = "https://api.us.deepgram.com/v1"
+
+[[endpoint.regions]]
+id = "eu"
+name = "Europe"
+base_url = "https://api.eu.deepgram.com/v1"
+
+[[endpoint.regions]]
+id = "au"
+name = "Australia"
+base_url = "https://api.au.deepgram.com/v1"
+
+[[endpoint.regions]]
+id = "in"
+name = "India"
+base_url = "https://api.in.deepgram.com/v1"
+
 [endpoint.paths]
 audio_transcriptions = "/listen"
 

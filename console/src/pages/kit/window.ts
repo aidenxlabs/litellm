@@ -21,8 +21,7 @@ export function localOf(instant: string): string {
 /** The instant, in UTC, at which the clock of the reader has `local`; '' for ''. */
 export const instantOf = (local: string): string => (local === '' ? '' : `${new Date(local).toISOString().slice(0, 19)}Z`);
 
-/** The default `from` and `to` of a window: the last `days`, of days today and those before it. A day
- * window with an exclusive end ends tomorrow, so that today is part of it. */
+/** The default `from` and `to` of a window: the last `days`, of days today and those before it. */
 export function defaultWindow(spec: WindowSpec, now: Date = new Date()): Values {
   if (spec.timestamps === true) {
     return {
@@ -32,7 +31,7 @@ export function defaultWindow(spec: WindowSpec, now: Date = new Date()): Values 
   }
   return {
     from: day(new Date(now.getTime() - (spec.days - 1) * DAY_MS)),
-    to: day(spec.inclusive === true ? now : new Date(now.getTime() + DAY_MS)),
+    to: day(now),
   };
 }
 
@@ -71,11 +70,14 @@ export function windowNow(spec: WindowSpec | undefined, chosen: Values, now: Dat
   return chosen['from'] === undefined ? windowOf(presetIn(spec, chosen), spec, now) : chosen;
 }
 
-/** The query of a read over `spec` for what the reader chose, under the names the read has for it. */
+/** The query of a read over `spec` for what the reader chose, under the names the read has for it. A read of
+ * days that leaves its `to` out is asked for the day after the one chosen, so that this one is in it. */
 export function windowQuery(spec: WindowSpec | undefined, chosen: Values = {}): Values {
   if (spec === undefined) return {};
   const { from = '', to = '' } = windowNow(spec, chosen);
-  return { [spec.names?.from ?? 'from']: from, [spec.names?.to ?? 'to']: to };
+  const counted = spec.timestamps === true || spec.inclusive === true;
+  const end = counted ? to : day(new Date(instant(spec, to) + DAY_MS));
+  return { [spec.names?.from ?? 'from']: from, [spec.names?.to ?? 'to']: end };
 }
 
 export type WindowFault = 'invalid' | 'order' | 'long' | 'wide';
@@ -93,15 +95,15 @@ const needsFilter = (spec: WindowSpec, days: number, filters: Values): boolean =
   !spec.narrowBeyond.filters.some((name) => (filters[name] ?? '').trim() !== '');
 
 /** Why a window would be refused by the gateway, or undefined when it would not: the same rules
- * as the server (a day or an instant, `to` after `from`, at most `maxDays`, and no more than `narrowBeyond`
- * has when `filters` does not narrow the read). */
+ * as the server (a day or an instant, an instant `to` after `from` and a day `to` not before it, at most
+ * `maxDays`, both days counted, and no more than `narrowBeyond` has when `filters` does not narrow the read). */
 export function windowFault(spec: WindowSpec, values: Values, filters: Values = {}): WindowFault | undefined {
   const from = instant(spec, values['from']);
   const to = instant(spec, values['to']);
   if (Number.isNaN(from) || Number.isNaN(to)) return 'invalid';
-  const inclusive = spec.inclusive === true && spec.timestamps !== true;
-  if (inclusive ? to < from : to <= from) return 'order';
-  const days = (to - from) / DAY_MS + (inclusive ? 1 : 0);
+  const ofDays = spec.timestamps !== true;
+  if (ofDays ? to < from : to <= from) return 'order';
+  const days = (to - from) / DAY_MS + (ofDays ? 1 : 0);
   if (days > spec.maxDays) return 'long';
   return needsFilter(spec, days, filters) ? 'wide' : undefined;
 }

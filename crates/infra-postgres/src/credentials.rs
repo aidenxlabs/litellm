@@ -9,6 +9,7 @@ use litellm_ports::credentials::{
 use litellm_ports::secrets::{KekId, SealedRecord};
 use litellm_ports::tenancy::AuditEntry;
 use sqlx::{PgConnection, PgPool};
+use url::Url;
 use uuid::Uuid;
 
 use crate::ids::{from_uuid, to_uuid};
@@ -92,8 +93,8 @@ pub(crate) async fn insert_row(
 ) -> Result<u64, CredentialRepoError> {
     let row = sqlx::query!(
         "INSERT INTO credentials (id, owner_org, owner_user_id, name, credential_kind, \
-         allowed_provider, allowed_origins, ciphertext, wrapped_dek, kek_id) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING version",
+         allowed_provider, allowed_origins, ciphertext, wrapped_dek, kek_id, base_url) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING version",
         to_uuid(c.id.ulid()),
         owner_org_uuid(&c.scope),
         c.owner_user.map(|u| to_uuid(u.ulid())),
@@ -103,7 +104,8 @@ pub(crate) async fn insert_row(
         &c.allowed_origins,
         c.sealed.ciphertext,
         c.sealed.wrapped_dek,
-        c.sealed.kek_id.0
+        c.sealed.kek_id.0,
+        c.base_url.as_ref().map(Url::as_str)
     )
     .fetch_one(conn)
     .await

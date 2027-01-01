@@ -13,6 +13,21 @@ trust = "builtin"
 base_url = "https://openrouter.ai/api/v1"
 base_url_override = "deployment"
 
+[[endpoint.regions]]
+id = "global"
+name = "Global"
+base_url = "https://openrouter.ai/api/v1"
+
+[[endpoint.regions]]
+id = "eu"
+name = "Europe"
+base_url = "https://eu.openrouter.ai/api/v1"
+
+[[endpoint.regions]]
+id = "us"
+name = "United States"
+base_url = "https://us.openrouter.ai/api/v1"
+
 [endpoint.paths]
 chat = "/chat/completions"
 responses = "/responses"

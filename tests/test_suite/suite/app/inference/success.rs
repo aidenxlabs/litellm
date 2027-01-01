@@ -23,6 +23,7 @@ use litellm_domain::router::policy::RoutingPolicy;
 use litellm_domain::usage::event::ErrorClass;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::provider::UpstreamError;
+use litellm_test_suite::recording_server::{RecordingServer, Reply};
 use litellm_test_suite::tenant::GroupPolicy;
 use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Value, json};
@@ -30,7 +31,7 @@ use serde_json::{Value, json};
 use super::metrics::{close, value_of};
 use super::rig::{Edit, Rig, STUB, base_of, binding, chat, closed_base};
 use super::stream::{basis_of, evidence_of, usage_of, written};
-use crate::app::admission::e2e::{Setup, policy};
+use crate::app::admission::e2e::{Setup, policy, rates};
 use crate::infra_postgres::billing::monthly;
 use crate::support::bounded;
 
@@ -113,6 +114,92 @@ async fn success_settles_at_the_priced_amount_and_sets_the_headers() {
             "{text}"
         );
         rig.close().await;
+    })
+    .await;
+}
+
+/// Audio is metered apart from text, and a token limit counts both: a call settles at its whole
+/// input and output, whatever share of the input was audio or cached. The upstream is not the stub
+/// but the real `byteplus` adapter, answered with the usage fields of
+/// https://ai.byteplus.com/ark/region:ap-southeast-1/docs/chat-api (read 2026-12-31, doc, not
+/// recorded).
+#[tokio::test]
+async fn a_call_with_audio_input_settles_its_whole_input_against_the_token_limit() {
+    bounded(async {
+        let model = "seed-2-0-lite-260428";
+        let cases = [
+            (
+                "inf_tpm_text",
+                json!({"cached_tokens": 300}),
+                (900, 300, 0, 0),
+            ),
+            (
+                "inf_tpm_audio",
+                json!({"cached_tokens": 300, "audio_tokens": 1000, "audio_cached_tokens": 200}),
+                (100, 100, 800, 200),
+            ),
+        ];
+        for (case, details, meters) in cases {
+            let upstream = RecordingServer::start().await.unwrap();
+            upstream.queue(Reply::json(
+                200,
+                &json!({
+                    "id": "chatcmpl-1", "object": "chat.completion", "created": 1_793_084_842_u64,
+                    "model": model,
+                    "choices": [{
+                        "index": 0, "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "ok"}
+                    }],
+                    "usage": {
+                        "prompt_tokens": 1200, "prompt_tokens_details": details,
+                        "completion_tokens": 20, "total_tokens": 1220
+                    }
+                }),
+            ));
+            let limits = rates(Some(10), Some(100_000), Some(1));
+            let mut rig = Rig::open(
+                case,
+                Setup {
+                    team_policy: Some(policy(None, Some(limits))),
+                    ..Setup::default()
+                },
+            )
+            .await;
+            let group = rig.group("ark", ModelGroupKind::Exact, quick(|_| {})).await;
+            let base = url::Url::parse(&upstream.base_url()).unwrap();
+            rig.deployment(group, "byteplus", base, model).await;
+            rig.publish().await;
+            rig.publish_price_content(json!({ "model_price_overrides": {
+                format!("byteplus/{model}"): {
+                    "input_cost_per_token": 2.5e-07,
+                    "cache_read_input_token_cost": 5e-08,
+                    "output_cost_per_token": 2e-06,
+                    "input_cost_per_audio_token": 3.75e-06,
+                    "cache_read_input_audio_token_cost": 7.5e-07,
+                }
+            } }))
+            .await;
+            let mut body = chat("ark");
+            body["max_tokens"] = json!(100);
+            rig.call(body, &[]).await.unwrap();
+            let items = written(&rig);
+            assert_eq!(items.len(), 1, "{case}");
+            let usage = usage_of(&items[0]);
+            assert_eq!(
+                (
+                    usage.input_uncached,
+                    usage.cache_read,
+                    usage.audio_in,
+                    usage.cache_read_audio,
+                ),
+                meters,
+                "{case}"
+            );
+            rig.stack
+                .counters_become(&rig.stack.team_scope(), (1, 1220, 0))
+                .await;
+            rig.close().await;
+        }
     })
     .await;
 }

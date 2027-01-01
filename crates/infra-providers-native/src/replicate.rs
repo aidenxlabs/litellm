@@ -32,6 +32,8 @@ use crate::rest::{
 };
 
 pub const PROVIDER_ID: &str = "replicate";
+/// The address every customer of the vendor calls.
+const API_BASE: &str = "https://api.replicate.com/v1";
 const PATH: &str = "/predictions";
 const JSON: &str = "application/json";
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -153,6 +155,10 @@ impl Backend for Replicate {
 
     fn display_name(&self) -> &'static str {
         "Replicate"
+    }
+
+    fn public_address(&self) -> Option<&'static str> {
+        Some(API_BASE)
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

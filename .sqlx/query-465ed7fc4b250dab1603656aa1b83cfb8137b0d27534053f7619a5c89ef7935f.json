@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO credentials (id, owner_org, owner_user_id, name, credential_kind, allowed_provider, allowed_origins, ciphertext, wrapped_dek, kek_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING version",
+  "query": "INSERT INTO credentials (id, owner_org, owner_user_id, name, credential_kind, allowed_provider, allowed_origins, ciphertext, wrapped_dek, kek_id, base_url) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING version",
   "describe": {
     "columns": [
       {
@@ -26,6 +26,7 @@
         "TextArray",
         "Bytea",
         "Bytea",
+        "Text",
         "Text"
       ]
     },
@@ -33,5 +34,5 @@
       false
     ]
   },
-  "hash": "f37f8b263089a62f3449676bf714a122c373497e9ca9b5ef089cc5d4d9c9be33"
+  "hash": "465ed7fc4b250dab1603656aa1b83cfb8137b0d27534053f7619a5c89ef7935f"
 }

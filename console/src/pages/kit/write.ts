@@ -2,6 +2,7 @@ import { request } from '../../api/request';
 import type { RequestOptions } from '../../api/request';
 import { isDoc, readAt, same, writeAt } from './settingDraft';
 import type { Field, FieldType, RowForm, Submit, When } from './types';
+import type { Provider, ProviderRegion } from './ProviderPicker';
 
 export type Values = Readonly<Record<string, string>>;
 
@@ -56,6 +57,11 @@ function isDay(value: unknown): boolean {
 export const isInstant = (value: unknown): boolean =>
   typeof value === 'string' && INSTANT.test(value) && isDay(value.slice(0, 10)) && !Number.isNaN(Date.parse(value));
 
+/** An official address is one only with all of its parts. */
+function requireWholeAddress(field: Field, address: string): void {
+  if (placeholdersOf(address).length > 0) throw new FieldError(field.name);
+}
+
 // A type of field is told apart here, in three functions that belong together: what goes out of the form, what
 // comes into it, and what cannot.
 
@@ -77,12 +83,19 @@ export function typed(field: Field, raw: string): unknown {
     case 'pairs':
     case 'payload':
     case 'provider_params':
-    case 'limits':
+    case 'limits': {
+      let made: unknown;
       try {
-        return JSON.parse(raw) as unknown;
+        made = JSON.parse(raw);
       } catch {
         throw new FieldError(field.name);
       }
+      if (field.type === 'endpoint') requireWholeAddress(field, String(readAt(made, 'base_url') ?? ''));
+      return made;
+    }
+    case 'address':
+      requireWholeAddress(field, raw);
+      return raw;
     default:
       return raw;
   }
@@ -125,6 +138,9 @@ export function unfit(field: Field, value: unknown): string | undefined {
     case 'json':
     case 'secret_json':
       return undefined;
+    case 'address':
+      if (typeof value !== 'string') return 'text';
+      return placeholdersOf(value).length === 0 ? undefined : 'whole_address';
     case 'pairs':
       return isDoc(value) && Object.entries(value).every(([name, held]) => name.trim() !== '' && typeof held === 'string' && held !== '')
         ? undefined
@@ -218,8 +234,8 @@ export const contradicts = (settled: Body, doc: Body): string | undefined =>
  * blank: `rowBody` tells it from what was read, and sends that. */
 export function takeBody(submit: Submit, doc: Body, { shown, settled = {}, within }: Taking = {}): Taken | Misfit {
   const always: Body = { ...submit.body, ...settled };
-  const rewritten = contradicts(always, doc);
-  if (rewritten !== undefined) return { path: rewritten, expected: 'fixed' };
+  const changed = contradicts(always, doc);
+  if (changed !== undefined) return { path: changed, expected: 'fixed' };
   const fields = bodyFields(submit);
   const values: Record<string, string> = {};
   for (const field of fields) if (Object.hasOwn(always, field.name)) values[field.name] = heldAs(field, always[field.name]);
@@ -301,13 +317,13 @@ export const applicable = (fields: readonly Field[], values: Values): readonly F
   fields.filter(({ onlyWith }) => onlyWith === undefined || values[onlyWith.field] === onlyWith.option);
 
 /** The `fields` that have a control with these `values` and are filled in. */
-const filledIn = (fields: readonly Field[], values: Values): readonly Field[] =>
+const filledFields = (fields: readonly Field[], values: Values): readonly Field[] =>
   applicable(fields, values).filter(({ name }) => (values[name] ?? '').trim() !== '');
 
 /** The document that the `fields` make of what `values` hold for them, as JSON with `fixed` in it and with the
  * `rest`, which is kept where neither says anything; '' while there is nothing but what is fixed. */
 export function documentOf(fields: readonly Field[], values: Values, fixed: Body = {}, rest: Body = {}): string {
-  const made = Object.fromEntries(filledIn(fields, values).map((field) => [field.name, typed(field, values[field.name] ?? '')]));
+  const made = Object.fromEntries(filledFields(fields, values).map((field) => [field.name, typed(field, values[field.name] ?? '')]));
   if (Object.keys(made).length === 0 && Object.keys(rest).every((name) => Object.hasOwn(fixed, name))) return '';
   // What the form makes stands first, and wins.
   return JSON.stringify({ ...fixed, ...made, ...rest, ...fixed, ...made });
@@ -319,7 +335,7 @@ export function documentOf(fields: readonly Field[], values: Values, fixed: Body
  * not: the gateway refuses them where they do not go. */
 export function restOf(fields: readonly Field[], text: string, gone: readonly string[] = []): Body {
   if (text === '') return {};
-  const held = [...filledIn(fields, fieldsIn(fields, text)).map(({ name }) => name), ...gone];
+  const held = [...filledFields(fields, fieldsIn(fields, text)).map(({ name }) => name), ...gone];
   return Object.fromEntries(Object.entries(JSON.parse(text) as Body).filter(([name]) => !held.includes(name)));
 }
 
@@ -341,6 +357,352 @@ export const paramsIn = (text: string): Values => ((text === '' ? undefined : re
  * else in it stays as it was. */
 export const withParam = (text: string, name: string, value: string): string =>
   JSON.stringify(writeAt(text === '' ? {} : JSON.parse(text), `provider.${name}`, value.trim() === '' ? undefined : value));
+
+/** What stands in an official address for a part that differs between the customers of a provider. */
+const PLACEHOLDER = /\{([a-z_]+)\}/g;
+
+/** The names of the parts of `template` that are to be filled in. */
+export const placeholdersOf = (template: string): readonly string[] => [
+  ...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1] ?? '')),
+];
+
+/** `template` with its `parts`; one that is not filled in stays as `{name}`. */
+export function filledIn(template: string, parts: Readonly<Record<string, string>>): string {
+  return template.replace(PLACEHOLDER, (unfilled, name: string) => {
+    const part = parts[name] ?? '';
+    return part === '' ? unfilled : part;
+  });
+}
+
+/** Whether `value` can be the part `name` of `template`: some letters, digits, `.`, `_` and `-`, and not what
+ * the address goes on with, which is there when the whole host was pasted. */
+export function isPart(template: string, name: string, value: string): boolean {
+  if (!/^[A-Za-z0-9._-]+$/.test(value) || value.includes('..')) return false;
+  const [, ...rests] = template.split(`{${name}}`);
+  return rests.every((rest) => {
+    const next = /^[^/{]*/.exec(rest)?.[0] ?? '';
+    return next === '' || !value.toLowerCase().includes(next.toLowerCase());
+  });
+}
+
+/** `address` as every way to write it comes out: without a slash at its end, and its host in small letters. */
+function plain(address: string): string | undefined {
+  const url = URL.parse(address);
+  // Of a scheme that is none of the web, the browser leaves the host as it is.
+  return url?.href.replace(url.host, () => url.host.toLowerCase()).replace(/\/$/, '');
+}
+
+/** Whether two addresses are one, however they are written. */
+export function sameAddress(a: string, b: string): boolean {
+  if (a === b) return true;
+  const one = plain(a);
+  return one !== undefined && one === plain(b);
+}
+
+const escaped = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+
+/** Which of the official addresses of `provider` `address` is, and what its parts are filled in with: those
+ * that are not have none here. One without such parts comes before one with them. */
+export function officialOf(provider: Provider, address: string): { region: ProviderRegion; parts: Record<string, string> } | undefined {
+  const same = provider.regions.find(({ base_url }) => sameAddress(base_url, address));
+  if (same !== undefined) return { region: same, parts: {} };
+  for (const region of provider.regions) {
+    const template = region.base_url;
+    // What is between the parts, and at every second place the name of one.
+    const pieces = template.split(PLACEHOLDER);
+    const pattern = pieces.map((piece, at) => (at % 2 === 0 ? escaped(piece) : '([A-Za-z0-9._-]+|\\{[a-z_]+\\})')).join('');
+    const [, ...held] = new RegExp(`^${pattern}/?$`, 'i').exec(address) ?? [];
+    const filled = held.flatMap((part, at) => (part.startsWith('{') ? [] : [[pieces[at * 2 + 1] ?? '', part] as const]));
+    const parts = Object.fromEntries(filled);
+    if (filled.every(([name, part]) => isPart(template, name, part)) && sameAddress(filledIn(template, parts), address)) {
+      return { region, parts };
+    }
+  }
+  return undefined;
+}
+
+/** The provider that is called `name`, which can be another name of it than its id. */
+export const providerNamed = (providers: readonly Provider[] | undefined, name = ''): Provider | undefined =>
+  providers?.find(({ id, aliases }) => id === name || aliases.includes(name));
+
+/** What a URL is made of. It can be an official address that is still to be filled in, so it is any text here. */
+export const ADDRESS: readonly Field[] = [{ name: 'base_url' }];
+
+/** The endpoint of a deployment at `url` with the `rest` of it, for which there is no control; that `endpoint` at
+ * another `url`; and the address that one has. */
+export const addressOf = (url: string, rest?: Body): string => documentOf(ADDRESS, { base_url: url }, { kind: 'url' }, rest);
+export const withAddress = (endpoint: string, url: string): string => addressOf(url, restOf(ADDRESS, endpoint));
+export const addressIn = (endpoint: string): string => fieldsIn(ADDRESS, endpoint)['base_url'] ?? '';
+export const isService = (endpoint: string): boolean => endpoint !== '' && readAt(JSON.parse(endpoint), 'kind') === 'k8s_service';
+
+/** The address that the form of a deployment filled in last by itself, and what it is of: the provider, whom everybody
+ * calls there, a parameter of the deployment, or a credential. `name` is the credential that has it, and `params` are
+ * the parameters that got their value along with it. */
+export interface Filled {
+  address: string;
+  from: 'provider' | 'parameter' | 'credential';
+  name?: string;
+  params?: readonly string[] | undefined;
+}
+
+/** What such a form holds. */
+export interface Addressed {
+  values: Values;
+  filled: Filled | undefined;
+  /** The address of its credential for its provider, once that was read. */
+  carries: { name: string; address: string } | undefined;
+  /** That address, where the form leaves another in place and says so. */
+  offered: { name: string; address: string } | undefined;
+  /** Whether the reader chose a provider or a credential since the form was filled in, or a URL in the place of a
+   * service of the cluster, which is when the address of the credential is asked for. */
+  asks: boolean;
+}
+
+/** A form that starts with `values`. */
+export const untouched = (values: Values): Addressed => ({ values, filled: undefined, carries: undefined, offered: undefined, asks: false });
+
+/** A credential as the gateway shows it, as far as a deployment is filled in with it. */
+export interface ReadCredential {
+  id: string;
+  name: string;
+  allowed_provider: string | null;
+  base_url: string | null;
+}
+
+/** The field of a deployment that holds the id of its credential. */
+const CREDENTIAL = 'credential_id';
+
+const nameOf = (fields: readonly Field[], type: FieldType): string | undefined => fields.find((field) => field.type === type)?.name;
+
+/** The parameters that the form of a deployment of `provider` asks for, and that are parts of its official addresses
+ * too: they are asked for once, and the address follows them. */
+export function sharedParts(fields: readonly Field[], provider: Provider): readonly string[] {
+  if (nameOf(fields, 'provider_params') === undefined) return [];
+  const parts = provider.regions.flatMap(({ base_url }) => placeholdersOf(base_url));
+  return provider.deployment_fields.map(({ name }) => name).filter((name) => parts.includes(name));
+}
+
+/** What those parameters are of a deployment at `address`: its parts or, of an official address without any, the
+ * name that one goes by. */
+function partsAt(fields: readonly Field[], provider: Provider, address: string): Values {
+  const official = officialOf(provider, address);
+  if (official === undefined) return {};
+  const { region, parts } = official;
+  const isWhole = placeholdersOf(region.base_url).length === 0;
+  return Object.fromEntries(
+    sharedParts(fields, provider).flatMap((name) => {
+      const part = isWhole ? region.id : parts[name];
+      return part === undefined ? [] : [[name, part]];
+    }),
+  );
+}
+
+/** The official `address` with the parameters `params` for its parts, or the one that goes by the name of a
+ * parameter, in whichever case; undefined where no parameter has a part of it. An empty address is any of them. What
+ * cannot be a part is left to be filled in. */
+function withParts(fields: readonly Field[], provider: Provider, address: string, params: Values): string | undefined {
+  const shared = sharedParts(fields, provider);
+  const takes = ({ base_url }: ProviderRegion) => placeholdersOf(base_url).some((name) => shared.includes(name));
+  const isWhole = ({ base_url }: ProviderRegion) => placeholdersOf(base_url).length === 0;
+  const official = officialOf(provider, address);
+  const follows = address === '' || (official !== undefined && (takes(official.region) || isWhole(official.region)));
+  const template = official !== undefined && takes(official.region) ? official.region : provider.regions.find(takes);
+  if (!follows || template === undefined) return undefined;
+  const named = provider.regions.find((region) => isWhole(region) && shared.some((name) => params[name]?.toLowerCase() === region.id.toLowerCase()));
+  if (named !== undefined) return named.base_url;
+  const fitting = shared.map((name) => [name, params[name] ?? ''] as const).filter(([name, part]) => isPart(template.base_url, name, part));
+  const others = Object.entries(official?.parts ?? {}).filter(([name]) => !shared.includes(name));
+  return filledIn(template.base_url, Object.fromEntries([...others, ...fitting]));
+}
+
+/** What the form filled in last, while that is still its address. */
+export function filledNow(fields: readonly Field[], { values, filled }: Addressed): Filled | undefined {
+  const endpoint = values[nameOf(fields, 'endpoint') ?? ''] ?? '';
+  return filled !== undefined && !isService(endpoint) && sameAddress(filled.address, addressIn(endpoint)) ? filled : undefined;
+}
+
+/** What `values` hold of the parameters of a deployment for its provider, by name. */
+export const paramsOf = (fields: readonly Field[], values: Values): Values => paramsIn(values[nameOf(fields, 'provider_params') ?? ''] ?? '');
+
+/** `values` with each of `params` set, or taken away where it is ''. */
+function withParams(fields: readonly Field[], values: Values, params: Values): Values {
+  const at = nameOf(fields, 'provider_params');
+  if (at === undefined || Object.keys(params).length === 0) return values;
+  return { ...values, [at]: Object.entries(params).reduce((held, [name, value]) => withParam(held, name, value), values[at] ?? '') };
+}
+
+/** `held` with the address `filled` in, or with none. The one that its credential carries is offered beside it, or
+ * named with it where the two are one. */
+function filling(fields: readonly Field[], held: Addressed, filled: Filled | undefined): Addressed {
+  const endpoint = nameOf(fields, 'endpoint') ?? '';
+  const values = { ...held.values, [endpoint]: withAddress(held.values[endpoint] ?? '', filled?.address ?? '') };
+  const { carries } = held;
+  if (filled === undefined || carries === undefined || !sameAddress(filled.address, carries.address)) return { ...held, values, filled, offered: carries };
+  return { ...held, values, filled: { ...filled, name: carries.name }, offered: undefined };
+}
+
+/** `held` with the `address` of the credential `name` filled in, and with the `parts` of it that are parameters. */
+function taking(fields: readonly Field[], held: Addressed, { name, address }: { name: string; address: string }, parts: Values): Addressed {
+  const params = paramsOf(fields, held.values);
+  const changed = Object.keys(parts).filter((part) => params[part] !== parts[part]);
+  return filling(fields, { ...held, values: withParams(fields, held.values, parts) }, { address, from: 'credential', name, params: changed });
+}
+
+/** `held` without what a credential brought: the address of `provider` takes its place, where it has one, and the
+ * parameters that were filled in along with it are empty again. */
+function withoutCarried(fields: readonly Field[], held: Addressed, provider: Provider | undefined): Addressed {
+  const emptied = Object.fromEntries((filledNow(fields, held)?.params ?? []).map((name) => [name, '']));
+  const base = provider?.base_url ?? null;
+  const without = { ...held, values: withParams(fields, held.values, emptied), carries: undefined };
+  return filling(fields, without, base === null ? undefined : { address: base, from: 'provider' });
+}
+
+/** `held` with nothing said of a credential: the address stays, and is still what the form filled in. */
+function unnamed(fields: readonly Field[], held: Addressed): Addressed {
+  const filled = filledNow(fields, held);
+  return {
+    ...held,
+    filled: filled === undefined ? undefined : { address: filled.address, from: filled.from, params: filled.params },
+    carries: undefined,
+    offered: undefined,
+  };
+}
+
+/** `held` with a credential that has no address for `provider`, or without one. */
+const withoutAddress = (fields: readonly Field[], held: Addressed, provider: Provider | undefined): Addressed =>
+  filledNow(fields, held)?.from === 'credential' ? withoutCarried(fields, held, provider) : unnamed(fields, held);
+
+/** `held` after `changed` was, out of what the form held `before`, with the address of a deployment that goes along
+ * with it. An address the form filled in itself, or an empty one, goes with the provider, its credential and the
+ * parameters it is made of. One that the reader wrote or chose stays, but for two: an official address is none of
+ * another provider, and follows a parameter that is a part of it. */
+export function addressed(
+  fields: readonly Field[],
+  changed: Field,
+  before: Values,
+  held: Addressed,
+  providers: readonly Provider[] = [],
+): Addressed {
+  const endpoint = nameOf(fields, 'endpoint');
+  if (endpoint === undefined) return held;
+  const { values, offered } = held;
+  const now = values[endpoint] ?? '';
+  // One that was named before the providers were known, or in JSON, has filled in nothing yet: it does so when it is
+  // chosen again.
+  const isNamed = changed.type === 'provider' || changed.name === CREDENTIAL;
+  const isDue = isNamed && !isService(now) && addressIn(now) === '' && held.carries === undefined;
+  if (values[changed.name] === before[changed.name] && !isDue) return held;
+  const provider = providerNamed(providers, values['provider']);
+  if (changed.type === 'endpoint') {
+    if (isService(now)) return untouched(values);
+    const address = addressIn(now);
+    // Back from a service of the cluster it is the form that fills one in, but for one that was written there as JSON,
+    // and its credential may have another.
+    if (isService(before[endpoint] ?? '')) {
+      const isBase = address !== '' && sameAddress(provider?.base_url ?? '', address);
+      return { ...untouched(values), filled: isBase ? { address, from: 'provider' } : undefined, asks: true };
+    }
+    const isOpen = provider !== undefined && placeholdersOf(address).some((name) => sharedParts(fields, provider).includes(name));
+    const made = isOpen ? (withParts(fields, provider, address, paramsOf(fields, values)) ?? address) : address;
+    const isTaken = offered !== undefined && sameAddress(offered.address, made);
+    return {
+      ...held,
+      values: made === address ? values : { ...values, [endpoint]: withAddress(now, made) },
+      filled: undefined,
+      offered: isTaken ? undefined : offered,
+    };
+  }
+  if (isService(now)) return held;
+  const address = addressIn(now);
+  const filled = filledNow(fields, held);
+  if (changed.type === 'provider') {
+    const chosen = providers.find(({ id }) => id === values[changed.name]);
+    if (chosen === undefined) return { ...held, asks: true };
+    const isBase = ({ base_url }: Provider) => base_url !== null && sameAddress(base_url, address);
+    const isGiven =
+      address === '' ||
+      filled !== undefined ||
+      (!isBase(chosen) &&
+        (providers.some(isBase) || (providers.some((one) => officialOf(one, address) !== undefined) && officialOf(chosen, address) === undefined)));
+    return isGiven ? withoutCarried(fields, { ...held, asks: true }, chosen) : { ...held, carries: undefined, offered: undefined, asks: true };
+  }
+  if (changed.type === 'provider_params') {
+    if (provider === undefined) return held;
+    const [was, is] = [paramsIn(before[changed.name] ?? ''), paramsOf(fields, values)];
+    const moved = sharedParts(fields, provider).filter((name) => (was[name] ?? '') !== (is[name] ?? ''));
+    // A parameter that is taken away says of no address where it is, but for one that was made of it.
+    if (moved.length === 0 || (filled?.from !== 'parameter' && moved.every((name) => (is[name] ?? '').trim() === ''))) return held;
+    const made = withParts(fields, provider, address, is);
+    // One that says the same already stays whose it is.
+    if (made === undefined || (filled === undefined && sameAddress(made, address))) return held;
+    return filling(fields, held, { address: made, from: 'parameter' });
+  }
+  if (changed.name !== CREDENTIAL) return held;
+  const next = { ...held, asks: true };
+  // What another credential has is not known before it is read, nor is half an id one.
+  return (values[CREDENTIAL] ?? '').trim() === '' ? withoutAddress(fields, next, provider) : unnamed(fields, next);
+}
+
+/** `held` once its `values` came out of JSON, with which nothing goes along. While they say the same of the address, the
+ * provider, the credential and the parameters, what the form filled in is still its own; otherwise all of that is what
+ * the reader wrote. */
+export function rewritten(fields: readonly Field[], held: Addressed, values: Values): Addressed {
+  const said = (of: Values) => {
+    const endpoint = of[nameOf(fields, 'endpoint') ?? ''] ?? '';
+    return [isService(endpoint), addressIn(endpoint), of['provider'] ?? '', of[CREDENTIAL] ?? '', paramsOf(fields, of)];
+  };
+  return same(said(held.values), said(values)) ? { ...held, values } : untouched(values);
+}
+
+/** `held` with what its credential `carries` for `provider`, and without what another one brought. */
+const carrying = (fields: readonly Field[], held: Addressed, provider: Provider | undefined, carries: Addressed['carries']): Addressed => ({
+  ...(filledNow(fields, held)?.from === 'credential' ? withoutCarried(fields, held, provider) : held),
+  carries,
+});
+
+/** `held` with what the gateway says of its `credential`: the address that one has for the provider is filled in where
+ * the form may change the one there is, and offered where it may not. A parameter that is a part of it is filled in
+ * with it, but wins where the reader filled it in. */
+export function carried(fields: readonly Field[], held: Addressed, credential: ReadCredential, providers: readonly Provider[] = []): Addressed {
+  const endpoint = nameOf(fields, 'endpoint');
+  const provider = providerNamed(providers, held.values['provider']);
+  if (endpoint === undefined || provider === undefined || isService(held.values[endpoint] ?? '')) return held;
+  const { name, base_url: address } = credential;
+  if (address === null || providerNamed(providers, credential.allowed_provider ?? '') !== provider) return withoutAddress(fields, held, provider);
+  const carries = { name, address };
+  const there = addressIn(held.values[endpoint] ?? '');
+  if (there !== '' && filledNow(fields, held) === undefined) return { ...held, carries, offered: sameAddress(there, address) ? undefined : carries };
+  const free = carrying(fields, held, provider, carries);
+  const params = paramsOf(fields, free.values);
+  const parts = partsAt(fields, provider, address);
+  if (Object.keys(parts).every((part) => (params[part] ?? '').trim() === '')) return taking(fields, free, carries, parts);
+  return filling(fields, free, { address: withParts(fields, provider, address, { ...parts, ...params }) ?? address, from: 'parameter' });
+}
+
+/** `held` with what the gateway said of its `credential` when it was too late to fill that in: the address that is there
+ * stays, and is still the one of the form where that filled it in, and the one of the credential is offered where it is
+ * another. Where there is none, nothing is said. */
+export function heardLate(fields: readonly Field[], held: Addressed, credential: ReadCredential, providers: readonly Provider[] = []): Addressed {
+  const { values, filled } = held;
+  if (addressIn(values[nameOf(fields, 'endpoint') ?? ''] ?? '') === '') return held;
+  return { ...carried(fields, { ...held, filled: undefined }, credential, providers), filled };
+}
+
+/** `held` with the address of the credential that was `offered`: the reader takes it, and what a parameter is there. */
+export function accepted(fields: readonly Field[], held: Addressed, providers: readonly Provider[] = []): Addressed {
+  if (held.offered === undefined) return held;
+  const provider = providerNamed(providers, held.values['provider']);
+  const parts = provider === undefined ? {} : partsAt(fields, provider, held.offered.address);
+  return taking(fields, carrying(fields, held, provider, held.carries), held.offered, parts);
+}
+
+/** `held` after it was saved, when it held `sent`: an address that is still the same is the one of the deployment now.
+ * Whether it goes with a provider or a credential that was chosen since is still to be said. */
+export function settled(fields: readonly Field[], held: Addressed, sent: Values): Addressed {
+  const isSince = (name = '') => (held.values[name] ?? '') !== (sent[name] ?? '');
+  if (isSince(nameOf(fields, 'endpoint'))) return held;
+  return isSince('provider') || isSince(CREDENTIAL) ? { ...held, filled: undefined } : untouched(held.values);
+}
 
 /** Whether `value` is an email, as far as that can be told by its look. */
 export const isEmail = (value: string): boolean => /^[^\s@]+@[^\s@]+$/.test(value.trim());

@@ -42,14 +42,14 @@ use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
     Call, CallResult, Capabilities, ChatProvider, CostBoundProvider, CredentialOffer,
     DeploymentField, DeploymentView, FamilyPorts, FrozenRequest, Need, Outcome, ParamMatrix,
-    Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, ResolvedCredentials,
-    TokenSourceError, UpstreamError, upstream_model_of,
+    Protocol, ProtocolSet, Provider, ProviderId, ProviderOffer, ProviderPorts, ProviderRegion,
+    ResolvedCredentials, TokenSourceError, UpstreamError, upstream_model_of,
 };
 use litellm_protocol::chat;
 use litellm_util::secret::SecretValue;
 use serde_json::{Map, Value, json};
 
-use crate::vertex::{PARAM_LOCATION, PARAM_PROJECT, VertexAdapter, project_location};
+use crate::vertex::{PARAM_LOCATION, PARAM_PROJECT, VertexAdapter, endpoints, project_location};
 use crate::{Attempt, JSON, MAX_RESPONSE_BYTES, endpoint, error_in_body, malformed, refused};
 
 pub const PROVIDER_ID: &str = "vertex_ai_agent_engine";
@@ -246,6 +246,10 @@ impl Provider for AgentEngineAdapter {
             display_name: "Vertex AI Agent Engine".to_owned(),
             base_url: None,
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        endpoints()
     }
 
     /// A client key is a ready access token, as on Vertex AI.

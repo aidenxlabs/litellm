@@ -28,7 +28,7 @@ use litellm_domain::integrations::binding::origin_matches;
 use litellm_domain::router::lar1::validate_type as validate_lar1_type;
 use litellm_domain::router::policy::{
     Endpoint, check_extra_endpoints, check_failed_job_billing, check_transcription_models,
-    validate_deployment_tags, validate_upstream_model,
+    is_cache_address, validate_deployment_tags, validate_upstream_model,
 };
 use litellm_domain::usage::detail::EndpointFamily;
 use litellm_ports::admin::{
@@ -40,7 +40,8 @@ use litellm_ports::clock::IdGen;
 pub use litellm_ports::config::DeploymentRow;
 use litellm_ports::platform::{AgentOutbound, NetworkScope, OutboundCall, OutboundFailure};
 pub use litellm_ports::provider::{
-    CallerCredential, CredentialOffer, DeploymentField, Need, ParamInput,
+    CallerCredential, CredentialOffer, DeploymentField, Need, ParamInput, ProviderRegion,
+    Retirement,
 };
 use litellm_ports::provider::{DeploymentView, ProviderId, ProviderPorts, ProviderRegistry};
 use litellm_ports::tenancy::{Actor, TenancyRepo};
@@ -985,7 +986,16 @@ where
         if self.providers.canonical(&d.provider).is_none() {
             fields.fail("provider", NO_ADAPTER);
         }
-        fields.check("endpoint", d.endpoint.validate(d.owner_org.is_none()));
+        let reaches_the_call = before.is_none_or(|before| calls_otherwise(before, d));
+        // A stored address of another scheme stays until something that reaches the call changes.
+        // The scheme is judged first: its refusal names the schemes of this provider.
+        let scheme = if reaches_the_call {
+            d.endpoint.check_scheme(&d.provider)
+        } else {
+            Ok(())
+        };
+        let endpoint = scheme.and_then(|()| d.endpoint.validate(d.owner_org.is_none()));
+        fields.check("endpoint", endpoint);
         fields.check(
             "upstream_model",
             validate_upstream_model(group.kind, &d.upstream_model),
@@ -1052,7 +1062,7 @@ where
             }
         }
         let kind = self.check_credential(&mut fields, d).await?;
-        if before.is_none_or(|before| calls_otherwise(before, d)) {
+        if reaches_the_call {
             self.check_needs(&mut fields, d, kind);
         }
         fields.finish()
@@ -1481,6 +1491,8 @@ impl ProviderDirectory for RegistryDirectory {
                     credentials: provider.credentials(),
                     deployment_fields: provider.deployment_fields(),
                     caller_credential: provider.caller_credential(),
+                    regions: provider.regions(),
+                    retirement: provider.retirement(),
                 })
             })
             .collect()
@@ -1512,8 +1524,9 @@ impl<O: AgentOutbound + 'static> DeploymentProbe for ReachabilityProbe<O> {
         deployment: &DeploymentRow,
         _draft_credential: Option<&SecretValue>,
     ) -> BoxFuture<'_, Result<ProbeSummary, ProbeError>> {
+        // The check sends an HTTP request, which a cache does not answer.
         let url = match &deployment.endpoint {
-            Endpoint::Url { base_url } => Some(base_url.clone()),
+            Endpoint::Url { base_url } => (!is_cache_address(base_url)).then(|| base_url.clone()),
             Endpoint::K8sService(_) => None,
         };
         let network = if deployment.owner_org.is_some() {

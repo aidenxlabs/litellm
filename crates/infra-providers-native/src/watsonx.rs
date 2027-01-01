@@ -66,8 +66,9 @@ use litellm_ports::media::{MediaBody, bound_inputs};
 use litellm_ports::provider::{
     AudioProvider, Call, CallResult, Capabilities, CostBoundProvider, CredentialOffer,
     DeploymentField, DeploymentView, FamilyPorts, FrozenBody, FrozenRequest, Need, Outcome,
-    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, RerankProvider,
-    ResolvedCredentials, UnaryResult, Upload, UpstreamError, blank_param, upstream_model_of,
+    ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId, ProviderPorts, ProviderRegion,
+    RerankProvider, ResolvedCredentials, UnaryResult, Upload, UpstreamError, blank_param,
+    upstream_model_of,
 };
 use litellm_protocol::{Extra, audio, chat, embeddings, rerank};
 use litellm_util::secret::SecretValue;
@@ -216,6 +217,32 @@ async fn exchange(
     };
     let bytes = rest.exchange(attempt, request, MAX_RESPONSE_BYTES).await?;
     json_of(&bytes)
+}
+
+/// The regions of the service, each by its id, the name of its city and its address.
+const REGIONS: [(&str, &str, &str); 7] = [
+    ("us-south", "Dallas", "https://us-south.ml.cloud.ibm.com"),
+    ("eu-de", "Frankfurt", "https://eu-de.ml.cloud.ibm.com"),
+    ("eu-gb", "London", "https://eu-gb.ml.cloud.ibm.com"),
+    ("jp-tok", "Tokyo", "https://jp-tok.ml.cloud.ibm.com"),
+    ("au-syd", "Sydney", "https://au-syd.ml.cloud.ibm.com"),
+    ("ca-tor", "Toronto", "https://ca-tor.ml.cloud.ibm.com"),
+    (
+        "ap-south-1",
+        "Mumbai",
+        "https://ap-south-1.aws.wxai.ibm.com",
+    ),
+];
+
+fn regions() -> Vec<ProviderRegion> {
+    REGIONS
+        .into_iter()
+        .map(|(id, name, base_url)| ProviderRegion {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            base_url: base_url.to_owned(),
+        })
+        .collect()
 }
 
 fn stored_credentials() -> Vec<CredentialOffer> {
@@ -476,6 +503,10 @@ impl Backend for Watsonx {
         "IBM watsonx.ai"
     }
 
+    fn regions(&self) -> Vec<ProviderRegion> {
+        regions()
+    }
+
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {
         Some(bearer(key))
     }
@@ -589,6 +620,10 @@ impl Backend for WatsonxText {
 
     fn display_name(&self) -> &'static str {
         "IBM watsonx.ai text"
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        regions()
     }
 
     fn credentials_for(&self, key: &SecretValue) -> Option<ResolvedCredentials> {

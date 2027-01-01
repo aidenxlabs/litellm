@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 //! Azure AI Foundry provider adapter (design §7.3.8 #3). A deployment's model picks the wire
 //! shape: Claude models speak Anthropic Messages (and the free `count_tokens`) under `/anthropic`,
-//! every other model speaks the OpenAI chat and embeddings shape under `/models`. The model family also picks the endpoints beyond chat: Responses, gpt-image images, Cohere rerank and Mistral OCR (`family_protocols`), anything else is refused. Each shape is
+//! every other model speaks the OpenAI chat and embeddings shape (`chat_base`). The model family also picks the endpoints beyond chat: Responses, gpt-image images, Cohere rerank and Mistral OCR (`family_protocols`), anything else is refused. Each shape is
 //! the compat adapter of its own spec, so request matrix, parsing, usage, cost bound and the client
 //! media gate are the shared engine's. This crate adds addressing, the credential forms and the
 //! Azure AD host pin. A protocol of the other shape is not native: the pipeline bridges it.
@@ -24,7 +24,10 @@ use litellm_infra_cloud_auth::CloudAuthError;
 use litellm_infra_cloud_auth::azure::AzureAuth;
 pub use litellm_infra_providers_core::adapter::BuildError;
 use litellm_infra_providers_core::adapter::{CompatAdapter, CompatDeps, build_builtin};
-use litellm_infra_providers_core::azure_hosts::{COGNITIVE_SERVICES_SCOPE, ad_host_allowed};
+use litellm_infra_providers_core::azure_hosts::{
+    COGNITIVE_SERVICES_SCOPE, FOUNDRY_SUFFIX, PROJECT_ROUTE, ad_host_allowed, host_has_suffix,
+    openai_v1_root, resource_root,
+};
 use litellm_infra_providers_core::quirks::QuirkRegistry;
 use litellm_infra_providers_core::vector_search::PARAM_VECTOR_STORE_ID;
 use litellm_ports::decisions::{DecisionsCall, DecisionsCaps, DecisionsProvider};
@@ -33,8 +36,9 @@ use litellm_ports::provider::{
     CountTokensProvider, CredentialOffer, DeploymentField, DeploymentView, EmbeddingsProvider,
     FamilyPorts, FrozenRequest, ImageStreamEvent, ImagesProvider, MessagesProvider,
     ModelListingProvider, Need, OcrProvider, PARAM_EMBEDDING_MODEL, Protocol, ProtocolSet,
-    Provider, ProviderId, ProviderOffer, ProviderPorts, RerankProvider, ResolvedCredentials,
-    ResponsesProvider, UnaryResult, Upload, UpstreamError, VectorStoresProvider, upstream_model_of,
+    Provider, ProviderId, ProviderOffer, ProviderPorts, ProviderRegion, RerankProvider,
+    ResolvedCredentials, ResponsesProvider, UnaryResult, Upload, UpstreamError,
+    VectorStoresProvider, upstream_model_of,
 };
 use litellm_protocol::{chat, embeddings, images, messages, ocr, rerank, responses};
 use litellm_util::secret::SecretValue;
@@ -64,15 +68,16 @@ const GPT_IMAGE_PREFIX: &str = "gpt-image";
 const COHERE_RERANK_PREFIX: &str = "cohere-rerank";
 const MISTRAL_OCR_PREFIX: &str = "mistral-document-ai";
 const MICROSOFT_DECISION_PREFIX: &str = "microsoft-decision";
-/// The routes a Foundry base URL may end in; decisions are called at the resource root.
+/// The routes an address may end in where its host is not an official one; decisions are called
+/// without them.
 const DECISIONS_ROUTES: [&str; 4] = ["/openai/v1", "/openai", "/models", "/v1"];
-const PROJECT_ROUTE: &str = "/api/projects/";
 const VERSION_KEY: &str = "api_version";
 const API_VERSION_PARAM: &str = "api-version";
 const API_KEY_HEADER: &str = "api-key";
-const FOUNDRY_SUFFIX: &str = ".services.ai.azure.com";
 const API_KEY_HOST_SUFFIXES: [&str; 2] = [FOUNDRY_SUFFIX, ".openai.azure.com"];
 const MODELS_ROUTE: &str = "/models";
+const OPENAI_V1_ROUTE: &str = "/openai/v1";
+const DEPLOYMENTS_ROUTE: &str = "/openai/deployments/";
 const ANTHROPIC_ROUTE: &str = "/anthropic";
 const CLAUDE_PREFIX: &str = "claude";
 const BEARER_PREFIX: &str = "Bearer ";
@@ -180,13 +185,6 @@ fn refused(class: UpstreamErrorClass) -> UpstreamError {
     }
 }
 
-fn host_has_suffix(url: &Url, suffixes: &[&str]) -> bool {
-    url.host_str().is_some_and(|host| {
-        let host = host.to_ascii_lowercase();
-        suffixes.iter().any(|suffix| host.ends_with(suffix))
-    })
-}
-
 /// A gateway-issued Azure AD token goes only to an Azure AI or Azure OpenAI resource over https.
 fn pin_token_host(
     d: &DeploymentView<'_>,
@@ -240,18 +238,39 @@ pub fn claude_credentials(credentials: &ResolvedCredentials) -> Option<ResolvedC
     }
 }
 
-/// The base URL of the OpenAI shape: the Foundry `/models` route with its `api-version`.
-pub fn chat_base(d: &DeploymentView<'_>) -> Url {
-    let mut url = d.base_url.clone();
-    let foundry = host_has_suffix(&url, &[FOUNDRY_SUFFIX]);
-    let root = url.path().trim_end_matches('/').to_owned();
-    if foundry && !root.ends_with(MODELS_ROUTE) {
-        url.set_path(&format!("{root}{MODELS_ROUTE}"));
+/// Where the OpenAI shape is called at `base`, and the `api-version` it is sent with when the
+/// deployment names none. A Foundry resource takes it at `/models`, or at `/openai/v1` when the
+/// address ends there or names a path below it; that route needs no version. The other official
+/// hosts take it at `/openai/v1`, or at the address itself when it is their `/models` or one of
+/// their deployments. Any other host takes it at the address itself.
+fn chat_route(base: &Url) -> (Url, Option<&'static str>) {
+    let Some(mut url) = openai_v1_root(base) else {
+        return (base.clone(), None);
+    };
+    let path = base.path().trim_end_matches('/');
+    let foundry = host_has_suffix(base, &[FOUNDRY_SUFFIX]);
+    let names_deployment = path
+        .strip_prefix(DEPLOYMENTS_ROUTE)
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'));
+    let names_v1 = path.ends_with(OPENAI_V1_ROUTE) || path.contains(&format!("{OPENAI_V1_ROUTE}/"));
+    if foundry && !names_v1 {
+        url.set_path(MODELS_ROUTE);
+        (url, Some(DEFAULT_API_VERSION))
+    } else if !foundry && (path == MODELS_ROUTE || names_deployment) {
+        (base.clone(), None)
+    } else {
+        let root = url.path().trim_end_matches('/').to_owned();
+        url.set_path(&format!("{root}{OPENAI_V1_ROUTE}"));
+        (url, None)
     }
+}
+
+/// The base URL of the OpenAI shape, with the `api-version` of the deployment or of the route.
+pub fn chat_base(d: &DeploymentView<'_>) -> Url {
+    let (mut url, default_version) = chat_route(d.base_url);
     let configured = d.provider_params.get(VERSION_KEY).map(String::as_str);
-    let version = configured.or(foundry.then_some(DEFAULT_API_VERSION));
     url.set_query(None);
-    if let Some(version) = version {
+    if let Some(version) = configured.or(default_version) {
         url.query_pairs_mut()
             .append_pair(API_VERSION_PARAM, version);
     }
@@ -260,6 +279,9 @@ pub fn chat_base(d: &DeploymentView<'_>) -> Url {
 
 /// The base URL of the Anthropic shape: the resource root, the spec adds `/anthropic/v1/...`.
 pub fn claude_base(d: &DeploymentView<'_>) -> Url {
+    if let Some(root) = resource_root(d.base_url) {
+        return root;
+    }
     let mut url = d.base_url.clone();
     let root = url.path().trim_end_matches('/');
     let root = root
@@ -271,8 +293,12 @@ pub fn claude_base(d: &DeploymentView<'_>) -> Url {
     url
 }
 
-/// The resource root without the `/models` or `/anthropic` route and without a query.
+/// The resource root: of the host itself where it is official, else the address without the `/models`
+/// or `/anthropic` route and without a query.
 pub fn resource_base(d: &DeploymentView<'_>) -> Url {
+    if let Some(root) = resource_root(d.base_url) {
+        return root;
+    }
     let mut url = d.base_url.clone();
     let path = url.path().trim_end_matches('/');
     let root = [MODELS_ROUTE, ANTHROPIC_ROUTE]
@@ -285,10 +311,14 @@ pub fn resource_base(d: &DeploymentView<'_>) -> Url {
     url
 }
 
-/// The base URL of decisions: the resource root, without a trailing `/api/projects/{project}` and
-/// without one of the Foundry routes `/openai/v1`, `/openai`, `/models` or `/v1` before it, and
-/// without a query; the spec adds `/providers/microsoft/v1/systemone`.
+/// The base URL of decisions: the resource root of an official host, else the address without a
+/// trailing `/api/projects/{project}` and without one of the Foundry routes `/openai/v1`, `/openai`,
+/// `/models` or `/v1` before it, and without a query; the spec adds
+/// `/providers/microsoft/v1/systemone`.
 pub fn decisions_base(d: &DeploymentView<'_>) -> Url {
+    if let Some(root) = resource_root(d.base_url) {
+        return root;
+    }
     let mut url = d.base_url.clone();
     let path = url.path().trim_end_matches('/');
     let route_free = DECISIONS_ROUTES
@@ -313,13 +343,19 @@ fn versioned(mut url: Url, path: &str, version: &str) -> Url {
     url
 }
 
-/// The base URL of Responses: `{resource}/openai/v1` with its `api-version`.
+/// What `/openai/v1` is served below: the project or the resource of an official address
+/// (`openai_v1_root`), else [`resource_base`].
+fn openai_v1_base(d: &DeploymentView<'_>) -> Url {
+    openai_v1_root(d.base_url).unwrap_or_else(|| resource_base(d))
+}
+
+/// The base URL of Responses: `/openai/v1` of the project or the resource with its `api-version`.
 pub fn responses_base(d: &DeploymentView<'_>) -> Url {
     let version = d
         .provider_params
         .get(RESPONSES_VERSION_KEY)
         .map_or(DEFAULT_RESPONSES_API_VERSION, String::as_str);
-    versioned(resource_base(d), "/openai/v1", version)
+    versioned(openai_v1_base(d), OPENAI_V1_ROUTE, version)
 }
 
 /// The base URL of gpt-image calls: below the deployment, `{resource}/openai/deployments/{model}`.
@@ -551,6 +587,14 @@ impl Provider for AzureAiAdapter {
         }
     }
 
+    fn regions(&self) -> Vec<ProviderRegion> {
+        vec![ProviderRegion {
+            id: "resource".to_owned(),
+            name: "Microsoft Foundry resource".to_owned(),
+            base_url: format!("https://{{resource}}{FOUNDRY_SUFFIX}"),
+        }]
+    }
+
     /// The keys of a protocol are the ones the spec that serves it on this deployment takes
     /// (user ruling 122).
     fn accepted_extra(
@@ -753,6 +797,15 @@ impl OcrProvider for AzureAiAdapter {
         Box::pin(async move {
             guard_family!(call, Protocol::Ocr);
             if is_doc_intelligence(call.deployment) {
+                let root = resource_root(call.deployment.base_url);
+                let view = DeploymentView {
+                    base_url: root.as_ref().unwrap_or(call.deployment.base_url),
+                    ..*call.deployment
+                };
+                let call = Call {
+                    deployment: &view,
+                    ..call
+                };
                 return self.doc_intelligence.ocr(call).await;
             }
             let base = resource_base(call.deployment);

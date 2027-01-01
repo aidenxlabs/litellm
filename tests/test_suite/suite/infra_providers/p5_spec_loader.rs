@@ -207,6 +207,33 @@ fn appended_spec_cannot_allow_private_network() {
     assert!(errors_of(&report).contains(&SpecError::PrivateNetworkNotAllowed));
 }
 
+/// An address an appended spec lists is where keys go, as one of a built-in spec is.
+#[test]
+fn appended_spec_lists_only_checked_addresses() {
+    let d = dir("p5_loader_regions");
+    let own = "[[endpoint.regions]]\nid = \"global\"\nname = \"Global\"\nbase_url = \"https://api.acme.test/v1\"\n";
+    let plain =
+        "[[endpoint.regions]]\nid = \"us\"\nname = \"US\"\nbase_url = \"http://us.acme.test/v1\"\n";
+    write(
+        &d,
+        "good.toml",
+        &format!("{}{own}", Fixture::new("acme_ai").render()),
+    );
+    write(
+        &d,
+        "plain.toml",
+        &format!("{}{own}{plain}", Fixture::new("acme_us").render()),
+    );
+    let (served, report) = fresh(&d, &KnownIds::default());
+    assert_eq!(served.names(), BTreeSet::from(["acme_ai".to_owned()]));
+    assert_eq!(
+        errors_of(&report),
+        [SpecError::InvalidRegionAddress(
+            "endpoint.regions[1].base_url".to_owned()
+        )]
+    );
+}
+
 #[test]
 fn unverified_spec_cannot_declare_proven_zero_5xx() {
     let d = dir("p5_loader_zero_5xx");

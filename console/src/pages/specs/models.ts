@@ -14,6 +14,9 @@ const ADJUSTMENTS = '/admin/v1/cost-adjustments';
 const OVERRIDES = '/admin/v1/price-overrides';
 const KEYS = '/admin/v1/keys';
 
+/** The address a credential keeps for its provider. */
+const credentialAddress: Field = { name: 'base_url', label: 'address', type: 'address' };
+
 /** What a deployment tells its provider. */
 const providerParams: Field = { name: 'params', type: 'provider_params' };
 const ROUTER_KINDS = ['semantic', 'complexity', 'adaptive', 'quality'];
@@ -137,7 +140,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
     credentials_without_payload_readback: [
       list(CREDENTIALS, {
         detail: { path: `${CREDENTIALS}/{id}` },
-        columns: ['name', 'kind', 'owner_org_id', 'allowed_provider', 'allowed_origins', 'id', 'version'],
+        columns: ['name', 'kind', 'owner_org_id', 'allowed_provider', 'base_url', 'allowed_origins', 'id', 'version'],
         secondary: ['kind'],
         create: {
           method: 'POST',
@@ -145,6 +148,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
           needs: 'credentials:write',
           fields: [
             { ...provider('allowed_provider'), label: 'provider', unset: 'kit.otherUses' },
+            credentialAddress,
             text('owner_org_id'),
             { name: 'kind', label: 'credential_kind', type: 'credential_kind', required: true },
             payload,
@@ -175,6 +179,21 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
               fields: [payload],
             },
             version: 'etag',
+          },
+          {
+            action: 'set_address',
+            submit: {
+              method: 'PATCH',
+              path: `${CREDENTIALS}/{id}`,
+              needs: 'credentials:write',
+              fields: [{ ...credentialAddress, clears: true }],
+              // The same request takes another payload.
+              secrets: ['payload'],
+            },
+            version: 'etag',
+            notice: 'kit.addressForNew',
+            // The gateway keeps no address for a credential that names no provider.
+            when: { row: { field: 'allowed_provider', present: true } },
           },
         ],
       }),

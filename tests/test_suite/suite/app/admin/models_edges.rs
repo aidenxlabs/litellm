@@ -10,7 +10,9 @@ use litellm_domain::credential::CredentialKind;
 use litellm_domain::ids::{DeploymentId, ModelGroupId};
 use litellm_domain::router::policy::{DeploymentParams, Endpoint};
 use litellm_ports::admin::ProviderDirectory;
-use litellm_ports::provider::{CallerCredential, CredentialOffer, ProviderId, ProviderRegistry};
+use litellm_ports::provider::{
+    CallerCredential, CredentialOffer, ProviderId, ProviderRegion, ProviderRegistry, Retirement,
+};
 use ulid::Ulid;
 use url::Url;
 
@@ -89,7 +91,8 @@ fn registry_directory_lists_what_each_adapter_offers() {
     let spec = BASE.replace(
         "id = \"mistral\"",
         "id = \"mistral\"\ndisplay_name = \"Mistral AI\"",
-    );
+    ) + "\n[[endpoint.regions]]\nid = \"eu\"\nname = \"Europe\"\nbase_url = \"https://api.acme.test/v1\"\n\
+         \n[retirement]\nkind = \"announced\"\ndate = \"2026-07-30\"\n";
     let registry = ProviderRegistry::new([adapter(&spec).ports()]).unwrap();
     let listed = RegistryDirectory::new(Arc::new(registry), BTreeMap::new()).providers();
     assert_eq!(
@@ -102,6 +105,14 @@ fn registry_directory_lists_what_each_adapter_offers() {
             credentials: vec![CredentialOffer::of(CredentialKind::ApiKey)],
             deployment_fields: Vec::new(),
             caller_credential: CallerCredential::Deployment,
+            regions: vec![ProviderRegion {
+                id: "eu".to_owned(),
+                name: "Europe".to_owned(),
+                base_url: "https://api.acme.test/v1".to_owned(),
+            }],
+            retirement: Some(Retirement::Announced {
+                on: Some(jiff::civil::date(2026, 7, 30)),
+            }),
         }]
     );
 }

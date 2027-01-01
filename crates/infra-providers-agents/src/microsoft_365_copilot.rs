@@ -441,7 +441,7 @@ impl Provider for Microsoft365CopilotAdapter {
     fn offer(&self) -> ProviderOffer {
         ProviderOffer {
             display_name: "Microsoft 365 Copilot".to_owned(),
-            base_url: None,
+            base_url: Some(self.graph_base.clone()),
         }
     }
 

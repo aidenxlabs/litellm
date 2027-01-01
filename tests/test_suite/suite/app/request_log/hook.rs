@@ -498,6 +498,122 @@ fn the_settlements_of_one_request_add_up() {
     );
 }
 
+/// A settlement of what `detail` holds.
+fn metered_item(
+    detail: litellm_domain::usage::detail::UsageDetail,
+) -> litellm_ports::billing::SettleItem {
+    litellm_ports::billing::SettleItem {
+        usage_detail: detail,
+        ..priced_item("1")
+    }
+}
+
+/// A model call that used `usage`.
+fn model_call(usage: litellm_domain::usage::Usage) -> litellm_domain::usage::detail::UsageDetail {
+    use litellm_domain::ids::{DeploymentId, ModelGroupId};
+    let group = ModelGroupId::new(Ulid::new());
+    litellm_domain::usage::detail::UsageDetail::Llm {
+        requested_group: group,
+        served_group: group,
+        deployment: DeploymentId::new(Ulid::new()),
+        provider: "openai".to_owned(),
+        captured_model: None,
+        usage,
+        cache_hit: false,
+    }
+}
+
+#[test]
+fn the_usage_of_the_settlements_of_one_request_adds_up() {
+    use litellm_domain::usage::{ServiceTier, Usage, UsageSource};
+    let sink = Arc::new(Recorder::default());
+    let ctx = begin(&hook(sink.clone(), 20));
+    ctx.note_settlement(&[metered_item(model_call(Usage {
+        input_uncached: 16,
+        usage_source: UsageSource::Estimated,
+        ..Usage::default()
+    }))]);
+    ctx.note_settlement(&[metered_item(model_call(Usage {
+        input_uncached: 20,
+        cache_read: 5,
+        output_text: 7,
+        service_tier: ServiceTier::Priority,
+        ..Usage::default()
+    }))]);
+    ctx.finish(end(200, Some(id()), false));
+    assert_eq!(
+        sink.0.lock().expect("records")[0].0.usage_summary,
+        Some(Usage {
+            input_uncached: 36,
+            cache_read: 5,
+            output_text: 7,
+            service_tier: ServiceTier::Priority,
+            // A part of it was estimated, so the sum is no figure of the provider.
+            usage_source: UsageSource::Estimated,
+            ..Usage::default()
+        })
+    );
+}
+
+#[test]
+fn usage_that_does_not_fit_leaves_what_was_held() {
+    use litellm_domain::usage::Usage;
+    let sink = Arc::new(Recorder::default());
+    let ctx = begin(&hook(sink.clone(), 20));
+    let of = |output_text| Usage {
+        output_text,
+        ..Usage::default()
+    };
+    ctx.note_settlement(&[
+        metered_item(model_call(of(u64::MAX))),
+        metered_item(model_call(of(1))),
+    ]);
+    ctx.finish(end(200, Some(id()), false));
+    assert_eq!(
+        sink.0.lock().expect("records")[0].0.usage_summary,
+        Some(of(u64::MAX))
+    );
+}
+
+#[test]
+fn only_model_and_agent_calls_log_their_usage() {
+    use litellm_domain::ids::{AgentId, McpServerId, McpToolId};
+    use litellm_domain::resource::TargetRef;
+    use litellm_domain::usage::Usage;
+    use litellm_domain::usage::detail::{EndpointFamily, UsageDetail};
+    let sink = Arc::new(Recorder::default());
+    let hook = hook(sink.clone(), 20);
+    let usage = Usage {
+        input_uncached: 27,
+        output_text: 31,
+        ..Usage::estimated()
+    };
+    let service = |family| UsageDetail::Service {
+        family,
+        target: TargetRef::Agent(AgentId::new(Ulid::new())),
+        deployment: None,
+        provider: "stand-in".to_owned(),
+        usage: usage.clone(),
+    };
+    let agent = begin(&hook);
+    agent.note_settlement(&[metered_item(service(EndpointFamily::A2a))]);
+    agent.finish(end(200, Some(id()), false));
+    let search = begin(&hook);
+    search.note_settlement(&[metered_item(service(EndpointFamily::Search))]);
+    search.finish(end(200, Some(id()), false));
+    let tool = begin(&hook);
+    tool.note_settlement(&[metered_item(UsageDetail::Tool {
+        mcp_server: McpServerId::new(Ulid::new()),
+        tool: McpToolId::new(Ulid::new()),
+        calls: 1,
+    })]);
+    tool.finish(end(200, Some(id()), false));
+    let records = sink.0.lock().expect("records");
+    assert_eq!(records[0].0.usage_summary, Some(usage));
+    assert_eq!(records[1].0.usage_summary, None);
+    assert_eq!(records[2].0.usage_summary, None);
+}
+
 #[derive(Default)]
 struct OverBoundSink(std::sync::atomic::AtomicU64);
 

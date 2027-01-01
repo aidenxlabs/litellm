@@ -41,7 +41,7 @@ lane gap-costmatrix-5 已改的发送名（snowflake、streamlake、xiaomi_mimo�
 | `venice` | chat stream_usage = "stream_options" | https://docs.venice.ai/api-reference/endpoint/chat/completions.md | include_usage："Whether to include usage information in the stream." |
 | `zai` | chat stream_usage = "always" | https://docs.z.ai/guides/capabilities/streaming.md | "`usage`: Token usage statistics (only appears in the last chunk)"（chat 页无 stream_options） |
 
-未改：tencent（https://cloud.tencent.com/document/product/1823/135872 直取页面无 include_usage 文字，gap-costmatrix-5 的摘录为 WebFetch 提取、未直取）、wandb（API 参考页无流式 usage 说明，"Enable streaming responses" 页 404）、scaleway（schema.yml 返回 403）。三者保持 none（按估算结算）。
+未改：tencent 的 chat（https://cloud.tencent.com/document/product/1823/135872 直取页面无 include_usage 文字，gap-costmatrix-5 的摘录为 WebFetch 提取、未直取）、wandb（API 参考页无流式 usage 说明，"Enable streaming responses" 页 404）、scaleway（schema.yml 返回 403）。三者保持 none（按估算结算）。
 
 ## 3. vertex（跟进项 c）
 

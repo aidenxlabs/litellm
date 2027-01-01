@@ -147,7 +147,7 @@ const NO_JSON: Readonly<Record<string, string>> = {
 
 /** How many forms there are at least that can be written as JSON: of something new or on their own, and in the details of
  * a row; and how many of all of them have a secret in their request. A walk that finds fewer has lost some. */
-const AT_LEAST = { written: 59, inRows: 32, withSecrets: 11 };
+const AT_LEAST = { written: 59, inRows: 33, withSecrets: 12 };
 const FEWER = 'fewer forms than AT_LEAST: the walk misses some, or pages gave them up and it is to be lowered';
 
 /** The members that openapi/admin.json calls an object and says in words are a text, or a list of them. */

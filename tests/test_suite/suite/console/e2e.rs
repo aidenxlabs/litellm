@@ -174,7 +174,10 @@ async fn credentials_page() {
     run_batch(
         &litellm_test_suite::test_id!(),
         "credentials.spec.ts",
-        &["credential_create_shows_no_secret_afterwards"],
+        &[
+            "credential_create_shows_no_secret_afterwards",
+            "credential_of_azure_ai_foundry_keeps_its_address",
+        ],
     )
     .await;
 }
@@ -321,7 +324,10 @@ async fn models() {
     run_batch(
         &litellm_test_suite::test_id!(),
         "models.spec.ts",
-        &[&batch_case("models")],
+        &[
+            &batch_case("models"),
+            "a_deployment_takes_the_address_of_its_credential_and_keeps_it",
+        ],
     )
     .await;
 }

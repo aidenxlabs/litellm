@@ -35,6 +35,7 @@ var (
 	noCreate     mod = func(a *Attr) { a.NoCreate = true }
 	nullableList mod = func(a *Attr) { a.NullableList = true }
 	noInlineCred mod = func(a *Attr) { a.RejectSecrets = true }
+	address      mod = func(a *Attr) { a.Address = true }
 )
 
 func wire(name string) mod { return func(a *Attr) { a.Wire = name } }

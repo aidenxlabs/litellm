@@ -527,6 +527,45 @@ async fn volcengine_task_is_created_below_the_ark_base_with_the_prompt_tier_rati
 }
 
 #[tokio::test]
+async fn byteplus_task_is_created_below_the_ark_base_and_bills_the_seconds_at_its_tier() {
+    let rig = ServiceRig::new("byteplus", "/api/v3", "dreamina-seedance-2-0-260128").await;
+    rig.server.queue(Reply::json(200, &json!({"id": "cgt-1"})));
+    let started = rig
+        .submit(json!({"seconds": "5", "size": "1280x720"}))
+        .await
+        .unwrap();
+    assert_eq!(started.expose(), "cgt-1");
+    let sent = &rig.server.requests()[0];
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        ("POST", "/api/v3/contents/generations/tasks")
+    );
+    assert_eq!(
+        sent.header("authorization"),
+        Some(format!("Bearer {SECRET}").as_str())
+    );
+    assert_eq!(
+        sent.json(),
+        json!({
+            "model": "dreamina-seedance-2-0-260128",
+            "content": [{"type": "text", "text": "a fox"}],
+            "ratio": "16:9", "resolution": "720p", "duration": 5
+        })
+    );
+    let succeeded = json!({
+        "id": "cgt-1", "status": "succeeded", "model": "dreamina-seedance-2-0-260128",
+        "content": {"video_url": "https://ark.example/a.mp4"},
+        "resolution": "720p", "ratio": "16:9", "duration": 5
+    });
+    let (status, reached) = ended(rig.poll("cgt-1", &succeeded).await);
+    assert_eq!(reached, Some(JobTerminal::Completed));
+    assert_eq!(
+        rig.billed(&status).await,
+        vec![("720p".to_owned(), Decimal::from(5))]
+    );
+}
+
+#[tokio::test]
 async fn volcengine_task_without_seconds_or_size_takes_four_seconds_at_720p() {
     let rig = ServiceRig::new("volcengine", "/api/v3", "doubao-seedance-2-0-260128").await;
     rig.server.queue(Reply::json(200, &json!({"id": "cgt-1"})));

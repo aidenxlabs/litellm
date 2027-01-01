@@ -37,6 +37,7 @@ async fn usage_pages_vitest_suite_passes_against_a_real_gateway() {
             "pages_usage::a_failed_read_is_read_again_on_request",
             "pages_usage::refresh_reads_the_list_again",
             "pages_usage::spend_export_shows_its_progress",
+            "pages_usage::an_export_holds_the_last_day_that_is_chosen",
             "pages_usage::the_organization_of_an_export_is_chosen_by_its_name",
             "pages_usage::window_caps_of_each_list_match_its_route",
             "pages_usage::subscription_accounts_open_on_the_last_thirty_days",

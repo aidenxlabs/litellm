@@ -39,7 +39,8 @@ use http::Method;
 use litellm_domain::credential::CredentialKind;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_ports::provider::{
-    CredentialOffer, DeploymentField, DeploymentView, Need, ResolvedCredentials, UpstreamError,
+    CredentialOffer, DeploymentField, DeploymentView, Need, ProviderRegion, ResolvedCredentials,
+    UpstreamError,
 };
 use litellm_protocol::chat;
 use litellm_util::secret::SecretValue;
@@ -406,6 +407,14 @@ impl Backend for Oci {
 
     fn display_name(&self) -> &'static str {
         "Oracle Cloud Infrastructure (OCI)"
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        vec![ProviderRegion {
+            id: "regional".to_owned(),
+            name: "Regional".to_owned(),
+            base_url: "https://inference.generativeai.{region}.oci.oraclecloud.com".to_owned(),
+        }]
     }
 
     fn credentials_for(&self, _: &SecretValue) -> Option<ResolvedCredentials> {

@@ -32,8 +32,8 @@ use litellm_ports::provider::{
     EmbeddingsProvider, FamilyPorts, FilesProvider, FineTuningProvider, FrozenBody, FrozenRequest,
     GeminiGenerateProvider, ImagesProvider, InteractionsProvider, MessagesProvider, Need,
     NoBetaPlacements, Outcome, ParamMatrix, Protocol, ProtocolSet, Provider, ProviderId,
-    ProviderOffer, ProviderPorts, RerankProvider, ResolvedCredentials, UpstreamError,
-    VectorStoresProvider, VideoProvider, upstream_model_of,
+    ProviderOffer, ProviderPorts, ProviderRegion, RerankProvider, ResolvedCredentials,
+    UpstreamError, VectorStoresProvider, VideoProvider, upstream_model_of,
 };
 use litellm_ports::session::{RealtimeProvider, SessionOpen, SocketDialer, UpstreamSession};
 use litellm_protocol::generate_content::{self, Invocation};
@@ -160,6 +160,35 @@ pub fn is_google_endpoint(base: &Url) -> bool {
             .strip_prefix("aiplatform.")
             .and_then(|rest| rest.strip_suffix(".rep.googleapis.com"))
             .is_some_and(is_region_token)
+}
+
+/// The endpoints of Vertex AI: the global one, the multi-regions and the pattern of a region's.
+pub(crate) fn endpoints() -> Vec<ProviderRegion> {
+    [
+        ("global", "Global", "https://aiplatform.googleapis.com"),
+        (
+            "us",
+            "United States (multi-region)",
+            "https://aiplatform.us.rep.googleapis.com",
+        ),
+        (
+            "eu",
+            "European Union (multi-region)",
+            "https://aiplatform.eu.rep.googleapis.com",
+        ),
+        (
+            "regional",
+            "Regional",
+            "https://{location}-aiplatform.googleapis.com",
+        ),
+    ]
+    .into_iter()
+    .map(|(id, name, base_url)| ProviderRegion {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        base_url: base_url.to_owned(),
+    })
+    .collect()
 }
 
 /// `global`, or a lowercase alphanumeric token with hyphens: a location reaches a URL path.
@@ -890,6 +919,10 @@ impl Provider for VertexAdapter {
             display_name: "Google Vertex AI".to_owned(),
             base_url: None,
         }
+    }
+
+    fn regions(&self) -> Vec<ProviderRegion> {
+        endpoints()
     }
 
     /// Messages to Claude also takes the nested keys Anthropic documents (user ruling 122).

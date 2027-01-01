@@ -1220,7 +1220,7 @@ test('a_destination_and_an_agent_are_made_in_json', async ({ page }) => {
   await buttonOf(remote, 'actions.save').click();
   const stored = await readAgent(await remoteMade);
   expect(stored).toMatchObject({ name: other, backend_kind: 'a2a', backend_url: 'https://agents.example.com/a2a' });
-  expect(Number((stored['price'] as Doc)['cost_per_query'])).toBe(0);
+  expect(String((stored['price'] as Doc)['cost_per_query'])).toBe('0');
   expect(Object.keys(stored['static_headers'] as Doc)).toEqual(['x-agent-token']);
   expect(JSON.stringify(stored)).not.toContain(token);
   expect(ofAgents()).toEqual([{ method: 'POST', path: AGENTS, body: elsewhere }]);

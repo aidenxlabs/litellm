@@ -15,7 +15,7 @@ family = "compat_config"
 trust = "builtin"
 
 [endpoint]
-base_url = "https://api.stima.tech/v1"
+base_url = "https://api.apertis.ai/v1"
 base_url_override = "deployment"
 
 [endpoint.paths]

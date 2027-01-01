@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO credentials (id, owner_org, owner_user_id, name, credential_kind, allowed_provider, ciphertext, wrapped_dek, kek_id, base_url) VALUES ($1, $2, $3, 'k', 'api_key', $4, 'c', 'w', 'kek-1', 'https://llm.example.test/v1')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c8194e43fdccd9e1dade2befc57474c602888df25ca31a30222ff28246725db5"
+}
