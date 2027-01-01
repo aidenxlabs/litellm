@@ -14,7 +14,7 @@ import { Meter } from '../../components/Meter';
 import { Copy, Text } from '../../components/Text';
 import { money } from '../kit/decimal';
 import { Failure, Notice } from '../kit/Failure';
-import { JsonView, OnlyInJson, ViewSwitch, foundOf, useFormOrJson } from '../kit/FormOrJson';
+import { JsonView, OnlyInJson, ViewSwitch, foundIn, foundOf, useFormOrJson } from '../kit/FormOrJson';
 import type { Found } from '../kit/FormOrJson';
 import { Checks } from '../kit/ListInput';
 import { ObjectPicker, WHOLE_ID, useObjectNames } from '../kit/ObjectPicker';
@@ -890,7 +890,7 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
       return false;
     },
     judge,
-    refuse,
+    refuse: (doc) => foundIn(t, doc),
     take: (doc) => {
       const next = draftOf(doc, today);
       // The page of one's own keys has no field for an owner either.
@@ -933,11 +933,6 @@ export function CreateKey({ owner }: { owner: 'choose' | 'me' }) {
         ...('project' in part ? {} : { project: '' }),
       };
     });
-  }
-
-  /** Why `doc` cannot be sent: what a key is made of is an object. */
-  function refuse(doc: unknown): Found | undefined {
-    return isDoc(doc) ? undefined : foundOf({ path: '', expected: 'object' }, t);
   }
 
   /** Why the form cannot show `doc`, and which part of it. */

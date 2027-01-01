@@ -21,8 +21,7 @@ import { ApiError, toApiError } from '../../api/errors';
 import { heldPages, pageOpens } from '../../routes';
 import { Block, TitleActions, TitleSlot } from '../../shell/Layout';
 import { Failure, Notice, Reason, absentText } from './Failure';
-import { JsonView, OnlyInJson, ViewSwitch, firstMistake, foundOf, useFormOrJson } from './FormOrJson';
-import type { Found } from './FormOrJson';
+import { JsonView, OnlyInJson, ViewSwitch, foundIn, showMistake, useFormOrJson } from './FormOrJson';
 import { IntegrationForm } from './IntegrationForm';
 import { outcomeText, outcomeTone } from '../custom/requestOutcome';
 import type { LogRow } from '../custom/requestOutcome';
@@ -1304,12 +1303,6 @@ const isReading = ({ submit: { fields = [] }, providers, kinds }: Asking): boole
 
 const misfitOf = (found: Taken | Misfit): Misfit | undefined => ('path' in found ? found : undefined);
 
-/** What is said of a `doc` that is no JSON object, or in which `look` finds something. */
-function foundIn(t: TFunction, doc: unknown, look: (doc: Body) => Misfit | undefined): Found | undefined {
-  const found = isDoc(doc) ? look(doc) : { path: '', expected: 'object' };
-  return found && foundOf(found, t);
-}
-
 /** Why `doc` is not sent: something in it is not what is `settled`. */
 function rewrittenIn(settled: Body, doc: Body): Misfit | undefined {
   const path = contradicts(settled, doc);
@@ -1407,15 +1400,11 @@ function useWayOut(wrong: string | undefined, mark: (name: string) => void) {
     if (pointed !== undefined) ref.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
   }, [pointed]);
   function leaveForm(): boolean {
-    const mistake = ref.current === null ? undefined : firstMistake(ref.current);
-    if (mistake !== undefined) {
-      mistake.focus();
-      mistake.reportValidity();
-    } else if (wrong !== undefined) {
-      mark(wrong);
-      setPointed({});
-    }
-    return mistake === undefined && wrong === undefined;
+    if (showMistake(ref.current)) return false;
+    if (wrong === undefined) return true;
+    mark(wrong);
+    setPointed({});
+    return false;
   }
   return { ref, leaveForm };
 }

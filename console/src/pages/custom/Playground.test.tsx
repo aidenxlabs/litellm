@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +7,8 @@ import type { Me } from '../../api/client';
 import { runtime } from '../../api/request';
 import { AuthProvider } from '../../auth/AuthProvider';
 import { renderApp, strictI18n } from '../../test/harness';
-import { AgentBuilder } from './AgentBuilder';
+import { AgentBuilder, agentBody, takeAgent } from './AgentBuilder';
+import type { AgentDraft } from './AgentBuilder';
 import { ChatPane } from './playgroundState';
 import type { Playground as Held } from './playgroundState';
 
@@ -286,5 +287,490 @@ describe('playground and model selection state', () => {
     await user.click(nextMcpButton);
     expect(await screen.findByRole('checkbox', { name: 'beta-mcp' })).toBeInTheDocument();
     expect(screen.queryByRole('checkbox', { name: 'alpha-mcp' })).toBeNull();
+  });
+});
+
+const USER = '01ARZ3NDEKTSV4RRFFQ69G5FA9';
+const OWNER = { team: TEAM_A, user: USER };
+const HELPER = {
+  name: 'helper',
+  card: { name: 'helper', description: 'helper' },
+  backend_kind: 'model_group',
+  definition: { model_group: 'alpha-model', mcp_tools: [], owner_team_id: TEAM_A, owner_user_id: USER },
+};
+
+describe('the request of an agent', () => {
+  const OFFERED = { groups: ['alpha-model', 'beta-model'], servers: ['srv-1', 'srv-2'] };
+  const BLANK: AgentDraft = { name: '', group: '', prompt: '', servers: [] };
+
+  it('comes out of the form as it went in', () => {
+    const doc = {
+      ...HELPER,
+      definition: {
+        ...HELPER.definition,
+        model_group: 'beta-model',
+        system_prompt: ' Be brief.\n',
+        mcp_tools: [
+          { server_id: 'srv-2', auto_execute: true },
+          { server_id: 'srv-1', auto_execute: true },
+        ],
+      },
+    };
+    const taken = takeAgent(doc, OWNER, OFFERED);
+    expect(taken).toEqual({ draft: { name: 'helper', group: 'beta-model', prompt: ' Be brief.\n', servers: ['srv-2', 'srv-1'] }, kept: {} });
+    expect(agentBody((taken as { draft: AgentDraft }).draft, OWNER)).toEqual(doc);
+  });
+
+  it('has what is filled in, and says nothing of what is not', () => {
+    expect(agentBody(BLANK, { team: TEAM_A, user: undefined })).toEqual({
+      backend_kind: 'model_group',
+      definition: { mcp_tools: [], owner_team_id: TEAM_A },
+    });
+    expect(agentBody({ ...BLANK, name: ' helper ', group: 'alpha-model', prompt: ' ' }, OWNER)).toEqual(HELPER);
+  });
+
+  it('has what is settled again when that was left out', () => {
+    for (const doc of [{ name: 'helper' }, { name: 'helper', card: null, definition: null }, { name: 'helper', card: {}, definition: { mcp_tools: null } }]) {
+      const taken = takeAgent(doc, OWNER, OFFERED);
+      expect(taken).toMatchObject({ draft: { ...BLANK, name: 'helper' } });
+      expect(agentBody((taken as { draft: AgentDraft }).draft, OWNER)).toEqual(agentBody({ ...BLANK, name: 'helper' }, OWNER));
+    }
+  });
+
+  it('keeps what no control of the form would send again', () => {
+    const doc = {
+      ...HELPER,
+      kill_switch: 'sk-kill',
+      card: { ...HELPER.card, icon: 'robot' },
+      definition: { ...HELPER.definition, system_prompt: ' ', x: 1 },
+    };
+    expect(takeAgent(doc, OWNER, OFFERED)).toEqual({
+      draft: { ...BLANK, name: 'helper', group: 'alpha-model' },
+      kept: { kill_switch: 'sk-kill', card: { icon: 'robot' }, definition: { system_prompt: ' ', x: 1 } },
+    });
+    expect(takeAgent({ name: ' ', card: { name: '', description: '' } }, OWNER, OFFERED)).toEqual({
+      draft: BLANK,
+      kept: { name: ' ', card: { name: '', description: '' } },
+    });
+  });
+
+  const tools = (...mcp_tools: unknown[]) => ({ definition: { mcp_tools } });
+  it.each<[doc: Record<string, unknown>, path: string, expected: string]>([
+    [{ name: 5 }, 'name', 'text'],
+    [{ name: 'helper ' }, 'name', 'trimmed'],
+    [{ ...HELPER, name: 'other' }, 'card.name', 'fixed'],
+    [{ name: 'helper', card: { description: 'Helps.' } }, 'card.description', 'fixed'],
+    [{ card: { name: 'helper' } }, 'card.name', 'fixed'],
+    [{ card: 'helper' }, 'card', 'object'],
+    [{ backend_kind: 'http' }, 'backend_kind', 'fixed'],
+    [{ definition: [] }, 'definition', 'object'],
+    [{ definition: { owner_team_id: TEAM_B } }, 'definition.owner_team_id', 'fixed'],
+    [{ definition: { owner_user_id: ORG } }, 'definition.owner_user_id', 'fixed'],
+    [{ definition: { system_prompt: 5 } }, 'definition.system_prompt', 'text'],
+    [{ definition: { model_group: 'gamma-model' } }, 'definition.model_group', 'offered'],
+    [{ definition: { model_group_id: ORG } }, 'definition.model_group_id', 'absent'],
+    [{ definition: { ...HELPER.definition, model_group_id: ORG } }, 'definition.model_group_id', 'absent'],
+    [{ definition: { mcp_tools: {} } }, 'definition.mcp_tools', 'array'],
+    [tools('srv-1'), 'definition.mcp_tools.0', 'object'],
+    [tools({ server_id: 'srv-1', auto_execute: true }, { server_id: 'srv-3', auto_execute: true }), 'definition.mcp_tools.1.server_id', 'offered'],
+    [tools({ server_id: 'srv-1', auto_execute: false }), 'definition.mcp_tools.0.auto_execute', 'fixed'],
+    // Left out it is false.
+    [tools({ server_id: 'srv-1' }), 'definition.mcp_tools.0.auto_execute', 'fixed'],
+    [tools({ server_id: 'srv-1', auto_execute: true, allowed_tools: ['a'] }), 'definition.mcp_tools.0.allowed_tools', 'absent'],
+  ])('%j cannot be shown for what is at %s', (doc, path, expected) => {
+    expect(takeAgent(doc, OWNER, OFFERED)).toEqual({ path, expected });
+  });
+});
+
+describe('an agent as a form and as JSON', () => {
+  type Form = ReturnType<typeof within>;
+
+  const build = (pg: Partial<Held> = {}) => (
+    <MemoryRouter>
+      <AuthProvider>
+        <AgentBuilder pg={{ ...makePlayground(['alpha-model', 'beta-model']), ...pg }} />
+      </AuthProvider>
+    </MemoryRouter>
+  );
+  async function open(pg?: Partial<Held>) {
+    const { rerender } = render(build(pg));
+    const form: Form = within(await screen.findByRole('form', { name: 'Save changes' }));
+    await waitFor(() => expect(form.queryByRole('status')).toBeNull());
+    return { form, change: (next: Partial<Held>) => rerender(build(next)) };
+  }
+  /** Has `answered` say what comes back from `path`, and whatever else it does before that. */
+  function answer(path: string, answered: () => Response | Promise<Response>) {
+    const prev = runtime.fetch;
+    runtime.fetch = async (input, init) => {
+      const rest = await prev(input, init);
+      return new URL(String(input), 'http://gateway.test').pathname === path ? answered() : rest;
+    };
+  }
+  /** Holds back what comes from `path`, until what it returns is called. */
+  function holdBack(path: string) {
+    let release: (answered: Response) => void = () => undefined;
+    const answered = new Promise<Response>((done) => (release = done));
+    answer(path, () => answered);
+    return (response: Response) => act(async () => release(response));
+  }
+  const AGENTS = '/admin/v1/agents';
+  const SERVERS = '/admin/v1/me/mcp-servers';
+  const view = (form: Form, name: 'Form' | 'JSON') => form.getByRole('button', { name });
+  const see = (form: Form, name: 'Form' | 'JSON') => userEvent.click(view(form, name));
+  const isOn = (form: Form, name: 'Form' | 'JSON') => expect(view(form, name)).toHaveAttribute('aria-pressed', 'true');
+  const editor = (form: Form) => form.getByLabelText('Request (JSON)') as HTMLTextAreaElement;
+  const write = (form: Form, value: unknown) =>
+    fireEvent.change(editor(form), { target: { value: typeof value === 'string' ? value : JSON.stringify(value) } });
+  const written = (form: Form) => JSON.parse(editor(form).value) as unknown;
+  async function put(form: Form, value: unknown) {
+    await see(form, 'JSON');
+    write(form, value);
+    await see(form, 'Form');
+  }
+  const button = (form: Form) => form.getByRole('button', { name: 'Save changes' });
+  const save = (form: Form) => userEvent.click(button(form));
+  /** Saves it whatever its button says, as a second click does that comes before the first is drawn. */
+  const saveAtOnce = () => fireEvent.submit(screen.getByRole('form', { name: 'Save changes' }));
+  const fill = (form: Form, name: string, value: string) => fireEvent.change(form.getByLabelText(name), { target: { value } });
+  const listed = () => [...document.querySelectorAll('.json-only li')].map((item) => item.textContent);
+  const covered = () => [...document.querySelectorAll('[data-covered]')].map((part) => part.textContent);
+  const sent = () => savedBodies.filter(({ path }) => path === AGENTS).map(({ body }) => body);
+  const START = { ...HELPER, name: undefined, card: undefined };
+
+  it('is saved as ever while it was never JSON', async () => {
+    const { form } = await open();
+    expect(button(form)).toBeDisabled();
+    fill(form, 'Name', ' helper ');
+    expect(button(form)).toBeEnabled();
+    await userEvent.selectOptions(form.getByLabelText('Model'), 'beta-model');
+    fill(form, 'System prompt', ' Be brief. ');
+    await userEvent.click(form.getByRole('checkbox', { name: 'github-mcp' }));
+    await save(form);
+    const card = '"card":{"name":"helper","description":"helper"}';
+    const tools = '"mcp_tools":[{"server_id":"srv-1","auto_execute":true}]';
+    const definition = `"definition":{"model_group":"beta-model","system_prompt":" Be brief. ",${tools},"owner_team_id":"${TEAM_A}","owner_user_id":"${USER}"}`;
+    await waitFor(() => expect(sent().map((body) => JSON.stringify(body))).toEqual([`{"name":"helper",${card},"backend_kind":"model_group",${definition}}`]));
+    expect(await screen.findByText('Saved. Chat with it as a2a/helper.')).toBeInTheDocument();
+
+    // It is all there still, to be changed and saved again.
+    expect(form.getByLabelText('Name')).toHaveValue(' helper ');
+    expect(form.getByLabelText('Model')).toHaveValue('beta-model');
+    expect(form.getByLabelText('System prompt')).toHaveValue(' Be brief. ');
+    expect(form.getByRole('checkbox', { name: 'github-mcp' })).toBeChecked();
+    expect(button(form)).toHaveFocus();
+
+    // Its button stays as it is meanwhile, and each time is one request.
+    const release = holdBack(AGENTS);
+    await userEvent.dblClick(button(form));
+    expect(button(form)).toBeEnabled();
+    expect(sent()).toHaveLength(3);
+    await release(json({ id: 'ag-1', name: 'helper' }, 201));
+  });
+
+  it('json_view::an_agent_goes_between_form_and_json_whole', async () => {
+    const { form } = await open();
+    await see(form, 'JSON');
+    expect(form.queryByLabelText('Name')).toBeNull();
+    expect(form.queryByRole('checkbox')).toBeNull();
+    expect(written(form)).toEqual(JSON.parse(JSON.stringify(START)));
+    const doc = {
+      ...HELPER,
+      kill_switch: 'sk-kill',
+      labels: null,
+      card: { ...HELPER.card, icon: 'robot' },
+      definition: { ...HELPER.definition, model_group: 'beta-model', system_prompt: ' ', mcp_tools: [{ server_id: 'srv-1', auto_execute: true }], x: 1 },
+    };
+    write(form, doc);
+    await see(form, 'Form');
+    isOn(form, 'Form');
+    expect(form.getByLabelText('Name')).toHaveValue('helper');
+    expect(form.getByLabelText('Model')).toHaveValue('beta-model');
+    expect(form.getByRole('checkbox', { name: 'github-mcp' })).toBeChecked();
+    expect(listed()).toEqual(['card.icon', 'definition.system_prompt', 'definition.x', 'kill_switch']);
+
+    // What is filled in is what counts from then on.
+    fill(form, 'System prompt', 'Be brief.');
+    fill(form, 'Name', 'other');
+    expect(listed()).toEqual(['card.icon', 'definition.x', 'kill_switch']);
+    fill(form, 'System prompt', '');
+    expect(listed()).toEqual(['card.icon', 'definition.x', 'kill_switch']);
+    fill(form, 'System prompt', 'Be brief.');
+    const whole = { ...doc, name: 'other', card: { name: 'other', description: 'other', icon: 'robot' }, definition: { ...doc.definition, system_prompt: 'Be brief.' } };
+    await userEvent.click(form.getByRole('button', { name: 'Edit as JSON' }));
+    expect(written(form)).toEqual(whole);
+    await see(form, 'Form');
+    await save(form);
+    await waitFor(() => expect(sent()).toEqual([whole]));
+    // As ever, nothing of it is gone.
+    await screen.findByText('Saved. Chat with it as a2a/other.');
+    expect(listed()).toEqual(['card.icon', 'definition.x', 'kill_switch']);
+    expect(form.getByLabelText('Name')).toHaveValue('other');
+  });
+
+  it('json_view::what_the_form_cannot_show_of_an_agent_stays_as_json', async () => {
+    const { form } = await open();
+    await see(form, 'JSON');
+    async function stays(value: unknown, said: string) {
+      write(form, value);
+      await see(form, 'Form');
+      isOn(form, 'JSON');
+      expect(form.getByRole('alert')).toHaveTextContent(said);
+      expect(editor(form)).toHaveValue(JSON.stringify(value));
+    }
+    await stays({ ...HELPER, name: 'other' }, 'Line 1, column 32: The form cannot show card.name: it must be the value set for it, which cannot be changed.');
+    await stays({ ...HELPER, definition: { model_group: 'gamma-model' } }, 'The form cannot show definition.model_group: it must be one of those this form offers.');
+    await stays({ ...HELPER, definition: { mcp_tools: 5 } }, 'The form cannot show definition.mcp_tools: it must be a list.');
+    const doc = { ...HELPER, name: 'other', definition: { model_group: 'gamma-model', mcp_tools: [{ server_id: 'srv-1', auto_execute: false }, { server_id: 'srv-9' }] } };
+    await stays(doc, 'The form cannot show card.name: it must be the value set for it, which cannot be changed.');
+    // It can be sent all the same.
+    await save(form);
+    await waitFor(() => expect(sent()).toEqual([doc]));
+  });
+
+  it('json_view::an_agent_that_names_its_model_group_by_id_stays_as_json', async () => {
+    const { form } = await open();
+    const { model_group: _, ...definition } = HELPER.definition;
+    const pinned = { ...HELPER, definition: { ...definition, model_group_id: ORG } };
+    await put(form, pinned);
+    isOn(form, 'JSON');
+    expect(form.getByRole('alert')).toHaveTextContent('The form cannot show definition.model_group_id: it must be left out.');
+    expect(editor(form)).toHaveValue(JSON.stringify(pinned));
+    await save(form);
+    await screen.findByText('Saved. Chat with it as a2a/helper.');
+    expect(sent()).toEqual([pinned]);
+
+    // None is no id: the form names the group as ever.
+    write(form, { ...HELPER, definition: { ...definition, model_group_id: null } });
+    await see(form, 'Form');
+    isOn(form, 'Form');
+    expect(form.getByLabelText('Model')).toHaveValue('alpha-model');
+    expect(listed()).toEqual([]);
+    await save(form);
+    await waitFor(() => expect(sent()).toEqual([pinned, { ...HELPER, definition: { ...HELPER.definition, model_group_id: null } }]));
+  });
+
+  it('json_view::the_secrets_of_an_agent_are_covered', async () => {
+    const { form } = await open();
+    await see(form, 'JSON');
+    write(form, { ...HELPER, kill_switch: 'sk-kill', static_headers: { 'x-key': 'sk-static' } });
+    expect(covered()).toEqual(['"sk-kill"', '"sk-static"']);
+    await userEvent.click(form.getByRole('button', { name: 'Show secrets' }));
+    expect(covered()).toEqual([]);
+    await save(form);
+    await screen.findByText('Saved. Chat with it as a2a/helper.');
+    write(form, { kill_switch: 'sk-next' });
+    expect(covered()).toEqual(['"sk-next"']);
+  });
+
+  it('json_view::the_secrets_of_an_agent_are_covered_again_whatever_is_done_while_it_is_saved', async () => {
+    const { form } = await open();
+    const secret = { ...HELPER, kill_switch: 'sk-kill' };
+    const reveal = () => userEvent.click(form.getByRole('button', { name: 'Show secrets' }));
+    await see(form, 'JSON');
+    write(form, secret);
+    await reveal();
+    let release = holdBack(AGENTS);
+    await save(form);
+    write(form, { kill_switch: 'sk-next' });
+    expect(covered()).toEqual([]);
+    await release(json({ id: 'ag-1', name: 'helper' }, 201));
+    await screen.findByText('Saved. Chat with it as a2a/helper.');
+    expect(covered()).toEqual(['"sk-next"']);
+    expect(written(form)).toEqual({ kill_switch: 'sk-next' });
+
+    // Also when it was the form that was saved.
+    await put(form, secret);
+    release = holdBack(AGENTS);
+    await save(form);
+    await see(form, 'JSON');
+    await reveal();
+    expect(covered()).toEqual([]);
+    await release(json({ id: 'ag-2', name: 'helper-2' }, 201));
+    await screen.findByText('Saved. Chat with it as a2a/helper-2.');
+    expect(covered()).toEqual(['"sk-kill"']);
+    expect(written(form)).toEqual(secret);
+  });
+
+  it('json_view::an_agent_written_as_json_is_saved_once_and_chatted_with_by_the_name_it_got', async () => {
+    const call = vi.fn(async (_path: string, _body: unknown) => json({ choices: [{ message: { content: 'hello' } }] }));
+    const { form } = await open({ call });
+    await see(form, 'JSON');
+    // There is no name yet; that is for the gateway to judge.
+    expect(button(form)).toBeEnabled();
+    write(form, HELPER);
+    const release = holdBack(AGENTS);
+    await userEvent.dblClick(button(form));
+    expect(button(form)).toBeDisabled();
+    saveAtOnce();
+    await see(form, 'Form');
+    expect(button(form)).toBeDisabled();
+    saveAtOnce();
+    await see(form, 'JSON');
+    expect(sent()).toEqual([HELPER]);
+    await release(json({ id: 'ag-1', name: 'helper-2' }, 201));
+    expect(await screen.findByText('Saved. Chat with it as a2a/helper-2.')).toBeInTheDocument();
+    expect(button(form)).toBeEnabled();
+    // The next one is written where this one was.
+    isOn(form, 'JSON');
+    expect(written(form)).toEqual(JSON.parse(JSON.stringify(START)));
+    await see(form, 'Form');
+    expect(form.getByLabelText('Name')).toHaveValue('');
+    expect(button(form)).toBeDisabled();
+
+    const chat = within(screen.getByRole('form', { name: 'Send' }));
+    await userEvent.type(chat.getByLabelText('Message'), 'hi');
+    await userEvent.click(chat.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('/v1/chat/completions', expect.objectContaining({ model: 'a2a/helper-2' })));
+  });
+
+  it('json_view::an_agent_starts_anew_with_nothing_of_the_last_one', async () => {
+    const { form } = await open();
+    await put(form, { ...HELPER, definition: { ...HELPER.definition, model_group: 'beta-model', system_prompt: 'Be brief.', mcp_tools: [{ server_id: 'srv-1', auto_execute: true }], x: 1 } });
+    await see(form, 'JSON');
+    // As the form has it, nothing written anew.
+    await save(form);
+    await screen.findByText('Saved. Chat with it as a2a/helper.');
+    await see(form, 'Form');
+    expect(form.getByLabelText('Name')).toHaveValue('');
+    expect(form.getByLabelText('Model')).toHaveValue('alpha-model');
+    expect(form.getByLabelText('System prompt')).toHaveValue('');
+    expect(form.getByRole('checkbox', { name: 'github-mcp' })).not.toBeChecked();
+    expect(listed()).toEqual([]);
+  });
+
+  it.each(['[]', 'null', '"a"', '', '{"name": helper}'])('json_view::nothing_is_sent_of_an_agent_that_is_no_object %j', async (text) => {
+    const { form } = await open();
+    await see(form, 'JSON');
+    write(form, text);
+    for (const next of [() => save(form), () => see(form, 'Form')]) {
+      await next();
+      isOn(form, 'JSON');
+      expect(form.getByRole('alert')).toBeInTheDocument();
+      if (['[]', 'null', '"a"'].includes(text)) expect(form.getByRole('alert')).toHaveTextContent('The document must be a JSON object.');
+      expect(editor(form)).toHaveValue(text);
+    }
+    expect(sent()).toEqual([]);
+  });
+
+  it('json_view::json_is_not_saved_while_the_form_is_on_its_way', async () => {
+    const { form } = await open();
+    await put(form, HELPER);
+    const release = holdBack(AGENTS);
+    await save(form);
+    expect(button(form)).toBeEnabled();
+    await see(form, 'JSON');
+    expect(button(form)).toBeDisabled();
+    saveAtOnce();
+    expect(sent()).toEqual([HELPER]);
+    await release(json({ id: 'ag-1', name: 'helper' }, 201));
+    await screen.findByText('Saved. Chat with it as a2a/helper.');
+    expect(button(form)).toBeEnabled();
+    // What is saved in the form stays there.
+    expect(written(form)).toEqual(HELPER);
+  });
+
+  it('json_view::what_is_refused_of_an_agent_is_said_in_both_views', async () => {
+    const { form } = await open();
+    const refused = () => json({ error: { code: 'invalid_field', message: 'the value is not valid', field: 'definition.model_group' } }, 422);
+    await see(form, 'JSON');
+    write(form, HELPER);
+    let release = holdBack(AGENTS);
+    await save(form);
+    // The view can be changed while it is on its way.
+    await see(form, 'Form');
+    await release(refused());
+    expect(screen.getByRole('alert')).toHaveTextContent('definition.model_group');
+    expect(form.getByLabelText('Name')).toHaveValue('helper');
+
+    release = holdBack(AGENTS);
+    await save(form);
+    await see(form, 'JSON');
+    await release(refused());
+    expect(screen.getByRole('alert')).toHaveTextContent('definition.model_group');
+    expect(written(form)).toEqual(HELPER);
+    // It was said of the view that is left.
+    await see(form, 'Form');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('json_view::what_is_written_while_an_agent_is_on_its_way_stays', async () => {
+    const { form } = await open();
+    await see(form, 'JSON');
+    write(form, HELPER);
+    let release = holdBack(AGENTS);
+    await save(form);
+    write(form, { name: 'next' });
+    await release(json({ id: 'ag-1', name: 'helper' }, 201));
+    await screen.findByText('Saved. Chat with it as a2a/helper.');
+    expect(written(form)).toEqual({ name: 'next' });
+
+    release = holdBack(AGENTS);
+    await save(form);
+    await see(form, 'Form');
+    fill(form, 'Name', 'third');
+    await release(json({ id: 'ag-2', name: 'next' }, 201));
+    expect(form.getByLabelText('Name')).toHaveValue('third');
+
+    // Only shown as a form meanwhile, it was sent and is gone.
+    await see(form, 'JSON');
+    write(form, HELPER);
+    release = holdBack(AGENTS);
+    await save(form);
+    await see(form, 'Form');
+    expect(form.getByLabelText('Name')).toHaveValue('helper');
+    await release(json({ id: 'ag-3', name: 'helper' }, 201));
+    expect(form.getByLabelText('Name')).toHaveValue('');
+  });
+
+  it('json_view::json_goes_into_the_form_of_an_agent_once_its_servers_are_read', async () => {
+    const release = holdBack(SERVERS);
+    render(build());
+    const form = within(await screen.findByRole('form', { name: 'Save changes' }));
+    await see(form, 'JSON');
+    // What it waits for is said there too.
+    expect(form.getByRole('status')).toHaveTextContent('Loading');
+    expect(view(form, 'Form')).toBeDisabled();
+    write(form, { definition: { mcp_tools: [{ server_id: 'srv-1', auto_execute: true }] } });
+    await release(json({ items: [{ server_id: 'srv-1', name: 'github-mcp' }] }));
+    await waitFor(() => expect(view(form, 'Form')).toBeEnabled());
+    await see(form, 'Form');
+    expect(form.getByRole('checkbox', { name: 'github-mcp' })).toBeChecked();
+  });
+
+  it.each([
+    [403, 'forbidden', /account is in no organization/],
+    [500, 'internal', /no servers/],
+  ])('json_view::an_agent_keeps_its_servers_as_json_when_none_are_offered %i', async (status, code, said) => {
+    answer(SERVERS, () => json({ error: { code, message: 'no servers' } }, status));
+    const { form } = await open();
+    await put(form, { ...HELPER, definition: { mcp_tools: [{ server_id: 'srv-1', auto_execute: true }] } });
+    isOn(form, 'JSON');
+    expect(form.getByText(said)).toBeInTheDocument();
+    expect(editor(form)).toHaveAccessibleDescription(/definition\.mcp_tools\.0\.server_id: it must be one of those this form offers/);
+    for (const definition of [{}, { mcp_tools: [] }]) {
+      await put(form, { ...HELPER, definition });
+      isOn(form, 'Form');
+      expect(form.getByLabelText('Name')).toHaveValue('helper');
+    }
+  });
+
+  // This is the builder alone, given another team. On its page all of it starts anew then, with nothing of what was written.
+  it('json_view::the_builder_alone_keeps_what_is_written_when_it_is_given_another_team', async () => {
+    const { form, change } = await open();
+    const github = { name: 'github-mcp' };
+    await userEvent.click(form.getByRole('checkbox', github));
+    change({ team: TEAM_B });
+    expect(await form.findByRole('checkbox', github)).not.toBeChecked();
+    await see(form, 'JSON');
+    expect(written(form)).toMatchObject({ definition: { owner_team_id: TEAM_B, mcp_tools: [] } });
+
+    const doc = { ...HELPER, definition: { ...HELPER.definition, owner_team_id: TEAM_B } };
+    write(form, doc);
+    change({ team: TEAM_A });
+    await waitFor(() => expect(view(form, 'Form')).toBeEnabled());
+    expect(written(form)).toEqual(doc);
+    await see(form, 'Form');
+    isOn(form, 'JSON');
+    expect(form.getByRole('alert')).toHaveTextContent('The form cannot show definition.owner_team_id: it must be the value set for it, which cannot be changed.');
   });
 });

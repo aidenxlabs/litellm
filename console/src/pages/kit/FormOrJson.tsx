@@ -6,6 +6,8 @@ import { useTranslation } from 'react-i18next';
 import { JsonEditor } from '../../components/Json';
 import type { Covers } from '../../components/jsonCheck';
 import { Text } from '../../components/Text';
+import { isDoc } from './settingDraft';
+import type { Body, Misfit } from './write';
 
 type View = 'form' | 'json';
 
@@ -25,6 +27,17 @@ export interface Found {
 export function foundOf({ path, expected }: { path: string; expected: string }, t: TFunction): Found {
   if (path === '') return { path, message: t('kit.wrongDocument') };
   return { path, message: t('kit.wrongType', { path, expected: t(`kit.expected.${expected}`) }) };
+}
+
+/** What is said of a `doc` that is no JSON object, or in which `look` finds something. What `look` makes of a `doc` that
+ * a form can show is nothing to say. */
+export function foundIn(
+  t: TFunction,
+  doc: unknown,
+  look: (doc: Body) => { kept: Body } | Misfit | undefined = () => undefined,
+): Found | undefined {
+  const found = isDoc(doc) ? look(doc) : { path: '', expected: 'object' };
+  return found !== undefined && 'path' in found ? foundOf(found, t) : undefined;
 }
 
 /** What a form tells of itself to be JSON too. */
@@ -256,4 +269,12 @@ export function firstMistake(form: HTMLFormElement): Control | undefined {
       (valueMissing && control.closest('.limit-policy fieldset') !== null)
     );
   });
+}
+
+/** Shows the first mistake of `form` and gives it the focus; false when there is none. */
+export function showMistake(form: HTMLFormElement | null): boolean {
+  const mistake = form === null ? undefined : firstMistake(form);
+  mistake?.focus();
+  mistake?.reportValidity();
+  return mistake !== undefined;
 }

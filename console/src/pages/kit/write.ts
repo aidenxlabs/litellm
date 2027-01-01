@@ -257,6 +257,45 @@ export function takeBody(submit: Submit, doc: Body, { shown, settled = {}, withi
 export const keptNames = (submit: Submit, kept: Body): readonly string[] =>
   Object.keys(kept).filter((name) => submit.method !== 'POST' || kept[name] !== null);
 
+/** What of the `kept` the body `made` says nothing of, also inside of an object they both have. */
+export function keptBeside(made: Body, kept: Body): Body {
+  return Object.fromEntries(
+    Object.entries(kept).flatMap(([name, value]) => {
+      if (!Object.hasOwn(made, name)) return [[name, value]];
+      const held = made[name];
+      const left = isDoc(held) && isDoc(value) ? keptBeside(held, value) : {};
+      return Object.keys(left).length === 0 ? [] : [[name, left]];
+    }),
+  );
+}
+
+/** The body that is `made` with what `keptBeside` left of what is `kept`, also inside of an object they both have. */
+export function withKept(made: Body, kept: Body): Body {
+  const beside = Object.entries(kept).map(([name, value]) => {
+    const held = made[name];
+    return [name, isDoc(held) && isDoc(value) ? withKept(held, value) : value];
+  });
+  return { ...made, ...Object.fromEntries(beside) };
+}
+
+/** The paths of what is `kept` that the reader is told of. Of an object that the form takes apart, one of its `parts`,
+ * those are the paths of what is kept in it. */
+export const keptPaths = (submit: Submit, kept: Body, parts: readonly string[]): readonly string[] =>
+  keptNames(submit, kept).flatMap((name) => {
+    const held = kept[name];
+    if (!parts.includes(name) || !isDoc(held) || Object.keys(held).length === 0) return [name];
+    return keptNames(submit, held).map((inner) => `${name}.${inner}`);
+  });
+
+/** The first of the `values` that has spaces around it: a form that sends its texts without those cannot show it. */
+export function spacedIn(values: Values): Misfit | undefined {
+  const path = Object.keys(values).find((name) => values[name] !== values[name]?.trim());
+  return path === undefined ? undefined : { path, expected: 'trimmed' };
+}
+
+/** What was found in the object at `path`, by where it is in the whole document. */
+export const foundAt = (path: string, found: Misfit): Misfit => ({ ...found, path: found.path === '' ? path : `${path}.${found.path}` });
+
 /** The `fields` that go with what `values` hold of the others. */
 export const applicable = (fields: readonly Field[], values: Values): readonly Field[] =>
   fields.filter(({ onlyWith }) => onlyWith === undefined || values[onlyWith.field] === onlyWith.option);
