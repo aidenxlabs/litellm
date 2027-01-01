@@ -1997,45 +1997,95 @@
       "defect": []
     },
     "agents/registry_crud": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "an_agent_answers_from_when_it_is_made_until_it_is_deleted",
+        "an_administrator_keeps_an_agent_of_their_organization",
+        "what_an_agent_is_held_to_is_asked_of_every_message",
+        "an_agent_that_does_not_fit_is_refused_and_not_kept",
+        "everybody_is_listed_the_agents_they_may_read",
+        "app::agents::session::session_budget_denial_is_402_session_budget_exceeded"
+      ],
+      "limits": "What an agent answers and what its address is sent are proven for agents of the whole gateway, whose address may be on this machine, and for an agent of an organization that is made of a model. An organization's own a2a agent reaches public addresses only, so it is made and listed here and never called. The page offers no change of an agent: that is proven through the management API. No document says what a refusal for too many turns (429) or by a guardrail (400) reads: only the status is asserted.",
+      "defect": [
+        "D55",
+        "D202"
+      ]
     },
     "agents/agent_card_discovery": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_card_at_an_address_is_shown_and_makes_an_agent",
+        "an_address_without_a_card_or_out_of_reach_makes_nothing",
+        "app::agents::service::discover_by_org_admin_is_limited_to_org_private_and_url_policy",
+        "app::agents::service::discover_tries_the_fallback_paths_and_the_langgraph_query"
+      ],
+      "limits": "Cards are read from this machine by the platform administrator, who may say that a private address is meant; whoever administers an organization reads public addresses only, so only the refusals of theirs are proven here. The way of LangGraph is proven by the Rust case only.",
+      "defect": [
+        "D79"
+      ]
     },
     "agents/identity_providers": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_issuers_and_the_identity_of_an_agent_are_what_is_registered",
+        "whose_identities_somebody_may_not_read_are_not_found",
+        "app::agents::identity::a_global_agent_accepts_its_application_token_from_a_platform_issuer",
+        "app::agents::identity::a_rebound_or_disabled_or_unmanaged_agent_is_refused",
+        "app::agents::identity::agent_identity_status_is_readable_exactly_when_the_agent_is",
+        "app::agents::managed_auth::a_managed_token_acts_as_its_agent_in_its_owners_organization",
+        "app::agents::managed_auth::an_unbound_disabled_stale_or_global_identity_is_401"
+      ],
+      "limits": "The issuers, the binding and that a key no longer does once an agent is bound are proven. That a token of the issuer is let in is not proven here: its keys are read from a public https address, which nothing on this machine can stand in for; the Rust cases prove it. The agent that is bound is one of an organization; one of the whole gateway is bound in the Rust case.",
       "defect": []
     },
     "agents/kill_switch": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "switching_an_agent_off_tells_its_address_and_ends_its_calls",
+        "an_agent_stays_or_goes_as_its_switch_says_whatever_the_address_answers",
+        "nobody_switches_off_what_is_not_theirs",
+        "http_identity::admin_agents::the_kill_switch_answers_with_the_webhook_outcome_status",
+        "app::agents::service::disable_on_fire_disables_in_the_same_transaction",
+        "app::agents::service::kill_switch_secret_comes_from_the_credential_in_the_configured_form",
+        "app::agents::service::kill_switch_echoed_credential_never_reaches_the_reply_or_the_audit_row"
+      ],
+      "limits": "The address is a stand-in on this machine: what it is sent, what it answers and what becomes of the next message are proven for an agent of the whole gateway. A switch that signs in with a stored credential is proven by the Rust cases only. Nothing on the page turns an agent on again: that is done through the management API.",
+      "defect": [
+        "D59"
+      ]
     },
     "agents/make_public": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_published_agent_is_found_by_a_stranger_while_it_is_on",
+        "only_the_platform_publishes_and_only_what_is_its_own",
+        "app::agents::service::make_public_requires_platform_admin_and_a_global_agent",
+        "http_identity::public_model_hub::agent_hub_lists_only_enabled_global_public_agents_with_the_gateway_endpoint"
+      ],
+      "limits": "Read by a browser that nobody is signed in with, while the public catalog is on. Nothing takes back that an agent is public, so that it goes from the catalog is proven by turning it off and by deleting it.",
+      "defect": [
+        "D55"
+      ]
     },
     "agents/agent_keys": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_key_of_an_agent_is_made_and_works_until_it_is_ended",
+        "nobody_makes_a_key_of_an_agent_that_is_not_theirs"
+      ],
+      "limits": "The key calls a model, is blocked, let in again and revoked, and what it asks for is put down to its agent in the events of the database, as the page shows no spend by who asked. Of the scopes that the form offers, inference and mcp were chosen, and only inference was used.",
+      "defect": [
+        "D79"
+      ]
     },
     "agents/agent_spend": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "what_an_agent_cost_is_what_it_was_called_for",
+        "the_spend_of_an_agent_is_for_whoever_may_read_it"
+      ],
+      "limits": "Two calls and then a third are the same in the events, the sums, the management API and the page. It is the spend of the agent that is called: what an agent asks for with a key of its own, and the calls of an agent that is made of a model, are not in it. The range is the one the page opens with; no other was chosen. An agent of an organization may not be at an address of this machine, so whoever keeps an organization was shown only agents that cost nothing.",
       "defect": []
     },
     "memory/list_edit_delete_by_user_and_team": {
@@ -2131,22 +2181,46 @@
       "defect": []
     },
     "model-hub-table/visibility_toggles_for_groups_agents_servers": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_model_is_shown_to_strangers_while_it_and_the_catalog_are_public",
+        "nobody_shows_to_strangers_what_is_not_theirs",
+        "what_somebody_else_changed_meanwhile_is_not_undone",
+        "every_model_is_on_some_page_of_the_list",
+        "agents_and_servers_have_a_place_beside_the_models",
+        "http_identity::public_model_hub::catalog_lists_only_global_public_groups_with_provider_and_status"
+      ],
+      "limits": "The switch of the catalog and the visibility of model groups are all that this section changes, and both are read by a browser that nobody is signed in with. The design also has it say whether agents and MCP servers are public: that it reads neither is what is registered, and nothing about them is proven here.",
+      "defect": [
+        "D200"
+      ]
     },
     "model-hub-table/useful_links_and_intro": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "what_is_written_is_read_by_strangers_until_it_is_emptied",
+        "what_is_no_address_and_whoever_may_not_write_changes_nothing"
+      ],
+      "limits": "The words and two links are written on the page, read by a browser that nobody is signed in with, and emptied again. That a hundred links are kept and one more is refused is proven through the management API. No link was followed.",
       "defect": []
     },
     "model-hub-table/claude_code_plugin_toggle": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_plugin_is_offered_while_it_is_on",
+        "a_plugin_stays_as_it_is_for_whoever_may_not_turn_it",
+        "app::platform::plugin_admin::a_global_plugin_is_the_platform_administrators_alone",
+        "app::platform::plugin_admin::toggles_and_replacements_need_the_version_last_read",
+        "app::platform::plugin_admin::a_platform_viewer_reads_a_plugin_but_may_not_change_it",
+        "app::platform::marketplace::an_anonymous_reader_sees_only_enabled_global_plugins",
+        "app::platform::marketplace::a_keyed_reader_sees_its_organizations_plugins_and_never_another_organizations",
+        "server::p9_wiring::marketplace_serves_by_reader_and_auth_required_refuses_anonymous_and_url_keys",
+        "server::p9_wiring::the_skill_hub_is_off_until_the_hub_settings_publish_it_and_lists_global_plugins_only"
+      ],
+      "limits": "Whether a plugin is offered is read from the documents of the marketplace and of the skill hub, without a key and with the keys of two organizations; no Claude Code installed one from them. The gateway of this proof has one connection for administration: with more of them a change against an old version may be refused as it has to be.",
+      "defect": [
+        "D201"
+      ]
     },
     "telemetry/not_applicable_notice": {
       "status": "proven",
