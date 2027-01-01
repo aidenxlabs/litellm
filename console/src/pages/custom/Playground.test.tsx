@@ -429,8 +429,15 @@ describe('an agent as a form and as JSON', () => {
   }
   const button = (form: Form) => form.getByRole('button', { name: 'Save changes' });
   const save = (form: Form) => userEvent.click(button(form));
-  /** Saves it whatever its button says, as a second click does that comes before the first is drawn. */
+  /** Saves it whatever its button says: one that is drawn as disabled is not all that holds it back. */
   const saveAtOnce = () => fireEvent.submit(screen.getByRole('form', { name: 'Save changes' }));
+  /** Saves it twice before anything is drawn again: the second time its button still says that it can be. */
+  const saveTwice = () =>
+    act(() => {
+      saveAtOnce();
+      expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+      saveAtOnce();
+    });
   const fill = (form: Form, name: string, value: string) => fireEvent.change(form.getByLabelText(name), { target: { value } });
   const listed = () => [...document.querySelectorAll('.json-only li')].map((item) => item.textContent);
   const covered = () => [...document.querySelectorAll('[data-covered]')].map((part) => part.textContent);
@@ -650,6 +657,18 @@ describe('an agent as a form and as JSON', () => {
       expect(editor(form)).toHaveValue(text);
     }
     expect(sent()).toEqual([]);
+  });
+
+  it('json_view::an_agent_saved_twice_before_that_is_drawn_is_saved_once', async () => {
+    const { form } = await open();
+    await see(form, 'JSON');
+    write(form, HELPER);
+    const release = holdBack(AGENTS);
+    saveTwice();
+    expect(button(form)).toBeDisabled();
+    await release(json({ id: 'ag-1', name: 'helper' }, 201));
+    await screen.findByText('Saved. Chat with it as a2a/helper.');
+    expect(sent()).toEqual([HELPER]);
   });
 
   it('json_view::json_is_not_saved_while_the_form_is_on_its_way', async () => {

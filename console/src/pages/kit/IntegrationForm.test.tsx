@@ -173,8 +173,15 @@ describe('a destination as a form and as JSON', () => {
   }
   const button = (form: Form) => form.getByRole('button', { name: 'Create' });
   const send = (form: Form) => userEvent.click(button(form));
-  /** Sends it whatever its button says, as a second click does that comes before the first is drawn. */
+  /** Sends it whatever its button says: one that is drawn as disabled is not all that holds it back. */
   const sendAtOnce = () => fireEvent.submit(screen.getByRole('form', { name: 'Create' }));
+  /** Sends it twice before anything is drawn again: the second time its button still says that it can be. */
+  const sendTwice = () =>
+    act(() => {
+      sendAtOnce();
+      expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled();
+      sendAtOnce();
+    });
   const fill = (form: Form, name: string, value: string) => fireEvent.change(form.getByLabelText(name), { target: { value } });
   const choose = (form: Form, name: string, value: string) => userEvent.selectOptions(form.getByLabelText(name), value);
   const listed = () => [...document.querySelectorAll('.json-only li')].map((item) => item.textContent);
@@ -484,6 +491,18 @@ describe('a destination as a form and as JSON', () => {
     await waitFor(() => expect(bodies()).toEqual([MAIN, next]));
     // The form cannot show that one.
     await waitFor(() => expect(written(form)).toEqual({ scope: { type: 'global' }, kind: 'generic_api', config: {} }));
+  });
+
+  it('json_view::a_destination_sent_twice_before_that_is_drawn_is_sent_once', async () => {
+    const form = await open();
+    await see(form, 'JSON');
+    write(form, MAIN);
+    const release = holdBack();
+    sendTwice();
+    expect(button(form)).toBeDisabled();
+    await release(json({ id: 'one' }, 201));
+    expect(await form.findByRole('status')).toHaveTextContent('Created.');
+    expect(bodies()).toEqual([MAIN]);
   });
 
   it('json_view::json_is_not_sent_while_the_form_is_on_its_way', async () => {

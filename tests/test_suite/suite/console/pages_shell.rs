@@ -4,6 +4,7 @@
 use litellm_test_suite::console::{ensure_installed, run_vitest};
 
 use super::gateway_seed::seed;
+use super::pages_common::run_batch;
 use crate::server::Fixture;
 use crate::server::p6_wiring::with_master_key;
 
@@ -88,4 +89,24 @@ async fn shell_vitest_suite_passes_against_a_real_gateway() {
             report.names
         );
     }
+}
+
+/// What holds of every page as it is declared: the vitest suite in `console/src/pages/pageRegistry.test.tsx`. The
+/// cases named here find a form that was added without its JSON, shows a secret in it, or clears what it does not say.
+#[tokio::test(flavor = "multi_thread")]
+async fn page_registry_vitest_suite_passes_against_a_real_gateway() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    run_batch(
+        &litellm_test_suite::test_id!(),
+        "src/pages/pageRegistry.test.tsx",
+        &[],
+        &[
+            "every write form can be written as JSON",
+            "whatever else makes something offers JSON too",
+            "every secret of a request is covered in its JSON",
+            "a form that replaces is filled in first and says what it keeps",
+            "every form shows again what it made of itself",
+        ],
+    )
+    .await;
 }

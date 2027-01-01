@@ -196,6 +196,27 @@ async fn form_controls() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn json_view() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    run_batch(
+        &litellm_test_suite::test_id!(),
+        "json-view.spec.ts",
+        &[
+            "a_deployment_is_finished_in_json_and_sent_whole",
+            "a_secret_stays_covered_in_json",
+            "what_belongs_to_the_row_cannot_be_rewritten",
+            "a_team_is_edited_in_json",
+            "the_limits_of_a_team_are_taken_away_in_json",
+            "an_mcp_server_is_edited_in_json",
+            "the_members_of_an_access_group_change_one_kind_at_a_time",
+            "the_json_view_fits_a_phone",
+            "a_destination_and_an_agent_are_made_in_json",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cost_tracking_page() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
     run_batch(
