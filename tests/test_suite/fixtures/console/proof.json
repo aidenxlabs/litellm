@@ -452,9 +452,10 @@
       "status": "proven",
       "tests": [
         "each_key_is_changed_alone",
-        "a_list_that_is_none_changes_nothing"
+        "a_list_that_is_none_changes_nothing",
+        "whoever_may_change_a_key_may_change_it_in_a_list"
       ],
-      "limits": "Against a stand-in for the provider. Of what can be changed in bulk, the models are proven to be applied.",
+      "limits": "Against a stand-in for the provider. Of what can be changed in bulk, the models are proven to be applied, and the name to be stored.",
       "defect": []
     },
     "api-keys/period_spend": {
@@ -463,7 +464,7 @@
         "the_spend_of_a_key_is_what_its_requests_cost",
         "nobody_reads_the_spend_of_what_they_may_not_see"
       ],
-      "limits": "Against a stand-in for the provider: the sums are proven, not the bill of a provider.",
+      "limits": "Against a stand-in for the provider: the sums are proven, not the bill of a provider. Every other figure of a key is compared with its requests in console::figures.",
       "defect": []
     },
     "api-keys/reset_spend_via_adjustment": {
@@ -476,34 +477,73 @@
       "defect": []
     },
     "access-groups/crud": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_group_is_made_changed_and_deleted",
+        "a_group_that_is_used_or_named_as_another_stays_as_it_is",
+        "a_save_over_a_later_one_is_refused",
+        "who_may_not_write_a_group_cannot"
+      ],
+      "limits": "One gateway and one browser. A name that is taken and a group that is still granted are refused, and the page gives the reason of a later version for it (D55). A group that is given a name that is taken stays as it is, but the gateway says of it that its database is unavailable (D92).",
+      "defect": [
+        "D55",
+        "D92"
+      ]
     },
     "access-groups/grant_to_org_team_key": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_model_is_called_by_the_team_it_is_granted_to_until_that_is_taken_back",
+        "a_grant_reaches_a_whole_organization_or_one_project",
+        "what_a_group_holds_is_there_for_whom_it_is_granted_to",
+        "a_group_is_granted_and_taken_back_on_the_page",
+        "a_server_that_was_not_given_to_an_organization_is_not_reached_through_a_group_of_its_own",
+        "nobody_hands_out_what_is_not_theirs"
+      ],
+      "limits": "Against stand-ins for the provider and for the MCP server. The page grants model groups only (D31), so a group is granted through the interface behind it; there is no grant to a key. The models of a group are not callable by whom it is granted to (D32), what the form leaves empty is taken out of the group (D49), and the grant of a group cannot be taken back on the page (D47). The agents and plugins of a group are not worked here. An administrator of an organization reaches a server of the platform that was never given to it, through a group of its own (D212); that is shown through the interface.",
+      "defect": [
+        "D31",
+        "D32",
+        "D47",
+        "D49",
+        "D212"
+      ]
     },
     "access-groups/group_budget": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_budget_a_team_has_for_a_group_is_shown",
+        "nobody_reads_the_budgets_of_what_they_may_not_see"
+      ],
+      "limits": "Against a stand-in for the provider. The table is always empty: nothing can be given a budget for an access group (D27).",
+      "defect": [
+        "D27"
+      ]
     },
     "budgets/template_crud": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_template_is_made_changed_and_deleted",
+        "a_template_that_is_none_is_not_kept",
+        "who_may_not_write_a_template_cannot",
+        "app::admin::limit_templates::referenced_template_cannot_be_deleted"
+      ],
+      "limits": "One gateway and one browser. A template that is given a name that is taken stays as it is, but the gateway says of it that its database is unavailable (D92). That a template in use cannot be deleted is proven in the Rust suite only, for nothing in the interface puts one to use (D29).",
+      "defect": [
+        "D92"
+      ]
     },
     "budgets/referrers_update_together": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_team_takes_a_template_and_is_named_as_one_that_uses_it",
+        "the_uses_of_a_template_one_may_not_see_are_not_told",
+        "app::admin::limit_templates::edit_applies_to_every_referrer_after_revision"
+      ],
+      "limits": "Neither the page nor the interface can have a team, key or end user take a template (D29), so the report is only ever read empty here. That a change reaches everyone who uses a template is proven in the Rust suite by the limits the gateway loads, not by requests that are refused.",
+      "defect": [
+        "D29"
+      ]
     },
     "organizations/crud": {
       "status": "unproven",
@@ -530,33 +570,63 @@
       "defect": []
     },
     "projects/crud": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_project_is_made_changed_and_deleted",
+        "the_models_of_a_project_narrow_what_its_keys_call",
+        "the_rate_of_a_project_holds_until_it_is_taken_off",
+        "a_project_that_is_used_or_changed_by_another_stays_as_it_is",
+        "who_may_not_change_a_project_cannot"
+      ],
+      "limits": "Against a stand-in for the provider. The models and the rate of a project are proven to be applied; its priority, policies, prompts, plugins and search tools to be kept only, and its harnesses are kept but applied nowhere (D36). Nobody with the role of a project administrator is tried. The administrator of a team is offered a Delete that is refused (D66), and the page gives a wrong reason for a project that still has keys (D55).",
+      "defect": [
+        "D55",
+        "D66"
+      ]
     },
     "projects/project_keys": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_keys_of_a_project_are_those_the_database_has_for_it",
+        "the_keys_of_a_project_one_may_not_see_are_not_listed"
+      ],
+      "limits": "One gateway and one browser. The page sends no id that is ill formed, so that refusal is proven of the interface alone. Nobody with the role of a project administrator is tried.",
       "defect": []
     },
     "projects/model_quota": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_page_says_where_a_quota_is_set",
+        "a_budget_for_one_model_stops_that_model_and_no_other",
+        "nobody_sets_a_quota_they_may_not_set"
+      ],
+      "limits": "Against a stand-in for the provider, with a budget for one model group. The page only says where a quota is set, and names a control that is called something else there (D91). Nobody with the role of a project administrator is tried.",
+      "defect": [
+        "D91"
+      ]
     },
     "tag-management/crud": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_tag_is_renamed_and_deleted_wherever_it_is_used",
+        "the_budget_of_a_tag_stops_what_names_it",
+        "a_tag_that_is_none_is_not_kept",
+        "who_may_not_write_a_tag_cannot"
+      ],
+      "limits": "Against a stand-in for the provider. The list of a platform administrator is not narrowed by the organization that is chosen (D93). The routing budget of a tag is not worked here, and neither the gateway nor the page tells the limits a tag has: they are read from the database. The tags of a deployment keep the old name of a tag that is renamed. The page gives a wrong reason for a name that is taken (D55).",
+      "defect": [
+        "D55",
+        "D93"
+      ]
     },
     "tag-management/tag_usage": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_use_of_each_tag_is_what_was_spent_with_it",
+        "a_range_longer_than_a_year_is_not_asked_for",
+        "only_who_reads_a_whole_organization_reads_the_use_of_its_tags"
+      ],
+      "limits": "Against a stand-in for the provider: the sums are proven, not the bill of a provider. All that is added up was spent on one day.",
       "defect": []
     },
     "teams/crud": {
