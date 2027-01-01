@@ -492,8 +492,10 @@ describe('tenancy', () => {
       await userEvent.selectOptions(form.getByLabelText(say('fields.role')), role);
       await userEvent.click(form.getByRole('button', { name: say('actions.create') }));
       await waitFor(() => expect(form.getByLabelText(say('fields.user_id'))).toHaveValue(''));
-      // The list has them by their email, although nobody had it when the page was opened.
-      expect(await screen.findByRole('cell', { name: email })).toBeInTheDocument();
+      // The list has them by their email, although nobody had it when the page was opened, and with the role they
+      // were given: an organization lists the members of its teams too, so the email alone is there before.
+      const given = new RegExp(`${email} .*${say(`roles.${role}`)}`);
+      expect(await screen.findByRole('row', { name: given })).toBeInTheDocument();
       const [user, ...others] = await usersNow();
       expect(others).toEqual([]);
       expect(user?.email).toBe(email);
