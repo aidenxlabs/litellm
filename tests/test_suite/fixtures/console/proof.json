@@ -1295,148 +1295,254 @@
       "defect": []
     },
     "usage/cost_models_keys_users_mcp_endpoints_errors_tabs": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "each_filter_of_the_spend_list_asks_for_it_and_lists_what_was_booked",
+        "a_scope_is_offered_only_the_groupings_the_gateway_has_for_it",
+        "a_long_list_of_spend_is_turned_page_by_page",
+        "the_overview_sums_up_the_team_period_and_split_that_are_chosen",
+        "the_reports_of_requests_errors_and_tools_ask_for_the_days_and_groups_chosen",
+        "members_and_viewers_see_their_own_spend_and_no_reports",
+        "spend_of_another_organization_is_not_found"
+      ],
+      "limits": "Against stand-ins for the provider and the tool server. That the figures are right is proven by console::figures; here the filters, the groupings, the pages and the days are. D163: spend by month leaves out a month whose first day lies before the range, although it was spent in within the range. Seen on 2026-12-31 UTC in the second run of this batch (05:28 to 05:34 local time): a key with 3 requests of that day, the default range of the last 30 days (from 2026-12-02 up to and without 2027-01-01), group_by=provider and granularity=month; GET /admin/v1/spend answered items [] where [[\"2026-12-01\", 3]] was expected, while the same range by day had the 3 requests. The log of that run was overwritten by the next one: what is left of it is the failure of the case in the transcript of the session; what the page said was not recorded. By console/src/pages/kit/Panels.tsx:2715 an empty list with a range says \"Nothing in this time range.\". Cause: crates/infra-postgres/src/spend_admin.rs takes the month rows whose period_start >= from, and the row of a month starts on its first day. Weeks are not left out: /admin/v1/spend has none, and the report of models makes its weeks of the days in the range (crates/infra-postgres/src/request_log/analytics.rs:324-332). There is no case for it here: calls are booked on the day they are made, so that on the first day of a month no range shows it. Task 14 reproduces it at the interface in tests/test_suite/suite/http_identity/admin_spend.rs. The design does not say what a range without the first day of a month is to show (line 3178 names only the half-open range and day/month): the user decides.",
       "defect": []
     },
     "usage/entity_views_team_org_tag_customer_agent": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "each_kind_of_entity_lists_its_own_spend",
+        "an_entity_without_a_call_has_nothing_in_the_time_range",
+        "entities_of_others_are_not_found_and_tags_are_not_for_members"
+      ],
+      "limits": "Against stand-ins for the provider and the agent. That the figures are right is proven by console::figures.",
       "defect": []
     },
     "usage/user_agent_analytics": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "two_programs_are_counted_apart_on_the_days_they_called",
+        "members_and_viewers_have_no_such_section"
+      ],
+      "limits": "Two programs that name themselves in the header of their calls, on one day. Weeks and months are read from the same rows and are not waited for. The figures of each program are proven by console::figures.",
       "defect": []
     },
     "usage/subscription_accounts": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "an_account_is_added_changed_and_removed_and_its_fee_is_counted",
+        "a_double_a_bad_fee_and_an_old_version_are_refused",
+        "an_organization_keeps_its_own_accounts_and_others_have_no_such_section"
+      ],
+      "limits": "The fee is compared with what the report of the accounts says for this month. An account that is there already is refused with the words for a changed item (D55). That a double is refused with 409 is required; its code, conflict, is only what the gateway says today.",
+      "defect": [
+        "D55"
+      ]
     },
     "usage/export_with_progress": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_file_holds_every_row_of_the_days_chosen",
+        "a_range_the_wrong_way_round_or_too_long_is_refused",
+        "a_file_is_not_for_others_and_not_there_before_it_is_ready",
+        "who_may_not_export_is_not_offered_it",
+        "http_identity::admin_spend_exports::parquet_round_trip_equals_the_rollup_rows"
+      ],
+      "limits": "The lines of the csv file are counted and summed; of the parquet file only its marks and the count the gateway tells are read here, its rows by the case of the interface. The form is shown to those who may not export (D73). That a file which is not ready is refused with 409 is required; its code, state_conflict, is only what the gateway says today.",
+      "defect": [
+        "D73"
+      ]
     },
     "model-insights/daily_weekly_share_and_change": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "days_or_weeks_are_asked_for_and_agree_with_what_was_booked",
+        "the_share_of_each_model_is_shown",
+        "each_reader_sees_the_models_of_its_own_scope"
+      ],
+      "limits": "Days and weeks are asked for and agree with what was booked. The page has neither the share of a model nor its change (D160). That a granularity the gateway does not know is refused with 400 invalid_request is only what it says today.",
+      "defect": [
+        "D160"
+      ]
     },
     "logs/request_logs_filter_detail_session_body_permission": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "each_filter_lists_the_requests_the_database_has_for_it",
+        "a_shortcut_is_the_filter_it_stands_for",
+        "more_requests_than_a_page_are_turned_without_gaps_or_repeats",
+        "a_request_opens_with_its_body_and_reading_it_is_audited",
+        "a_session_lists_its_requests_and_no_others",
+        "a_long_range_has_to_be_narrowed_and_a_longer_one_is_refused",
+        "each_reader_sees_the_requests_of_its_scope_and_only_the_platform_a_body"
+      ],
+      "limits": "Against stand-ins for the provider and the tool server, with the requests of one run: ranges longer than a day are asked for, not filled. That a body is shown as text and never as a page is not tried.",
       "defect": []
     },
     "logs/audit_logs": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "what_was_done_to_an_object_is_listed_with_who_did_it",
+        "each_filter_lists_the_rows_the_database_has_for_it",
+        "an_organization_reads_its_own_rows_and_others_have_no_such_section"
+      ],
+      "limits": "With the changes that the cases make themselves. That a row cannot be changed afterwards is not worked here.",
       "defect": []
     },
     "logs/deleted_keys": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_list_is_that_of_the_deleted_keys_of_the_database"
+      ],
+      "limits": "The gateway has no way to delete a key, so the list stays empty (D161): what is proven is that a revoked key is not in it.",
+      "defect": [
+        "D161"
+      ]
     },
     "logs/deleted_teams": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_list_is_that_of_the_deleted_teams_of_the_database"
+      ],
+      "limits": "One gateway and one browser. That a deleted team is purged later is not waited for. That a team joins the list once it is deleted is shown on the page of the teams (`teams/deleted_teams_view`).",
       "defect": []
     },
     "logs/sampled_data_notice": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_sample_of_the_good_requests_is_kept_and_every_failed_one"
+      ],
+      "limits": "Which of the good requests are kept is up to chance: the case proves that some are left out, that each kept one weighs what the rate says and that no failed one is lost.",
       "defect": []
     },
     "cost-optimization/usage_tab": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_figures_are_those_of_the_page_of_models_for_the_days_chosen",
+        "the_page_is_for_those_who_read_the_figures"
+      ],
+      "limits": "Against a stand-in for the provider. That the figures are right is proven by console::figures.",
       "defect": []
     },
     "cost-optimization/prompt_caching_leaks": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_key_that_only_fills_the_cache_is_listed_and_one_that_uses_it_is_not"
+      ],
+      "limits": "Against a stand-in that answers as a provider that keeps prompts does. The tokens that were written are only shown to be no fewer than was sent; that the figures are right is proven by console::figures.",
       "defect": []
     },
     "cost-optimization/prompt_compression": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_plugin_is_kept_as_it_was_typed_and_should_shorten_the_prompts",
+        "a_plugin_that_cannot_be_is_refused_and_its_secret_is_not_repeated"
+      ],
+      "limits": "A plugin is kept, listed and deleted, and nothing applies it: the provider still gets the whole prompt (D38). Who may not read plugins is offered the section all the same (D69). The page can neither change a plugin nor switch it off.",
+      "defect": [
+        "D38",
+        "D69"
+      ]
     },
     "cost-optimization/router_benchmarks": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_turns_of_a_router_are_narrowed_to_a_key_a_user_and_days"
+      ],
+      "limits": "The model group of a router is written into the database, since nothing in the product makes one (D39). Who may not read the results is offered the section all the same (D69).",
+      "defect": [
+        "D69"
+      ]
     },
     "cost-optimization/shadow_eval": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "a_job_judges_the_calls_of_a_team_until_it_is_stopped",
+        "a_job_that_cannot_be_is_refused_and_writes_nothing",
+        "who_may_not_start_or_stop_a_job_is_not_offered_it",
+        "http_identity::admin_routing_subscriptions::shadow_eval_access_follows_the_router_owner_and_the_visible_scope",
+        "http_identity::admin_routing_subscriptions::shadow_eval_start_holds_the_target_until_stop_and_creates_the_budget_account"
+      ],
+      "limits": "One forward job for one team, against stand-ins for the models and the judge; the model group of the router is written into the database (D39). A reverse job, the limits of turns and budget and the end after its days are not waited for. D55, D69 and D74 are open.",
+      "defect": [
+        "D55",
+        "D69",
+        "D74"
+      ]
     },
     "guardrails-monitor/overview": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_decisions_of_each_guardrail_are_counted_for_the_days_chosen",
+        "the_page_is_for_those_who_read_the_figures"
+      ],
+      "limits": "With guardrails against words that the gateway judges itself, not with one of a vendor. That the figures are right is proven by console::figures.",
       "defect": []
     },
     "guardrails-monitor/detail_and_distribution": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "only_the_decisions_of_the_guardrail_that_is_chosen_are_shown"
+      ],
+      "limits": "With guardrails against words that the gateway judges itself, not with one of a vendor.",
       "defect": []
     },
     "guardrails-monitor/log_drilldown": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_requests_a_guardrail_judged_are_listed_page_by_page"
+      ],
+      "limits": "With guardrails against words that the gateway judges itself, not with one of a vendor, and with the requests of one run.",
       "defect": []
     },
     "guardrails-monitor/evaluation_settings": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "the_settings_stay_in_this_browser_and_with_one_user",
+        "a_browser_that_keeps_nothing_says_so"
+      ],
+      "limits": "The settings are kept in the browser and nothing in the product uses them: only that they are kept is proven.",
       "defect": []
     },
     "guardrails-monitor/compliance_checks": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "a_request_is_checked_by_the_guardrails_that_judged_it"
+      ],
+      "limits": "With a guardrail before the call that the gateway judges itself. The checks are those of the gateway: whether they are enough for either law is not judged here.",
       "defect": []
     },
     "tool-policies/registry_and_default_policy": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_policy_of_a_tool_decides_whether_it_is_called",
+        "a_policy_somebody_else_wrote_first_stays",
+        "each_reader_sees_the_tools_of_its_scope_and_only_their_owner_decides"
+      ],
+      "limits": "Against a stand-in for the tool server. The administrator of a team is offered a policy that it may not set (D72). A policy counts for tools of tool servers only. That a policy the gateway does not know is refused with 400 invalid_request is only what it says today.",
+      "defect": [
+        "D72"
+      ]
     },
     "tool-policies/per_key_team_overrides": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
+      "status": "proven",
+      "tests": [
+        "an_override_is_for_one_key_or_team_and_a_key_goes_before_its_team",
+        "an_override_of_nobody_of_two_or_of_strangers_is_refused"
+      ],
+      "limits": "Against a stand-in for the tool server.",
       "defect": []
     },
     "tool-policies/detail_logs_and_spend": {
-      "status": "unproven",
-      "tests": [],
-      "limits": "Belongs to the second phase, which works the pages: not begun.",
-      "defect": []
+      "status": "defective",
+      "tests": [
+        "the_calls_of_a_tool_are_listed_and_counted"
+      ],
+      "limits": "Against a stand-in for the tool server. The page does not show what the calls of a tool cost (D87); the interface tells it. The answer of a tool call does not name its request, so the request is found by its key (D162). Calls of a tool without a price are counted in the report and are no spend.",
+      "defect": [
+        "D87",
+        "D162"
+      ]
     },
     "lens/basic_trace_browser_by_trace_id_and_session": {
       "status": "defective",
