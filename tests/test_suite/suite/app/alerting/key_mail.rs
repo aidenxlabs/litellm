@@ -7,10 +7,12 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
+use litellm_app::admin::keys::OwnerRef;
 use litellm_app::alerting::{
     ChannelEnv, ChannelResources, ChannelSender, DELIVERED, EMAIL_EVENT_DISABLED, RetryPolicy,
 };
 use litellm_domain::alerting::{AlertEvent, AlertType, alert_of};
+use litellm_domain::authz::Role;
 use litellm_domain::ids::{ApiKeyId, ChannelId, EventId, OrgId, TeamId};
 use litellm_domain::integrations::{DeliveryError, EventBody, EventKind, IntegrationEvent};
 use litellm_infra_alerting::SmtpChannel;
@@ -25,7 +27,7 @@ use litellm_test_suite::fake_smtp::{FakeSmtp, TlsKind};
 use litellm_util::secret::SecretValue;
 use serde_json::json;
 
-use crate::app::keys::{Fx, fixture};
+use crate::app::keys::{Fx, fixture, request};
 use crate::support::bounded;
 
 const OWNER: &str = "rotated-owner@example.com";
@@ -83,6 +85,7 @@ fn rendered(alert: &AlertEvent) -> RenderedAlert {
         resolved: false,
         budget_scope: None,
         key: alert.key,
+        org: alert.alert.org,
     }
 }
 
@@ -225,7 +228,7 @@ async fn smtp_channel(fx: &Fx, smtp: &FakeSmtp) -> ChannelId {
     id
 }
 
-fn key_created(key: ApiKeyId, dedup: &str) -> RenderedAlert {
+fn key_created(key: ApiKeyId, org: OrgId, dedup: &str) -> RenderedAlert {
     RenderedAlert {
         alert_type: AlertType::NewVirtualKeyCreated,
         level: litellm_domain::alerting::Level::High,
@@ -236,6 +239,7 @@ fn key_created(key: ApiKeyId, dedup: &str) -> RenderedAlert {
         resolved: false,
         budget_scope: None,
         key: Some(key),
+        org: Some(org),
     }
 }
 
@@ -295,7 +299,7 @@ async fn the_key_mail_is_sent_while_its_event_is_enabled() {
                 .set(None, "key_created", enabled, None)
                 .await
                 .unwrap();
-            let alert = key_created(issued.key, dedup);
+            let alert = key_created(issued.key, fx.org, dedup);
             outcomes.push(sender.send(channel, &alert).await.unwrap());
         }
         assert_eq!(outcomes, [DELIVERED, EMAIL_EVENT_DISABLED, DELIVERED]);
@@ -311,6 +315,76 @@ async fn the_key_mail_is_sent_while_its_event_is_enabled() {
             1,
             "{history:?}"
         );
+    })
+    .await;
+}
+
+/// A mail channel belongs to the platform; whether an alert is mailed follows the setting of the
+/// organization the alert is about, and the platform's where that organization has none.
+#[tokio::test]
+async fn an_organization_that_switched_a_mail_off_gets_none_and_another_still_does() {
+    bounded(async {
+        const OTHER: &str = "other-owner@example.com";
+        let fx = fixture("key_mail_by_org").await;
+        sqlx::query!(
+            "UPDATE users SET email = $2 WHERE id = $1",
+            to_uuid(fx.owner.ulid()),
+            OWNER
+        )
+        .execute(&fx.h.pool)
+        .await
+        .unwrap();
+        let first = fx.issue("mail-by-org-1").await;
+        let other = fx.h.org("other").await;
+        let team = fx.h.team(other, "core").await;
+        let user = fx.h.user(OTHER, None).await;
+        let member = fx.h.member(user, other, Some(team), Role::Member).await;
+        let second = fx
+            .keys
+            .create(
+                &member,
+                request(team, OwnerRef::User(user)),
+                "mail-by-org-2",
+                &json!({}),
+            )
+            .await
+            .unwrap();
+        let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
+        let channel = smtp_channel(&fx, &smtp).await;
+        let settings = PgAlerts::new(&fx.h.pools);
+        let sender = sender(&fx);
+        settings
+            .set(Some(fx.org), "key_created", false, None)
+            .await
+            .unwrap();
+
+        let off = key_created(first.key, fx.org, "off");
+        assert_eq!(
+            sender.send(channel, &off).await.unwrap(),
+            EMAIL_EVENT_DISABLED
+        );
+        let on = key_created(second.key, other, "on");
+        assert_eq!(sender.send(channel, &on).await.unwrap(), DELIVERED);
+        let recipients: Vec<Vec<String>> =
+            smtp.messages().into_iter().map(|mail| mail.to).collect();
+        assert_eq!(recipients, [[OTHER]]);
+
+        settings
+            .set(None, "key_created", false, None)
+            .await
+            .unwrap();
+        settings
+            .set(Some(fx.org), "key_created", true, None)
+            .await
+            .unwrap();
+        let off = key_created(second.key, other, "platform-off");
+        assert_eq!(
+            sender.send(channel, &off).await.unwrap(),
+            EMAIL_EVENT_DISABLED,
+            "the platform's setting holds where the organization has none"
+        );
+        let on = key_created(first.key, fx.org, "back-on");
+        assert_eq!(sender.send(channel, &on).await.unwrap(), DELIVERED);
     })
     .await;
 }

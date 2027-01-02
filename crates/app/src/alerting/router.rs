@@ -115,6 +115,7 @@ fn rendered(alert: &AlertEvent) -> RenderedAlert {
         resolved: alert.resolved,
         budget_scope: alert.budget_scope.clone(),
         key: alert.key,
+        org: a.org,
     }
 }
 
@@ -211,6 +212,7 @@ impl AlertRouter {
                 resolved: false,
                 budget_scope: None,
                 key: None,
+                org: None,
             };
             self.deliver(channel, &msg).await?;
         }

@@ -108,6 +108,7 @@ pub(super) fn message(alert_type: AlertType) -> RenderedAlert {
         resolved: false,
         budget_scope: None,
         key: None,
+        org: None,
     }
 }
 

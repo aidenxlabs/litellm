@@ -299,6 +299,7 @@ impl AlertSidecar {
             resolved: false,
             budget_scope: None,
             key: None,
+            org: None,
         };
         let now = self.clock.now();
         let mut delivered = 0;
@@ -384,6 +385,7 @@ impl AlertSidecar {
             resolved: false,
             budget_scope: None,
             key: None,
+            org: None,
         };
         let now = self.clock.now();
         let mut delivered = 0;

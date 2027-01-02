@@ -76,6 +76,9 @@ pub struct RenderedAlert {
     pub budget_scope: Option<BudgetScope>,
     /// The key of a key lifecycle alert; its owner is the one recipient of the key mail.
     pub key: Option<ApiKeyId>,
+    /// The organization the alert is about, whose email event settings apply to it; `None` for a
+    /// platform alert and for a digest, which may cover several organizations.
+    pub org: Option<OrgId>,
 }
 
 pub trait AlertChannel: Send + Sync {

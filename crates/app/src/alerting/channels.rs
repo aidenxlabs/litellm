@@ -192,7 +192,7 @@ impl ChannelSender {
         if let Some(events) = &self.events
             && is_email(row.kind)
             && let Some(event) = event_of(msg.alert_type)
-            && !events.enabled(row.owner_org, event).await?
+            && !events.enabled(msg.org.or(row.owner_org), event).await?
         {
             return self.skip(channel, msg, EMAIL_EVENT_DISABLED).await;
         }

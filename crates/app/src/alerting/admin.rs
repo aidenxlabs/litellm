@@ -701,6 +701,7 @@ impl AlertAdmin {
             resolved: false,
             budget_scope: None,
             key: None,
+            org: row.owner_org,
         };
         let result = match self.tester.send_test(&row, &msg).await {
             Ok(()) => TestResult::Delivered,
