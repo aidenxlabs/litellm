@@ -170,6 +170,9 @@ pub enum ConflictKind {
     Grants,
     /// Deployments that use the credential.
     Deployments,
+    /// Anything else that uses the credential: an alert channel, an integration, a guardrail, an MCP
+    /// server and the like. The count is 1: the database names the first row it meets only.
+    CredentialReferenced,
     /// The only active platform administrator (it cannot be disabled, deleted or demoted).
     LastPlatformAdmin,
     /// Teams, keys or end users that still reference a limit policy template.
@@ -476,7 +479,8 @@ pub trait TenancyRepo: Send + Sync {
     ) -> impl Future<Output = Result<CascadeEffects, TenancyError>> + Send;
 
     /// Refused while any deployment row, soft-deleted ones included, uses the credential
-    /// (`Deployments`); otherwise the row is deleted.
+    /// (`Deployments`), or a row of any other table does (`CredentialReferenced`); otherwise the
+    /// row is deleted.
     fn delete_credential(
         &self,
         audit: &AuditEntry,

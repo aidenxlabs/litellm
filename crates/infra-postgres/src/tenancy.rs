@@ -1304,7 +1304,7 @@ impl TenancyRepo for PgTenancyRepo {
         sqlx::query!("DELETE FROM credentials WHERE id = $1", id)
             .execute(&mut *tx)
             .await
-            .map_err(persistence)?;
+            .map_err(credential_kept)?;
         let orgs: BTreeSet<OrgId> = owner.into_iter().collect();
         let mut effects = CascadeEffects::default();
         bump_owner(&mut tx, owner, &orgs).await?;
@@ -1478,6 +1478,22 @@ pub(crate) async fn clear_owner_disabled(
         .map_err(persistence)?;
     }
     Ok(orgs)
+}
+
+/// Why a credential was not deleted: every table that uses credentials has a foreign key to them,
+/// so a violated one means that the credential is still in use.
+fn credential_kept(e: sqlx::Error) -> TenancyError {
+    let in_use = e
+        .as_database_error()
+        .is_some_and(|d| d.code().as_deref() == Some("23503"));
+    if in_use {
+        TenancyError::CascadeConflict {
+            kind: ConflictKind::CredentialReferenced,
+            count: 1,
+        }
+    } else {
+        persistence(e)
+    }
 }
 
 /// `CascadeConflict` when `count` dependents of `kind` block a deletion.

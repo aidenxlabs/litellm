@@ -762,3 +762,143 @@ mod audit_seam {
         .await;
     }
 }
+
+/// A credential stays while anything uses it, whatever table that is in.
+mod credential_in_use {
+    use std::time::Duration;
+
+    use litellm_domain::ids::{CredentialId, EventId};
+    use litellm_infra_postgres::ids::to_uuid;
+    use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
+    use litellm_infra_postgres::tenancy::PgTenancyRepo;
+    use litellm_ports::tenancy::{
+        AuditActorKind, AuditEntry, ConflictKind, TenancyError, TenancyRepo,
+    };
+    use litellm_test_suite::pg::{TestDb, test_pool_sizes};
+    use litellm_util::secret::SecretValue;
+    use sqlx::PgPool;
+    use ulid::Ulid;
+
+    use crate::support::bounded;
+
+    async fn insert_credential(pool: &PgPool, name: &str) -> CredentialId {
+        let id = Ulid::new();
+        sqlx::query!(
+            "INSERT INTO credentials (id, name, credential_kind, ciphertext, wrapped_dek, kek_id)
+             VALUES ($1, $2, 'api_key', '\\x00'::bytea, '\\x00'::bytea, 'kek-test')",
+            to_uuid(id),
+            name
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        CredentialId::new(id)
+    }
+
+    /// Inserts a row of `table` that uses `credential`.
+    async fn insert_user_of(pool: &PgPool, table: &str, credential: CredentialId) {
+        let (id, credential) = (to_uuid(Ulid::new()), to_uuid(credential.ulid()));
+        let inserted = match table {
+            "alert_channels" => {
+                sqlx::query!(
+                    "INSERT INTO alert_channels (id, kind, credential_id) VALUES ($1, 'teams', $2)",
+                    id,
+                    credential
+                )
+                .execute(pool)
+                .await
+            }
+            "integrations" => {
+                sqlx::query!(
+                    "INSERT INTO integrations (id, scope, kind, name, credential_id, created_by)
+                     VALUES ($1, 'global', 'webhook', 'uses-it', $2, 'suite')",
+                    id,
+                    credential
+                )
+                .execute(pool)
+                .await
+            }
+            "guardrail_configs" => {
+                sqlx::query!(
+                    "INSERT INTO guardrail_configs (id, name, driver, modes, credential_id)
+                     VALUES ($1, 'uses-it', 'presidio', '{pre_call}', $2)",
+                    id,
+                    credential
+                )
+                .execute(pool)
+                .await
+            }
+            "mcp_servers" => {
+                sqlx::query!(
+                    "INSERT INTO mcp_servers (id, name, transport, url, auth, credential_id)
+                     VALUES ($1, 'uses_it', 'http', 'https://mcp.example.test', '{}'::jsonb, $2)",
+                    id,
+                    credential
+                )
+                .execute(pool)
+                .await
+            }
+            other => panic!("no row of {other} is known here"),
+        };
+        assert_eq!(inserted.unwrap().rows_affected(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_credential_that_anything_still_uses_is_refused_as_referenced() {
+        bounded(async {
+            let db = TestDb::fresh("tenancy_credential_in_use").unwrap();
+            let pools = PgPools::connect(&PoolsConfig {
+                url: SecretValue::new(db.url()),
+                read_replica_url: None,
+                sizes: test_pool_sizes(),
+                acquire_timeout: Duration::from_secs(5),
+                analytics_statement_timeout: Duration::from_secs(30),
+                admission_statement_timeout: Duration::from_secs(30),
+                application_name: "litellm-test-credential-in-use".to_owned(),
+                close_timeout: Duration::from_secs(30),
+            })
+            .await
+            .unwrap();
+            let repo = PgTenancyRepo::new(&pools);
+            for table in [
+                "alert_channels",
+                "integrations",
+                "guardrail_configs",
+                "mcp_servers",
+            ] {
+                let used = insert_credential(pools.admin(), table).await;
+                insert_user_of(pools.admin(), table, used).await;
+                let audit = AuditEntry {
+                    id: EventId::new(Ulid::new()),
+                    actor_kind: AuditActorKind::System,
+                    actor_id: "suite".to_owned(),
+                    jwt_subject: None,
+                };
+                assert_eq!(
+                    repo.delete_credential(&audit, used).await,
+                    Err(TenancyError::CascadeConflict {
+                        kind: ConflictKind::CredentialReferenced,
+                        count: 1
+                    }),
+                    "{table}"
+                );
+                let kept = sqlx::query_scalar!(
+                    r#"SELECT count(*) AS "n!" FROM credentials WHERE id = $1"#,
+                    to_uuid(used.ulid())
+                )
+                .fetch_one(pools.admin())
+                .await
+                .unwrap();
+                assert_eq!(kept, 1, "{table}");
+            }
+            let audited = sqlx::query_scalar!(
+                r#"SELECT count(*) AS "n!" FROM audit_log WHERE action = 'credential.delete'"#
+            )
+            .fetch_one(pools.admin())
+            .await
+            .unwrap();
+            assert_eq!(audited, 0);
+        })
+        .await;
+    }
+}
