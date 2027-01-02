@@ -1167,6 +1167,7 @@ fn runner(site: &Site, rec: IntegrationRecord) -> QueuedExportRunner {
             records: vec![rec],
             consenting: BTreeSet::new(),
         }),
+        Arc::clone(&site.cursors) as Arc<dyn CursorRepo>,
         Arc::clone(&site.requests) as Arc<dyn ExportRequestStore>,
         Arc::clone(&site.clock) as Arc<dyn Clock>,
     )
@@ -1217,6 +1218,43 @@ async fn a_manual_request_for_another_destination_does_not_export_this_one() {
             .insert(IntegrationId::new(Ulid::from_parts(9, 9)));
         site.job.run_once(&lease()).await.unwrap();
         assert_eq!(site.exported().len(), 1);
+    })
+    .await;
+}
+
+/// The job leaves a paused destination alone, so a request for one would be taken and lost.
+#[tokio::test]
+async fn a_manual_run_of_a_paused_export_is_refused() {
+    bounded(async {
+        let scope = IntegrationScope::Org(OrgId::new(Ulid::from_parts(5, 5)));
+        let rec = record(scope, config());
+        let site = site(vec![rec.clone()], BTreeSet::new(), "2026-11-09T10:00:00Z");
+        let queued = || {
+            site.requests
+                .queued
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&rec.id)
+        };
+
+        site.cursors.set(rec.id, CursorState::Misconfigured);
+        assert_eq!(
+            runner(&site, rec.clone()).run_now(rec.id).await,
+            Err(ExportRunError::Paused),
+            "stopped after a fault"
+        );
+        site.cursors.set(rec.id, CursorState::Active);
+        let mut disabled = rec.clone();
+        disabled.enabled = false;
+        assert_eq!(
+            runner(&site, disabled).run_now(rec.id).await,
+            Err(ExportRunError::Paused),
+            "paused by an administrator"
+        );
+        assert!(!queued(), "a refused request is not kept");
+
+        runner(&site, rec.clone()).run_now(rec.id).await.unwrap();
+        assert!(queued());
     })
     .await;
 }

@@ -174,6 +174,7 @@ struct ExportProbe {
     started: Mutex<Vec<IntegrationId>>,
     refuse: AtomicBool,
     running: AtomicBool,
+    paused: AtomicBool,
 }
 
 impl ExportRunner for ExportProbe {
@@ -184,8 +185,11 @@ impl ExportRunner for ExportProbe {
             .push(integration);
         let refused = self.refuse.load(Ordering::SeqCst);
         let running = self.running.load(Ordering::SeqCst);
+        let paused = self.paused.load(Ordering::SeqCst);
         Box::pin(async move {
-            if running {
+            if paused {
+                Err(ExportRunError::Paused)
+            } else if running {
                 Err(ExportRunError::Running)
             } else if refused {
                 Err(ExportRunError::NotScheduled)
@@ -1473,6 +1477,10 @@ async fn export_runs_are_listed_by_visibility_and_started_through_the_runner() {
         let (status, body) = site.post(ORG_A, &run(own), json!({})).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(error_code(&body), refusal_codes::EXPORT_RUNNING);
+        site.exports.paused.store(true, Ordering::SeqCst);
+        let (status, body) = site.post(ORG_A, &run(own), json!({})).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(error_code(&body), refusal_codes::EXPORT_PAUSED);
         assert_eq!(site.audit_actions("integration.export_run").await, 1);
         site.close().await;
     })

@@ -141,6 +141,11 @@ fn every_conflict_reason_has_its_own_code_and_message() {
             "export_running",
             "an export of this integration is running",
         ),
+        (
+            ConflictReason::ExportPaused,
+            "export_paused",
+            "this export is paused, resume the integration first",
+        ),
     ];
     for (reason, code, message) in cases {
         assert_eq!(reason.code(), code, "{reason:?}");

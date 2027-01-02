@@ -548,6 +548,7 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
             replay: Arc::clone(&worker) as Arc<dyn DeadLetterReplay>,
             exports: Arc::new(QueuedExportRunner::new(
                 Arc::new(integrations.clone()) as Arc<dyn IntegrationRepo>,
+                Arc::new(integrations.clone()) as Arc<dyn CursorRepo>,
                 Arc::new(PgExports::new(parts.pools)),
                 Arc::clone(&clock),
             )),

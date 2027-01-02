@@ -372,9 +372,11 @@ impl Job for ExportJob {
 }
 
 /// The manual export run: queues a request that the export job takes under its leader lease, so
-/// it works from any instance. The run itself happens on the leader's next pass.
+/// it works from any instance. The run itself happens on the leader's next pass. A paused
+/// destination is refused: the job would take its request and export nothing.
 pub struct QueuedExportRunner {
     integrations: Arc<dyn IntegrationRepo>,
+    cursors: Arc<dyn CursorRepo>,
     requests: Arc<dyn ExportRequestStore>,
     clock: Arc<dyn Clock>,
 }
@@ -382,11 +384,13 @@ pub struct QueuedExportRunner {
 impl QueuedExportRunner {
     pub fn new(
         integrations: Arc<dyn IntegrationRepo>,
+        cursors: Arc<dyn CursorRepo>,
         requests: Arc<dyn ExportRequestStore>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             integrations,
+            cursors,
             requests,
             clock,
         }
@@ -401,6 +405,15 @@ impl QueuedExportRunner {
             .ok_or(ExportRunError::NotScheduled)?;
         if record.kind.delivery() != DeliveryMode::Scheduled {
             return Err(ExportRunError::NotScheduled);
+        }
+        let state = match self.cursors.state(id).await {
+            Ok(state) => state,
+            // A destination and its cursor are deleted together.
+            Err(CursorError::NotFound) => return Err(ExportRunError::NotScheduled),
+            Err(error) => return Err(ExportRunError::from_cause(&error)),
+        };
+        if !record.enabled || state == CursorState::Misconfigured {
+            return Err(ExportRunError::Paused);
         }
         match self
             .requests

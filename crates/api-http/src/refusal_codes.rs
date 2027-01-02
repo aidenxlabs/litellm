@@ -86,6 +86,7 @@ pub const END_USER_REQUIRED: &str = "end_user_required";
 pub const ERROR_CLASS: &str = "error_class";
 pub const EXPIRED: &str = "expired";
 pub const EXPIRED_TOKEN: &str = "expired_token";
+pub const EXPORT_PAUSED: &str = "export_paused";
 pub const EXPORT_RUNNING: &str = "export_running";
 pub const FETCH_FAILED: &str = "fetch_failed";
 pub const FILE_USE_LIMITED: &str = "file_use_limited";

@@ -136,6 +136,7 @@ pub enum ConflictReason {
     NoDriver,
     NotScheduled,
     ExportRunning,
+    ExportPaused,
 }
 
 impl ConflictReason {
@@ -147,6 +148,7 @@ impl ConflictReason {
             ConflictReason::NoDriver => "no_driver",
             ConflictReason::NotScheduled => "not_scheduled",
             ConflictReason::ExportRunning => "export_running",
+            ConflictReason::ExportPaused => "export_paused",
         }
     }
 
@@ -160,6 +162,7 @@ impl ConflictReason {
             ConflictReason::NoDriver => "no driver serves this integration",
             ConflictReason::NotScheduled => "this integration is not a scheduled export",
             ConflictReason::ExportRunning => "an export of this integration is running",
+            ConflictReason::ExportPaused => "this export is paused, resume the integration first",
         }
     }
 }
@@ -253,6 +256,8 @@ pub enum ExportRunError {
     NotScheduled,
     #[error("an export is running")]
     Running,
+    #[error("the export is paused")]
+    Paused,
     #[error("the export store is unavailable")]
     Unavailable,
 }
@@ -932,6 +937,7 @@ impl<S: AdminStore> IntegrationAdmin<S> {
             .map_err(|error| match error {
                 ExportRunError::NotScheduled => AdminError::Conflict(ConflictReason::NotScheduled),
                 ExportRunError::Running => AdminError::Conflict(ConflictReason::ExportRunning),
+                ExportRunError::Paused => AdminError::Conflict(ConflictReason::ExportPaused),
                 ExportRunError::Unavailable => AdminError::Unavailable,
             })?;
         self.store
