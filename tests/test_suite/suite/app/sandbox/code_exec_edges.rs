@@ -26,6 +26,7 @@ use litellm_domain::sandbox::harness_wire::{
 };
 use litellm_ports::platform::SessionBillingState;
 use litellm_ports::plugin::{CallContextView, PluginAction, PrincipalSummary};
+use litellm_ports::provider::Protocol;
 use litellm_ports::sandbox::{CodeExecRunner, RunnerError};
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -200,8 +201,9 @@ impl Parts {
     }
 }
 
-pub(super) fn view_of(request: Value, org: Option<OrgId>) -> CallContextView {
+pub(super) fn view_of(protocol: Protocol, request: Value, org: Option<OrgId>) -> CallContextView {
     CallContextView {
+        protocol,
         providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::new()),
@@ -320,6 +322,7 @@ async fn chat_tool_calls_run_and_go_back_as_tool_messages_with_stderr_error_and_
     parts.rerun.push(Ok(json!({ "choices": [{ "message":
         { "role": "assistant", "content": "done" } }] })));
     let ctx = view_of(
+        Protocol::Chat,
         json!({ "model": "gpt", "messages": [
             { "role": "system", "content": "rules" },
             { "role": "user", "content": "plot it" }] }),
@@ -383,7 +386,7 @@ async fn an_execution_without_output_says_so_and_returned_files_carry_their_mime
     }
     parts.rerun.push(Ok(tool_use("second")));
     parts.rerun.push(Ok(json!("a plain answer")));
-    let ctx = view_of(conversation(), org());
+    let ctx = view_of(Protocol::Messages, conversation(), org());
 
     let done = parts
         .code_loop()
@@ -419,7 +422,11 @@ async fn responses_calls_without_a_call_id_answer_by_item_id_and_text_input_beco
     let parts = Parts::new(None);
     parts.rerun.push(Ok(json!({ "output": [{ "type": "message",
         "content": [{ "type": "output_text", "text": "done" }] }] })));
-    let ctx = view_of(json!({ "model": "gpt", "input": "plot it" }), org());
+    let ctx = view_of(
+        Protocol::Responses,
+        json!({ "model": "gpt", "input": "plot it" }),
+        org(),
+    );
     let call = json!({ "type": "function_call", "id": "fc_1", "name": TOOL_NAME,
         "arguments": "{\"code\":\"print(1)\"}" });
 
@@ -459,7 +466,7 @@ async fn responses_requests_without_an_input_or_not_an_object_are_continued_as_f
 
     let parts = Parts::new(None);
     parts.rerun.push(Ok(final_answer.clone()));
-    let ctx = view_of(json!({ "model": "gpt" }), org());
+    let ctx = view_of(Protocol::Responses, json!({ "model": "gpt" }), org());
     parts
         .code_loop()
         .run(&ctx, json!({ "output": [call.clone()] }), &[], None)
@@ -475,7 +482,7 @@ async fn responses_requests_without_an_input_or_not_an_object_are_continued_as_f
 
     let parts = Parts::new(None);
     parts.rerun.push(Ok(final_answer));
-    let ctx = view_of(Value::Null, org());
+    let ctx = view_of(Protocol::Responses, Value::Null, org());
     let done = parts
         .code_loop()
         .run(&ctx, json!({ "output": [call] }), &[], None)
@@ -502,7 +509,7 @@ async fn runner_failures_are_answered_to_the_model_as_tool_errors_and_cost_nothi
     }
     parts.rerun.push(Ok(tool_use("second")));
     parts.rerun.push(Ok(tool_use("third")));
-    let ctx = view_of(conversation(), org());
+    let ctx = view_of(Protocol::Messages, conversation(), org());
 
     let done = parts
         .code_loop()
@@ -529,7 +536,7 @@ async fn runner_failures_are_answered_to_the_model_as_tool_errors_and_cost_nothi
 #[tokio::test]
 async fn a_call_to_another_tool_only_ends_the_loop_without_running_anything() {
     let parts = Parts::new(None);
-    let ctx = view_of(conversation(), org());
+    let ctx = view_of(Protocol::Messages, conversation(), org());
     let response = json!({ "content": [
         { "type": "tool_use", "id": "u2", "name": "weather", "input": {} }] });
 
@@ -554,7 +561,7 @@ async fn a_code_call_beside_another_tool_runs_the_code_and_answers_the_other_too
     let parts = Parts::new(None);
     parts.rerun.push(Ok(json!({ "content": [
         { "type": "tool_use", "id": "u3", "name": "weather", "input": {} }] })));
-    let ctx = view_of(conversation(), org());
+    let ctx = view_of(Protocol::Messages, conversation(), org());
     let response = json!({ "content": [
         { "type": "tool_use", "id": "u1", "name": TOOL_NAME, "input": { "code": "1" } },
         { "type": "tool_use", "id": "u2", "name": "weather", "input": {} }] });
@@ -590,7 +597,7 @@ async fn a_code_call_beside_another_tool_runs_the_code_and_answers_the_other_too
 #[tokio::test]
 async fn a_caller_outside_an_organization_cannot_run_code() {
     let parts = Parts::new(None);
-    let ctx = view_of(conversation(), None);
+    let ctx = view_of(Protocol::Messages, conversation(), None);
     let failure = parts
         .code_loop()
         .run(&ctx, tool_use("1"), &[], None)
@@ -607,7 +614,7 @@ async fn a_meter_that_cannot_price_or_reach_billing_ends_the_loop_before_the_cod
         (MeterFailure::Unavailable, LoopFailure::BillingUnavailable),
     ] {
         let parts = Parts::new(Some(refuse));
-        let ctx = view_of(conversation(), org());
+        let ctx = view_of(Protocol::Messages, conversation(), org());
         let failure = parts
             .code_loop()
             .run(&ctx, tool_use("1"), &[], None)
@@ -622,7 +629,7 @@ async fn a_meter_that_cannot_price_or_reach_billing_ends_the_loop_before_the_cod
 async fn a_failed_model_call_of_the_loop_ends_it_with_that_failure() {
     let parts = Parts::new(None);
     parts.rerun.push(Err(RerunFailure::Cancelled));
-    let ctx = view_of(conversation(), org());
+    let ctx = view_of(Protocol::Messages, conversation(), org());
     let failure = parts
         .code_loop()
         .run(&ctx, tool_use("1"), &[], None)
@@ -667,7 +674,7 @@ async fn the_ledger_meter_reserves_and_settles_an_execution_and_maps_billing_ref
             )),
             FixedScope(Some(execution_of(&f, id))),
         );
-        let ctx = view_of(conversation(), org());
+        let ctx = view_of(Protocol::Messages, conversation(), org());
 
         let reservation = meter.reserve(&ctx, 1, 100).await.unwrap();
         assert_eq!(reservation.seconds, 100);

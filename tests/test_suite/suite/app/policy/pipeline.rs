@@ -293,6 +293,7 @@ fn chain_of(plugin: &Arc<PipelinePlugin>) -> PluginChain {
 
 fn context(text: &str) -> CallContextView {
     CallContextView {
+        protocol: Protocol::Chat,
         providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::from_parts(1, 1)),

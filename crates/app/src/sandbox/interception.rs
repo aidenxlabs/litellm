@@ -59,7 +59,7 @@ impl<R: CodeExecRunner> CodeInterpreterInterceptionPlugin<R> {
     }
 
     fn swap_tool(ctx: &mut CallContextView) -> PluginOutcome {
-        if Wire::of_request(&ctx.request) != Wire::Responses {
+        if Wire::of_protocol(ctx.protocol) != Some(Wire::Responses) {
             return PluginOutcome::CONTINUE;
         }
         let Some(map) = ctx.request.as_object_mut() else {
@@ -113,7 +113,7 @@ impl<R: CodeExecRunner> CodeInterpreterInterceptionPlugin<R> {
             .get("tools")
             .and_then(Value::as_array)
             .is_some_and(|tools| tools.contains(&ours));
-        if !offered || Wire::of_request(&ctx.request) != Wire::Responses {
+        if !offered || Wire::of_protocol(ctx.protocol) != Some(Wire::Responses) {
             return PluginOutcome::CONTINUE;
         }
         let fresh = self.ids.ulid();
@@ -489,7 +489,9 @@ impl WebsearchInterceptionPlugin {
     }
 
     fn swap_tool(&self, ctx: &mut CallContextView) -> PluginOutcome {
-        let wire = Wire::of_request(&ctx.request);
+        let Some(wire) = Wire::of_protocol(ctx.protocol) else {
+            return PluginOutcome::CONTINUE;
+        };
         let offers = ctx
             .request
             .get("tools")
@@ -541,7 +543,9 @@ impl WebsearchInterceptionPlugin {
     }
 
     async fn answer(&self, ctx: &CallContextView, out: &mut ResponseView) -> PluginOutcome {
-        let wire = Wire::of_request(&ctx.request);
+        let Some(wire) = Wire::of_protocol(ctx.protocol) else {
+            return PluginOutcome::CONTINUE;
+        };
         let ours = web_search_tool(wire);
         let offered = ctx
             .request

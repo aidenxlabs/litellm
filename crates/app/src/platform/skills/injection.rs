@@ -282,10 +282,10 @@ impl<R: CodeExecRunner> SkillsInjectionPlugin<R> {
         else {
             return Ok(PluginOutcome::CONTINUE);
         };
-        let wire = Wire::of_request(&ctx.request);
-        if wire == Wire::Responses {
-            return Ok(PluginOutcome::CONTINUE);
-        }
+        let wire = match Wire::of_protocol(ctx.protocol) {
+            Some(wire @ (Wire::Messages | Wire::Chat)) => wire,
+            Some(Wire::Responses) | None => return Ok(PluginOutcome::CONTINUE),
+        };
         if ctx.request.get("stream").and_then(Value::as_bool) == Some(true) {
             return Ok(PluginOutcome::reject(
                 400,

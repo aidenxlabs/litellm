@@ -25,6 +25,7 @@ use litellm_domain::sandbox::harness_wire::{CodeExecBody, CodeExecFile, CodeExec
 use litellm_ports::plugin::{
     CallContextView, Plugin, PluginAction, PrincipalSummary, ResponseView,
 };
+use litellm_ports::provider::Protocol;
 use litellm_ports::sandbox::{CodeExecRunner, RunnerError};
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -170,6 +171,7 @@ pub(crate) fn rig() -> Rig {
 
 pub(crate) fn view(team: TeamId, request: Value) -> CallContextView {
     CallContextView {
+        protocol: Protocol::Messages,
         providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::new()),
@@ -265,6 +267,28 @@ async fn a_request_without_skills_is_untouched() {
     assert_eq!(ctx.request, plain);
 }
 
+/// User messages alone read the same on the chat and the Messages endpoint: the endpoint decides.
+#[tokio::test]
+async fn a_chat_request_of_user_messages_alone_gets_the_skill_as_a_system_message() {
+    let rig = rig();
+    let mut ctx = view(
+        rig.team,
+        json!({ "model": "gpt", "messages": [{ "role": "user", "content": "hi" }],
+            "container": { "skills": [{ "skill_id": MINE }] } }),
+    );
+    ctx.protocol = Protocol::Chat;
+    rig.plugin.pre_call(&mut ctx).await.unwrap();
+    assert!(
+        ctx.request.get("system").is_none(),
+        "a chat request has no system field"
+    );
+    let messages = ctx.request["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["role"], "system");
+    assert_eq!(messages[1]["role"], "user");
+    assert_eq!(ctx.request["tools"][0]["type"], "function");
+}
+
 #[tokio::test]
 async fn chat_requests_get_the_skill_as_a_system_message_after_the_existing_ones() {
     let rig = rig();
@@ -275,6 +299,7 @@ async fn chat_requests_get_the_skill_as_a_system_message_after_the_existing_ones
             { "role": "user", "content": "hi" }],
             "container": { "skills": [{ "skill_id": MINE }] } }),
     );
+    ctx.protocol = Protocol::Chat;
     rig.plugin.pre_call(&mut ctx).await.unwrap();
     let messages = ctx.request["messages"].as_array().unwrap();
     assert_eq!(messages[0]["content"], "rules");

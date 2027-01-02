@@ -25,6 +25,7 @@ use litellm_infra_postgres::team_deks::PgTeamDekRepo;
 use litellm_infra_secrets::KeyRing;
 use litellm_ports::blob::BlobStore;
 use litellm_ports::plugin::{HookSet, Plugin, PluginAction, PrincipalSummary, ResponseView};
+use litellm_ports::provider::Protocol;
 use litellm_ports::secrets::KekId;
 use litellm_util::secret::SecretValue;
 use rand::RngCore;
@@ -299,6 +300,7 @@ async fn a_responses_request_naming_skills_is_left_to_the_provider() {
     let body = json!({ "model": "claude", "input": "hi",
         "container": { "skills": [{ "skill_id": MINE }] } });
     let mut ctx = view(rig.team, body.clone());
+    ctx.protocol = Protocol::Responses;
     let outcome = rig.plugin.pre_call(&mut ctx).await.unwrap();
     assert_eq!(outcome.action, PluginAction::Continue);
     assert_eq!(ctx.request, body);

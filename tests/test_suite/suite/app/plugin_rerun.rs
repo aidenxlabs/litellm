@@ -32,6 +32,7 @@ use litellm_ports::guardrail::ModelCallRequest;
 use litellm_ports::plugin::{
     CallContextView, HookSet, Plugin, PluginResult, PrincipalSummary, ResponseView,
 };
+use litellm_ports::provider::Protocol;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
@@ -108,8 +109,9 @@ async fn principal_of(rig: &Rig) -> Arc<Principal> {
     .unwrap()
 }
 
-fn view_of(principal: &Principal, request: Value) -> CallContextView {
+fn view_of(principal: &Principal, protocol: Protocol, request: Value) -> CallContextView {
     CallContextView {
+        protocol,
         providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: principal.key.unwrap_or_else(|| ApiKeyId::new(Ulid::nil())),
@@ -129,12 +131,8 @@ async fn a_plugin_rerun_does_not_re_enter_the_plugin_that_asked_for_it() {
         let (counts, binding) = counting();
         let rig = stocked_with("plugin_rerun_recursion", Setup::default(), vec![binding]).await;
         let principal = principal_of(&rig).await;
-        let mut body = chat_body("chat");
-        body["messages"]
-            .as_array_mut()
-            .unwrap()
-            .insert(0, json!({ "role": "system", "content": "rules" }));
-        let ctx = view_of(&principal, body.clone());
+        let body = chat_body("chat");
+        let ctx = view_of(&principal, Protocol::Chat, body.clone());
         let scope = CallScope::new(
             Arc::clone(&principal),
             RequestId::from_ulid(Ulid::new()),
@@ -254,16 +252,11 @@ async fn a_sub_call_is_not_seen_by_a_gateway_plugin() {
     .await;
 }
 
-/// The request body of a rerun whose conversation holds `text` (a guardrail driver blocks the
-/// marker `BLOCKME`).
-/// A system message makes the body provably a chat request: user messages alone fit the Messages
-/// wire as well, and `proven_shape` then leaves the wire to Messages, which needs `max_tokens`.
+/// The chat request of a rerun whose conversation holds `text` (a guardrail driver blocks the
+/// marker `BLOCKME`). It has user messages alone, so nothing but the protocol tells it from a
+/// Messages request.
 fn rerun_body(text: &str) -> Value {
     let mut body = chat_body("chat");
-    body["messages"]
-        .as_array_mut()
-        .unwrap()
-        .insert(0, json!({ "role": "system", "content": "be brief" }));
     body["messages"]
         .as_array_mut()
         .unwrap()
@@ -281,7 +274,7 @@ async fn a_plugin_rerun_at_a_later_part_runs_the_requests_guardrails() {
         let scope = CallScope::new(Arc::clone(&principal), request_id, CancellationToken::new());
         let rerun = PipelineRerun::new(rig.services());
         let clean = rerun_body("tell me more");
-        let ctx = view_of(&principal, clean.clone());
+        let ctx = view_of(&principal, Protocol::Chat, clean.clone());
 
         // Part 1 with nothing for the guardrail to refuse is answered.
         let answer = scope
@@ -295,7 +288,7 @@ async fn a_plugin_rerun_at_a_later_part_runs_the_requests_guardrails() {
         // skips the guardrails.
         for part in [1, 2] {
             let blocked = rerun_body("BLOCKME");
-            let ctx = view_of(&principal, blocked.clone());
+            let ctx = view_of(&principal, Protocol::Chat, blocked.clone());
             let outcome = scope
                 .run(async { rerun.rerun(&ctx, blocked, part).await })
                 .await;
@@ -317,8 +310,14 @@ async fn a_plugin_rerun_at_a_later_part_runs_the_requests_guardrails() {
     .await;
 }
 
-/// One rerun of `body` at part 0 as the rig's caller, under a scope cancelled when `cancelled`.
-async fn rerun_once(rig: &Rig, body: Value, cancelled: bool) -> Result<Value, RerunFailure> {
+/// One rerun of `body`, a request of `protocol`, at part 0 as the rig's caller, under a scope
+/// cancelled when `cancelled`.
+async fn rerun_once(
+    rig: &Rig,
+    protocol: Protocol,
+    body: Value,
+    cancelled: bool,
+) -> Result<Value, RerunFailure> {
     let principal = principal_of(rig).await;
     let cancel = CancellationToken::new();
     if cancelled {
@@ -329,7 +328,7 @@ async fn rerun_once(rig: &Rig, body: Value, cancelled: bool) -> Result<Value, Re
         RequestId::from_ulid(Ulid::new()),
         cancel,
     );
-    let ctx = view_of(&principal, body.clone());
+    let ctx = view_of(&principal, protocol, body.clone());
     let rerun = PipelineRerun::new(rig.services());
     scope.run(async { rerun.rerun(&ctx, body, 0).await }).await
 }
@@ -343,18 +342,30 @@ async fn a_rerun_answers_in_the_wire_its_body_is_written_in() {
             "max_tokens": 64,
             "messages": [{ "role": "user", "content": "hello" }]
         });
-        let answer = rerun_once(&rig, messages, false).await.unwrap();
+        let answer = rerun_once(&rig, Protocol::Messages, messages, false)
+            .await
+            .unwrap();
         assert_eq!(answer["type"], "message", "a Messages answer: {answer}");
         assert!(answer["content"].is_array(), "{answer}");
 
         let responses = json!({ "model": "chat", "input": "hello" });
-        let answer = rerun_once(&rig, responses, false).await.unwrap();
+        let answer = rerun_once(&rig, Protocol::Responses, responses, false)
+            .await
+            .unwrap();
         assert_eq!(answer["object"], "response", "a Responses answer: {answer}");
         assert!(answer["output"].is_array(), "{answer}");
 
         let chat = rerun_body("tell me more");
-        let answer = rerun_once(&rig, chat, false).await.unwrap();
+        let answer = rerun_once(&rig, Protocol::Chat, chat, false).await.unwrap();
         assert!(answer["choices"].is_array(), "a chat answer: {answer}");
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 3);
+
+        // An endpoint whose requests carry no tools of the gateway has nothing to rerun.
+        let embedding = json!({ "model": "chat", "input": "hello" });
+        assert_eq!(
+            rerun_once(&rig, Protocol::Embeddings, embedding, false).await,
+            Err(RerunFailure::Failed)
+        );
         assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 3);
         rig.close().await;
     })
@@ -368,7 +379,7 @@ async fn a_streamed_rerun_answer_is_a_failure_the_plugin_reads() {
         let mut body = rerun_body("tell me more");
         body["stream"] = json!(true);
         assert_eq!(
-            rerun_once(&rig, body, false).await,
+            rerun_once(&rig, Protocol::Chat, body, false).await,
             Err(RerunFailure::Failed),
             "a plugin reads one complete answer, never a stream"
         );
@@ -393,7 +404,7 @@ async fn a_rerun_the_budget_refuses_is_budget_denied_and_a_left_caller_cancelled
         )
         .await;
         assert_eq!(
-            rerun_once(&rig, rerun_body("hello"), true).await,
+            rerun_once(&rig, Protocol::Chat, rerun_body("hello"), true).await,
             Err(RerunFailure::Cancelled),
             "a rerun of a caller that left is cancelled, not failed"
         );
@@ -402,7 +413,7 @@ async fn a_rerun_the_budget_refuses_is_budget_denied_and_a_left_caller_cancelled
             .await
             .unwrap();
         assert_eq!(
-            rerun_once(&rig, rerun_body("hello"), false).await,
+            rerun_once(&rig, Protocol::Chat, rerun_body("hello"), false).await,
             Err(RerunFailure::BudgetDenied)
         );
         assert_eq!(

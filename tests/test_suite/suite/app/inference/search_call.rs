@@ -40,7 +40,7 @@ use litellm_infra_providers_azure_ai::bing_grounding::BingGroundingAdapter;
 use litellm_ports::billing::SettleItem;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
-    FamilyPorts, ProviderPorts, ProviderRegistry, ResolvedCredentials, UpstreamError,
+    FamilyPorts, Protocol, ProviderPorts, ProviderRegistry, ResolvedCredentials, UpstreamError,
 };
 use litellm_ports::tenancy::Actor;
 use litellm_protocol::search;
@@ -1603,6 +1603,7 @@ async fn intercepted_searches_of_one_turn_are_booked_in_slots_of_their_own_under
     let searcher = ScopedWebSearch::new(Arc::clone(&w.caller));
     let view = CallContextView {
         principal: principal_summary(&w.principal),
+        protocol: Protocol::Messages,
         group: "claude".to_owned(),
         model: "claude".to_owned(),
         tags: Vec::new(),

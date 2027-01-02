@@ -14,6 +14,7 @@ use litellm_app::sandbox::code_exec::{SharedRunner, TOOL_NAME, Wire};
 use litellm_app::sandbox::interception::{CodeInterpreterInterceptionPlugin, PLUGIN_ID};
 use litellm_domain::ids::OrgId;
 use litellm_ports::plugin::{HookSet, Plugin, PluginAction, ResponseView};
+use litellm_ports::provider::Protocol;
 use litellm_ports::sandbox::{SandboxCache, SandboxCacheError, SandboxCachePolicy};
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -90,14 +91,23 @@ fn the_interception_subscribes_to_the_pre_and_post_call_hooks_only() {
 async fn requests_without_a_responses_code_interpreter_tool_are_left_untouched() {
     let parts = Parts::new(None);
     let plugin = plugin(&parts, remembered());
-    for request in [
-        json!({ "model": "gpt", "messages": [{ "role": "user", "content": "hi" }],
-            "tools": [{ "type": "code_interpreter" }] }),
-        json!({ "model": "gpt", "input": "hi" }),
-        json!({ "model": "gpt", "input": "hi",
-            "tools": [{ "type": "function", "name": "weather", "parameters": {} }] }),
+    for (protocol, request) in [
+        (
+            Protocol::Chat,
+            json!({ "model": "gpt", "messages": [{ "role": "user", "content": "hi" }],
+                "tools": [{ "type": "code_interpreter" }] }),
+        ),
+        (
+            Protocol::Responses,
+            json!({ "model": "gpt", "input": "hi" }),
+        ),
+        (
+            Protocol::Responses,
+            json!({ "model": "gpt", "input": "hi",
+                "tools": [{ "type": "function", "name": "weather", "parameters": {} }] }),
+        ),
     ] {
-        let mut ctx = view_of(request.clone(), org());
+        let mut ctx = view_of(protocol, request.clone(), org());
         let outcome = plugin.pre_call(&mut ctx).await.unwrap();
         assert_eq!(outcome.action, PluginAction::Continue, "{request}");
         assert_eq!(ctx.request, request);
@@ -109,6 +119,7 @@ async fn a_streamed_code_interpreter_request_is_refused() {
     let parts = Parts::new(None);
     let plugin = plugin(&parts, remembered());
     let mut ctx = view_of(
+        Protocol::Responses,
         json!({ "model": "gpt", "input": "hi", "stream": true,
             "tools": [{ "type": "code_interpreter" }] }),
         org(),
@@ -128,6 +139,7 @@ async fn several_code_interpreter_tools_become_one_function_tool_and_an_unforced
     let parts = Parts::new(None);
     let plugin = plugin(&parts, remembered());
     let mut ctx = view_of(
+        Protocol::Responses,
         json!({ "model": "gpt", "input": "hi", "tool_choice": "auto",
             "tools": [{ "type": "code_interpreter" }, { "type": "code_interpreter" }] }),
         org(),
@@ -147,6 +159,7 @@ async fn a_session_keeps_its_remembered_sandbox_as_the_execution_and_the_contain
     let cache = remembered();
     let plugin = plugin(&parts, Arc::clone(&cache));
     let ctx = view_of(
+        Protocol::Responses,
         json!({ "model": "gpt", "input": "hi", "tools": [Wire::Responses.tool()],
             "metadata": { "session_id": "s-1" } }),
         org(),
@@ -175,6 +188,7 @@ async fn an_empty_session_id_gets_a_fresh_sandbox_without_asking_the_cache() {
     let cache = remembered();
     let plugin = plugin(&parts, Arc::clone(&cache));
     let ctx = view_of(
+        Protocol::Responses,
         json!({ "model": "gpt", "input": "hi", "tools": [Wire::Responses.tool()],
             "litellm_metadata": { "session_id": "" } }),
         org(),
@@ -196,6 +210,7 @@ async fn a_response_without_code_calls_continues_and_a_failed_loop_refuses_the_r
     let parts = Parts::new(None);
     let plugin = plugin(&parts, remembered());
     let ctx = view_of(
+        Protocol::Responses,
         json!({ "model": "gpt", "input": "hi", "tools": [Wire::Responses.tool()] }),
         org(),
     );

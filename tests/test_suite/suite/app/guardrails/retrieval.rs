@@ -329,6 +329,7 @@ fn messages_request(text: &str) -> Value {
 
 fn view(who: &PrincipalSummary, request: Value) -> CallContextView {
     CallContextView {
+        protocol: Protocol::Chat,
         providers: Vec::new(),
         principal: who.clone(),
         group: "group".to_owned(),
@@ -432,7 +433,10 @@ async fn shortened_messages_request_offers_the_retrieve_tool_in_its_own_shape() 
     let rig = rig();
     let who = principal(1, 1);
     let plugin = plugin_for(&rig, Protocol::Messages, &who, true);
-    let mut ctx = view(&who, messages_request(&bulk()));
+    let mut ctx = CallContextView {
+        protocol: Protocol::Messages,
+        ..view(&who, messages_request(&bulk()))
+    };
     let out = plugin.pre_call(&mut ctx).await.unwrap();
     assert!(modified(&out.action));
     assert_eq!(
@@ -477,7 +481,10 @@ async fn the_models_call_of_the_tool_on_a_messages_request_is_answered_with_a_to
     let rig = rig_with(true, rerun);
     let who = principal(1, 1);
     let plugin = plugin_for(&rig, Protocol::Messages, &who, true);
-    let mut ctx = view(&who, messages_request(&bulk()));
+    let mut ctx = CallContextView {
+        protocol: Protocol::Messages,
+        ..view(&who, messages_request(&bulk()))
+    };
     plugin.pre_call(&mut ctx).await.unwrap();
     let mut out = messages_calls("toolu_1", &content_hash(&bulk()));
     let done = plugin.post_call(&ctx, &mut out).await.unwrap();

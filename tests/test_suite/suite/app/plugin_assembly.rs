@@ -14,6 +14,7 @@ use litellm_app::plugins::{
 };
 use litellm_domain::ids::{ApiKeyId, OrgId, TeamId};
 use litellm_ports::plugin::{CallContextView, PrincipalSummary};
+use litellm_ports::provider::Protocol;
 use ulid::Ulid;
 
 use crate::app::platform::compression::{assembly_parts, assembly_request};
@@ -92,6 +93,7 @@ async fn the_compression_plugin_acts_through_the_chain() {
     let bindings = gateway_bindings(parts(true, false, false));
     let chain = PluginChain::new(bindings, false).unwrap();
     let mut view = CallContextView {
+        protocol: Protocol::Messages,
         providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::new()),
@@ -111,6 +113,7 @@ async fn the_compression_plugin_acts_through_the_chain() {
 
 fn scoped_view(principal: &litellm_app::auth::Principal) -> CallContextView {
     CallContextView {
+        protocol: Protocol::Messages,
         providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: principal.key.unwrap_or_else(|| ApiKeyId::new(Ulid::nil())),

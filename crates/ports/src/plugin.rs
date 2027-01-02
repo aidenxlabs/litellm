@@ -15,6 +15,8 @@ use litellm_domain::ids::{ApiKeyId, GuardrailId, OrgId, TeamId};
 use litellm_domain::platform::policy::block::PipelineBlocked;
 use litellm_domain::usage::GuardrailUnitName;
 
+use crate::provider::Protocol;
+
 /// Which pipeline hooks a plugin subscribes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HookSet {
@@ -32,13 +34,16 @@ pub struct PrincipalSummary {
     pub org_id: Option<OrgId>,
 }
 
-/// The call as visible to plugins. `principal`, `group`, `model`, `tags` and `providers`
-/// determine authorization and placement, so a plugin cannot change them without a new
+/// The call as visible to plugins. `principal`, `protocol`, `group`, `model`, `tags` and
+/// `providers` determine authorization and placement, so a plugin cannot change them without a new
 /// authorization round. A change to `request` (history, parameters) is reported to the caller,
 /// which recomputes the admission bound before the call continues.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallContextView {
     pub principal: PrincipalSummary,
+    /// The protocol of the endpoint the call arrived on, in which `request` and the response are
+    /// written. A body alone does not tell: a plain conversation looks the same in several.
+    pub protocol: Protocol,
     pub group: String,
     pub model: String,
     pub tags: Vec<String>,
@@ -54,6 +59,7 @@ impl CallContextView {
     /// Whether `other` differs in any field that authorization or admission depends on.
     pub fn authorization_differs(&self, other: &CallContextView) -> bool {
         self.principal != other.principal
+            || self.protocol != other.protocol
             || self.group != other.group
             || self.model != other.model
             || self.tags != other.tags

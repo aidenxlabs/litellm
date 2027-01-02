@@ -26,6 +26,7 @@ use litellm_domain::sandbox::harness_wire::{CodeExecBody, CodeExecFile, CodeExec
 use litellm_ports::plugin::{
     CallContextView, Plugin, PluginAction, PrincipalSummary, ResponseView,
 };
+use litellm_ports::provider::Protocol;
 use litellm_ports::sandbox::{
     CodeExecRunner, RunnerError, SandboxCache, SandboxCacheError, SandboxCachePolicy,
 };
@@ -193,6 +194,7 @@ fn config() -> CodeExecConfig {
 
 fn view(request: Value) -> CallContextView {
     CallContextView {
+        protocol: Protocol::Messages,
         providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::new()),
@@ -203,6 +205,13 @@ fn view(request: Value) -> CallContextView {
         model: "claude".to_owned(),
         tags: Vec::new(),
         request,
+    }
+}
+
+fn responses_view(request: Value) -> CallContextView {
+    CallContextView {
+        protocol: Protocol::Responses,
+        ..view(request)
     }
 }
 
@@ -448,7 +457,7 @@ fn interception(rig: &Rig) -> CodeInterpreterInterceptionPlugin<Handle> {
 async fn the_code_interpreter_tool_becomes_the_code_execution_function_tool() {
     let rig = rig_with(config());
     let plugin = interception(&rig);
-    let mut ctx = view(responses_request());
+    let mut ctx = responses_view(responses_request());
     let outcome = plugin.pre_call(&mut ctx).await.unwrap();
     assert_eq!(outcome.action, PluginAction::Modify);
     let tools = ctx.request["tools"].as_array().unwrap();
@@ -462,7 +471,7 @@ async fn the_code_interpreter_tool_becomes_the_code_execution_function_tool() {
 async fn an_interception_answers_function_calls_and_adds_code_interpreter_items() {
     let rig = rig_with(config());
     let plugin = interception(&rig);
-    let mut ctx = view(responses_request());
+    let mut ctx = responses_view(responses_request());
     plugin.pre_call(&mut ctx).await.unwrap();
     rig.rerun.script.lock().unwrap().push_back(json!({
         "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "done" }] }]
@@ -485,7 +494,7 @@ async fn an_interception_answers_function_calls_and_adds_code_interpreter_items(
 async fn a_client_function_with_the_same_name_is_not_executed() {
     let rig = rig_with(config());
     let plugin = interception(&rig);
-    let ctx = view(json!({ "model": "gpt", "input": "hi", "tools": [{
+    let ctx = responses_view(json!({ "model": "gpt", "input": "hi", "tools": [{
         "type": "function", "name": "litellm_code_execution", "parameters": {} }] }));
     let mut out = ResponseView {
         status: 200,

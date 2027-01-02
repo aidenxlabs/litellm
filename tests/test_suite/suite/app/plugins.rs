@@ -18,6 +18,7 @@ use litellm_ports::plugin::{
     CallContextView, ChunkView, HookSet, Plugin, PluginError, PluginOutcome, PluginResult,
     PluginSettlement, PrincipalSummary, ResponseView, VendorCall,
 };
+use litellm_ports::provider::Protocol;
 use litellm_test_suite::spans::set_thread_default;
 use litellm_test_suite::wait;
 use tokio_util::sync::CancellationToken;
@@ -31,6 +32,7 @@ enum Step {
     Fail,
     Sleep(Duration),
     SetModel(&'static str, PluginOutcome),
+    SetProtocol(Protocol),
     AppendRequest(&'static str),
     RejectChunkContaining(&'static str),
     UpperChunk,
@@ -135,6 +137,10 @@ impl Plugin for ScriptedPlugin {
                 Step::SetModel(model, outcome) => {
                     ctx.model = (*model).to_owned();
                     Ok(outcome.clone())
+                }
+                Step::SetProtocol(protocol) => {
+                    ctx.protocol = *protocol;
+                    Ok(PluginOutcome::MODIFY)
                 }
                 Step::SetMaxTokens(n) => {
                     ctx.request["max_tokens"] = (*n).into();
@@ -246,6 +252,7 @@ fn closed(plugin: ScriptedPlugin) -> PluginBinding {
 
 fn context() -> CallContextView {
     CallContextView {
+        protocol: Protocol::Chat,
         providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::from_parts(1, 1)),
@@ -308,6 +315,26 @@ async fn pre_call_cannot_widen_principal() {
             "a refused rewrite must not reach the call"
         );
     }
+}
+
+#[tokio::test]
+async fn pre_call_cannot_change_the_protocol_of_the_call() {
+    let chain = chain(vec![closed(ScriptedPlugin::new(
+        "rewriter",
+        PRE,
+        Step::SetProtocol(Protocol::Messages),
+    ))]);
+    let mut ctx = context();
+
+    let err = chain.pre_call(&mut ctx).await.unwrap_err();
+
+    assert_eq!(
+        err,
+        PluginRejection::RequiresReauthorization {
+            plugin_id: "rewriter".to_owned()
+        }
+    );
+    assert_eq!(ctx, context(), "the call is still the one that came in");
 }
 
 #[tokio::test]

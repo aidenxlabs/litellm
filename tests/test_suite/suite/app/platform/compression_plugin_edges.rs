@@ -25,6 +25,7 @@ use litellm_ports::compression::OriginalsStore;
 use litellm_ports::plugin::{
     CallContextView, HookSet, Plugin, PluginAction, PluginOutcome, PrincipalSummary, ResponseView,
 };
+use litellm_ports::provider::Protocol;
 use litellm_ports::tokenizer::{Tokenizer, TokenizerError};
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -146,6 +147,7 @@ fn plugin(parts: &Parts) -> CompressionPlugin {
 
 fn view(request: Value) -> CallContextView {
     CallContextView {
+        protocol: Protocol::Messages,
         providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::new()),

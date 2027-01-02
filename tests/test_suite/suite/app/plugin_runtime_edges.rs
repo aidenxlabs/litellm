@@ -33,7 +33,7 @@ use litellm_domain::mcp::permission::TriState;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_ports::limits::LimitKind;
 use litellm_ports::plugin::{CallContextView, PrincipalSummary};
-use litellm_ports::provider::UpstreamError;
+use litellm_ports::provider::{Protocol, UpstreamError};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
@@ -46,6 +46,7 @@ fn principal() -> Arc<Principal> {
 
 fn view_of(principal: &Principal) -> CallContextView {
     CallContextView {
+        protocol: Protocol::Messages,
         providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: principal.key.unwrap_or_else(|| ApiKeyId::new(Ulid::nil())),

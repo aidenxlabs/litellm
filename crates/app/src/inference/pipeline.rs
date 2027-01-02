@@ -1254,6 +1254,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 .collect();
         let mut view = CallContextView {
             principal: principal_summary(principal),
+            protocol: E::PROTOCOL,
             group: row.name.clone(),
             model: E::model(req).to_owned(),
             tags: controls.tags.clone(),

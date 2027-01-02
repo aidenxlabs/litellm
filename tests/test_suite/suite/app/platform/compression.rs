@@ -23,6 +23,7 @@ use litellm_ports::compression::{OriginalsError, OriginalsStore};
 use litellm_ports::plugin::{
     CallContextView, Plugin, PluginAction, PrincipalSummary, ResponseView,
 };
+use litellm_ports::provider::Protocol;
 use litellm_ports::tokenizer::{Tokenizer, TokenizerError};
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -243,6 +244,7 @@ fn team() -> TeamId {
 
 fn view(team: TeamId, request: Value) -> CallContextView {
     CallContextView {
+        protocol: Protocol::Messages,
         providers: Vec::new(),
         principal: PrincipalSummary {
             key_id: ApiKeyId::new(Ulid::new()),

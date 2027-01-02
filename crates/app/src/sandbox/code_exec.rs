@@ -23,6 +23,7 @@ use litellm_ports::billing::BillingRepo;
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::platform::SessionBillingState;
 use litellm_ports::plugin::{CallContextView, PluginOutcome};
+use litellm_ports::provider::Protocol;
 use litellm_ports::sandbox::{
     CodeExecRunner, RunnerError, SandboxCache, SandboxCacheError, SandboxCachePolicy,
 };
@@ -30,7 +31,7 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use super::billing::{ExecutionCharge, ExecutionScope, SandboxBilling, SandboxBillingError};
-use crate::plugins::rerun::{RerunFailure, RerunModel, Shape, proven_shape};
+use crate::plugins::rerun::{RerunFailure, RerunModel};
 
 /// The name of the function tool the model emits code through.
 pub const TOOL_NAME: &str = "litellm_code_execution";
@@ -237,14 +238,30 @@ pub enum Wire {
 }
 
 impl Wire {
-    /// The wire of the endpoint a request arrived on.
-    pub fn of_request(request: &Value) -> Wire {
-        if request.get("input").is_some() && request.get("messages").is_none() {
-            Wire::Responses
-        } else if proven_shape(request) == Some(Shape::Chat) {
-            Wire::Chat
-        } else {
-            Wire::Messages
+    /// The wire of the endpoint a request arrived on, `None` for an endpoint whose requests carry
+    /// no tools the gateway answers.
+    pub fn of_protocol(protocol: Protocol) -> Option<Wire> {
+        match protocol {
+            Protocol::Messages => Some(Wire::Messages),
+            Protocol::Chat => Some(Wire::Chat),
+            Protocol::Responses => Some(Wire::Responses),
+            Protocol::TextCompletion
+            | Protocol::GenerateContent
+            | Protocol::Interactions
+            | Protocol::A2a
+            | Protocol::Embeddings
+            | Protocol::ImageGeneration
+            | Protocol::ImageEdit
+            | Protocol::ImageVariation
+            | Protocol::Transcription
+            | Protocol::Translation
+            | Protocol::Speech
+            | Protocol::Moderations
+            | Protocol::Rerank
+            | Protocol::Ocr
+            | Protocol::Decisions
+            | Protocol::Extraction
+            | Protocol::AssistantsRuns => None,
         }
     }
 

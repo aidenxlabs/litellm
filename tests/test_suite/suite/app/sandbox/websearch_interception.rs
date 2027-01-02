@@ -29,6 +29,7 @@ use litellm_domain::ids::OrgId;
 use litellm_ports::plugin::{
     CallContextView, HookSet, Plugin, PluginAction, PluginOutcome, PluginResult, ResponseView,
 };
+use litellm_ports::provider::Protocol;
 use litellm_test_suite::tenant::GroupPolicy;
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -129,11 +130,17 @@ fn org() -> Option<OrgId> {
     Some(OrgId::new(Ulid::new()))
 }
 
-/// The view of `request` for a call whose candidate deployments are served by `providers`.
-fn served_by(request: Value, providers: &[&str]) -> CallContextView {
-    let mut ctx = view_of(request, org());
+/// The view of `request`, which arrived on the endpoint of `protocol`, for a call whose candidate
+/// deployments are served by `providers`.
+fn arrived_on(protocol: Protocol, request: Value, providers: &[&str]) -> CallContextView {
+    let mut ctx = view_of(protocol, request, org());
     ctx.providers = providers.iter().map(|p| (*p).to_owned()).collect();
     ctx
+}
+
+/// [`arrived_on`] the Messages endpoint.
+fn served_by(request: Value, providers: &[&str]) -> CallContextView {
+    arrived_on(Protocol::Messages, request, providers)
 }
 
 fn native_messages_request() -> Value {
@@ -274,7 +281,8 @@ async fn responses_and_chat_web_search_tools_are_converted_in_their_own_format()
         &Arc::default(),
         &Arc::default(),
     );
-    let mut responses = served_by(
+    let mut responses = arrived_on(
+        Protocol::Responses,
         json!({ "model": "gpt", "input": "hi", "tools": [{ "type": "web_search_preview" }],
             "tool_choice": { "type": "web_search_preview" } }),
         &["openai"],
@@ -293,7 +301,8 @@ async fn responses_and_chat_web_search_tools_are_converted_in_their_own_format()
     );
     let weather =
         json!({ "type": "function", "function": { "name": "weather", "parameters": {} } });
-    let mut chat = served_by(
+    let mut chat = arrived_on(
+        Protocol::Chat,
         json!({ "model": "gpt", "messages": [{ "role": "user", "content": "hi" }],
             "tools": [{ "type": "web_search" }, weather] }),
         &["openai"],
@@ -306,6 +315,68 @@ async fn responses_and_chat_web_search_tools_are_converted_in_their_own_format()
         chat.request["tools"],
         json!([web_search_tool(Wire::Chat), weather])
     );
+}
+
+/// A chat request of user messages alone, which reads like a Messages request but for its endpoint.
+fn plain_chat_request() -> Value {
+    json!({ "model": "gpt", "messages": [{ "role": "user", "content": "what is litellm" }],
+        "tools": [{ "type": "web_search" }] })
+}
+
+#[tokio::test]
+async fn a_chat_request_of_user_messages_alone_is_searched_for_by_the_gateway() {
+    let searches = Arc::new(Searches::default());
+    let rerun = Arc::new(Rerun::default());
+    let done = json!({ "choices": [{ "index": 0, "finish_reason": "stop",
+        "message": { "role": "assistant", "content": "done" } }] });
+    rerun.push(Ok(done.clone()));
+    let plugin = plugin(on(Some(&["openai"]), None), &searches, &rerun);
+    let mut ctx = arrived_on(Protocol::Chat, plain_chat_request(), &["openai"]);
+
+    let outcome = plugin.pre_call(&mut ctx).await.unwrap();
+
+    assert_eq!(outcome.action, PluginAction::Modify);
+    assert_eq!(ctx.request["tools"], json!([web_search_tool(Wire::Chat)]));
+    let (action, body) = answered(&plugin, &ctx, chat_search_turn("litellm", false)).await;
+    assert_eq!((action, body), (PluginAction::Modify, done));
+    assert_eq!(
+        searches.asked(),
+        [("tavily".to_owned(), "litellm".to_owned(), 0, 2)]
+    );
+}
+
+#[tokio::test]
+async fn a_chat_request_of_user_messages_alone_stays_as_it_came_where_interception_is_off() {
+    let off = WebsearchInterceptionSettings {
+        enabled: false,
+        ..on(Some(&["openai"]), None)
+    };
+    for settings in [off, on(Some(&["mistral"]), None)] {
+        let plugin = plugin(settings, &Arc::default(), &Arc::default());
+        let mut ctx = arrived_on(Protocol::Chat, plain_chat_request(), &["openai"]);
+        let outcome = plugin.pre_call(&mut ctx).await.unwrap();
+        assert_eq!(outcome.action, PluginAction::Continue);
+        assert_eq!(ctx.request, plain_chat_request());
+    }
+}
+
+/// The endpoint decides, not what the body resembles.
+#[tokio::test]
+async fn a_request_of_an_endpoint_without_answered_tools_is_left_alone() {
+    let searches = Arc::new(Searches::default());
+    let rerun = Arc::new(Rerun::default());
+    let plugin = plugin(on(None, None), &searches, &rerun);
+    for protocol in [Protocol::Interactions, Protocol::AssistantsRuns] {
+        let mut ctx = arrived_on(protocol, native_messages_request(), &["bedrock"]);
+        let outcome = plugin.pre_call(&mut ctx).await.unwrap();
+        assert_eq!(outcome.action, PluginAction::Continue, "{protocol:?}");
+        assert_eq!(ctx.request, native_messages_request());
+        let offered = arrived_on(protocol, converted_messages_request(), &["bedrock"]);
+        let (action, body) = answered(&plugin, &offered, search_turn(&["q"])).await;
+        assert_eq!((action, body), (PluginAction::Continue, search_turn(&["q"])));
+    }
+    assert!(searches.asked().is_empty());
+    assert!(rerun.requests().is_empty());
 }
 
 #[tokio::test]
@@ -490,7 +561,8 @@ async fn chat_searches_are_answered_as_tool_messages() {
         "message": { "role": "assistant", "content": "done" } }] });
     rerun.push(Ok(done.clone()));
     let plugin = plugin(on(Some(&["openai"]), None), &searches, &rerun);
-    let ctx = served_by(
+    let ctx = arrived_on(
+        Protocol::Chat,
         json!({ "model": "gpt", "messages": [{ "role": "user", "content": "hi" }],
             "tools": [web_search_tool(Wire::Chat)] }),
         &["openai"],
@@ -650,7 +722,7 @@ async fn a_request_that_already_offers_the_gateways_tool_is_left_as_it_is() {
     let weather = json!({ "type": "function", "name": "weather", "parameters": {} });
     let responses = json!({ "model": "gpt", "input": "hi",
         "tools": [web_search_tool(Wire::Responses), weather] });
-    let mut ctx = served_by(responses.clone(), &["openai"]);
+    let mut ctx = arrived_on(Protocol::Responses, responses.clone(), &["openai"]);
     assert_eq!(
         plugin.pre_call(&mut ctx).await.unwrap().action,
         PluginAction::Continue
@@ -668,11 +740,10 @@ async fn a_forced_choice_follows_the_converted_tool_and_a_choice_of_a_kept_tool_
         &Arc::default(),
         &Arc::default(),
     );
-    // The weather function tool proves the body a chat request; a bare `web_search` tool is a web
-    // search tool only on the chat wire.
     let weather =
         json!({ "type": "function", "function": { "name": "weather", "parameters": {} } });
-    let mut chat = served_by(
+    let mut chat = arrived_on(
+        Protocol::Chat,
         json!({ "model": "gpt", "messages": [{ "role": "user", "content": "hi" }],
             "tools": [{ "type": "web_search" }, weather],
             "tool_choice": { "type": "function", "function": { "name": "web_search" } } }),
@@ -820,7 +891,8 @@ fn chat_search_turn(query: &str, with_weather: bool) -> Value {
 async fn a_chat_turn_at_the_ceiling_drops_the_gateways_calls_and_stops_unless_the_client_has_calls()
 {
     let (logs, _guard) = capture_logs();
-    let ctx = served_by(
+    let ctx = arrived_on(
+        Protocol::Chat,
         json!({ "model": "gpt", "messages": [{ "role": "user", "content": "hi" }],
             "tools": [web_search_tool(Wire::Chat)] }),
         &["openai"],
@@ -866,7 +938,8 @@ async fn a_responses_search_is_answered_and_at_the_ceiling_its_call_is_dropped()
     let rerun = Arc::new(Rerun::default());
     rerun.push(Ok(responses_search_turn("again")));
     let plugin = plugin(on(Some(&["openai"]), Some(1)), &searches, &rerun);
-    let ctx = served_by(
+    let ctx = arrived_on(
+        Protocol::Responses,
         json!({ "model": "gpt", "input": "hi", "tools": [web_search_tool(Wire::Responses)] }),
         &["openai"],
     );

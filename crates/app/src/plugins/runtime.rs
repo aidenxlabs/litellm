@@ -279,7 +279,7 @@ impl<A: ApiAuthentication + 'static> RerunModel for PipelineRerun<A> {
     ) -> BoxFuture<'a, Result<Value, RerunFailure>> {
         Box::pin(async move {
             let scope = scope_of(&ctx.principal).ok_or(RerunFailure::Failed)?;
-            match Wire::of_request(&request) {
+            match Wire::of_protocol(ctx.protocol).ok_or(RerunFailure::Failed)? {
                 Wire::Responses => Self::call(&self.responses, scope, request, part_index).await,
                 Wire::Chat => Self::call(&self.chat, scope, request, part_index).await,
                 Wire::Messages => Self::call(&self.messages, scope, request, part_index).await,
