@@ -301,6 +301,7 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
             },
             version: 'version',
             fixed: ['name', 'owner_org', 'transport', 'stdio_spec_id', 'openapi_spec_id'],
+            keeps: ['default_cost_per_query', 'credential_id', 'variables_credential_id', 'oauth_client', 'settings'],
             confirmClear: { field: 'static_headers', held: 'static_header_names' },
           },
         ],
@@ -410,7 +411,13 @@ export const integrationSpecs: Readonly<Record<string, PageSpec>> = {
     // tool is a data plane request with a key (`/mcp-rest/tools/call`), not a management route.
     tool_test_list_call: [
       report(`${MCP}/{server_id}/tools`),
-      form('test_list_tools', { method: 'POST', path: `${MCP}:test-list-tools`, needs: 'mcp_servers:write', fields: [text('server_id', true)] }),
+      form('test_list_tools', {
+        method: 'POST',
+        path: `${MCP}:test-list-tools`,
+        needs: 'mcp_servers:write',
+        fields: [text('server_id', true)],
+        secrets: ['server.static_headers'],
+      }),
     ],
     gateway_egress_ip: report('/admin/v1/system/egress-ips'),
     make_public: form('make_public', {

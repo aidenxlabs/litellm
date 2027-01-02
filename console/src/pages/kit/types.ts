@@ -100,6 +100,9 @@ export interface Submit {
   rowFields?: readonly string[];
   /** A prefix the gateway-visible value of `field` always starts with (an integration's key name). */
   prefix?: { field: string; value: string };
+  /** The paths in the request that hold secrets the form has no field for: its JSON covers them, as it covers those of
+   * its fields. */
+  secrets?: readonly string[];
   /** The permission that shows the control; absent means anyone who may see the page. */
   needs?: string;
 }
@@ -253,6 +256,9 @@ export interface RowForm {
   /** Fields the body has to have and the gateway never changes, whatever they say: sent as they were
    * read and not offered. */
   fixed?: readonly string[];
+  /** Members of a PUT that stay as they are when it does not write them, whether the form has a field for them or not;
+   * any other is cleared or goes back to its default. */
+  keeps?: readonly string[];
   when?: When;
   /** Where in the document the value of a field is, when it is not under the field's own name. */
   from?: Readonly<Record<string, string>>;

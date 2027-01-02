@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runtime } from '../../api/request';
 import { strictI18n } from '../../test/harness';
+import { firstMistake } from './FormOrJson';
 import { ListInput } from './ListInput';
 import type { ListSource } from './types';
 import { entriesOf, heldList } from './write';
@@ -64,6 +65,7 @@ function Harness({ source, start = [], required = false }: { source: ListSource;
   const [value, setValue] = useState(heldList(start));
   return (
     <form
+      aria-label="New"
       onSubmit={(event) => {
         event.preventDefault();
         sent(value === '' ? '' : entriesOf(value));
@@ -298,5 +300,30 @@ describe('a list of some of the values there are', () => {
     await user.click(screen.getByRole('checkbox', { name: "Read the gateway's settings and data" }));
     await save(user);
     expect(sent).toHaveBeenCalledWith(['admin:read']);
+  });
+
+  it('none_chosen_is_only_empty', async () => {
+    const user = userEvent.setup();
+    const form = () => screen.getByRole<HTMLFormElement>('form', { name: 'New' });
+    const { unmount } = render(<Harness source={HARNESSES} required />);
+    const first = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Call models' });
+    expect(first.validity.customError).toBe(true);
+    expect(first.closest('[data-empty]')).not.toBeNull();
+    expect(firstMistake(form())).toBeUndefined();
+    await user.click(screen.getByRole('checkbox', { name: "Read the gateway's settings and data" }));
+    expect(form().checkValidity()).toBe(true);
+    expect(document.querySelector('[data-empty]')).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: "Read the gateway's settings and data" }));
+    expect(form().checkValidity()).toBe(false);
+    expect(firstMistake(form())).toBeUndefined();
+    unmount();
+
+    // A text that is not added yet is one the reader would lose.
+    render(<Harness source={{ names: 'model_group' }} required />);
+    expect(firstMistake(form())).toBeUndefined();
+    await user.type(field(), 'gpt');
+    await waitFor(() => expect(field().validity.customError).toBe(true));
+    expect(document.querySelector('[data-empty]')).toBeNull();
+    expect(firstMistake(form())).toBe(field());
   });
 });

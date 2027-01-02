@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { checkJson, formatJson, newLine, placeOf, tokensOf, whereIs } from './jsonCheck';
+import { checkJson, coveredSpans, formatJson, newLine, placeOf, tokensOf, whereIs } from './jsonCheck';
 
 /** What is wrong with `text`: why, where, and what is said of it. */
 function wrongWith(text: string) {
@@ -115,6 +115,66 @@ describe('checkJson', () => {
   it('takes a text that is nested very deep', () => {
     expect(checkJson('['.repeat(100_000) + ']'.repeat(100_000)).problem).toBeUndefined();
     expect(checkJson('['.repeat(100_000)).problem?.why).toBe('unclosed');
+  });
+});
+
+describe('coveredSpans', () => {
+  const covers = (path: string) => path === 'password' || path === 'headers';
+  /** What is covered of `text`. */
+  const coveredOf = (text: string) => coveredSpans(text, checkJson(text), covers).map(({ from, to }) => text.slice(from, to));
+
+  it('covers_every_value_below_a_covered_path', () => {
+    expect(coveredOf('{"name":"a","headers":{"x":"s1","y":["s2",3,true,null]}}')).toEqual(['"s1"', '"s2"', '3', 'true', 'null']);
+    // What has no value in it has nothing to cover, and a name is known however it is written.
+    expect(coveredOf('{"headers": {}, "pass\\u0077ord": -1.5e3 , "a": {"password": "b"}}')).toEqual(['-1.5e3']);
+    expect(coveredSpans(' "s1" ', checkJson(' "s1" '), (path) => path === '')).toEqual([{ from: 1, to: 5 }]);
+    const deep = `{"headers":${'['.repeat(50_000)}5${']'.repeat(50_000)}}`;
+    expect(coveredOf(deep)).toEqual(['5']);
+  });
+
+  it('covers_both_values_of_a_name_that_is_given_twice', () => {
+    expect(coveredOf('{"password":"s1","password":"s2"}')).toEqual(['"s1"', '"s2"']);
+    expect(coveredOf('{"password":"s1","a":1,"password":"s2","password":["s3"]}')).toEqual(['"s1"', '"s2"', '"s3"']);
+    expect(coveredOf('{"headers":{"x":"s1"},"a":1,"headers":{"x":"s2","x":"s3"}}')).toEqual(['"s1"', '"s2"', '"s3"']);
+  });
+
+  it('an_object_can_be_told_from_what_stands_in_its_place', () => {
+    const inside = (path: string, isObject: boolean) => (path === 'payload' ? !isObject : path === 'payload.key');
+    const coveredIn = (text: string) => coveredSpans(text, checkJson(text), inside).map(({ from, to }) => text.slice(from, to));
+    expect(coveredIn('{"payload":{"key":"s1","role":"a"}}')).toEqual(['"s1"']);
+    expect(coveredIn('{"payload":["s1",{"role":2}]}')).toEqual(['"s1"', '2']);
+    // Each of two is judged by what it is itself.
+    expect(coveredIn('{"payload":"s1","payload":{"role":"a"}}')).toEqual(['"s1"']);
+    expect(coveredIn('{"payload":{"role":"a"},"payload":null}')).toEqual(['null']);
+  });
+
+  it('covers_everything_after_a_mistake', () => {
+    expect(coveredOf('{"password": s1"}')).toEqual(['s1"}']);
+    expect(coveredOf('{"password": "s1}')).toEqual(['"s1}']);
+    expect(coveredOf('{"a": "x, "password": "s1"}')).toEqual(['"x, "', 'password": "s1"}']);
+    // The value that the mistake is in is covered from where it starts.
+    expect(coveredOf('{"password": "s1\\q", "a": 1}')).toEqual(['"s1\\q", "a": 1}']);
+    expect(coveredOf('{"password": "s1", "headers": {"x": ["s2" "s3"]}}')).toEqual(['"s1"', '"s2"', '"s3"]}}']);
+    // A text that no colon follows is not known to be a name: a bracket was put before a value.
+    expect(coveredOf('{"password": {"s1", "a": 1}}')).toEqual(['"s1", "a": 1}}']);
+    expect(coveredOf('{"a": 1, "password": {"s1"')).toEqual(['1', '"s1"']);
+  });
+
+  it('covers_every_value_before_a_mistake', () => {
+    // A bracket too few or too many puts a secret below another name, and so does a quote.
+    expect(coveredOf('{\n  "name": "a",\n  "metadata": {\n  "password": "s1"\n}')).toEqual(['"a"', '"s1"']);
+    expect(coveredOf('{"headers":{"x":"s1"},"y":"s2"}}')).toEqual(['"s1"', '"s2"', '}']);
+    expect(coveredOf('{"password:":5"}')).toEqual(['5', '"}']);
+    expect(coveredOf('{"a": {"b": "s1", "b": [true, {}]}, "a": null, "c": -2,}')).toEqual(['"s1"', 'true', 'null', '-2', ',}']);
+    expect(coveredOf('')).toEqual([]);
+  });
+
+  it.each([
+    ['a list', '\n [{"a": "x", "password": "s1", "b": {"c": [true, null]}}, "s2", []]', ['"x"', '"s1"', 'true', 'null', '"s2"']],
+    ['a text', '"s1"', ['"s1"']],
+    ['a number', ' 5 ', ['5']],
+  ])('covers_every_value_of_what_is_no_object: %s', (_, text, secrets) => {
+    expect(coveredOf(text)).toEqual(secrets);
   });
 });
 

@@ -493,11 +493,10 @@
         "a_server_that_was_not_given_to_an_organization_is_not_reached_through_a_group_of_its_own",
         "nobody_hands_out_what_is_not_theirs"
       ],
-      "limits": "Against stand-ins for the provider and for the MCP server. The page grants model groups only (D31), so a group is granted through the interface behind it; there is no grant to a key. What the form leaves empty is taken out of the group (D49), and the grant of a group cannot be taken back on the page (D47). The agents and plugins of a group are not worked here. That a server of the platform is not put into a group by an organization it was not given to is shown through the interface.",
+      "limits": "Against stand-ins for the provider and for the MCP server. The page grants model groups only (D31), so a group is granted through the interface behind it; there is no grant to a key. What a group holds is set in the details of the group. The grant of a group cannot be taken back on the page (D47). The agents and plugins of a group are not worked here. That a server of the platform is not put into a group by an organization it was not given to is shown through the interface.",
       "defect": [
         "D31",
-        "D47",
-        "D49"
+        "D47"
       ]
     },
     "access-groups/group_budget": {

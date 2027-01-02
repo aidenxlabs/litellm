@@ -1,5 +1,5 @@
 import { panelsOf } from '../kit/types';
-import type { Field, LinkPanel, ListPanel, PageSpec } from '../kit/types';
+import type { Field, LinkPanel, ListPanel, PageSpec, RowForm } from '../kit/types';
 import { body, choice, form, id, json, limits, list, note, num, remove, report, row, setting, several, text } from './helpers';
 import { DAYS, spend } from './usage';
 import { settingFields } from './settingFields';
@@ -24,6 +24,21 @@ export const revokeKey = row('revoke', 'POST', `${KEYS}/{id}/revoke`, {
 
 /** A key is made on a page of its own. */
 export const newKey: LinkPanel = { kind: 'link', action: 'create_key', to: '?new=1', needs: 'keys:write' };
+
+/** What an access group holds. A kind of member that is sent empty is cleared, so the form is one of a row: it
+ * starts with the members that were read, and sends the kind that was left alone as it is. */
+export const setMembers: RowForm = {
+  action: 'set_members',
+  submit: {
+    method: 'PUT',
+    path: `${ACCESS_GROUPS}/{id}/members`,
+    needs: 'access_groups:write',
+    fields: [several('model_group_ids', { ids: 'model_group' }), several('mcp_server_ids', { ids: 'mcp_server' })],
+  },
+  version: 'etag',
+  // The gateway replaces each kind of member on its own.
+  keeps: ['model_group_ids', 'mcp_server_ids', 'claude_code_plugin_ids'],
+};
 
 /** The coding tools a team or a project can be limited to (`Harness`). */
 const HARNESSES = ['claude_code', 'codex', 'opencode', 'pi'];
@@ -219,19 +234,12 @@ export const tenancySpecs: Readonly<Record<string, PageSpec>> = {
             },
             version: 'etag',
           },
+          setMembers,
         ],
       }),
     ],
-    // An access group holds model groups, and a grant gives a model group to an organization,
-    // team or project; there is no grant to a key.
+    // A grant gives a model group to an organization, team or project; there is no grant to a key.
     grant_to_org_team_key: [
-      form('set_members', {
-        method: 'PUT',
-        path: `${ACCESS_GROUPS}/{id}/members`,
-        etagFrom: `${ACCESS_GROUPS}/{id}`,
-        needs: 'access_groups:write',
-        fields: [id, several('model_group_ids', { ids: 'model_group' }), several('mcp_server_ids', { ids: 'mcp_server' })],
-      }),
       list(GRANTS, {
         detail: { path: `${GRANTS}/{id}` },
         columns: ['id', 'resource_kind', 'resource_id', 'grantee', 'created_by_user_id'],

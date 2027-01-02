@@ -1092,22 +1092,22 @@ proves(GROUP, 'who_may_not_write_a_group_cannot', async (page) => {
 
 const GRANT = 'access-groups/grant_to_org_team_key';
 
-/** Adds the objects `ids` to the entries of the field `label`. */
-async function addIds(form: Locator, label: string, ids: readonly string[]): Promise<void> {
-  const added = form.getByRole('list', { name: text('kit.entriesOf').replace('{{name}}', label), exact: true }).getByRole('button');
-  for (const [n, id] of ids.entries()) {
-    await form.getByRole('combobox', { name: label, exact: true }).fill(id);
-    await expect(added).toHaveCount(n + 1);
-  }
+/** The entries of the field `label`, each with the button that drops it. */
+const entriesOf = (form: Locator, label: string): Locator =>
+  form.getByRole('list', { name: text('kit.entriesOf').replace('{{name}}', label), exact: true }).getByRole('button');
+
+/** Adds the object `id` to the entries of the field `label`, which has none yet. */
+async function addId(form: Locator, label: string, id: string): Promise<void> {
+  await expect(entriesOf(form, label)).toHaveCount(0);
+  await form.getByRole('combobox', { name: label, exact: true }).fill(id);
+  await expect(entriesOf(form, label)).toHaveCount(1);
 }
 
-/** Says on the page that group `id` holds `models` and `servers`. */
-async function fillGroup(section: Locator, id: string, models: readonly string[], servers: readonly string[]): Promise<void> {
-  const form = formOf(section, 'set_members');
-  await form.getByLabel('Access group', { exact: true }).fill(id);
-  await addIds(form, 'Model groups', models);
-  await addIds(form, 'MCP servers', servers);
-  const { status, body } = await wrote(section.page(), `${GROUPS}/${id}/members`, () => press(form, 'set_members'));
+/** Changes on the page what group `id` holds, in its details: what `change` does to the form there. */
+async function changeGroup(page: Page, id: string, change: (form: Locator) => Promise<void>): Promise<void> {
+  const form = formOf(await openRow(await sectionAt(page, 'access-groups', 'crud'), id), 'set_members');
+  await change(form);
+  const { status, body } = await wrote(page, `${GROUPS}/${id}/members`, () => press(form, 'set_members'));
   expect(status, JSON.stringify(body)).toBe(200);
 }
 
@@ -1199,8 +1199,10 @@ proves(GRANT, 'what_a_group_holds_is_there_for_whom_it_is_granted_to', async (pa
   await settled();
   expect(await uses()).toEqual(unknown);
 
-  const section = await sectionAt(page, 'access-groups', 'grant_to_org_team_key');
-  await fillGroup(section, id, [model.group], [server.id]);
+  await changeGroup(page, id, async (form) => {
+    await addId(form, 'Model groups', model.group);
+    await addId(form, 'MCP servers', server.id);
+  });
   const held = await rows('access_group_members', { access_group_id: uuid(id) });
   const kept = (name: string) => held.flatMap((member) => (member[name] === null ? [] : [member[name]]));
   expect([kept('model_group_id'), kept('mcp_server_id')]).toEqual([[uuid(model.group)], [uuid(server.id)]]);
@@ -1210,10 +1212,16 @@ proves(GRANT, 'what_a_group_holds_is_there_for_whom_it_is_granted_to', async (pa
   await expect.poll(uses).toBe('heard');
   expect((await chat(key.secret, model.name)).status).toBe(200);
 
-  // Nothing is said of the servers this time.
-  await fillGroup(section, id, [model.group], []);
-  await lacking('D49', /\+ Array \[\]|Received: +\[\]/, () => expect(membersOf(as, id).then(({ servers }) => servers)).resolves.toEqual([server.id]));
-  expect((await membersOf(as, id)).models).toEqual([model.group]);
+  // Nothing is done to the servers this time: they stay as the page read them.
+  await changeGroup(page, id, async (form) => {
+    await expect(entriesOf(form, 'MCP servers')).toHaveCount(1);
+    await entriesOf(form, 'Model groups').click();
+  });
+  expect(await membersOf(as, id)).toEqual({ models: [], servers: [server.id] });
+  await settled();
+  expect(await uses()).toBe('heard');
+  await changeGroup(page, id, (form) => entriesOf(form, 'MCP servers').click());
+  expect(await membersOf(as, id)).toEqual({ models: [], servers: [] });
   await settled();
   await expect.poll(uses).toEqual(unknown);
 });
@@ -1310,9 +1318,11 @@ proves(GRANT, 'nobody_hands_out_what_is_not_theirs', async (page) => {
   await signIn(page, who.platform_viewer);
   const section = await sectionAt(page, 'access-groups', 'grant_to_org_team_key');
   await turnToRow(section, grant.id);
-  await expect(section.getByRole('form', { name: text('actions.set_members'), exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: text('actions.create'), exact: true })).toHaveCount(0);
   await expect(section.getByRole('button', { name: new RegExp(`^${text('kit.actions')} `) })).toHaveCount(0);
+  const panel = await openedRow(await sectionAt(page, 'access-groups', 'crud'), group.id);
+  await expect(panel.getByText('ag-not-filled').first()).toBeVisible();
+  await expect(formOf(panel, 'set_members')).toHaveCount(0);
   await done(by, 'DELETE', `${GRANTS}/${grant.id}`);
 });
 

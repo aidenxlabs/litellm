@@ -68,6 +68,7 @@ async fn tenancy_pages_vitest_suite_passes_against_a_real_gateway() {
             "row_forms::no_form_of_the_row_saves_until_the_row_is_read_again",
             "row_forms::what_is_typed_while_a_save_is_under_way_is_kept",
             "row_forms::nothing_changed_sends_nothing",
+            "row_forms::one_kind_of_access_group_member_changes_alone",
             "api-keys::row_actions_follow_the_state_of_the_key",
             "api-keys::the_team_column_names_the_team_or_shows_its_id",
             "api-keys::the_spend_tab_covers_this_key",

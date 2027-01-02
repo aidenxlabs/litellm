@@ -1,6 +1,7 @@
 import type { Field, Panel, PageSpec, When } from '../kit/types';
 import { ONE_MODEL, ROUTERS, VISIBILITY, choice, endpoint, form, id, json, list, named, num, payload, provider, remove, report, row, setting, several, text, time, widget } from './helpers';
 import { settingFields } from './settingFields';
+import { setMembers } from './tenancy';
 import { SPEND_SCOPES } from './usage';
 
 const GROUPS = '/admin/v1/model-groups';
@@ -164,6 +165,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
               path: `${CREDENTIALS}/{id}`,
               needs: 'credentials:write',
               fields: [text('name', true)],
+              // The same request takes another payload.
+              secrets: ['payload'],
             },
             version: 'etag',
           },
@@ -184,6 +187,8 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
               path: `${CREDENTIALS}/{id}`,
               needs: 'credentials:write',
               fields: [{ ...credentialAddress, clears: true }],
+              // The same request takes another payload.
+              secrets: ['payload'],
             },
             version: 'etag',
             notice: 'kit.addressForNew',
@@ -362,18 +367,7 @@ export const modelSpecs: Readonly<Record<string, PageSpec>> = {
       list('/admin/v1/access-groups', {
         detail: { path: '/admin/v1/access-groups/{id}' },
         columns: ['name', 'description', 'owner_org_id', 'id', 'version'],
-        rowForms: [
-          {
-            action: 'set_members',
-            submit: {
-              method: 'PUT',
-              path: '/admin/v1/access-groups/{id}/members',
-              needs: 'access_groups:write',
-              fields: [several('model_group_ids', { ids: 'model_group' }), several('mcp_server_ids', { ids: 'mcp_server' })],
-            },
-            version: 'etag',
-          },
-        ],
+        rowForms: [setMembers],
       }),
     ],
     k8s_pods_poll_every_10s: list(`${DEPLOYMENTS}/{id}/k8s-pods`, { poll: 10 }),

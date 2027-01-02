@@ -176,6 +176,8 @@ export function ListInput({
   const field = () => box.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
   useEffect(() => {
     field()?.setCustomValidity(wrong);
+    // A choice of which none is made is only empty: nothing of it is lost with the form.
+    field()?.toggleAttribute('data-empty', fixed !== undefined && wrong !== '');
   }, [wrong]);
 
   function add(more: readonly string[]) {

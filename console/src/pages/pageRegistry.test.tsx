@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
@@ -7,15 +7,18 @@ import { request } from '../api/request';
 import { callerOf } from '../auth/AuthProvider';
 import { LOCALES } from '../i18n';
 import en from '../i18n/locales/en.json';
+import { AGENT_SECRETS } from './custom/AgentBuilder';
 import { builtPageIds, offeredSections, specs } from './registry';
 import { filterName } from './kit/listAddress';
 import { listPathOf, objectKindOf } from './kit/ObjectPicker';
 import type { ObjectKind } from './kit/ObjectPicker';
-import { flatten } from './kit/settingDraft';
+import { coversOf } from './kit/Panels';
+import { flatten, writeAt } from './kit/settingDraft';
 import { blockTitle, isOffered, panelsOf } from './kit/types';
-import type { Field, FieldType, Filter, Submit } from './kit/types';
+import type { Field, FieldType, Filter, ListPanel, RowForm, Submit } from './kit/types';
 import { presetFits, presetsOf } from './kit/window';
-import { pathParams } from './kit/write';
+import { bodyFields, bodyOf, fixedIn, hasTwoViews, pathParams, prefill, rowBody, rowDocument, takeBody, takeRow, writtenBody } from './kit/write';
+import type { Body, Misfit } from './kit/write';
 import { adminPanelGroups } from './specs/adminPanel';
 import { navGroups, pages, publicPageIds, sectionsOf } from '../routes';
 import { connectGateway } from '../test/gateway';
@@ -28,32 +31,58 @@ const messages = en as Record<string, string>;
 interface Schema {
   $ref?: string;
   type?: string | readonly string[];
+  format?: string;
+  enum?: readonly unknown[];
   items?: Schema;
   properties?: Readonly<Record<string, Schema>>;
+  additionalProperties?: Schema | boolean;
+  required?: readonly string[];
+  allOf?: readonly Schema[];
   oneOf?: readonly Schema[];
   anyOf?: readonly Schema[];
 }
+interface Content {
+  content?: Readonly<Record<string, { schema?: Schema }>>;
+}
 interface Described {
-  paths: Readonly<Record<string, Readonly<Record<string, { requestBody?: { content: Readonly<Record<string, { schema?: Schema }>> } }>>>>;
+  paths: Readonly<Record<string, Readonly<Record<string, { requestBody?: Content; responses?: Readonly<Record<string, Content>> }>>>>;
   components: { schemas: Readonly<Record<string, Schema>> };
 }
 
+/** What the gateway says of its management API. */
+const api = JSON.parse(readFileSync('openapi/admin.json', 'utf8')) as Described;
+const unnamed = (path: string) => path.split('?')[0]?.replace(/\{\w+\}/g, '{}') ?? '';
+const routes = new Map(Object.entries(api.paths).map(([path, operations]) => [unnamed(path), operations]));
+/** Whether the parts of `path` are those of `route`, which has any where it has `{}`. */
+const isAt = (route: string, path: string): boolean => {
+  const [parts, others] = [path.split('/'), route.split('/')];
+  return others.length === parts.length && others.every((part, at) => part === '{}' || part === parts[at]);
+};
+/** What the gateway does at `path`, which may name one of what a route has at a `{name}`. */
+const operationOf = (method: string, path: string) =>
+  (routes.get(unnamed(path)) ?? [...routes].find(([route]) => isAt(route, unnamed(path)))?.[1])?.[method.toLowerCase()];
+
+/** What `schema` comes to where it refers to another one, is put together from several or can also be null. */
+function resolved(schema: Schema | undefined): Schema | undefined {
+  if (schema?.$ref !== undefined) return resolved(api.components.schemas[schema.$ref.split('/').at(-1) ?? '']);
+  if (schema?.allOf !== undefined) {
+    const parts = schema.allOf.map(resolved);
+    const properties = Object.assign({}, ...parts.map((part) => part?.properties)) as NonNullable<Schema['properties']>;
+    return { type: 'object', properties, required: parts.flatMap((part) => part?.required ?? []) };
+  }
+  const other = [...(schema?.oneOf ?? []), ...(schema?.anyOf ?? [])].filter(({ type }) => type !== 'null');
+  return other.length === 1 ? resolved(other[0]) : schema;
+}
+const jsonOf = (of: Content | undefined): Schema | undefined => resolved(of?.content?.['application/json']?.schema);
+
 /** Every field a form of a page asks for, with what the gateway says of the member of the body it is. */
 function askedFields(): { at: string; field: Field; schema: Schema | undefined }[] {
-  const api = JSON.parse(readFileSync('openapi/admin.json', 'utf8')) as Described;
-  const unnamed = (path: string) => path.split('?')[0]?.replace(/\{\w+\}/g, '{}') ?? '';
-  const routes = new Map(Object.entries(api.paths).map(([path, operations]) => [unnamed(path), operations]));
-  const resolved = (schema: Schema | undefined): Schema | undefined => {
-    if (schema?.$ref !== undefined) return resolved(api.components.schemas[schema.$ref.split('/').at(-1) ?? '']);
-    const other = [...(schema?.oneOf ?? []), ...(schema?.anyOf ?? [])].filter(({ type }) => type !== 'null');
-    return other.length === 1 ? resolved(other[0]) : schema;
-  };
   const found: { at: string; field: Field; schema: Schema | undefined }[] = [];
   const walk = (value: unknown, at: string, write: { method?: string; path?: string }) => {
     if (typeof value !== 'object' || value === null) return;
     const { method = write.method, path = write.path, fields } = value as { method?: string; path?: string; fields?: unknown };
     if (Array.isArray(fields) && method !== undefined && path !== undefined) {
-      const body = resolved(routes.get(unnamed(path))?.[method.toLowerCase()]?.requestBody?.content['application/json']?.schema);
+      const body = jsonOf(operationOf(method, path)?.requestBody);
       for (const field of fields as readonly Field[]) {
         found.push({ at: `${at} ${method} ${path} ${field.name}`, field, schema: resolved(body?.properties?.[field.name]) });
       }
@@ -64,6 +93,190 @@ function askedFields(): { at: string; field: Field; schema: Schema | undefined }
     for (const [fn, entry] of Object.entries(spec)) walk(entry, `${page}.${fn}`, {});
   }
   return found;
+}
+
+// What is known of the forms: the cases on writing a request as JSON compare the pages with it.
+
+/** The forms that are one JSON box: that is their request already, so there is no form to change to. One that is given
+ * fields can be written as both, and comes off this list. */
+const ONE_BOX: readonly string[] = [
+  'admin-panel.group_to_role_mapping POST /admin/v1/identity-providers/{idp_id}/role-mappings',
+  'admin-panel.idp_crud_and_test POST /admin/v1/identity-providers',
+  'admin-panel.org_email_domains POST /admin/v1/org-email-domains',
+  'admin-panel.scim_tokens_shown_once POST /admin/v1/identity-providers/{idp_id}/scim-tokens',
+  'agents.agent_card_discovery POST /admin/v1/agents/discover',
+  'agents.registry_crud POST /admin/v1/agents',
+  'guardrails.blocked_words_validate POST /admin/v1/content-filter-lists/validate',
+  'guardrails.instance_crud POST /admin/v1/guardrails',
+  'guardrails.test_apply POST /admin/v1/guardrails/test',
+  'logging-and-alerts.alert_settings_thresholds_dedup_silence POST /admin/v1/alert-silences',
+  'logging-and-alerts.alert_type_routes POST /admin/v1/alert-routes',
+  'logging-and-alerts.ms_teams POST /admin/v1/alert-channels',
+  'memory.list_edit_delete_by_user_and_team PUT /admin/v1/memories/{id}',
+  'policies.attachments_and_impact_estimate POST /admin/v1/policy-attachments',
+  'policies.attachments_and_impact_estimate POST /admin/v1/policy-attachments/estimate-impact',
+  'policies.policy_versions_draft_publish_archive POST /admin/v1/policies',
+  'policies.policy_versions_draft_publish_archive PUT /admin/v1/policies/{id}/status',
+  'policies.resolve_and_pipeline_test POST /admin/v1/policies/resolve',
+  'policies.resolve_and_pipeline_test POST /admin/v1/policies/test-pipeline',
+  'policies.templates_enrich_suggest_test POST /admin/v1/policy-templates/enrich',
+  'policies.templates_enrich_suggest_test POST /admin/v1/policy-templates/suggest',
+  'policies.templates_enrich_suggest_test POST /admin/v1/policy-templates/test',
+  'prompts.crud_versions_environments POST /admin/v1/prompts',
+  'prompts.dotprompt_convert POST /admin/v1/prompts/convert-dotprompt',
+  'search-tools.crud POST /admin/v1/search-tools',
+  'skills.plugin_marketplace_register_toggle_delete POST /admin/v1/claude-code-plugins',
+];
+
+/** The forms whose PUT need not have every member. What it does not write is lost, or stays, as the gateway has it. */
+const REPLACING: readonly string[] = [
+  'access-groups.crud PUT /admin/v1/access-groups/{id}/members',
+  'mcp-servers.server_crud_import_discover_openapi PUT /admin/v1/mcp-servers/{id}',
+  'models-and-endpoints.access_group_assignment PUT /admin/v1/access-groups/{id}/members',
+];
+
+/** The sources that make something with a request of their own and offer no JSON for it, and why. */
+const NO_JSON: Readonly<Record<string, string>> = {
+  'api/client.ts': 'the key of the playground, which the page makes by itself: there is no form',
+  'aria/operations.ts': 'what the assistant may do: it is asked for in words and confirmed on a card',
+  'pages/custom/playgroundState.tsx': 'makes the caller a member of the team that is chosen: there is no form',
+  'pages/kit/write.ts': 'makes a user out of an email, which is a step of sending another form',
+  'pages/widgets/SpendExport.tsx': 'an export of what was spent, which is no resource',
+  'shell/Login.tsx': 'the first administrator, which is a way to sign in',
+};
+
+/** How many forms there are at least that can be written as JSON: of something new or on their own, and in the details of
+ * a row; and how many of all of them have a secret in their request. A walk that finds fewer has lost some. */
+const AT_LEAST = { written: 59, inRows: 33, withSecrets: 12 };
+const FEWER = 'fewer forms than AT_LEAST: the walk misses some, or pages gave them up and it is to be lowered';
+
+/** The members that openapi/admin.json calls an object and says in words are a text, or a list of them. */
+const TEXTS: readonly string[] = ['POST /admin/v1/vector-stores/{id}/search query'];
+
+/** One kind of credential, as the gateway tells what a payload of it holds (`AWS_FIELDS` of `credential.rs`). Of a kind
+ * that it says nothing of, all is covered, and a secret that is forgotten would not be missed. */
+const KIND = {
+  kind: 'aws',
+  creatable: true,
+  gateway_only: false,
+  general: true,
+  needs_origins: false,
+  fields: [
+    { name: 'secret_access_key', input: 'text', need: 'own_identity', secret: true, options: [], only_with: null },
+    { name: 'role_arn', input: 'text', need: 'optional', secret: false, options: [], only_with: null },
+  ],
+} as const;
+
+/** A form that a page declares. `at` says which: its page and function, and what it sends where. */
+interface Declared {
+  at: string;
+  submit: Submit;
+  /** Of one in the details of a row: how it is filled in, and the list that the row is in. */
+  row?: { form: RowForm; list: ListPanel };
+}
+
+/** Every form of the pages, wherever in their declarations it stands. An action that only has a button is told by its
+ * `key`, and a setting by its `kind`. */
+function declaredForms(): readonly Declared[] {
+  const found: Declared[] = [];
+  const walk = (value: unknown, at: string, list?: ListPanel, form?: RowForm): void => {
+    if (typeof value !== 'object' || value === null) return;
+    const held = value as { kind?: string; key?: string; method?: string; path?: string; submit?: Submit };
+    if (held.method !== undefined && held.path !== undefined && held.kind === undefined && held.key === undefined) {
+      const row = list === undefined || form === undefined ? {} : { row: { form, list } };
+      found.push({ at: `${at} ${held.method} ${held.path}`, submit: value as Submit, ...row });
+      return;
+    }
+    const around = held.kind === 'list' ? (value as ListPanel) : list;
+    const own = held.kind === undefined && held.submit !== undefined ? (value as RowForm) : undefined;
+    for (const inner of Object.values(value)) walk(inner, at, around, own);
+  };
+  for (const [page, spec] of Object.entries(specs)) {
+    for (const [fn, entry] of Object.entries(spec)) walk(entry, `${page}.${fn}`);
+  }
+  return found;
+}
+
+/** Those of them that can be written as JSON too. */
+const formsWithJson = (): readonly Declared[] => declaredForms().filter(({ submit }) => hasTwoViews(submit));
+
+/** The members of the body that `method` takes at `path`. */
+function bodyAt(method: string, path: string): Schema & Required<Pick<Schema, 'properties'>> {
+  const body = jsonOf(operationOf(method, path)?.requestBody);
+  if (body?.properties === undefined) throw new Error(`openapi/admin.json does not say what ${method} ${path} takes`);
+  return { ...body, properties: body.properties };
+}
+
+/** The members of the body of `submit` that it need not have. */
+function optionalIn({ method, path }: Submit): readonly string[] {
+  const { properties, required = [] } = bodyAt(method, path);
+  return Object.keys(properties).filter((name) => !required.includes(name));
+}
+
+/** The paths in what `schema` describes of all that is a secret: with `x` for a name that the caller chooses, and 0
+ * for an entry of a list. */
+function secretsIn(schema: Schema | undefined, path = ''): readonly string[] {
+  const of = resolved(schema);
+  const at = (name: string) => (path === '' ? name : `${path}.${name}`);
+  if (of?.format === 'password') return [of.type].flat().includes('object') ? [path, at('x')] : [path];
+  return [
+    ...Object.entries(of?.properties ?? {}).flatMap(([name, member]) => secretsIn(member, at(name))),
+    ...(typeof of?.additionalProperties === 'object' ? secretsIn(of.additionalProperties, at('x')) : []),
+    ...(of?.items === undefined ? [] : secretsIn(of.items, at('0'))),
+    ...[...(of?.oneOf ?? []), ...(of?.anyOf ?? [])].flatMap((one) => secretsIn(one, path)),
+  ];
+}
+
+/** Something of the type that `schema` describes, with everything in it. Another `n` makes another one. */
+function valueOf(schema: Schema | undefined, n: number): unknown {
+  const of = resolved(schema);
+  const one = of?.oneOf?.[0] ?? of?.anyOf?.[0];
+  if (one !== undefined) return valueOf(one, n);
+  if (of?.enum !== undefined) return of.enum[n % of.enum.length];
+  switch ([of?.type].flat().find((type) => type !== 'null')) {
+    case 'string':
+      return of?.format === 'date-time' ? `2026-01-0${String(n)}T03:04:05Z` : `text ${String(n)}`;
+    case 'integer':
+      return n;
+    case 'number':
+      return n + 0.5;
+    case 'boolean':
+      return n % 2 === 1;
+    case 'array':
+      return [valueOf(of?.items, n)];
+    default: {
+      const members = Object.entries(of?.properties ?? {}).map(([name, member]) => [name, valueOf(member, n)]);
+      const more = typeof of?.additionalProperties === 'object' ? valueOf(of.additionalProperties, n) : n;
+      return Object.fromEntries(members.length === 0 ? [[`name ${String(n)}`, more]] : members) as Body;
+    }
+  }
+}
+
+/** The request of `submit` with everything in it that the gateway takes, but for what the row decides. A day, an instant
+ * and a name with a prefix are texts to the gateway, and to the form only those that are one. */
+function wholeBody(submit: Submit, n: number): Body {
+  const { properties } = bodyAt(submit.method, submit.path);
+  const members = Object.entries(properties).filter(([name]) => submit.rowFields?.includes(name) !== true);
+  const made = members.map(([name, schema]) => {
+    const type = bodyFields(submit).find((field) => field.name === name)?.type;
+    if (type === 'day') return [name, `2026-01-0${String(n)}`];
+    if (type === 'time') return [name, `2026-01-0${String(n)}T03:04:05Z`];
+    if (TEXTS.includes(`${submit.method} ${submit.path} ${name}`)) return [name, `text ${String(n)}`];
+    const value = valueOf(schema, n);
+    return [name, submit.prefix?.field === name ? `${submit.prefix.value}${String(value)}` : value];
+  });
+  return { ...(Object.fromEntries(made) as Body), ...submit.body };
+}
+
+/** A row of `list` that has `form`, as it is read for its details, or as the list has it when it has no read of its own.
+ * Where the gateway does not say what is in one, it is what was written to it with the form. */
+function rowOf(list: ListPanel, { submit, when }: RowForm, n: number): unknown {
+  const reply = jsonOf(operationOf('GET', list.detail?.path ?? list.path)?.responses?.['200']);
+  if (reply === undefined) throw new Error(`openapi/admin.json does not say what GET ${list.detail?.path ?? list.path} answers`);
+  const { items, data } = reply.properties ?? {};
+  const row = list.detail === undefined ? resolved(resolved(items ?? data)?.items) : reply;
+  const read = row?.properties === undefined ? wholeBody(submit, n) : valueOf(row, n);
+  return when?.row?.present === false ? writeAt(read, when.row.field, null) : read;
 }
 
 describe('page registry', () => {
@@ -570,6 +783,141 @@ describe('page registry', () => {
 
   it('a page that requires a permission is never public', () => {
     for (const page of pages.filter((p) => p.requires.length > 0)) expect(publicPageIds.has(page.id), page.id).toBe(false);
+  });
+
+  it('every write form can be written as JSON', () => {
+    const inRows = formsWithJson().filter(({ row }) => row !== undefined).length;
+    expect(formsWithJson().length - inRows, FEWER).toBeGreaterThanOrEqual(AT_LEAST.written);
+    expect(inRows, FEWER).toBeGreaterThanOrEqual(AT_LEAST.inRows);
+    const without = declaredForms().filter(({ submit }) => bodyFields(submit).length > 0 && !hasTwoViews(submit));
+    expect(
+      without.map(({ at }) => at).sort(),
+      'a form of one `body` box cannot be filled in: give it a field for each member of its request, and take one that has them off ONE_BOX',
+    ).toEqual([...ONE_BOX].sort());
+  });
+
+  it('whatever else makes something offers JSON too', () => {
+    const making = [...routes].flatMap(([path, { post }]) => (post?.responses?.['201'] === undefined ? [] : [path]));
+    expect(making.length).toBeGreaterThan(0);
+    /** The paths a source names, with `{}` for each part that it fills in and what a constant of its own stands for. */
+    const pathsIn = (source: string) => {
+      const constant = (whole: string, name: string) => new RegExp(`const ${name} = '([^']*)'`).exec(source)?.[1] ?? whole;
+      const filled = source.replace(/\$\{(\w+)\}/g, constant).replace(/\$\{[^}]*\}/g, '{}');
+      return [...filled.matchAll(/\/admin\/v1\/[^\s'"`?,;)]*/g)].map(([path]) => path);
+    };
+    const sources = readdirSync('src', { recursive: true, encoding: 'utf8' }).filter(
+      (file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file) && !file.startsWith('test/') && !file.startsWith('pages/specs/'),
+    );
+    const makers = sources.flatMap((file) => {
+      const source = readFileSync(`src/${file}`, 'utf8');
+      const made = /(['"`])POST\1/.test(source) ? pathsIn(source).filter((path) => making.some((route) => isAt(route, path) || isAt(path, route))) : [];
+      return made.length === 0 ? [] : [{ file, made, asJson: /import \{[^}]*\buseFormOrJson\b[^}]*\} from '[^']*\/FormOrJson'/.test(source) }];
+    });
+    expect(makers.filter(({ asJson }) => asJson).map(({ file }) => file)).not.toEqual([]);
+    const unexplained = makers.filter(({ file, asJson }) => !asJson && !Object.hasOwn(NO_JSON, file));
+    expect(
+      unexplained.map(({ file, made }) => `src/${file} makes ${made.join(', ')}`),
+      'write its request as JSON too, with `useFormOrJson` of kit/FormOrJson.tsx, or say in NO_JSON why there is no need',
+    ).toEqual([]);
+    const needless = Object.keys(NO_JSON).filter((file) => !makers.some((maker) => maker.file === file && !maker.asJson));
+    expect(needless, 'these make nothing, or offer JSON for it: take them off NO_JSON').toEqual([]);
+  });
+
+  it('every secret of a request is covered in its JSON', () => {
+    const kinds = { status: 'ready', data: [KIND] } as const;
+    const shown: string[] = [];
+    const unknown: string[] = [];
+    let withSecrets = 0;
+    for (const { at, submit } of formsWithJson()) {
+      const covers = coversOf(submit, kinds, KIND.kind);
+      const secrets = secretsIn(bodyAt(submit.method, submit.path));
+      const held = bodyFields(submit).filter(({ type }) => type === 'payload').map(({ name }) => name);
+      const inPayload = held.flatMap((name) => KIND.fields.filter(({ secret }) => secret).map((field) => `${name}.${field.name}`));
+      if (secrets.length > 0) withSecrets += 1;
+      shown.push(...[...secrets, ...inPayload].filter((path) => covers?.(path, false) !== true).map((path) => `${at}: ${path}`));
+      // Were it not known what a payload holds, all of it would be covered, and none of its secrets missed here.
+      for (const name of held) expect(covers?.(`${name}.role_arn`, false), `${at}: ${name}.role_arn is no secret, and is covered`).toBe(false);
+      unknown.push(...(submit.secrets ?? []).filter((path) => !secrets.includes(path) && !secrets.includes(`${path}.x`)).map((path) => `${at}: ${path}`));
+    }
+    expect(withSecrets, FEWER).toBeGreaterThanOrEqual(AT_LEAST.withSecrets);
+    expect(shown, 'the gateway calls these secrets: give each a field that covers what is in it, or name it in the `secrets` of the form').toEqual([]);
+    expect(unknown, 'the gateway has no such secret: take it out of the `secrets` of the form').toEqual([]);
+
+    const ofAgent = new Set(secretsIn(bodyAt('POST', '/admin/v1/agents')).map((path) => path.replace(/\.x$/, '')));
+    expect([...AGENT_SECRETS].sort(), 'AGENT_SECRETS of custom/AgentBuilder.tsx are the secrets of POST /admin/v1/agents').toEqual([...ofAgent].sort());
+    // Nothing is covered in the JSON of a destination, of a key and of settings, as nothing in there is a secret.
+    const plain = [
+      { at: 'kit/IntegrationForm.tsx', method: 'POST', path: '/admin/v1/integrations' },
+      { at: 'custom/CreateKey.tsx', method: 'POST', path: '/admin/v1/keys' },
+      ...settingPanels().map(({ section, panel }) => ({ at: `kit/SettingForm.tsx, ${section}`, method: panel.method ?? 'PUT', path: panel.path })),
+    ];
+    expect(plain.length).toBeGreaterThan(2);
+    const bare = plain.flatMap(({ at, method, path }) => {
+      const body = jsonOf(operationOf(method, path)?.requestBody);
+      expect(body, `${at} ${method} ${path}`).toBeDefined();
+      return secretsIn(body).map((secret) => `${at} ${method} ${path}: ${secret}`);
+    });
+    expect(bare, 'the gateway calls these secrets: give the `JsonView` of the form `covers` for them').toEqual([]);
+  });
+
+  it('a form that replaces is filled in first and says what it keeps', () => {
+    // A form of one box says nothing of what is in it. It comes under this once it has fields, when it is off ONE_BOX.
+    const replacing = formsWithJson().filter(({ submit }) => submit.method === 'PUT' && optionalIn(submit).length > 0);
+    const wrong = replacing.flatMap(({ at, submit, row }) => {
+      const members = optionalIn(submit).join(', ');
+      if (row === undefined) return [`${at}: starts blank, and so takes away what is there of ${members}: make it one of the \`rowForms\``];
+      return row.form.keeps === undefined ? [`${at}: say in \`keeps\` which stay when they are not written, if any: ${members}`] : [];
+    });
+    expect(wrong).toEqual([]);
+    expect(
+      replacing.map(({ at }) => at).sort(),
+      'see in the gateway what becomes of each member that a new one does not write, and name it in REPLACING',
+    ).toEqual([...REPLACING].sort());
+
+    const keeping = declaredForms().flatMap(({ at, submit, row }) => (row?.form.keeps === undefined ? [] : [{ at, submit, keeps: row.form.keeps }]));
+    const misplaced = keeping.flatMap(({ at, submit, keeps }) => {
+      if (submit.method !== 'PUT') return [`${at}: only a PUT has \`keeps\`, any other write keeps all that it does not write`];
+      const members = optionalIn(submit);
+      return keeps.filter((name) => !members.includes(name)).map((name) => `${at}: \`keeps\` has ${name}, which is no member that can be left out`);
+    });
+    expect(misplaced).toEqual([]);
+  });
+
+  it('every form shows again what it made of itself', () => {
+    const misfit = (at: string, { path, expected }: Misfit) => `${at}: its form cannot hold ${path}, which would have to be: ${expected}`;
+    const forms = formsWithJson();
+    expect(forms).not.toEqual([]);
+    for (const { at, submit, row } of forms) {
+      const fields = bodyFields(submit).map(({ name }) => name);
+      const whole = wholeBody(submit, 2);
+      expect(fields.filter((name) => !Object.hasOwn(whole, name)), `${at}: fields that the gateway has no member for`).toEqual([]);
+      /** What has no field, and so goes along as it is. */
+      const loose = Object.keys(whole).filter((name) => !fields.includes(name) && !Object.hasOwn(submit.body ?? {}, name));
+      if (row === undefined) {
+        const blank = bodyOf(submit, {}, { partial: true }) ?? {};
+        for (const [doc, kept] of [[blank, []], [wholeBody(submit, 1), loose], [whole, loose]] as const) {
+          const taken = takeBody(submit, doc);
+          if ('path' in taken) expect.unreachable(misfit(at, taken));
+          expect(Object.keys(taken.kept), `${at}: what no field of the form holds`).toEqual(kept);
+          expect(bodyOf(submit, taken.values, { partial: true, kept: taken.kept }) ?? {}, at).toEqual(doc);
+        }
+        continue;
+      }
+      const { form, list } = row;
+      const read = rowOf(list, form, 1);
+      const before = prefill(form, read);
+      const asRead = rowDocument(form, read, { before, values: before, replaced: new Set(), kept: {} });
+      for (const [doc, kept] of [[asRead, []], [{ ...whole, ...fixedIn(form, read) }, loose]] as const) {
+        const taken = takeRow(form, read, doc);
+        if ('path' in taken) expect.unreachable(misfit(at, taken));
+        expect(Object.keys(taken.kept), `${at}: what no field of the form holds`).toEqual(kept);
+        expect(rowDocument(form, read, { before, ...taken }), at).toEqual(doc);
+        // A secret that has to be there is not in what is read: such a form is not sent as it is.
+        if (doc === asRead && bodyFields(submit).some((field) => field.required === true && !Object.hasOwn(doc, field.name))) continue;
+        const { body } = rowBody(form, before, taken.values, taken.replaced, { kept: writtenBody(form, read, taken.kept) ?? {} });
+        expect(body, `${at}: what is sent from the form and from its JSON`).toEqual(writtenBody(form, read, doc));
+      }
+    }
   });
 
   it('every required property of a typed admin write form is required or fixed', () => {
