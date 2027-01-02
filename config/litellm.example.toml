@@ -941,6 +941,15 @@ native_callbacks = []
 # client_id = "acme-idp"
 # secret_ref = "secret://env/ACME_IDJAG_SECRET"
 
+[decisions]
+# The images a /v1/decisions or /v1/systemone request names by address are fetched by the gateway
+# and sent to the provider inline; no address goes to the provider. Most addresses one request may
+# name (1 to 64), most bytes of one image (1 KiB to max_total_bytes) and most bytes of all the
+# images fetched for one request (1 KiB to 100 MiB). A request over one of them is refused.
+max_images = 8
+max_image_bytes = 10485760
+max_total_bytes = 20971520
+
 [rag]
 # The most bytes of a PDF buffered for text extraction (1 MiB to 512 MiB). A larger PDF is
 # refused with 413 pdf_too_large_for_inline_extraction.

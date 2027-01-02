@@ -1,7 +1,7 @@
 //! P4 server wiring (plan Task 27): the `[responses]`, `[realtime]`, `[resources]`, `[jobs]`,
-//! `[passthrough]` and `[uploads]` sections and their checks, the services and routes of the
-//! families built by startup, the leader jobs and recovery hooks, the metric label sets and what
-//! SIGTERM does to new background Responses and new WebSockets.
+//! `[passthrough]`, `[uploads]` and `[decisions]` sections and their checks, the services and
+//! routes of the families built by startup, the leader jobs and recovery hooks, the metric label
+//! sets and what SIGTERM does to new background Responses and new WebSockets.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -9,9 +9,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use litellm_domain::jobs::JobKind;
+use litellm_domain::limits::{Budget, BudgetPeriod, LimitPolicy};
 use litellm_domain::managed::ManagedId;
+use litellm_domain::money::Money;
 use litellm_infra_telemetry::metrics::{MetricsRegistry, closed_label};
 use litellm_ports::async_jobs::{JobMetrics, PollOutcome};
+use litellm_test_suite::recording_server::{RecordingServer, Reply};
 use litellm_test_suite::tenant::TenantFixture;
 use litellm_test_suite::{wait, workspace_root};
 use rust_decimal::Decimal;
@@ -23,13 +26,14 @@ use super::config::check_config;
 use super::p3_wiring::{Gateway, Live, Setup, UPSTREAM_KEY, post_request, send, test_key};
 use super::{Fixture, STARTUP, set};
 
-const SECTIONS: [&str; 6] = [
+const SECTIONS: [&str; 7] = [
     "responses",
     "realtime",
     "resources",
     "jobs",
     "passthrough",
     "uploads",
+    "decisions",
 ];
 
 fn text(value: &str) -> toml::Value {
@@ -143,7 +147,7 @@ async fn an_upload_extension_allowlist_that_widens_or_is_empty_is_a_startup_erro
 async fn new_config_values_out_of_range_are_refused() {
     let _heavy = litellm_test_suite::pg::heavy_slot();
     let fx = Fixture::new("server_p4_range");
-    let cases: [(&str, toml::Value); 10] = [
+    let cases: [(&str, toml::Value); 15] = [
         ("responses.ws_session_limit_seconds", 59.into()),
         ("responses.ws_session_limit_seconds", 7201.into()),
         ("responses.max_background_executions", 0.into()),
@@ -154,6 +158,12 @@ async fn new_config_values_out_of_range_are_refused() {
         ("jobs.async_pending_per_org", 0.into()),
         ("jobs.async_pending_per_org", 1_000_001.into()),
         ("resources.vector_store_gb_day_price", text("-1")),
+        ("decisions.max_images", 0.into()),
+        ("decisions.max_images", 65.into()),
+        ("decisions.max_image_bytes", 1023.into()),
+        // One image may not be allowed more than all of them together.
+        ("decisions.max_image_bytes", 20_971_521.into()),
+        ("decisions.max_total_bytes", 104_857_601.into()),
     ];
     for (index, (key, value)) in cases.into_iter().enumerate() {
         let mut config = fx.config();
@@ -266,6 +276,239 @@ async fn p4_services_are_assembled_and_routes_respond() {
     assert_ne!(
         upload_answer, "length limit exceeded",
         "an upload is bounded by its route, not by the inbound limit"
+    );
+}
+
+/// A provider that answers the decisions and the extraction calls of the gateway, and counts them.
+struct Decider {
+    base: String,
+    calls: Arc<AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Decider {
+    async fn start() -> Decider {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let app = axum::Router::new().fallback(move |uri: http::Uri| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let answer = if uri.path().ends_with("/clairic") {
+                json!({
+                    "result": {
+                        "model": "clairic",
+                        "answers": {"total": {"type": "number", "value": 12.5}},
+                        "truncated": false,
+                        "usage": {"input_tokens": 30, "output_tokens": 6},
+                    },
+                    "success": true, "errors": [], "messages": [],
+                })
+            } else {
+                json!({
+                    "model": "pplx-decider-v1.2",
+                    "answers": [{"type": "predicate", "name": "urgent", "probability": 0.25}],
+                    "usage": {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14},
+                })
+            };
+            async move { axum::Json(answer) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Decider { base, calls, task }
+    }
+
+    fn seed(&self) -> String {
+        let base = &self.base;
+        [
+            ("chat-main", "perplexity", "pplx-decider-v1.2"),
+            ("reads-forms", "cloudflare", "clairic"),
+        ]
+        .map(|(group, provider, model)| {
+            format!(
+                r#"
+[[credentials]]
+name = "{provider}-main"
+kind = "api_key"
+payload = {{ api_key = "{UPSTREAM_KEY}" }}
+
+[[model_groups]]
+name = "{group}"
+
+[[deployments]]
+model_group = "{group}"
+provider = "{provider}"
+endpoint = {{ kind = "url", base_url = "{base}" }}
+upstream_model = "{model}"
+credential = "{provider}-main"
+"#
+            )
+        })
+        .concat()
+    }
+}
+
+impl Drop for Decider {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_decisions_routes_answer_and_hold_the_configured_image_limit() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let decider = Decider::start().await;
+    let gateway = Gateway::open_seeded("server_p4_decisions", &decider.seed(), None, |config| {
+        set(config, "decisions.max_images", 2.into());
+    })
+    .await;
+    gateway.grant("reads-forms").await;
+    gateway.wait_for_model("reads-forms").await;
+    let ask = async |path: &str, body: &Value| {
+        let request = post_request(path, Some(gateway.key()), &[], &body.to_string());
+        send(gateway.port(), &request).await
+    };
+    let decisions = json!({
+        "model": "chat-main",
+        "input": "the ticket",
+        "questions": [{"type": "predicate", "name": "urgent", "instructions": "Is it urgent?"}],
+    });
+    let systemone = json!({
+        "model": "chat-main",
+        "state": "the ticket",
+        "questions": {"urgent": {"type": "noul", "instructions": "Is it urgent?"}},
+    });
+    let extraction = json!({
+        "model": "reads-forms",
+        "state": "invoice total 12.5",
+        "fields": {"total": {"type": "number"}},
+    });
+    for (path, body, answer, due) in [
+        ("/v1/decisions", &decisions, "/answers/0/probability", 0.25),
+        ("/decisions", &decisions, "/answers/0/probability", 0.25),
+        ("/v1/systemone", &systemone, "/answers/urgent/noul", 0.25),
+        ("/systemone", &systemone, "/answers/urgent/noul", 0.25),
+        ("/v1/extraction", &extraction, "/answers/total/value", 12.5),
+        ("/extraction", &extraction, "/answers/total/value", 12.5),
+    ] {
+        let reply = ask(path, body).await;
+        assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+        assert_eq!(
+            reply.json().pointer(answer),
+            Some(&json!(due)),
+            "{path}: {}",
+            reply.body
+        );
+    }
+    let answered = decider.calls.load(Ordering::SeqCst);
+    assert_eq!(answered, 6);
+
+    let images = |addresses: &[String]| {
+        let mut body = systemone.clone();
+        body["images"] = json!(addresses);
+        body
+    };
+    let many: Vec<String> = (0..3)
+        .map(|n| format!("https://images.example/{n}.png"))
+        .collect();
+    let reply = ask("/v1/systemone", &images(&many)).await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(
+        reply.body.contains("at most 2 remote images"),
+        "{}",
+        reply.body
+    );
+    let inside = [format!("{}/inside.png", decider.base)];
+    let reply = ask("/v1/systemone", &images(&inside)).await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(
+        reply.body.contains("may not be fetched"),
+        "{}",
+        reply.body
+    );
+    assert_eq!(
+        decider.calls.load(Ordering::SeqCst),
+        answered,
+        "a refused request reaches no provider and no address it names"
+    );
+}
+
+/// An image the catalog prices by the token runs under a hard budget when the most it may cost
+/// fits, and is refused before the provider hears of it when it does not (§8.18.3 A table).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_image_priced_by_the_token_is_held_to_a_hard_budget() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let provider = RecordingServer::start().await.unwrap();
+    provider.queue(Reply::json(
+        200,
+        &json!({"created": 1, "data": [{"b64_json": "aGk="}],
+            "usage": {"input_tokens": 5, "output_tokens": 196, "total_tokens": 201,
+                "input_tokens_details": {"text_tokens": 5, "image_tokens": 0}}}),
+    ));
+    let seed = format!(
+        r#"
+[[credentials]]
+name = "openai-main"
+kind = "api_key"
+payload = {{ api_key = "{UPSTREAM_KEY}" }}
+
+[[model_groups]]
+name = "chat-main"
+
+[[deployments]]
+model_group = "chat-main"
+provider = "openai"
+endpoint = {{ kind = "url", base_url = "{}/v1" }}
+upstream_model = "gpt-image-2"
+credential = "openai-main"
+"#,
+        provider.base_url()
+    );
+    let half_a_dollar = LimitPolicy {
+        budget: Some(Budget {
+            hard_limit: Some(Money::new(Decimal::new(5, 1))),
+            soft_limit: None,
+            period: BudgetPeriod::Month,
+        }),
+        ..LimitPolicy::default()
+    };
+    let gateway = Gateway::open_seeded(
+        "server_p4_image_budget",
+        &seed,
+        Some(half_a_dollar),
+        |_| {},
+    )
+    .await;
+    let paint = async |body: &Value| {
+        let request = post_request(
+            "/v1/images/generations",
+            Some(gateway.key()),
+            &[],
+            &body.to_string(),
+        );
+        send(gateway.port(), &request).await
+    };
+    let small = json!({
+        "model": "chat-main", "prompt": "a lighthouse", "size": "1024x1024", "quality": "low",
+    });
+    let reply = paint(&small).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(provider.requests().len(), 1);
+
+    // Neither a size nor a quality: up to 23,719 tokens, 71 cents.
+    let reply = paint(&json!({"model": "chat-main", "prompt": "a lighthouse"})).await;
+    assert_eq!(reply.status, 402, "{}", reply.body);
+    assert_eq!(
+        reply.json()["error"]["code"],
+        "budget_exceeded",
+        "{}",
+        reply.body
+    );
+    assert_eq!(
+        provider.requests().len(),
+        1,
+        "a request above the budget reaches no provider"
     );
 }
 

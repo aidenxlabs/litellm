@@ -519,7 +519,8 @@ impl Gateway {
             server,
             pool,
         };
-        gateway.grant().await;
+        gateway.grant(GROUP).await;
+        gateway.wait_for_group(&gateway.server).await;
         gateway
     }
 
@@ -643,11 +644,11 @@ impl Gateway {
         .await
     }
 
-    /// Grants the group to the organization and waits until the server serves it.
-    async fn grant(&self) {
+    /// Grants the platform group `name` to the organization.
+    pub(crate) async fn grant(&self, name: &str) {
         let group = sqlx::query_scalar!(
             "SELECT id FROM model_groups WHERE name = $1 AND owner_org IS NULL",
-            GROUP
+            name
         )
         .fetch_one(&self.pool)
         .await
@@ -666,10 +667,9 @@ impl Gateway {
         .unwrap();
         bump(&mut tx, &ConfigScope::Global).await.unwrap();
         tx.commit().await.unwrap();
-        self.wait_for_group(&self.server).await;
     }
 
-    async fn wait_for_model(&self, model: &str) {
+    pub(crate) async fn wait_for_model(&self, model: &str) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let reply = send(

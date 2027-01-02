@@ -37,6 +37,7 @@ use litellm_app::jobs::{
     DEFAULT_MONTH_MARGIN, DEFAULT_PTU_LOOKBACK_DAYS, DEFAULT_RETENTION_MONTHS, PtuConfigError,
     check_lookback, fence_age,
 };
+use litellm_app::platform::decisions::ImageFetchLimits;
 use litellm_app::policy::DraftCache;
 use litellm_app::policy::templates::RemoteMode;
 use litellm_app::resources::ResourcesConfig;
@@ -297,6 +298,8 @@ pub(crate) struct BootstrapConfig {
     #[serde(default)]
     pub(crate) rag: RagSection,
     #[serde(default)]
+    pub(crate) decisions: DecisionsSection,
+    #[serde(default)]
     pub(crate) prompts: PromptsSection,
     #[serde(default)]
     pub(crate) smart_routing: SmartRoutingSection,
@@ -500,6 +503,7 @@ impl BootstrapConfig {
         self.uploads.body_limits()?;
         self.passthrough.endpoint_body_limits(&self.uploads)?;
         self.rag.check()?;
+        self.decisions.check()?;
         self.prompts.check()?;
         self.smart_routing.check()?;
         self.a2a.check()?;
@@ -5523,6 +5527,65 @@ impl RagSection {
         }
     }
 }
+
+/// `[decisions]` (design §8.23.3): how many images a request of the decisions routes may name by
+/// address, and how much the gateway reads for them before the call.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct DecisionsSection {
+    max_images: usize,
+    max_image_bytes: u64,
+    max_total_bytes: u64,
+}
+
+impl Default for DecisionsSection {
+    fn default() -> Self {
+        let ImageFetchLimits {
+            max_images,
+            max_image_bytes,
+            max_total_bytes,
+        } = ImageFetchLimits::default();
+        DecisionsSection {
+            max_images,
+            max_image_bytes,
+            max_total_bytes,
+        }
+    }
+}
+
+impl DecisionsSection {
+    fn check(&self) -> Result<(), ConfigError> {
+        within(
+            "decisions.max_images",
+            self.max_images,
+            1,
+            MAX_DECISION_IMAGES,
+        )?;
+        within(
+            "decisions.max_total_bytes",
+            self.max_total_bytes,
+            KIB_BYTES,
+            MAX_DECISION_IMAGE_BYTES,
+        )?;
+        within(
+            "decisions.max_image_bytes",
+            self.max_image_bytes,
+            KIB_BYTES,
+            self.max_total_bytes,
+        )
+    }
+
+    pub(crate) fn image_limits(&self) -> ImageFetchLimits {
+        ImageFetchLimits {
+            max_images: self.max_images,
+            max_image_bytes: self.max_image_bytes,
+            max_total_bytes: self.max_total_bytes,
+        }
+    }
+}
+
+const MAX_DECISION_IMAGES: usize = 64;
+const MAX_DECISION_IMAGE_BYTES: u64 = 100 * MIB_BYTES;
 
 const MIN_PDF_BUFFER_BYTES: u64 = 1024 * 1024;
 const MAX_PDF_BUFFER_BYTES: u64 = 512 * 1024 * 1024;

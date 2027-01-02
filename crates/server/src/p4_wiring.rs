@@ -15,7 +15,7 @@ use std::time::Duration;
 use axum::Router;
 use litellm_api_http::inbound::BodyLimitExemption;
 use litellm_api_http::realtime::RealtimeEdge;
-use litellm_api_http::{files, jobs, media, passthrough, resources};
+use litellm_api_http::{decisions, files, jobs, media, passthrough, resources};
 use litellm_app::billing::ExpiredOpHook;
 use litellm_app::billing::recovery_background::{BackgroundRecovery, CancelSweeper};
 use litellm_app::config::SnapshotHandle;
@@ -42,6 +42,7 @@ use litellm_app::passthrough::{
     ConfigError, Hit, PassthroughConfig, PassthroughConfigService, PassthroughParts,
     PassthroughService, PassthroughSockets, RouteTable, SocketConfig, SocketParts,
 };
+use litellm_app::platform::decisions::DecisionBodies;
 use litellm_app::pricing::versions::{PriceBook, StoredPriceBook};
 use litellm_app::providers::aliases::AliasTable;
 use litellm_app::resources::files::{FileUseCounter, FilesConfig, FilesEndpoint, FilesService};
@@ -92,6 +93,7 @@ use litellm_infra_redis::RedisLimiter;
 use litellm_infra_telemetry::metrics::MetricsRegistry;
 use litellm_ports::async_jobs::{AsyncJobRepo, JobMetrics};
 use litellm_ports::clock::{Clock, IdGen};
+use litellm_ports::media::DocumentFetcher;
 use litellm_ports::passthrough::PassthroughCredentials;
 use litellm_ports::resources::ResourceRepo;
 use litellm_util::secret::SecretValue;
@@ -353,6 +355,7 @@ pub(crate) struct Surface {
     uploads: Arc<MediaUploads>,
     container_uploads: Arc<ContainerFileUploads>,
     documents: Arc<OcrDocuments>,
+    decisions: Arc<DecisionBodies>,
     /// Mounts the RAG ingest service on the routes of a router.
     rag_ingest: RouteMount,
     /// Builds the management routes that ingest into and search a store as its owner.
@@ -440,10 +443,12 @@ where
     );
     let uploads = Arc::new(MediaUploads::new(parser.clone(), limits.clone()));
     let container_uploads = Arc::new(ContainerFileUploads::new(parser.clone(), limits.clone()));
-    let documents = Arc::new(OcrDocuments::new(Arc::new(HttpDocumentFetcher::new(
+    let fetcher: Arc<dyn DocumentFetcher> = Arc::new(HttpDocumentFetcher::new(
         Arc::new(http.clone()),
         cfg.http.client_url_policy(),
-    ))));
+    ));
+    let documents = Arc::new(OcrDocuments::new(Arc::clone(&fetcher)));
+    let decisions = Arc::new(DecisionBodies::new(fetcher, cfg.decisions.image_limits()));
     let (rag_ingest, ingest) = rag_ingest_mount(
         svc,
         (Arc::clone(&files_service), Arc::clone(&file_copier)),
@@ -675,6 +680,7 @@ where
         uploads,
         container_uploads,
         documents,
+        decisions,
         rag_ingest,
         vector_store_owner,
         batches,
@@ -812,6 +818,7 @@ impl Surface {
             Arc::clone(&self.uploads),
             Arc::clone(&self.documents),
         );
+        let router = decisions::attach(router, Arc::clone(&self.decisions));
         let router = jobs::attach(router, Arc::clone(&self.batches));
         let router = jobs::attach_services(
             router,
