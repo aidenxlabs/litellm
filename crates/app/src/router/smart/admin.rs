@@ -307,24 +307,29 @@ where
     }
 
     /// Every rule `config` of `kind` breaks for an owner `org`, against the groups the owner may
-    /// point at. A document of the wrong shape is one broken rule at its path.
+    /// point at. A document of the wrong shape is one broken rule at its path. `made` is the name
+    /// of a new profile: its own model group will answer to it, before a granted group of the
+    /// same name.
     async fn issues(
         &self,
         org: Option<OrgId>,
         kind: RouterKind,
         config: Value,
         default_target: Option<&str>,
+        made: Option<&str>,
     ) -> Result<(Option<RouterProfileConfig>, Vec<ConfigIssue>), AdminFailure> {
         let parsed = match RouterProfileConfig::from_stored(kind, config) {
             Ok(parsed) => parsed,
             Err(issue) => return Ok((None, vec![issue])),
         };
+        let usable = self.repo.usable_groups(org).await.map_err(store_failure)?;
+        // A name the owner has given to another group is refused by the create itself.
+        let made = made.filter(|name| !usable.iter().any(|g| g.own && g.name == *name));
         let groups = UsableGroups(
-            self.repo
-                .usable_groups(org)
-                .await
-                .map_err(store_failure)?
+            usable
                 .into_iter()
+                .map(|group| (group.name, group.kind))
+                .chain(made.map(|name| (name.to_owned(), ModelGroupKind::SmartRouter)))
                 .collect(),
         );
         let ctx = ValidateCtx {
@@ -342,8 +347,9 @@ where
         kind: RouterKind,
         config: Value,
         default_target: Option<&str>,
+        made: Option<&str>,
     ) -> Result<RouterProfileConfig, AdminFailure> {
-        match self.issues(org, kind, config, default_target).await? {
+        match self.issues(org, kind, config, default_target, made).await? {
             (Some(parsed), issues) if issues.is_empty() => Ok(parsed),
             (_, issues) => Err(invalid(&issues)),
         }
@@ -369,6 +375,7 @@ where
                 spec.kind,
                 spec.config,
                 spec.default_target.as_deref(),
+                None,
             )
             .await?;
         Ok(issues)
@@ -437,6 +444,7 @@ where
                 spec.kind,
                 spec.config,
                 spec.default_target.as_deref(),
+                Some(&spec.name),
             )
             .await?;
         let draft = ProfileDraft {
@@ -492,7 +500,13 @@ where
             })?,
         };
         let config = self
-            .checked(current.draft.org, kind, stored, default_target.as_deref())
+            .checked(
+                current.draft.org,
+                kind,
+                stored,
+                default_target.as_deref(),
+                None,
+            )
             .await?;
         let draft = ProfileDraft {
             org: current.draft.org,

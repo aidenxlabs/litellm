@@ -13,7 +13,7 @@ use litellm_ports::config::ConfigScope;
 use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::router_profiles::{
     CreatedProfile, ProfileDraft, ProfileRow, ProfileVisibility, RouterProfileAdminRepo,
-    RouterProfileStoreError,
+    RouterProfileStoreError, UsableGroup,
 };
 use litellm_ports::tenancy::AuditEntry;
 use sqlx::{PgConnection, PgPool};
@@ -24,6 +24,7 @@ use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
 use crate::pools::PgPools;
 use crate::revision::bump;
+use crate::snapshot::granted_to_org;
 use crate::tenancy::{Audited, write_audit_details};
 
 const NAME_INDEX: &str = "router_profiles_owner_name_live";
@@ -272,27 +273,34 @@ impl RouterProfileAdminRepo for PgRouterProfileAdminRepo {
     async fn usable_groups(
         &self,
         owner: Option<OrgId>,
-    ) -> Result<Vec<(String, ModelGroupKind)>, RouterProfileStoreError> {
+    ) -> Result<Vec<UsableGroup>, RouterProfileStoreError> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let granted = match owner {
+            Some(org) => granted_to_org(&mut conn, org).await.map_err(db)?,
+            None => Vec::new(),
+        };
         let rows = sqlx::query!(
-            r#"SELECT mg.name, mg.kind
+            r#"SELECT mg.name, mg.kind, (mg.owner_org IS NOT DISTINCT FROM $1) AS "own!"
                FROM model_groups mg
                WHERE mg.deleted_at IS NULL
                  AND (mg.owner_org IS NOT DISTINCT FROM $1
-                      OR ($1::uuid IS NOT NULL AND mg.owner_org IS NULL
-                          AND EXISTS (SELECT 1 FROM grants g
-                                      WHERE g.model_group_id = mg.id AND g.org_id = $1)))
+                      OR (mg.owner_org IS NULL AND mg.id = ANY($2)))
                ORDER BY (mg.owner_org IS NULL), mg.name"#,
             owner.map(|o| to_uuid(o.ulid())),
+            &granted,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(db)?;
         let mut by_name = BTreeMap::new();
         for row in rows {
             let kind: ModelGroupKind = row.kind.parse().map_err(|_| corrupt("kind"))?;
-            by_name.entry(row.name).or_insert(kind);
+            by_name.entry(row.name).or_insert((kind, row.own));
         }
-        Ok(by_name.into_iter().collect())
+        Ok(by_name
+            .into_iter()
+            .map(|(name, (kind, own))| UsableGroup { name, kind, own })
+            .collect())
     }
 
     async fn create(

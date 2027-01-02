@@ -16,7 +16,7 @@ use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::jobs::LeaderLease;
 use litellm_ports::router_profiles::{
     CreatedProfile, ProfileDraft, ProfileRow, ProfileVisibility, RouterProfileAdminRepo,
-    RouterProfileStoreError,
+    RouterProfileStoreError, UsableGroup,
 };
 use litellm_ports::shadow_evals::{
     ActiveLeg, LegFunnel, NewAttempt, ShadowEvalRunRepo, ShadowEvalStoreError, Target, TargetKind,
@@ -100,7 +100,7 @@ pub(super) fn profile_row(
 #[derive(Default)]
 struct ProfilesState {
     rows: Vec<ProfileRow>,
-    groups: Vec<(String, ModelGroupKind)>,
+    groups: Vec<UsableGroup>,
     failures: BTreeMap<&'static str, RouterProfileStoreError>,
     mismatch: bool,
     list_calls: u32,
@@ -126,7 +126,11 @@ impl Profiles {
     }
 
     pub(super) fn usable(&self, name: &str, kind: ModelGroupKind) {
-        self.state().groups.push((name.to_owned(), kind));
+        self.state().groups.push(UsableGroup {
+            name: name.to_owned(),
+            kind,
+            own: true,
+        });
     }
 
     /// Every create answers that the idempotency key belongs to another request.
@@ -190,7 +194,7 @@ impl RouterProfileAdminRepo for Profiles {
     async fn usable_groups(
         &self,
         _: Option<OrgId>,
-    ) -> Result<Vec<(String, ModelGroupKind)>, RouterProfileStoreError> {
+    ) -> Result<Vec<UsableGroup>, RouterProfileStoreError> {
         self.check("usable_groups")?;
         Ok(self.state().groups.clone())
     }

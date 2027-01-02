@@ -951,6 +951,22 @@ async fn server_settings_are_written_by_an_update_and_the_default_group_must_be_
     .await;
     assert_eq!(status, StatusCode::OK, "{row}");
     assert_eq!(row["sampling_default_model_group"], Value::Null);
+    // And so does one that an access group gives it.
+    let given = model_group(&w, None, "given-sampler").await;
+    crate::infra_postgres::snapshot::grant_through_group(
+        &w.pool,
+        None,
+        &[litellm_domain::ids::ModelGroupId::new(given)],
+        litellm_ports::config::Grantee::Org(w.org_a),
+        w.admin.ulid(),
+    )
+    .await;
+    let (status, row) = put(
+        &row["version"],
+        with(json!({"sampling_default_model_group": given.to_string()})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{row}");
 
     // Settings belong to an update: a create that carries them is refused.
     let (status, _) = w

@@ -7,10 +7,12 @@ use litellm_domain::authz::Caller;
 use litellm_domain::ids::{ModelGroupId, OrgId};
 use litellm_domain::router::policy::RoutingPolicy;
 use litellm_infra_postgres::ids::to_uuid;
+use litellm_ports::config::Grantee;
 use serde_json::json;
 use ulid::Ulid;
 
 use super::model_rig::Rig;
+use crate::infra_postgres::snapshot::grant_through_group;
 
 fn chain(targets: &[ModelGroupId]) -> FallbackDraft {
     FallbackDraft {
@@ -133,6 +135,44 @@ async fn names_resolve_by_the_callers_org_rules() {
         .await
         .unwrap();
     assert_eq!(chains.generic, vec![global_backup.id]);
+}
+
+/// What an access group gives an organization, its requests can name: so can its fallback chains.
+#[tokio::test]
+async fn a_global_group_given_by_an_access_group_is_a_fallback_target() {
+    let rig = Rig::new("routing_access_group", false).await;
+    let owner = rig.group(&rig.admin_a, Some(rig.org_a), "owner").await;
+    let given = rig.group(&rig.root, None, "given").await;
+    let Caller::Session { user } = rig.root.subject.caller else {
+        panic!("the root actor is a session");
+    };
+    grant_through_group(
+        &rig.pool,
+        None,
+        &[given.id],
+        Grantee::Org(rig.org_a),
+        user.ulid(),
+    )
+    .await;
+    for (version, draft) in [(1, named(&["given"])), (2, chain(&[given.id]))] {
+        let (chains, _) = rig
+            .routing
+            .put_fallbacks(&rig.admin_a, owner.id, version, draft)
+            .await
+            .unwrap();
+        assert_eq!(chains.generic, vec![given.id]);
+    }
+    // It is given to that organization alone.
+    let other = rig.group(&rig.admin_b, Some(rig.org_b), "other").await;
+    assert_eq!(
+        validation_paths(
+            &rig.routing
+                .put_fallbacks(&rig.admin_b, other.id, 1, named(&["given"]))
+                .await
+                .unwrap_err()
+        ),
+        ["fallbacks"]
+    );
 }
 
 #[tokio::test]

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE model_groups SET aliases = '{global-alias}' WHERE name = 'global-model'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "abcd81122bcc7e16c733caee346161210d0134f0edf35395ec0a5dba5d6816fc"
+}

@@ -35,6 +35,7 @@ use litellm_infra_postgres::shadow_evals::PgShadowEvalAdminRepo;
 use litellm_infra_postgres::smart_insight::PgSmartInsightRepo;
 use litellm_infra_postgres::subscription_accounts::PgSubscriptionAdminRepo;
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
+use litellm_ports::config::Grantee;
 use litellm_ports::identity::ProviderRow;
 use litellm_ports::tenancy::{Actor, NewMembership, NewOrg, NewTeam};
 use serde_json::{Value, json};
@@ -44,6 +45,8 @@ use uuid::Uuid;
 
 use super::admin_identity::{AdminRig, Browser, code};
 use super::{Base, PASSWORD, body_json, body_json_or_null, header};
+use crate::infra_postgres::snapshot::grant_through_group;
+use crate::support::run_upgrade;
 
 /// The two route groups over `base`, for the rig that merges them.
 pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge) -> Router {
@@ -398,6 +401,26 @@ async fn a_profile_points_only_at_groups_its_owner_can_use() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
 
+    // So is one that an access group gives it.
+    let given = group(&rig, None, "global-given").await;
+    grant_through_group(
+        &rig.base.pool,
+        None,
+        &[ModelGroupId::new(given)],
+        Grantee::Org(org),
+        by.ulid(),
+    )
+    .await;
+    let (status, made) = post(
+        &rig,
+        &oa,
+        PROFILES,
+        "g7",
+        &semantic(Some(org), "given", "org-embed", "global-given"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+
     // A gateway-wide profile never points at an organization's private group.
     let (status, refused) = post(
         &rig,
@@ -576,6 +599,74 @@ async fn a_profile_named_like_a_model_of_its_owner_is_refused_and_leaves_nothing
     let body = semantic(Some(org), "of-the-platform", "embed", "default");
     let (status, made) = post(&rig, &oa, PROFILES, "n1", &body).await;
     assert_eq!(status, StatusCode::CREATED, "{made}");
+}
+
+/// A request that names a profile goes to the model group of the profile, before any global model of
+/// that name: a target of the profile's own name is the profile itself.
+#[tokio::test]
+async fn a_profile_does_not_send_to_its_own_name() {
+    let rig = AdminRig::new("rp_router_itself").await;
+    let (_, by) = platform(&rig).await;
+    let oa = org_admin(&rig).await;
+    let org = rig.base.org;
+    group(&rig, Some(org), "embed").await;
+    let shared = group(&rig, None, "fast").await;
+    grant_to_org(&rig, shared, org, by).await;
+    let before = (profile_count(&rig).await, group_count(&rig).await);
+    let body = semantic(Some(org), "fast", "embed", "fast");
+    let (status, refused) = post(&rig, &oa, PROFILES, "i1", &body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(
+        field_reasons(&refused).contains(&"nested_router"),
+        "{refused}"
+    );
+    assert_eq!((profile_count(&rig).await, group_count(&rig).await), before);
+    // Under another name it sends to that model.
+    let body = semantic(Some(org), "auto", "embed", "fast");
+    let (status, made) = post(&rig, &oa, PROFILES, "i1", &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+}
+
+/// The upgrade gives a profile the model group a request names it by, unless requests of the name
+/// already go to another model: one of the same owner, or a global one the group would stand before.
+#[tokio::test]
+async fn the_upgrade_takes_no_name_that_reaches_another_model() {
+    let rig = AdminRig::new("rp_router_upgrade").await;
+    platform(&rig).await;
+    let org = rig.base.org;
+    group(&rig, Some(org), "own-model").await;
+    group(&rig, None, "global-model").await;
+    sqlx::query!("UPDATE model_groups SET aliases = '{global-alias}' WHERE name = 'global-model'")
+        .execute(&rig.base.pool)
+        .await
+        .unwrap();
+    for name in ["own-model", "global-model", "global-alias", "org-router"] {
+        stored_profile(&rig, Some(org), name, "complexity").await;
+    }
+    for name in ["global-model", "global-router"] {
+        stored_profile(&rig, None, name, "complexity").await;
+    }
+    for run in ["first", "second"] {
+        run_upgrade(&rig.base.pool, "2027-01-02-router-groups.sql").await;
+        let made = sqlx::query!(
+            "SELECT owner_org, name FROM model_groups WHERE kind = 'smart_router' ORDER BY name"
+        )
+        .fetch_all(&rig.base.pool)
+        .await
+        .unwrap();
+        let made: Vec<_> = made
+            .iter()
+            .map(|g| (g.owner_org, g.name.as_str()))
+            .collect();
+        assert_eq!(
+            made,
+            [
+                (None, "global-router"),
+                (Some(to_uuid(org.ulid())), "org-router")
+            ],
+            "{run} run"
+        );
+    }
 }
 
 /// The group of a profile is edited like any other model group; only its profile makes one.

@@ -39,6 +39,7 @@ use crate::mcp_catalog::put_price_row;
 use crate::memories::reach_params;
 use crate::pools::PgPools;
 use crate::revision;
+use crate::snapshot::granted_to_org;
 use crate::tenancy::{Audited, write_audit_details};
 
 #[derive(Debug, Clone)]
@@ -334,20 +335,23 @@ impl McpServerRepo for PgMcpServerRepo {
         if let Some(group) = default_group {
             // The group must be one the server's owner can use: its own, a global one for a global
             // server, or a global one granted to the owner organization.
+            let owner = owner_of(&mut tx, id)
+                .await?
+                .ok_or(ServerRepoError::NotFound)?;
+            let granted = match owner {
+                Some(org) => granted_to_org(&mut tx, org).await.map_err(db)?,
+                None => Vec::new(),
+            };
             let usable = sqlx::query_scalar!(
                 r#"SELECT EXISTS (
-                       SELECT 1 FROM model_groups g, mcp_servers s
-                        WHERE s.id = $1 AND s.deleted_at IS NULL AND g.id = $2
-                          AND g.deleted_at IS NULL
-                          AND (g.owner_org = s.owner_org
-                               OR (g.owner_org IS NULL
-                                   AND (s.owner_org IS NULL
-                                        OR EXISTS (SELECT 1 FROM grants gr
-                                                    WHERE gr.model_group_id = g.id
-                                                      AND gr.org_id = s.owner_org))))
+                       SELECT 1 FROM model_groups g
+                        WHERE g.id = $1 AND g.deleted_at IS NULL
+                          AND (g.owner_org IS NOT DISTINCT FROM $2
+                               OR (g.owner_org IS NULL AND g.id = ANY($3)))
                    ) AS "usable!""#,
-                to_uuid(id.ulid()),
-                group
+                group,
+                owner.map(|org| to_uuid(org.ulid())),
+                &granted
             )
             .fetch_one(&mut *tx)
             .await

@@ -61,6 +61,15 @@ pub struct CreatedProfile {
     pub group: Option<ModelGroupId>,
 }
 
+/// A model group a profile may point at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsableGroup {
+    pub name: String,
+    pub kind: ModelGroupKind,
+    /// Whether the owner of the profile owns the group too, and is not granted it.
+    pub own: bool,
+}
+
 /// Which profiles a read may return: every one, or only those of these organizations (a
 /// gateway-wide profile is then out of reach).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,13 +96,13 @@ pub trait RouterProfileAdminRepo: Send + Sync {
         limit: u32,
     ) -> impl Future<Output = Result<Vec<ProfileRow>, RouterProfileStoreError>> + Send;
 
-    /// The model groups a profile of `owner` may point at, by name: the owner's own groups and,
-    /// for an organization, the gateway-wide groups granted to the whole organization. A
-    /// gateway-wide profile sees the gateway-wide groups only.
+    /// The model groups a profile of `owner` may point at, one for each name: the owner's own
+    /// groups and, for an organization, the gateway-wide groups granted to the whole organization
+    /// whose name none of its own has. A gateway-wide profile sees the gateway-wide groups only.
     fn usable_groups(
         &self,
         owner: Option<OrgId>,
-    ) -> impl Future<Output = Result<Vec<(String, ModelGroupKind)>, RouterProfileStoreError>> + Send;
+    ) -> impl Future<Output = Result<Vec<UsableGroup>, RouterProfileStoreError>> + Send;
 
     /// Creates the profile and `group`, the smart router group that points at it, under the
     /// caller's idempotency key: the claim, both rows with their audit rows and the completed

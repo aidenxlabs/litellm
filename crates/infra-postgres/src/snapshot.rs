@@ -580,6 +580,20 @@ fn grantee(
     }
 }
 
+/// The model groups granted to the whole organization `org`, by itself or through an access group.
+pub(crate) async fn granted_to_org(
+    conn: &mut PgConnection,
+    org: OrgId,
+) -> Result<Vec<Uuid>, SnapshotError> {
+    Ok(fetch_grants(conn, &[to_uuid(org.ulid())])
+        .await?
+        .into_values()
+        .flatten()
+        .filter(|grant| grant.grantee == Grantee::Org(org))
+        .map(|grant| to_uuid(grant.model_group_id.ulid()))
+        .collect())
+}
+
 /// Grants keyed by the organization the grantee belongs to (§6.3). Grants of deleted model
 /// groups, teams or projects are not effective and are left out. A grant of an access group is one
 /// grant of each model group it holds and gives: a global group gives its model groups, an

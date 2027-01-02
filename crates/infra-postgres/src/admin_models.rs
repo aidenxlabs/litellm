@@ -29,7 +29,7 @@ use uuid::Uuid;
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::pools::PgPools;
 use crate::revision::bump;
-use crate::snapshot::{DeploymentRecord, deployment_row};
+use crate::snapshot::{DeploymentRecord, deployment_row, fetch_grants};
 use crate::tenancy::{Audited, write_audit_details};
 
 /// Model, deployment and credential metadata through the admin pool.
@@ -378,20 +378,13 @@ impl ModelAdminRepo for PgModelAdminRepo {
     }
 
     async fn granted_to(&self, group: ModelGroupId, org: OrgId) -> Result<bool, ModelRepoError> {
-        sqlx::query_scalar!(
-            r#"SELECT EXISTS (
-                 SELECT 1 FROM grants g
-                   LEFT JOIN teams t ON t.id = g.team_id
-                   LEFT JOIN projects p ON p.id = g.project_id
-                   LEFT JOIN teams pt ON pt.id = p.team_id
-                  WHERE g.model_group_id = $1
-                    AND (g.org_id = $2 OR t.org_id = $2 OR pt.org_id = $2)) AS "granted!""#,
-            to_uuid(group.ulid()),
-            to_uuid(org.ulid())
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(db)
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        Ok(fetch_grants(&mut conn, &[to_uuid(org.ulid())])
+            .await
+            .map_err(db)?
+            .into_values()
+            .flatten()
+            .any(|grant| grant.model_group_id == group))
     }
 
     async fn insert_group(

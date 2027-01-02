@@ -36,7 +36,7 @@ use ulid::Ulid;
 
 use super::bounded;
 use super::event_log::{t0, u, usage_event};
-use crate::support::capture_logs;
+use crate::support::{capture_logs, run_upgrade};
 
 struct Harness {
     _db: TestDb,
@@ -614,23 +614,6 @@ async fn a_scheduled_export_is_never_claimed_for_delivery() {
     .await;
 }
 
-/// Runs `scripts/upgrades/2027-01-02-finops-exports.sql` as `psql` does, without its one
-/// `psql` setting.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the script under test is read from its file"
-)]
-async fn run_exports_upgrade(pool: &PgPool) {
-    let path =
-        litellm_test_suite::workspace_root().join("scripts/upgrades/2027-01-02-finops-exports.sql");
-    let script = std::fs::read_to_string(path).unwrap();
-    let statements = script.replacen("\\set ON_ERROR_STOP on\n", "", 1);
-    sqlx::raw_sql(sqlx::AssertSqlSafe(statements))
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
 async fn stop_for(pool: &PgPool, id: IntegrationId, state: &str, error: &str) {
     sqlx::query!(
         "UPDATE integration_cursors SET state = $2, last_error = $3, consecutive_failures = 1
@@ -668,7 +651,7 @@ async fn the_upgrade_restores_only_the_exports_stopped_for_the_missing_driver() 
         stop_for(&h.pool, stalled.id, "stalled", NO_DRIVER).await;
 
         for run in ["first", "second"] {
-            run_exports_upgrade(&h.pool).await;
+            run_upgrade(&h.pool, "2027-01-02-finops-exports.sql").await;
             for (id, export) in &stopped {
                 let row = h.cursor(*id).await;
                 let want = if *export {

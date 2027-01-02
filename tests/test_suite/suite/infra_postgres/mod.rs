@@ -39,7 +39,7 @@ mod schema_init;
 mod schema_p8;
 mod scim;
 mod shadow_eval_runs;
-mod snapshot;
+pub(crate) mod snapshot;
 mod snapshot_p3;
 mod spend_alerts;
 mod spend_replica;

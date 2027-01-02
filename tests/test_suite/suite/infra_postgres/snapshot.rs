@@ -544,7 +544,7 @@ async fn insert_grant(
 }
 
 /// An access group holding `models`, granted to `grantee`.
-async fn grant_through_group(
+pub(crate) async fn grant_through_group(
     pool: &PgPool,
     owner: Option<OrgId>,
     models: &[ModelGroupId],

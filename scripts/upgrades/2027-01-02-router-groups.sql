@@ -34,8 +34,10 @@ CREATE FUNCTION pg_temp.shown(id uuid) RETURNS text LANGUAGE sql IMMUTABLE AS $$
 $$;
 
 -- 3. The group has the name and the owner of its profile, as a profile made now gets it, with its audit
---    row and a new configuration revision of its owner. A name that another group of the owner answers
---    to, by an alias too, stays with that group; a name with `*` is a pattern and names no router.
+--    row and a new configuration revision of its owner. A name that another group of the owner or a
+--    group of the platform answers to, by an alias too, stays with that group: the group of an
+--    organization would take the requests that reach the platform's today. A name with `*` is a
+--    pattern and names no router.
 WITH made AS (
   INSERT INTO model_groups (id, owner_org, name, kind, router_profile_id)
   SELECT gen_random_uuid(), p.owner_org, p.name, 'smart_router', p.id
@@ -43,7 +45,8 @@ WITH made AS (
    WHERE p.deleted_at IS NULL AND strpos(p.name, '*') = 0
      AND NOT EXISTS (SELECT 1 FROM model_groups g WHERE g.router_profile_id = p.id AND g.deleted_at IS NULL)
      AND NOT EXISTS (SELECT 1 FROM model_groups g
-                      WHERE g.deleted_at IS NULL AND g.owner_org IS NOT DISTINCT FROM p.owner_org
+                      WHERE g.deleted_at IS NULL
+                        AND (g.owner_org IS NULL OR g.owner_org = p.owner_org)
                         AND (g.name = p.name OR p.name = ANY (g.aliases)))
   RETURNING id, owner_org, name
 ), audited AS (
@@ -59,8 +62,15 @@ SELECT m.name AS made, o.name AS organization
   FROM made m LEFT JOIN organizations o ON o.id = m.owner_org
  ORDER BY o.name NULLS FIRST, m.name;
 
--- 4. What is left: rename the profile or the other group, then run this again.
-SELECT p.name AS still_without_a_group, o.name AS organization
+-- 4. What is left, and what has the name: rename the profile or the other group, then run this again.
+SELECT p.name AS still_without_a_group, o.name AS organization,
+       CASE WHEN strpos(p.name, '*') > 0 THEN 'the name is a pattern'
+            WHEN EXISTS (SELECT 1 FROM model_groups g
+                          WHERE g.deleted_at IS NULL AND g.owner_org IS NOT DISTINCT FROM p.owner_org
+                            AND (g.name = p.name OR p.name = ANY (g.aliases)))
+            THEN 'another model group of its owner has the name'
+            ELSE 'a model group of the platform has the name'
+       END AS because
   FROM router_profiles p LEFT JOIN organizations o ON o.id = p.owner_org
  WHERE p.deleted_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM model_groups g WHERE g.router_profile_id = p.id AND g.deleted_at IS NULL)

@@ -151,6 +151,29 @@ pub fn catalog_without(model: &str) -> Vec<u8> {
     serde_json::to_vec(&entries).unwrap()
 }
 
+/// Runs `scripts/upgrades/{script}` as `psql` does, in a session of its own and without its one
+/// `psql` setting.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the script under test is read from its file"
+)]
+pub async fn run_upgrade(pool: &sqlx::PgPool, script: &str) {
+    use sqlx::Connection;
+    let path = litellm_test_suite::workspace_root()
+        .join("scripts/upgrades")
+        .join(script);
+    let statements =
+        std::fs::read_to_string(path)
+            .unwrap()
+            .replacen("\\set ON_ERROR_STOP on\n", "", 1);
+    let mut session = pool.acquire().await.unwrap().detach();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(statements))
+        .execute(&mut session)
+        .await
+        .unwrap();
+    session.close().await.unwrap();
+}
+
 /// Moves an instance's `last_seen_at` to `ago` before the database's `now()` (`register` and
 /// `beat` always write `now()`).
 pub async fn backdate_heartbeat(

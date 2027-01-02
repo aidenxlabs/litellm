@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT mg.name, mg.kind, (mg.owner_org IS NOT DISTINCT FROM $1) AS \"own!\"\n               FROM model_groups mg\n               WHERE mg.deleted_at IS NULL\n                 AND (mg.owner_org IS NOT DISTINCT FROM $1\n                      OR (mg.owner_org IS NULL AND mg.id = ANY($2)))\n               ORDER BY (mg.owner_org IS NULL), mg.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "model_groups",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "model_groups",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "own!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "6248e8f8c29fe9affa29b02de92e58bacc1905f139684883ead32c8c70dd44e9"
+}
