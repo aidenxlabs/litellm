@@ -598,6 +598,14 @@ pub struct CreatedPrompt {
     pub replayed: bool,
 }
 
+/// A grant of a global prompt: who holds it, and the organization the holder is or is part of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptGrant {
+    pub id: GrantId,
+    pub grantee: Grantee,
+    pub org: OrgId,
+}
+
 /// A patch of one version: what its content hash was before and after, as the audit records them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatchedVersion {
@@ -615,6 +623,8 @@ pub enum PromptRepoError {
     VersionConflict,
     #[error("the prompt is managed by the seed import")]
     SeedManaged,
+    #[error("the prompt is already granted to this grantee")]
+    AlreadyGranted,
     #[error("the idempotency key was used with a different request")]
     IdempotencyMismatch,
     #[error("database error: {0}")]
@@ -731,6 +741,30 @@ pub trait PromptRepo: Send + Sync {
         environment: Option<&str>,
         version: Option<u32>,
     ) -> impl Future<Output = Result<Option<(Prompt, PromptVersion)>, PromptRepoError>> + Send;
+
+    /// Grants the prompt to a live grantee and bumps the revision of the grantee's organization.
+    /// With `idem` a retry of the same request answers the first grant id and writes nothing.
+    fn grant(
+        &self,
+        audit: &AuditEntry,
+        id: GrantId,
+        prompt: litellm_domain::ids::PromptId,
+        grantee: Grantee,
+        created_by: UserId,
+        idem: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<Output = Result<GrantId, PromptRepoError>> + Send;
+
+    fn revoke_grant(
+        &self,
+        audit: &AuditEntry,
+        prompt: litellm_domain::ids::PromptId,
+        id: GrantId,
+    ) -> impl Future<Output = Result<(), PromptRepoError>> + Send;
+
+    fn grants(
+        &self,
+        prompt: litellm_domain::ids::PromptId,
+    ) -> impl Future<Output = Result<Vec<PromptGrant>, PromptRepoError>> + Send;
 }
 
 /// The prompts a team is bound to and the organization it belongs to.
@@ -824,6 +858,14 @@ pub struct NewSourcedPrompt {
     pub tracked_refs: Vec<String>,
 }
 
+/// What a create of a sourced prompt did: stored a new one, or answered a retry with what the key
+/// made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedSourcedPrompt {
+    pub prompt: Prompt,
+    pub replayed: bool,
+}
+
 /// What recording a fetched version did: stored a new one, or found the latest version of the ref
 /// already holding the same content.
 #[derive(Debug, Clone, PartialEq)]
@@ -833,13 +875,16 @@ pub enum SourcedWrite {
 }
 
 pub trait PromptSourceRepo: Send + Sync {
-    /// Stores a prompt with no version yet; its versions come from the source.
+    /// Stores a prompt with no version yet; its versions come from the source. With
+    /// `idempotency` the claim, the row and the completed record are one transaction: a retry of
+    /// the same request reads the first prompt again and writes nothing.
     fn create_sourced(
         &self,
         audit: &AuditEntry,
         id: litellm_domain::ids::PromptId,
         new: &NewSourcedPrompt,
-    ) -> impl Future<Output = Result<Prompt, PromptRepoError>> + Send;
+        idempotency: Option<&crate::idempotency::IdempotencyKey>,
+    ) -> impl Future<Output = Result<CreatedSourcedPrompt, PromptRepoError>> + Send;
 
     fn sourced(
         &self,

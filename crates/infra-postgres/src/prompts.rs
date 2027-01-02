@@ -2,31 +2,34 @@
 //! revision of the prompt's scope and records its audit entry with the outbox event in the same
 //! transaction. An audit entry names content hashes and never the template text.
 
+use std::collections::BTreeSet;
+
 use litellm_domain::ids::{
-    CredentialId, OrgId, ProjectId, PromptId, PromptVersionId, TeamId, UserId,
+    CredentialId, GrantId, OrgId, ProjectId, PromptId, PromptVersionId, TeamId, UserId,
 };
 use litellm_domain::platform::prompt::allowance::names_hash;
 use litellm_domain::platform::prompt::select::{VersionKey, pick};
 use litellm_domain::platform::prompt::template::{PromptTemplate, SourceKind, VersionOrigin};
-use litellm_ports::config::ConfigScope;
+use litellm_ports::config::{ConfigScope, Grantee};
 use litellm_ports::idempotency::IdempotencyKey;
 use litellm_ports::jobs::{JobError, LeaderLease};
 use litellm_ports::platform::{
-    AgentScope, CreatedPrompt, NewPrompt, NewSourcedPrompt, NewVersion, PatchedVersion, Prompt,
-    PromptBindingRepo, PromptRepo, PromptRepoError, PromptSourceRepo, PromptSyncRepo,
-    PromptSyncRun, PromptSyncStanding, PromptSyncState, PromptVersion, SourcedPlacement,
-    SourcedPrompt, SourcedWrite, TeamBinding,
+    AgentScope, CreatedPrompt, CreatedSourcedPrompt, NewPrompt, NewSourcedPrompt, NewVersion,
+    PatchedVersion, Prompt, PromptBindingRepo, PromptGrant, PromptRepo, PromptRepoError,
+    PromptSourceRepo, PromptSyncRepo, PromptSyncRun, PromptSyncStanding, PromptSyncState,
+    PromptVersion, SourcedPlacement, SourcedPrompt, SourcedWrite, TeamBinding,
 };
 use litellm_ports::tenancy::AuditEntry;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::jobs::fence;
 use crate::pools::PgPools;
 use crate::revision::bump;
-use crate::tenancy::{Audited, write_audit_details};
+use crate::tenancy::{Audited, grantee_columns, lock_live_grantee, write_audit_details};
 
 const NAME_INDEX: &str = "prompts_owner_name_live";
 const SEED: &str = "seed";
@@ -90,6 +93,18 @@ fn write_error(error: sqlx::Error) -> PromptRepoError {
     });
     if duplicate {
         PromptRepoError::DuplicateName
+    } else {
+        db(error)
+    }
+}
+
+/// The one uniqueness of `grants` is a resource and who it is granted to.
+fn grant_error(error: sqlx::Error) -> PromptRepoError {
+    let held = error
+        .as_database_error()
+        .is_some_and(|d| d.code().as_deref() == Some("23505"));
+    if held {
+        PromptRepoError::AlreadyGranted
     } else {
         db(error)
     }
@@ -282,6 +297,19 @@ async fn lock(
     Ok(Locked {
         owner: row.owner_org.map(|org| OrgId::new(from_uuid(org))),
     })
+}
+
+/// Keeps the live prompt from being deleted until the transaction ends.
+async fn hold(conn: &mut PgConnection, id: PromptId) -> Result<(), PromptRepoError> {
+    sqlx::query_scalar!(
+        "SELECT id FROM prompts WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
+        to_uuid(id.ulid())
+    )
+    .fetch_optional(conn)
+    .await
+    .map_err(db)?
+    .map(|_| ())
+    .ok_or(PromptRepoError::NotFound)
 }
 
 async fn touch(conn: &mut PgConnection, id: PromptId) -> Result<(), PromptRepoError> {
@@ -507,13 +535,19 @@ impl PromptRepo for PgPromptRepo {
     ) -> Result<(), PromptRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let locked = lock(&mut tx, prompt, None).await?;
-        sqlx::query!(
-            "DELETE FROM grants WHERE prompt_id = $1",
+        let grantee_orgs: BTreeSet<OrgId> = sqlx::query_scalar!(
+            r#"DELETE FROM grants WHERE prompt_id = $1
+               RETURNING COALESCE(org_id, (SELECT t.org_id FROM teams t WHERE t.id = team_id),
+                                  (SELECT p.org_id FROM projects p WHERE p.id = project_id))
+                         AS "org!""#,
             to_uuid(prompt.ulid())
         )
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
-        .map_err(db)?;
+        .map_err(db)?
+        .into_iter()
+        .map(|org| OrgId::new(from_uuid(org)))
+        .collect();
         sqlx::query!(
             "UPDATE prompts SET deleted_at = now(), updated_at = now(), version = version + 1
               WHERE id = $1",
@@ -522,6 +556,9 @@ impl PromptRepo for PgPromptRepo {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        for org in grantee_orgs {
+            bump_scope(&mut tx, Some(org)).await?;
+        }
         bump_scope(&mut tx, locked.owner).await?;
         audit(
             &mut tx,
@@ -696,6 +733,127 @@ impl PromptRepo for PgPromptRepo {
             .find(|row| row.environment == chosen.environment && row.version_no == chosen.version)
             .map(|row| (prompt, row)))
     }
+
+    async fn grant(
+        &self,
+        entry: &AuditEntry,
+        id: GrantId,
+        prompt: PromptId,
+        grantee: Grantee,
+        created_by: UserId,
+        idem: Option<&IdempotencyKey>,
+    ) -> Result<GrantId, PromptRepoError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        match claim_create(&mut tx, idem).await.map_err(db)? {
+            CreateSlot::Fresh => {}
+            CreateSlot::Mismatch => return Err(PromptRepoError::IdempotencyMismatch),
+            CreateSlot::Replay(stored) => {
+                return stored
+                    .parse::<GrantId>()
+                    .map_err(|_| db("unreadable idempotent grant id"));
+            }
+        }
+        let live = lock_live_grantee(&mut tx, grantee).await.map_err(db)?;
+        hold(&mut tx, prompt).await?;
+        if !live {
+            return Err(PromptRepoError::NotFound);
+        }
+        let org = insert_grant(&mut tx, id, prompt, grantee, created_by).await?;
+        bump_scope(&mut tx, Some(org)).await?;
+        let details = json!({"grant": id.to_string()});
+        audit(&mut tx, entry, "prompt.grant", prompt, None, &details).await?;
+        finish_create(&mut tx, idem, &id.to_string())
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(id)
+    }
+
+    async fn revoke_grant(
+        &self,
+        entry: &AuditEntry,
+        prompt: PromptId,
+        id: GrantId,
+    ) -> Result<(), PromptRepoError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold(&mut tx, prompt).await?;
+        let org = sqlx::query_scalar!(
+            r#"DELETE FROM grants WHERE id = $1 AND prompt_id = $2
+               RETURNING COALESCE(org_id, (SELECT t.org_id FROM teams t WHERE t.id = team_id),
+                                  (SELECT p.org_id FROM projects p WHERE p.id = project_id))
+                         AS "org!""#,
+            to_uuid(id.ulid()),
+            to_uuid(prompt.ulid())
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .ok_or(PromptRepoError::NotFound)?;
+        bump_scope(&mut tx, Some(OrgId::new(from_uuid(org)))).await?;
+        let details = json!({"grant": id.to_string()});
+        audit(&mut tx, entry, "prompt.grant_revoke", prompt, None, &details).await?;
+        tx.commit().await.map_err(db)
+    }
+
+    async fn grants(&self, prompt: PromptId) -> Result<Vec<PromptGrant>, PromptRepoError> {
+        let rows = sqlx::query!(
+            r#"SELECT g.id, g.org_id, g.team_id, g.project_id,
+                      COALESCE(g.org_id, t.org_id, p.org_id) AS "grantee_org!"
+                 FROM grants g
+                 LEFT JOIN teams t ON t.id = g.team_id
+                 LEFT JOIN projects p ON p.id = g.project_id
+                WHERE g.prompt_id = $1 ORDER BY g.id"#,
+            to_uuid(prompt.ulid())
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|row| {
+                let grantee = match (row.org_id, row.team_id, row.project_id) {
+                    (Some(org), _, _) => Grantee::Org(OrgId::new(from_uuid(org))),
+                    (None, Some(team), _) => Grantee::Team(TeamId::new(from_uuid(team))),
+                    (None, None, Some(project)) => {
+                        Grantee::Project(ProjectId::new(from_uuid(project)))
+                    }
+                    (None, None, None) => return Err(db("a grant has no grantee")),
+                };
+                Ok(PromptGrant {
+                    id: GrantId::new(from_uuid(row.id)),
+                    grantee,
+                    org: OrgId::new(from_uuid(row.grantee_org)),
+                })
+            })
+            .collect()
+    }
+}
+
+/// Stores the grant and returns the organization the grantee is or is part of.
+async fn insert_grant(
+    conn: &mut PgConnection,
+    id: GrantId,
+    prompt: PromptId,
+    grantee: Grantee,
+    created_by: UserId,
+) -> Result<OrgId, PromptRepoError> {
+    let (org, team, project) = grantee_columns(grantee);
+    let grantee_org = sqlx::query_scalar!(
+        r#"INSERT INTO grants (id, prompt_id, org_id, team_id, project_id, created_by_user_id)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING COALESCE(org_id, (SELECT t.org_id FROM teams t WHERE t.id = team_id),
+                              (SELECT p.org_id FROM projects p WHERE p.id = project_id))
+                     AS "org!""#,
+        to_uuid(id.ulid()),
+        to_uuid(prompt.ulid()),
+        org,
+        team,
+        project,
+        to_uuid(created_by.ulid())
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(grant_error)?;
+    Ok(OrgId::new(from_uuid(grantee_org)))
 }
 
 impl PromptBindingRepo for PgPromptRepo {
@@ -807,14 +965,41 @@ impl SourcedRow {
     }
 }
 
+/// Claims `key` for a create of a sourced prompt, or reads again what an earlier create made under
+/// it.
+async fn replayed_source(
+    conn: &mut PgConnection,
+    key: Option<&IdempotencyKey>,
+) -> Result<Option<CreatedSourcedPrompt>, PromptRepoError> {
+    let stored = match claim_create(conn, key).await.map_err(db)? {
+        CreateSlot::Fresh => return Ok(None),
+        CreateSlot::Mismatch => return Err(PromptRepoError::IdempotencyMismatch),
+        CreateSlot::Replay(stored) => stored,
+    };
+    let id: PromptId = stored
+        .parse()
+        .map_err(|_| db("unreadable idempotent prompt id"))?;
+    let prompt = fetch_prompt(conn, id)
+        .await?
+        .ok_or(PromptRepoError::NotFound)?;
+    Ok(Some(CreatedSourcedPrompt {
+        prompt,
+        replayed: true,
+    }))
+}
+
 impl PromptSourceRepo for PgPromptRepo {
     async fn create_sourced(
         &self,
         entry: &AuditEntry,
         id: PromptId,
         new: &NewSourcedPrompt,
-    ) -> Result<Prompt, PromptRepoError> {
+        idempotency: Option<&IdempotencyKey>,
+    ) -> Result<CreatedSourcedPrompt, PromptRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        if let Some(replay) = replayed_source(&mut tx, idempotency).await? {
+            return Ok(replay);
+        }
         sqlx::query!(
             "INSERT INTO prompts (id, owner_org, name, source_kind, source_config, credential_id,
                                   tracked_refs, description)
@@ -841,11 +1026,17 @@ impl PromptSourceRepo for PgPromptRepo {
             &json!({"source_kind": new.source_kind.as_str(), "tracked_refs": new.tracked_refs.len()}),
         )
         .await?;
+        finish_create(&mut tx, idempotency, &id.to_string())
+            .await
+            .map_err(db)?;
         let prompt = fetch_prompt(&mut tx, id)
             .await?
             .ok_or(PromptRepoError::NotFound)?;
         tx.commit().await.map_err(db)?;
-        Ok(prompt)
+        Ok(CreatedSourcedPrompt {
+            prompt,
+            replayed: false,
+        })
     }
 
     async fn sourced(&self, id: PromptId) -> Result<Option<SourcedPrompt>, PromptRepoError> {

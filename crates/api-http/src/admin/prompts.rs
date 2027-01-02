@@ -1,20 +1,21 @@
-//! `/admin/v1/prompts` (design §8.23.1; plan Task 7): the prompt registry, its versions, the test
-//! render and the `.prompt` converter. A create answers `201`, `PUT` appends a version, `PATCH`
-//! rewrites one in place, and both carry `If-Match` with the prompt's version. Template text is
-//! shown to those who may read the prompt and is never written to a log or an audit entry.
+//! `/admin/v1/prompts` (design §8.23.1; plan Task 7): the prompt registry, its versions, the grants
+//! of the platform's prompts, the test render and the `.prompt` converter. A create answers `201`,
+//! `PUT` appends a version, `PATCH` rewrites one in place, and both carry `If-Match` with the
+//! prompt's version. Template text is shown to those who may read the prompt and is never written
+//! to a log or an audit entry.
 
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Path, Request, State};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use http::StatusCode;
 use litellm_app::prompts::{
     AllowedPrompts, CreatePrompt, CreateSourcedPrompt, IdempotencyRequest, Prompt, PromptError,
     PromptFlows, PromptSyncSource, PromptSyncStatusFlows, PromptVersion, TestPrompt, TestRequest,
 };
-use litellm_domain::ids::{CredentialId, OrgId, PromptId};
+use litellm_domain::ids::{CredentialId, GrantId, OrgId, PromptId};
 use litellm_domain::platform::prompt::template::{PromptTemplate, SourceKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +25,8 @@ use super::error::AdminError;
 use super::extract::{
     AdminAuthority, AdminCaller, Group, IdempotencyKey, IfMatch, Page, json_body,
 };
+use super::openapi::{GrantList, GrantView};
+use super::search_tools::{GrantBody, grantee_of, grantee_view};
 use super::{created, no_content, ok, path_id, shape};
 use crate::session::PublicEdge;
 
@@ -50,6 +53,14 @@ where
                 .delete(remove::<Au, S>),
         )
         .route("/admin/v1/prompts/{id}/versions", get(versions::<Au, S>))
+        .route(
+            "/admin/v1/prompts/{id}/grants",
+            get(grants::<Au, S>).post(grant::<Au, S>),
+        )
+        .route(
+            "/admin/v1/prompts/{id}/grants/{grant_id}",
+            delete(revoke::<Au, S>),
+        )
         .with_state(Group {
             auth,
             service,
@@ -162,17 +173,18 @@ impl From<PromptError> for AdminError {
                 "private_network_requires_platform_admin",
                 "an address in a private network needs the platform administrator",
             ),
-            PromptError::Duplicate => AdminError::new(
-                StatusCode::CONFLICT,
-                "duplicate",
-                "a prompt of this owner already uses the name",
-            ),
+            PromptError::Duplicate | PromptError::AlreadyGranted => {
+                AdminError::new(StatusCode::CONFLICT, "duplicate", &error.to_string())
+            }
             PromptError::VersionConflict => AdminError::version_conflict(),
             PromptError::SeedManaged => AdminError::new(
                 StatusCode::CONFLICT,
                 "seed_managed",
                 "the prompt is managed by the seed import",
             ),
+            PromptError::NotGlobal | PromptError::IdempotencyKeyInvalid => {
+                AdminError::bad_request(&error.to_string())
+            }
             PromptError::IdempotencyMismatch => AdminError::idempotency_mismatch(),
             PromptError::Render(_) | PromptError::InvalidVariables => AdminError::new(
                 StatusCode::BAD_REQUEST,
@@ -311,8 +323,12 @@ async fn create<Au: AdminAuthority, S: PromptFlows>(
             .parse()
             .map_err(|_| AdminError::bad_request("`source_kind` is not valid"))?,
     };
+    let key = idempotency.0.map(|key| IdempotencyRequest {
+        key,
+        request_sha256: digest,
+    });
     if !source_kind.is_authored() {
-        return create_sourced(&st, &caller, body, source_kind, idempotency).await;
+        return create_sourced(&st, &caller, body, source_kind, key).await;
     }
     if body.source_config.is_some() || body.credential_id.is_some() || !body.tracked_refs.is_empty()
     {
@@ -328,10 +344,6 @@ async fn create<Au: AdminAuthority, S: PromptFlows>(
         environment: body.environment,
         template: template_of(body.template, body.dotprompt)?,
     };
-    let key = idempotency.0.map(|key| IdempotencyRequest {
-        key,
-        request_sha256: digest,
-    });
     let outcome = st.service.create(&caller.actor, request, key).await?;
     let reply = shape(&PromptCreatedReply {
         prompt: prompt_view(&outcome.prompt),
@@ -351,13 +363,8 @@ async fn create_sourced<Au: AdminAuthority, S: PromptFlows>(
     caller: &AdminCaller,
     body: CreateBody,
     source_kind: SourceKind,
-    idempotency: IdempotencyKey,
+    idempotency: Option<IdempotencyRequest>,
 ) -> Result<Response, AdminError> {
-    if idempotency.0.is_some() {
-        return Err(AdminError::bad_request(
-            "`Idempotency-Key` is not supported for a prompt with an external source",
-        ));
-    }
     if body.template.is_some() || body.dotprompt.is_some() || body.environment.is_some() {
         return Err(AdminError::bad_request(
             "a prompt with an external source takes no template and no environment",
@@ -366,7 +373,7 @@ async fn create_sourced<Au: AdminAuthority, S: PromptFlows>(
     let config = body
         .source_config
         .ok_or_else(|| AdminError::bad_request("`source_config` is required"))?;
-    let prompt = st
+    let outcome = st
         .service
         .create_sourced(
             &caller.actor,
@@ -379,12 +386,18 @@ async fn create_sourced<Au: AdminAuthority, S: PromptFlows>(
                 credential: body.credential_id,
                 tracked_refs: body.tracked_refs,
             },
+            idempotency,
         )
         .await?;
-    Ok(created(&shape(&PromptCreatedReply {
-        prompt: prompt_view(&prompt),
+    let reply = shape(&PromptCreatedReply {
+        prompt: prompt_view(&outcome.prompt),
         version: None,
-    })))
+    });
+    if outcome.replayed {
+        Ok(ok(&reply))
+    } else {
+        Ok(created(&reply))
+    }
 }
 
 async fn read<Au: AdminAuthority, S: PromptFlows>(
@@ -491,6 +504,55 @@ async fn remove<Au: AdminAuthority, S: PromptFlows>(
     Ok(no_content())
 }
 
+async fn grants<Au: AdminAuthority, S: PromptFlows>(
+    State(st): State<Group<Au, S>>,
+    caller: AdminCaller,
+    Path(id): Path<String>,
+) -> Result<Response, AdminError> {
+    let id: PromptId = path_id(&id)?;
+    let grants = st.service.grants(&caller.actor, id).await?;
+    let items: Vec<GrantView> = grants
+        .iter()
+        .map(|grant| GrantView {
+            id: grant.id.to_string(),
+            grantee: grantee_view(grant.grantee),
+        })
+        .collect();
+    Ok(ok(&shape(&GrantList { items })))
+}
+
+async fn grant<Au: AdminAuthority, S: PromptFlows>(
+    State(st): State<Group<Au, S>>,
+    caller: AdminCaller,
+    Path(id): Path<String>,
+    idem: IdempotencyKey,
+    req: Request,
+) -> Result<Response, AdminError> {
+    let id: PromptId = path_id(&id)?;
+    let (parts, body) = req.into_parts();
+    let body: GrantBody = json_body(&parts.headers, body).await?;
+    let grantee = grantee_of(&body)?;
+    let grant = st
+        .service
+        .grant(&caller.actor, id, grantee, idem.0.as_deref())
+        .await?;
+    Ok(created(&shape(&GrantView {
+        id: grant.to_string(),
+        grantee: grantee_view(grantee),
+    })))
+}
+
+async fn revoke<Au: AdminAuthority, S: PromptFlows>(
+    State(st): State<Group<Au, S>>,
+    caller: AdminCaller,
+    Path((id, grant_id)): Path<(String, String)>,
+) -> Result<Response, AdminError> {
+    let id: PromptId = path_id(&id)?;
+    let grant_id: GrantId = path_id(&grant_id)?;
+    st.service.revoke_grant(&caller.actor, id, grant_id).await?;
+    Ok(no_content())
+}
+
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(as = PromptTestBody)]
@@ -542,12 +604,14 @@ pub(crate) struct ConvertBody {
 
 async fn convert<Au: AdminAuthority, S: PromptFlows>(
     State(st): State<Group<Au, S>>,
-    _caller: AdminCaller,
+    caller: AdminCaller,
     req: Request,
 ) -> Result<Response, AdminError> {
     let (parts, body) = req.into_parts();
     let body: ConvertBody = json_body(&parts.headers, body).await?;
-    let template = st.service.convert_dotprompt(&body.dotprompt)?;
+    let template = st
+        .service
+        .convert_dotprompt(&caller.actor, &body.dotprompt)?;
     Ok(ok(&shape(&PromptConvertReply {
         template: template.to_value(),
     })))

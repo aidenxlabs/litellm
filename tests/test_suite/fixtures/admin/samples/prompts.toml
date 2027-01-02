@@ -51,3 +51,36 @@ method = "DELETE"
 path = "/admin/v1/prompts/${prm_prompt}"
 status = 204
 audit_rows = 1
+
+# A prompt of the platform is granted to the fixture team and the grant is taken back.
+[[step]]
+method = "POST"
+path = "/admin/v1/prompts"
+caller = "platform"
+body = { name = "prm-shared", template = { content = "User: hi", metadata = { model = "m" } } }
+status = 201
+audit_rows = 1
+capture = { prm_shared = "prompt.id" }
+
+[[step]]
+method = "POST"
+path = "/admin/v1/prompts/${prm_shared}/grants"
+caller = "platform"
+body = { kind = "team", id = "${team}" }
+status = 201
+audit_rows = 1
+capture = { prm_grant = "id" }
+
+[[step]]
+method = "DELETE"
+path = "/admin/v1/prompts/${prm_shared}/grants/${prm_grant}"
+caller = "platform"
+status = 204
+audit_rows = 1
+
+[[step]]
+method = "DELETE"
+path = "/admin/v1/prompts/${prm_shared}"
+caller = "platform"
+status = 204
+audit_rows = 1

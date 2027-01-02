@@ -13,9 +13,11 @@ use litellm_app::UlidGen;
 use litellm_app::prompts::PromptService;
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{OrgId, TeamId, UserId};
+use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::prompts::PgPromptRepo;
 use litellm_infra_prompt_sources::{EngineLimits, MiniJinjaEngine};
+use litellm_ports::platform::FetchLimits;
 use litellm_ports::tenancy::Actor;
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_test_suite::tenant::{FixtureIds, TenantFixture};
@@ -25,7 +27,7 @@ use sqlx::PgPool;
 use ulid::Ulid;
 
 use super::{Base, Req, body_json, ctx, edge};
-use crate::app::prompts::peer::{Creds, SharedCreds};
+use crate::app::prompts::peer::{Creds, Mode, Peer, SharedCreds, test_sources};
 use crate::support::bounded;
 
 #[derive(Clone)]
@@ -529,12 +531,6 @@ async fn a_prompt_with_an_external_source_is_created_without_a_template() {
             let reply = Req::post("/admin/v1/prompts").json(&refused).send(&env.admin).await;
             assert_eq!(reply.status(), StatusCode::BAD_REQUEST, "{refused}");
         }
-        let keyed = Req::post("/admin/v1/prompts")
-            .header("idempotency-key", "k")
-            .json(&body(json!({"name": "g"})))
-            .send(&env.admin)
-            .await;
-        assert_eq!(keyed.status(), StatusCode::BAD_REQUEST);
         let inline_with_source = Req::post("/admin/v1/prompts")
             .json(&json!({"name": "h", "template": {"content": "x"}, "source_config": {"path": "a"}}))
             .send(&env.platform)
@@ -553,6 +549,288 @@ async fn a_prompt_with_an_external_source_is_created_without_a_template() {
         assert_eq!(stranger.status(), StatusCode::FORBIDDEN, "an org admin does not create global prompts");
         let listed = body_json(Req::get("/admin/v1/prompts").send(&env.platform).await).await;
         assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_external_source_create_with_an_idempotency_key_replays_the_first_prompt() {
+    bounded(async {
+        let env = env("prompt_http_sourced_key").await;
+        let create = |path: &str| {
+            Req::post("/admin/v1/prompts")
+                .header("idempotency-key", "k")
+                .json(&json!({
+                    "owner_org_id": OrgId::new(env.ids.org),
+                    "name": "remote",
+                    "source_kind": "gitlab",
+                    "source_config": {"project": "group/proj", "path": path},
+                    "tracked_refs": ["main"],
+                }))
+        };
+        let first = create("prompts/a.prompt").send(&env.admin).await;
+        assert_eq!(first.status(), StatusCode::CREATED);
+        let first = body_json(first).await;
+        let again = create("prompts/a.prompt").send(&env.admin).await;
+        assert_eq!(again.status(), StatusCode::OK);
+        let again = body_json(again).await;
+        assert_eq!(again["prompt"]["id"], first["prompt"]["id"]);
+        assert!(again["version"].is_null());
+
+        let other = create("prompts/b.prompt").send(&env.admin).await;
+        assert_eq!(other.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(code_of(other).await, "idempotency_mismatch");
+        let listed = body_json(Req::get("/admin/v1/prompts").send(&env.platform).await).await;
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_prompt_with_an_external_source_is_deleted_but_never_rewritten() {
+    bounded(async {
+        let env = env("prompt_http_sourced_delete").await;
+        let peer = Peer::start(Mode::Text(
+            "---\nmodel: m\n---\nUser: from the repository".to_owned(),
+        ))
+        .await;
+        let sources = test_sources(
+            &env.pools,
+            Arc::new(Creds::default()),
+            FetchLimits {
+                timeout: Duration::from_secs(5),
+                max_bytes: 65_536,
+            },
+        );
+        let created = Req::post("/admin/v1/prompts")
+            .json(&json!({
+                "name": "remote",
+                "source_kind": "gitlab",
+                "source_config": {
+                    "base_url": peer.base("/api/v4"),
+                    "project": "group/proj",
+                    "path": "prompts/a.prompt",
+                },
+                "tracked_refs": ["main"],
+            }))
+            .send(&env.platform)
+            .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let id = body_json(created).await["prompt"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let synced = sources.sync_once().await.unwrap();
+        assert_eq!((synced.fetched, synced.inserted, synced.failed), (1, 1, 0));
+
+        let uri = format!("/admin/v1/prompts/{id}");
+        for method in [Method::PUT, Method::PATCH] {
+            let refused = Req::new(method.clone(), &uri)
+                .header("if-match", "1")
+                .json(&json!({"template": {"content": "User: mine"}}))
+                .send(&env.platform)
+                .await;
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{method}");
+            assert_eq!(code_of(refused).await, "source_not_authored", "{method}");
+        }
+
+        let removed = Req::new(Method::DELETE, &uri).send(&env.platform).await;
+        assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+        let gone = Req::get(&uri).send(&env.platform).await;
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        let synced = sources.sync_once().await.unwrap();
+        assert_eq!(
+            (synced.fetched, synced.inserted, synced.failed),
+            (0, 0, 0),
+            "the sync does not bring a deleted prompt back"
+        );
+        env.close().await;
+    })
+    .await;
+}
+
+/// The configuration revision of the fixture organization, which every change of what its requests
+/// may use increases.
+async fn revision(env: &Env) -> i64 {
+    sqlx::query_scalar!(
+        "SELECT revision FROM config_revision WHERE org_id = $1",
+        to_uuid(env.ids.org)
+    )
+    .fetch_one(&env.pool)
+    .await
+    .unwrap()
+}
+
+/// Creates a prompt with `name` through `app` and returns its id.
+async fn inline_prompt(app: &axum::Router, name: &str, owner: Option<OrgId>) -> String {
+    let created = Req::post("/admin/v1/prompts")
+        .json(&json!({
+            "owner_org_id": owner,
+            "name": name,
+            "template": {"content": "User: hi"},
+        }))
+        .send(app)
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    body_json(created).await["prompt"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_prompt_of_the_platform_is_seen_where_it_is_granted_until_the_grant_is_taken_back() {
+    bounded(async {
+        let env = env("prompt_http_grants").await;
+        let org = OrgId::new(env.ids.org);
+        let id = inline_prompt(&env.platform, "shared", None).await;
+        let uri = format!("/admin/v1/prompts/{id}");
+        let grants = format!("{uri}/grants");
+        let hidden = Req::get(&uri).send(&env.admin).await;
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+
+        let before = revision(&env).await;
+        let give = || {
+            Req::post(&grants)
+                .header("idempotency-key", "give")
+                .json(&json!({"kind": "org", "id": org}))
+        };
+        let granted = give().send(&env.platform).await;
+        assert_eq!(granted.status(), StatusCode::CREATED);
+        let granted = body_json(granted).await;
+        assert_eq!(granted["grantee"], json!({"kind": "org", "id": org}));
+        let again = body_json(give().send(&env.platform).await).await;
+        assert_eq!(again["id"], granted["id"], "a retry answers the first grant");
+        assert!(revision(&env).await > before);
+
+        let seen = Req::get(&uri).send(&env.admin).await;
+        assert_eq!(seen.status(), StatusCode::OK);
+        let listed = body_json(Req::get("/admin/v1/prompts").send(&env.admin).await).await;
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        for reader in [&env.platform, &env.admin] {
+            let held = body_json(Req::get(&grants).send(reader).await).await;
+            assert_eq!(held["items"], json!([granted.clone()]));
+        }
+
+        let before = revision(&env).await;
+        let one = format!("{grants}/{}", granted["id"].as_str().unwrap());
+        let revoked = Req::new(Method::DELETE, &one).send(&env.platform).await;
+        assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+        assert!(revision(&env).await > before);
+        let hidden = Req::get(&uri).send(&env.admin).await;
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+        let twice = Req::new(Method::DELETE, &one).send(&env.platform).await;
+        assert_eq!(twice.status(), StatusCode::NOT_FOUND);
+
+        let actions = sqlx::query_scalar!(
+            "SELECT action FROM audit_log WHERE target_id = $1 AND action LIKE 'prompt.grant%' \
+             ORDER BY at",
+            id
+        )
+        .fetch_all(&env.pool)
+        .await
+        .unwrap();
+        assert_eq!(actions, ["prompt.grant", "prompt.grant_revoke"]);
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn deleting_a_granted_prompt_changes_the_revision_of_the_organization_that_held_it() {
+    bounded(async {
+        let env = env("prompt_http_grant_delete").await;
+        let id = inline_prompt(&env.platform, "shared", None).await;
+        let granted = Req::post(&format!("/admin/v1/prompts/{id}/grants"))
+            .json(&json!({"kind": "team", "id": TeamId::new(env.ids.team)}))
+            .send(&env.platform)
+            .await;
+        assert_eq!(granted.status(), StatusCode::CREATED);
+        let before = revision(&env).await;
+        let removed = Req::new(Method::DELETE, &format!("/admin/v1/prompts/{id}"))
+            .send(&env.platform)
+            .await;
+        assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+        assert!(revision(&env).await > before);
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_the_platform_grants_a_prompt_and_only_its_own() {
+    bounded(async {
+        let env = env("prompt_http_grant_refusals").await;
+        let org = OrgId::new(env.ids.org);
+        let team = json!({"kind": "team", "id": TeamId::new(env.ids.team)});
+        let shared = inline_prompt(&env.platform, "shared", None).await;
+        let grants = format!("/admin/v1/prompts/{shared}/grants");
+        let unseen = Req::post(&grants).json(&team).send(&env.admin).await;
+        assert_eq!(unseen.status(), StatusCode::NOT_FOUND);
+
+        let to_org = json!({"kind": "org", "id": org});
+        let granted = Req::post(&grants).json(&to_org).send(&env.platform).await;
+        assert_eq!(granted.status(), StatusCode::CREATED);
+        let granted = body_json(granted).await["id"].as_str().unwrap().to_owned();
+        let passed_on = Req::post(&grants).json(&team).send(&env.admin).await;
+        assert_eq!(passed_on.status(), StatusCode::FORBIDDEN);
+        let taken = Req::new(Method::DELETE, &format!("{grants}/{granted}"))
+            .send(&env.admin)
+            .await;
+        assert_eq!(taken.status(), StatusCode::FORBIDDEN);
+
+        let twice = Req::post(&grants).json(&to_org).send(&env.platform).await;
+        assert_eq!(twice.status(), StatusCode::CONFLICT);
+        assert_eq!(code_of(twice).await, "duplicate");
+        let nobody = Req::post(&grants)
+            .json(&json!({"kind": "org", "id": OrgId::new(Ulid::new())}))
+            .send(&env.platform)
+            .await;
+        assert_eq!(nobody.status(), StatusCode::NOT_FOUND);
+
+        let private = inline_prompt(&env.admin, "own", Some(org)).await;
+        let refused = Req::post(&format!("/admin/v1/prompts/{private}/grants"))
+            .json(&team)
+            .send(&env.platform)
+            .await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        let stored = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM grants WHERE prompt_id IS NOT NULL"#
+        )
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, 1);
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn converting_a_dotprompt_is_for_whoever_writes_prompts_somewhere() {
+    bounded(async {
+        let env = env("prompt_http_convert_writers").await;
+        let convert = || {
+            Req::post("/admin/v1/prompts/convert-dotprompt")
+                .json(&json!({"dotprompt": "---\nmodel: m\n---\nUser: hi"}))
+        };
+        let team = RoleScope::Team(TeamId::new(env.ids.team));
+        for (role, scope) in [
+            (Role::TeamAdmin, team),
+            (Role::Member, team),
+            (Role::Viewer, team),
+            (Role::PlatformViewer, RoleScope::Platform),
+        ] {
+            let reader = router(env.ids.user, RoleGrant { role, scope }, &env.pools);
+            let refused = convert().send(&reader).await;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{role:?}");
+            assert_eq!(code_of(refused).await, "forbidden", "{role:?}");
+        }
+        for writer in [&env.admin, &env.platform] {
+            assert_eq!(convert().send(writer).await.status(), StatusCode::OK);
+        }
         env.close().await;
     })
     .await;

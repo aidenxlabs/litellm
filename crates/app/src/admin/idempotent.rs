@@ -138,7 +138,7 @@ pub fn create_key(
     )
 }
 
-/// The digest fields of a grant's grantee, shared by every grant create (agents, sandbox
+/// The digest fields of a grant's grantee, shared by every grant create (agents, prompts, sandbox
 /// profiles, search tools) so that one grantee always digests the same.
 pub fn grantee_fields(grantee: Grantee) -> Value {
     match grantee {

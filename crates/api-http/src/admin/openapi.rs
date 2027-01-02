@@ -263,7 +263,8 @@ pub struct IdReply {
     pub id: String,
 }
 
-/// A grantee of an agent, a sandbox profile or a search tool: `kind` is `org`, `team` or `project`.
+/// A grantee of an agent, a prompt, a sandbox profile or a search tool: `kind` is `org`, `team` or
+/// `project`.
 #[derive(Serialize, ToSchema)]
 pub struct GranteeView {
     pub kind: String,
@@ -277,7 +278,7 @@ pub struct GrantView {
     pub grantee: GranteeView,
 }
 
-/// The grants of an agent, a sandbox profile or a search tool.
+/// The grants of an agent, a prompt, a sandbox profile or a search tool.
 #[derive(Serialize, ToSchema)]
 pub struct GrantList {
     pub items: Vec<GrantView>,
@@ -2572,6 +2573,33 @@ const TABLE_ROUTES: &[TableRoute] = &[
         Request::Schema("VersionBody"),
         Reply::Created("PromptVersionView"),
         headers(No, Required, false),
+    ),
+    (
+        "GET",
+        "/admin/v1/prompts/{id}/grants",
+        "prompts",
+        "grants",
+        Request::None,
+        Reply::Ok("GrantList"),
+        NO_HEADERS,
+    ),
+    (
+        "POST",
+        "/admin/v1/prompts/{id}/grants",
+        "prompts",
+        "grant",
+        Request::Schema("GrantBody"),
+        Reply::Created("GrantView"),
+        headers(Optional, No, false),
+    ),
+    (
+        "DELETE",
+        "/admin/v1/prompts/{id}/grants/{grant_id}",
+        "prompts",
+        "revoke",
+        Request::None,
+        Reply::NoContent,
+        NO_HEADERS,
     ),
     (
         "GET",

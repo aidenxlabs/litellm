@@ -269,14 +269,15 @@ async fn remove<Au: AdminAuthority, S: SearchToolFlows>(
     Ok(no_content())
 }
 
+/// The body of a grant of a search tool or a prompt.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GrantBody {
+pub(super) struct GrantBody {
     kind: String,
     id: String,
 }
 
-fn grantee_of(body: &GrantBody) -> Result<Grantee, AdminError> {
+pub(super) fn grantee_of(body: &GrantBody) -> Result<Grantee, AdminError> {
     let bad = || AdminError::bad_request("`id` is not valid");
     match body.kind.as_str() {
         "org" => body
@@ -298,7 +299,7 @@ fn grantee_of(body: &GrantBody) -> Result<Grantee, AdminError> {
     }
 }
 
-fn grantee_view(grantee: Grantee) -> GranteeView {
+pub(super) fn grantee_view(grantee: Grantee) -> GranteeView {
     let (kind, id) = match grantee {
         Grantee::Org(id) => ("org", id.to_string()),
         Grantee::Team(id) => ("team", id.to_string()),

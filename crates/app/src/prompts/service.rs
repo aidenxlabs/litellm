@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use litellm_domain::admin::{VisibleScope, visible_scope};
 use litellm_domain::authz::{
-    Action, AdminResource, Caller, Decision, Role, Subject, Target, authorize,
+    Action, AdminResource, Caller, Decision, Role, RoleScope, Subject, Target, authorize,
 };
 use litellm_domain::ids::{
-    CredentialId, EventId, OrgId, ProjectId, PromptId, PromptVersionId, TeamId, UserId,
+    CredentialId, EventId, GrantId, OrgId, ProjectId, PromptId, PromptVersionId, TeamId, UserId,
 };
 use litellm_domain::platform::prompt::dotprompt::{split_roles, variables_forge_roles};
 use litellm_domain::platform::prompt::merge::Params;
@@ -21,14 +21,17 @@ use litellm_domain::platform::prompt::template::{
     PromptTemplate, SourceKind, TemplateInvalid, valid_environment, valid_name,
 };
 use litellm_ports::clock::IdGen;
+use litellm_ports::config::Grantee;
 use litellm_ports::idempotency::{IdempotencyKey, principal_id as idempotency_principal};
 use litellm_ports::platform::{
-    AgentScope, CreatedPrompt, NewPrompt, NewSourcedPrompt, NewVersion, PatchedVersion, Prompt,
-    PromptRepo, PromptRepoError, PromptSourceRepo, PromptVersion, TemplateEngine, TemplateError,
+    AgentScope, CreatedPrompt, CreatedSourcedPrompt, NewPrompt, NewSourcedPrompt, NewVersion,
+    PatchedVersion, Prompt, PromptGrant, PromptRepo, PromptRepoError, PromptSourceRepo,
+    PromptVersion, TemplateEngine, TemplateError,
 };
 use litellm_ports::tenancy::{Actor, AuditEntry};
 use serde_json::{Value, json};
 
+use crate::admin::idempotent::{create_key, grantee_fields};
 use crate::admin::tenancy::audit_entry;
 use crate::agents::AgentCredentials;
 
@@ -62,8 +65,15 @@ pub enum PromptError {
     VersionConflict,
     #[error("the prompt is managed by the seed import")]
     SeedManaged,
+    #[error("only a prompt of the platform is granted")]
+    NotGlobal,
+    #[error("the prompt is already granted to this grantee")]
+    AlreadyGranted,
     #[error("the idempotency key was used with a different request")]
     IdempotencyMismatch,
+    /// The `Idempotency-Key` is empty or longer than 255 bytes (400).
+    #[error("Idempotency-Key must be 1 to 255 bytes")]
+    IdempotencyKeyInvalid,
     #[error("the template could not be rendered")]
     Render(TemplateError),
     #[error("a variable has the wrong type or a value starts a line with a role marker")]
@@ -92,6 +102,7 @@ impl From<PromptRepoError> for PromptError {
             PromptRepoError::DuplicateName => PromptError::Duplicate,
             PromptRepoError::VersionConflict => PromptError::VersionConflict,
             PromptRepoError::SeedManaged => PromptError::SeedManaged,
+            PromptRepoError::AlreadyGranted => PromptError::AlreadyGranted,
             PromptRepoError::IdempotencyMismatch => PromptError::IdempotencyMismatch,
             PromptRepoError::Db(detail) => {
                 tracing::error!(event = "prompt_store_failed", %detail);
@@ -187,6 +198,16 @@ fn allowed(actor: &Actor, action: Action, owner: Option<OrgId>) -> bool {
     )
 }
 
+/// Whether the actor writes the prompts of the platform or of any organization.
+fn writes_any(actor: &Actor) -> bool {
+    let write = Action::Write(AdminResource::Prompts);
+    allowed(actor, write, None)
+        || actor.subject.grants.iter().any(|grant| match grant.scope {
+            RoleScope::Org(org) => allowed(actor, write, Some(org)),
+            RoleScope::Platform | RoleScope::Team(_) | RoleScope::Project(_) => false,
+        })
+}
+
 /// Whether the actor may take `action` on a prompt of `scope.org` through its role in `scope.team`.
 fn allowed_in(actor: &Actor, action: Action, scope: &ReadScope) -> bool {
     let target = Target {
@@ -234,6 +255,17 @@ impl ReadScope {
             project: self.project,
         }
     }
+
+    /// Whether `grant` is one of this scope: an organization role sees every grant within its
+    /// organization, a team or a project role the ones that reach it.
+    fn sees(&self, grant: &PromptGrant) -> bool {
+        grant.org == self.org
+            && match grant.grantee {
+                Grantee::Org(_) => true,
+                Grantee::Team(team) => self.team.is_none_or(|own| own == team),
+                Grantee::Project(project) => self.team.is_none() || self.project == Some(project),
+            }
+    }
 }
 
 /// What a read of a prompt's versions shows: the templates, or only their metadata.
@@ -242,6 +274,15 @@ pub struct PromptVersions {
     pub rows: Vec<PromptVersion>,
     /// `false` for a viewer, who sees which versions exist but not their templates.
     pub content_visible: bool,
+}
+
+/// The record of a create the actor sent with an idempotency key.
+fn create_record(actor: &Actor, given: Option<IdempotencyRequest>) -> Option<IdempotencyKey> {
+    given.map(|request| IdempotencyKey {
+        principal_id: idempotency_principal(actor),
+        key: request.key,
+        request_sha256: request.request_sha256,
+    })
 }
 
 fn environment_of(given: Option<&str>) -> Result<&str, PromptError> {
@@ -411,10 +452,18 @@ where
         if prompt.managed_by_seed {
             return Err(PromptError::SeedManaged);
         }
-        if !prompt.source_kind.is_authored() {
-            return Err(PromptError::SourceNotAuthored);
-        }
         Ok(prompt)
+    }
+
+    /// [`PromptService::load_for_write`] for a write of the text, which only a prompt whose
+    /// versions are written here takes.
+    async fn load_for_text(&self, actor: &Actor, id: PromptId) -> Result<(), PromptError> {
+        let prompt = self.load_for_write(actor, id).await?;
+        if prompt.source_kind.is_authored() {
+            Ok(())
+        } else {
+            Err(PromptError::SourceNotAuthored)
+        }
     }
 
     pub async fn create(
@@ -438,11 +487,7 @@ where
         }
         let environment = environment_of(request.environment.as_deref())?.to_owned();
         self.compile(&request.template)?;
-        let key = idempotency.map(|request| IdempotencyKey {
-            principal_id: idempotency_principal(actor),
-            key: request.key,
-            request_sha256: request.request_sha256,
-        });
+        let key = create_record(actor, idempotency);
         let new = NewPrompt {
             owner_org: request.owner_org,
             name: request.name,
@@ -464,25 +509,14 @@ where
             .await?)
     }
 
-    /// Stores a prompt whose versions come from an external source: the configuration must parse for
-    /// its kind, an address in a private network is the platform administrator's to name, and a
-    /// credential must belong to the prompt's own owner. Its first version arrives with the sync, or
-    /// with the first request that names a ref.
-    pub async fn create_sourced(
+    /// Whether `request` may read from the source it names: the configuration must parse for its
+    /// kind, an address in a private network is the platform administrator's to name, and a
+    /// credential must belong to the prompt's own owner.
+    async fn check_source(
         &self,
         actor: &Actor,
-        request: CreateSourcedPrompt,
-    ) -> Result<Prompt, PromptError> {
-        if !allowed(
-            actor,
-            Action::Write(AdminResource::Prompts),
-            request.owner_org,
-        ) {
-            return Err(PromptError::Forbidden);
-        }
-        if !valid_name(&request.name) {
-            return Err(PromptError::InvalidName);
-        }
+        request: &CreateSourcedPrompt,
+    ) -> Result<(), PromptError> {
         let config = SourceConfig::from_value(request.source_kind, &request.config)
             .map_err(PromptError::InvalidSource)?;
         let refs_valid = request.tracked_refs.len() <= TRACKED_REFS_MAX
@@ -508,6 +542,29 @@ where
                 return Err(PromptError::CredentialUnavailable);
             }
         }
+        Ok(())
+    }
+
+    /// Stores a prompt whose versions come from an external source (`check_source`). Its first
+    /// version arrives with the sync, or with the first request that names a ref.
+    pub async fn create_sourced(
+        &self,
+        actor: &Actor,
+        request: CreateSourcedPrompt,
+        idempotency: Option<IdempotencyRequest>,
+    ) -> Result<CreatedSourcedPrompt, PromptError> {
+        if !allowed(
+            actor,
+            Action::Write(AdminResource::Prompts),
+            request.owner_org,
+        ) {
+            return Err(PromptError::Forbidden);
+        }
+        if !valid_name(&request.name) {
+            return Err(PromptError::InvalidName);
+        }
+        self.check_source(actor, &request).await?;
+        let key = create_record(actor, idempotency);
         let new = NewSourcedPrompt {
             owner_org: request.owner_org,
             name: request.name,
@@ -519,7 +576,12 @@ where
         };
         Ok(self
             .repo
-            .create_sourced(&self.audit(actor), PromptId::new(self.ids.ulid()), &new)
+            .create_sourced(
+                &self.audit(actor),
+                PromptId::new(self.ids.ulid()),
+                &new,
+                key.as_ref(),
+            )
             .await?)
     }
 
@@ -532,7 +594,7 @@ where
         environment: Option<&str>,
         template: PromptTemplate,
     ) -> Result<PromptVersion, PromptError> {
-        self.load_for_write(actor, id).await?;
+        self.load_for_text(actor, id).await?;
         let environment = environment_of(environment)?;
         self.compile(&template)?;
         let new = NewVersion {
@@ -557,7 +619,7 @@ where
         version_no: Option<u32>,
         template: PromptTemplate,
     ) -> Result<PatchedVersion, PromptError> {
-        self.load_for_write(actor, id).await?;
+        self.load_for_text(actor, id).await?;
         let environment = environment_of(environment)?;
         self.compile(&template)?;
         Ok(self
@@ -576,6 +638,84 @@ where
     pub async fn delete(&self, actor: &Actor, id: PromptId) -> Result<(), PromptError> {
         self.load_for_write(actor, id).await?;
         Ok(self.repo.soft_delete(&self.audit(actor), id).await?)
+    }
+
+    /// Checks that the actor may grant `id` and take a grant of it back: whoever writes the prompts
+    /// of the platform may, and no other prompt is granted. The seed import owns what a prompt
+    /// says, not who may use it.
+    async fn check_grantable(&self, actor: &Actor, id: PromptId) -> Result<(), PromptError> {
+        let prompt = self.load(actor, id, &AllowedPrompts::Unrestricted).await?;
+        if !allowed(actor, Action::Write(AdminResource::Prompts), None) {
+            return Err(PromptError::Forbidden);
+        }
+        if prompt.owner_org.is_some() {
+            return Err(PromptError::NotGlobal);
+        }
+        Ok(())
+    }
+
+    /// Grants a prompt of the platform to an organization, a team or a project, which is the only
+    /// way it is seen there.
+    pub async fn grant(
+        &self,
+        actor: &Actor,
+        prompt: PromptId,
+        grantee: Grantee,
+        idem_key: Option<&str>,
+    ) -> Result<GrantId, PromptError> {
+        self.check_grantable(actor, prompt).await?;
+        let created_by = acting_user(actor).ok_or(PromptError::Forbidden)?;
+        let idem = create_key(
+            actor,
+            "prompt-grants-create",
+            idem_key,
+            &json!({"prompt_id": prompt.to_string(), "grantee": grantee_fields(grantee)}),
+        )
+        .map_err(|_| PromptError::IdempotencyKeyInvalid)?;
+        Ok(self
+            .repo
+            .grant(
+                &self.audit(actor),
+                GrantId::new(self.ids.ulid()),
+                prompt,
+                grantee,
+                created_by,
+                idem.as_ref(),
+            )
+            .await?)
+    }
+
+    pub async fn revoke_grant(
+        &self,
+        actor: &Actor,
+        prompt: PromptId,
+        id: GrantId,
+    ) -> Result<(), PromptError> {
+        self.check_grantable(actor, prompt).await?;
+        Ok(self
+            .repo
+            .revoke_grant(&self.audit(actor), prompt, id)
+            .await?)
+    }
+
+    /// The grants of a prompt the actor reads: all of them for a reader of the platform, those of
+    /// its own scopes for the rest.
+    pub async fn grants(
+        &self,
+        actor: &Actor,
+        prompt: PromptId,
+    ) -> Result<Vec<PromptGrant>, PromptError> {
+        self.load(actor, prompt, &AllowedPrompts::Unrestricted)
+            .await?;
+        let all = self.repo.grants(prompt).await?;
+        if allowed(actor, Action::Read(AdminResource::Prompts), None) {
+            return Ok(all);
+        }
+        let scopes = self.read_scopes(actor).await?;
+        Ok(all
+            .into_iter()
+            .filter(|grant| scopes.iter().any(|scope| scope.sees(grant)))
+            .collect())
     }
 
     pub async fn info(
@@ -637,8 +777,15 @@ where
     }
 
     /// Reads a `.prompt` text into the stored template shape (the old
-    /// `/utils/dotprompt_json_converter`).
-    pub fn convert_dotprompt(&self, source: &str) -> Result<PromptTemplate, PromptError> {
+    /// `/utils/dotprompt_json_converter`), for whoever writes prompts anywhere.
+    pub fn convert_dotprompt(
+        &self,
+        actor: &Actor,
+        source: &str,
+    ) -> Result<PromptTemplate, PromptError> {
+        if !writes_any(actor) {
+            return Err(PromptError::Forbidden);
+        }
         PromptTemplate::from_dotprompt(source).map_err(PromptError::InvalidTemplate)
     }
 
@@ -648,7 +795,7 @@ where
         if !allowed(actor, Action::Write(AdminResource::Prompts), request.org) {
             return Err(PromptError::Forbidden);
         }
-        let template = self.convert_dotprompt(&request.dotprompt)?;
+        let template = self.convert_dotprompt(actor, &request.dotprompt)?;
         let model = template.model().ok_or(PromptError::NoModel)?.to_owned();
         if variables_forge_roles(&request.variables) || !template.accepts(&request.variables) {
             return Err(PromptError::InvalidVariables);

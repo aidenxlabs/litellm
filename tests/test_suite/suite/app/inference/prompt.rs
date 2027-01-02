@@ -542,6 +542,7 @@ async fn external_prompt(rig: &Rig, peer: &Peer, tracked: &[&str]) {
                 credential: None,
                 tracked_refs: tracked.iter().map(|text| (*text).to_owned()).collect(),
             },
+            None,
         )
         .await
         .unwrap();

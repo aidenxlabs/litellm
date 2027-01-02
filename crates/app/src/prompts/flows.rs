@@ -4,12 +4,13 @@
 use std::future::Future;
 
 use crate::agents::AgentCredentials;
-use litellm_domain::ids::PromptId;
+use litellm_domain::ids::{GrantId, PromptId};
 use litellm_domain::platform::prompt::template::PromptTemplate;
 use litellm_ports::clock::IdGen;
+use litellm_ports::config::Grantee;
 use litellm_ports::platform::{
-    CreatedPrompt, PatchedVersion, Prompt, PromptRepo, PromptSourceRepo, PromptVersion,
-    TemplateEngine,
+    CreatedPrompt, CreatedSourcedPrompt, PatchedVersion, Prompt, PromptGrant, PromptRepo,
+    PromptSourceRepo, PromptVersion, TemplateEngine,
 };
 use litellm_ports::tenancy::Actor;
 
@@ -30,7 +31,8 @@ pub trait PromptFlows: Send + Sync + 'static {
         &self,
         actor: &Actor,
         request: CreateSourcedPrompt,
-    ) -> impl Future<Output = Result<Prompt, PromptError>> + Send;
+        idempotency: Option<IdempotencyRequest>,
+    ) -> impl Future<Output = Result<CreatedSourcedPrompt, PromptError>> + Send;
 
     fn put(
         &self,
@@ -77,7 +79,32 @@ pub trait PromptFlows: Send + Sync + 'static {
         permitted: &AllowedPrompts,
     ) -> impl Future<Output = Result<Vec<Prompt>, PromptError>> + Send;
 
-    fn convert_dotprompt(&self, source: &str) -> Result<PromptTemplate, PromptError>;
+    fn grant(
+        &self,
+        actor: &Actor,
+        prompt: PromptId,
+        grantee: Grantee,
+        idem_key: Option<&str>,
+    ) -> impl Future<Output = Result<GrantId, PromptError>> + Send;
+
+    fn revoke_grant(
+        &self,
+        actor: &Actor,
+        prompt: PromptId,
+        id: GrantId,
+    ) -> impl Future<Output = Result<(), PromptError>> + Send;
+
+    fn grants(
+        &self,
+        actor: &Actor,
+        prompt: PromptId,
+    ) -> impl Future<Output = Result<Vec<PromptGrant>, PromptError>> + Send;
+
+    fn convert_dotprompt(
+        &self,
+        actor: &Actor,
+        source: &str,
+    ) -> Result<PromptTemplate, PromptError>;
 
     fn test(&self, actor: &Actor, request: TestPrompt) -> Result<TestRequest, PromptError>;
 }
@@ -102,8 +129,9 @@ where
         &self,
         actor: &Actor,
         request: CreateSourcedPrompt,
-    ) -> impl Future<Output = Result<Prompt, PromptError>> + Send {
-        PromptService::create_sourced(self, actor, request)
+        idempotency: Option<IdempotencyRequest>,
+    ) -> impl Future<Output = Result<CreatedSourcedPrompt, PromptError>> + Send {
+        PromptService::create_sourced(self, actor, request, idempotency)
     }
 
     fn put(
@@ -171,8 +199,39 @@ where
         PromptService::list(self, actor, permitted)
     }
 
-    fn convert_dotprompt(&self, source: &str) -> Result<PromptTemplate, PromptError> {
-        PromptService::convert_dotprompt(self, source)
+    fn grant(
+        &self,
+        actor: &Actor,
+        prompt: PromptId,
+        grantee: Grantee,
+        idem_key: Option<&str>,
+    ) -> impl Future<Output = Result<GrantId, PromptError>> + Send {
+        PromptService::grant(self, actor, prompt, grantee, idem_key)
+    }
+
+    fn revoke_grant(
+        &self,
+        actor: &Actor,
+        prompt: PromptId,
+        id: GrantId,
+    ) -> impl Future<Output = Result<(), PromptError>> + Send {
+        PromptService::revoke_grant(self, actor, prompt, id)
+    }
+
+    fn grants(
+        &self,
+        actor: &Actor,
+        prompt: PromptId,
+    ) -> impl Future<Output = Result<Vec<PromptGrant>, PromptError>> + Send {
+        PromptService::grants(self, actor, prompt)
+    }
+
+    fn convert_dotprompt(
+        &self,
+        actor: &Actor,
+        source: &str,
+    ) -> Result<PromptTemplate, PromptError> {
+        PromptService::convert_dotprompt(self, actor, source)
     }
 
     fn test(&self, actor: &Actor, request: TestPrompt) -> Result<TestRequest, PromptError> {

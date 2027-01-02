@@ -676,7 +676,7 @@ async fn a_test_render_refuses_what_a_request_could_not_send() {
 async fn convert_reads_front_matter_into_the_stored_shape() {
     bounded(async {
         let env = env("prompt_svc_convert").await;
-        let converted = env.svc.convert_dotprompt(GREETING).unwrap();
+        let converted = env.svc.convert_dotprompt(&env.admin_a, GREETING).unwrap();
         assert_eq!(converted.model(), Some("gpt-4o"));
         assert_eq!(
             converted.content(),
@@ -695,7 +695,11 @@ async fn convert_reads_front_matter_into_the_stored_shape() {
             .await
             .unwrap();
         assert_eq!(stored.version.template, converted);
-        assert!(env.svc.convert_dotprompt("---\n- a\n---\nbody").is_err());
+        assert!(
+            env.svc
+                .convert_dotprompt(&env.admin_a, "---\n- a\n---\nbody")
+                .is_err()
+        );
         env.close().await;
     })
     .await;
@@ -730,6 +734,7 @@ async fn a_sourced_prompt_is_created_without_a_version_by_whoever_may_write_prom
                     "global",
                     gitlab_config("https://git.example.com/api/v4"),
                 ),
+                None,
             )
             .await;
         assert_eq!(denied.unwrap_err(), PromptError::Forbidden);
@@ -742,6 +747,7 @@ async fn a_sourced_prompt_is_created_without_a_version_by_whoever_may_write_prom
                     "own",
                     gitlab_config("https://git.example.com/api/v4"),
                 ),
+                None,
             )
             .await;
         assert_eq!(foreign.unwrap_err(), PromptError::Forbidden);
@@ -755,9 +761,11 @@ async fn a_sourced_prompt_is_created_without_a_version_by_whoever_may_write_prom
                     "own",
                     gitlab_config("https://git.example.com/api/v4"),
                 ),
+                None,
             )
             .await
-            .unwrap();
+            .unwrap()
+            .prompt;
         assert_eq!(prompt.source_kind, SourceKind::Gitlab);
         let any = AllowedPrompts::Unrestricted;
         assert!(
@@ -777,6 +785,7 @@ async fn a_sourced_prompt_is_created_without_a_version_by_whoever_may_write_prom
                     "own",
                     gitlab_config("https://git.example.com/api/v4"),
                 ),
+                None,
             )
             .await;
         assert_eq!(duplicate.unwrap_err(), PromptError::Duplicate);
@@ -798,7 +807,7 @@ async fn a_sourced_prompt_that_could_reach_further_than_its_owner_may_is_refused
         let create = |request: CreateSourcedPrompt| {
             let svc = &env.svc;
             let actor = env.admin_a.clone();
-            async move { svc.create_sourced(&actor, request).await }
+            async move { svc.create_sourced(&actor, request, None).await }
         };
         let private = create(sourced(
             env.org_a(),
@@ -828,6 +837,7 @@ async fn a_sourced_prompt_that_could_reach_further_than_its_owner_may_is_refused
                     "platform-internal",
                     gitlab_config("http://127.0.0.1:8080/api/v4"),
                 ),
+                None,
             )
             .await
             .unwrap();
@@ -942,11 +952,11 @@ async fn a_credential_that_belongs_to_the_prompts_owner_is_accepted() {
         let mut request = sourced(env.org_a(), "with-credential", gitlab_config("https://git.example.com/api/v4"));
         request.credential = Some(foreign);
         assert_eq!(
-            svc.create_sourced(&env.admin_a, request.clone()).await.unwrap_err(),
+            svc.create_sourced(&env.admin_a, request.clone(), None).await.unwrap_err(),
             PromptError::CredentialUnavailable
         );
         request.credential = Some(own);
-        svc.create_sourced(&env.admin_a, request).await.unwrap();
+        svc.create_sourced(&env.admin_a, request, None).await.unwrap();
         env.close().await;
     })
     .await;
@@ -1366,17 +1376,24 @@ async fn the_sync_status_lists_the_external_prompts_a_caller_may_read_and_nothin
         let config = gitlab_config("https://git.example.com/api/v4");
         let own = env
             .svc
-            .create_sourced(&env.admin_a, sourced(env.org_a(), "own", config.clone()))
+            .create_sourced(
+                &env.admin_a,
+                sourced(env.org_a(), "own", config.clone()),
+                None,
+            )
             .await
-            .unwrap();
+            .unwrap()
+            .prompt;
         let theirs = env
             .svc
             .create_sourced(
                 &env.admin_b,
                 sourced(Some(OrgId::new(env.b.org)), "theirs", config.clone()),
+                None,
             )
             .await
-            .unwrap();
+            .unwrap()
+            .prompt;
         make(&env, &env.admin_a, env.org_a(), "inline").await;
         let status = status_service(&env);
 
@@ -1450,9 +1467,11 @@ async fn the_last_sync_of_a_prompt_keeps_the_time_of_its_last_success_through_fa
                     "own",
                     gitlab_config("https://git.example.com/api/v4"),
                 ),
+                None,
             )
             .await
-            .unwrap();
+            .unwrap()
+            .prompt;
         let status = status_service(&env);
         let repo = PgPromptRepo::new(&env.pools);
         let lease = elected(&env, 1).await;
@@ -1524,9 +1543,11 @@ async fn a_deposed_leader_records_no_sync_result() {
                     "own",
                     gitlab_config("https://git.example.com/api/v4"),
                 ),
+                None,
             )
             .await
-            .unwrap();
+            .unwrap()
+            .prompt;
         let repo = PgPromptRepo::new(&env.pools);
         let deposed = elected(&env, 1).await;
         let _current = elected(&env, 2).await;

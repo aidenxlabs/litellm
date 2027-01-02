@@ -10,7 +10,9 @@ pub mod sync;
 pub use bindings::{BindingError, PromptBindings};
 pub use expander::{ExternalVersions, RepoPromptExpander};
 pub use flows::PromptFlows;
-pub use litellm_ports::platform::{CreatedPrompt, PatchedVersion, Prompt, PromptVersion};
+pub use litellm_ports::platform::{
+    CreatedPrompt, CreatedSourcedPrompt, PatchedVersion, Prompt, PromptGrant, PromptVersion,
+};
 pub use service::{
     AllowedPrompts, CreatePrompt, CreateSourcedPrompt, IdempotencyRequest, PromptError,
     PromptService, PromptVersions, TestPrompt, TestRequest,
