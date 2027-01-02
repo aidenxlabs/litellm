@@ -4,7 +4,8 @@
 //! alert thresholds, rollup rows (D22), usage events, uncertain backlog counts (D9) and contract
 //! overage (R8) are computed between the account lock and S3, so at most two statements follow
 //! the `budget_accounts` lock. S2 runs only when a transition settles or releases a billable
-//! reservation, S4 only when there is an outbox row or a contract pause to write.
+//! reservation, S4 only when there is an outbox row or a contract pause to write. The percentages
+//! an account alerts at come with its lock, so an alert costs no statement of its own.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -24,7 +25,8 @@ use litellm_domain::ids::{
     OperationId, OrgId, ProjectId, RequestId, TeamId, UserId,
 };
 use litellm_domain::limits::{
-    AccountBalance, AlertThreshold, BudgetPeriod, crossed_thresholds, period_start,
+    AccountBalance, AlertThreshold, BudgetPeriod, DEFAULT_ALERT_PERCENTAGES, crossed_thresholds,
+    period_start,
 };
 use litellm_domain::money::Money;
 use litellm_domain::resource::{ResourceKind, ResourceRef};
@@ -40,6 +42,7 @@ use litellm_ports::clock::IdGen;
 use litellm_ports::event_payloads::SealedPayload;
 use litellm_ports::idempotency::IdemOutcome;
 use rust_decimal::Decimal;
+use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -148,6 +151,9 @@ struct HeldRow {
     adjustments: Decimal,
     operation_id: Uuid,
     amount: Decimal,
+    /// `thresholds_pct` of the `budget_alerts` setting of the operation's organization, otherwise
+    /// of the platform; `None` without either, and for an account without a hard limit.
+    alert_percentages: Option<Value>,
 }
 
 /// A settled outcome: what the spend event, the usage event and the rollups record.
@@ -1305,7 +1311,15 @@ async fn lock_accounts(
         HeldRow,
         r#"SELECT a.id AS account_id, a.scope_kind, a.scope_id, a.resource_kind, a.resource_id,
                   a.period_type, a.period_start::text AS "period_start!", a.hard_limit,
-                  a.soft_limit, a.settled, a.reserved, a.adjustments, r.operation_id, r.amount
+                  a.soft_limit, a.settled, a.reserved, a.adjustments, r.operation_id, r.amount,
+                  CASE WHEN a.hard_limit > 0 THEN COALESCE(
+                    (SELECT s.settings->'thresholds_pct' FROM alert_detector_settings s
+                      WHERE s.detector = 'budget_alerts'
+                        AND s.org_id = (SELECT o.org_id FROM billing_operations o
+                                         WHERE o.id = r.operation_id)),
+                    (SELECT s.settings->'thresholds_pct' FROM alert_detector_settings s
+                      WHERE s.detector = 'budget_alerts' AND s.org_id IS NULL))
+                  END AS "alert_percentages?"
              FROM budget_reservations r
              JOIN budget_accounts a ON a.id = r.account_id
             WHERE r.operation_id = ANY($1) AND r.state = 'held'
@@ -1588,7 +1602,8 @@ fn alerts(
             (Some(kind), Some(id)) => format!(":{kind}:{}", from_uuid(id)),
             _ => String::new(),
         };
-        for threshold in crossed_thresholds(&balance, before, after) {
+        let percentages = alert_percentages(row.alert_percentages.as_ref());
+        for threshold in crossed_thresholds(&balance, &percentages, before, after) {
             let name = threshold_name(threshold);
             rows.push(OutboxRow {
                 event_id: to_uuid(idgen.ulid()),
@@ -1613,7 +1628,7 @@ fn alerts(
                 dedup_key: Some(dedup_key(&AlertFacts::Budget {
                     scope: format!("{}:{}{resource}", row.scope_kind, row.scope_id),
                     period: format!("{}:{}", row.period_type, row.period_start),
-                    threshold: name.to_owned(),
+                    threshold: name,
                     limit_fingerprint: limit_fingerprint(
                         row.hard_limit,
                         row.soft_limit,
@@ -1639,12 +1654,24 @@ fn limit_fingerprint(hard: Option<Decimal>, soft: Option<Decimal>, adjustments: 
     )
 }
 
-fn threshold_name(t: AlertThreshold) -> &'static str {
+/// The percentages the setting of an account lists, otherwise the designed ones. A setting that
+/// cannot be read is logged: it never holds up a settlement.
+fn alert_percentages(setting: Option<&Value>) -> Vec<u8> {
+    setting
+        .and_then(|listed| {
+            Vec::<u8>::deserialize(listed)
+                .inspect_err(
+                    |error| tracing::error!(event = "budget_alert_setting_unreadable", %error),
+                )
+                .ok()
+        })
+        .unwrap_or_else(|| DEFAULT_ALERT_PERCENTAGES.to_vec())
+}
+
+fn threshold_name(t: AlertThreshold) -> String {
     match t {
-        AlertThreshold::SoftLimit => "soft_limit",
-        AlertThreshold::Pct85 => "pct85",
-        AlertThreshold::Pct95 => "pct95",
-        AlertThreshold::Pct100 => "pct100",
+        AlertThreshold::SoftLimit => "soft_limit".to_owned(),
+        AlertThreshold::Pct(pct) => format!("pct{pct}"),
     }
 }
 
@@ -2494,7 +2521,7 @@ async fn accrue_in(
         insert_accounts(tx, &accounts).await.map_err(persistence)?;
         let ids: Vec<Uuid> = accounts.keys().copied().collect();
         n.sent_lock();
-        held = lock_accrual_accounts(tx, &ids, id).await?;
+        held = lock_accrual_accounts(tx, &ids, id, to_uuid(a.attribution.org.ulid())).await?;
         n.lock_acquired();
     }
     finish(tx, &applied, &held, idgen, n).await?;
@@ -2698,19 +2725,27 @@ async fn lock_accrual_accounts(
     tx: &mut Transaction<'static, Postgres>,
     ids: &[Uuid],
     op: Uuid,
+    org: Uuid,
 ) -> Result<Vec<HeldRow>, BillingError> {
     sqlx::query_as!(
         HeldRow,
         r#"SELECT a.id AS account_id, a.scope_kind, a.scope_id, a.resource_kind, a.resource_id,
                   a.period_type, a.period_start::text AS "period_start!", a.hard_limit,
                   a.soft_limit, a.settled, a.reserved, a.adjustments,
-                  $2::uuid AS "operation_id!", 0::numeric AS "amount!"
+                  $2::uuid AS "operation_id!", 0::numeric AS "amount!",
+                  CASE WHEN a.hard_limit > 0 THEN COALESCE(
+                    (SELECT s.settings->'thresholds_pct' FROM alert_detector_settings s
+                      WHERE s.detector = 'budget_alerts' AND s.org_id = $3),
+                    (SELECT s.settings->'thresholds_pct' FROM alert_detector_settings s
+                      WHERE s.detector = 'budget_alerts' AND s.org_id IS NULL))
+                  END AS "alert_percentages?"
              FROM budget_accounts a
             WHERE a.id = ANY($1)
             ORDER BY a.id
               FOR UPDATE"#,
         ids,
-        op
+        op,
+        org
     )
     .fetch_all(&mut **tx)
     .await

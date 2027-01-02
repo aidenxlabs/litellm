@@ -31,7 +31,9 @@ use litellm_ports::billing::{
 };
 use litellm_test_suite::billing::backdate_admitted_operation;
 use litellm_test_suite::spans::SpanCapture;
+use litellm_test_suite::tenant::TenantFixture;
 use rust_decimal::Decimal;
+use serde_json::{Value, json};
 use ulid::Ulid;
 
 use super::{
@@ -638,40 +640,45 @@ async fn resolve_writes_resolution_and_releases() {
     .await;
 }
 
+/// The accrual of `amount` for the storage of a new container, charged to `budgets`.
+fn storage_accrual(l: &Ledger, budgets: Vec<BudgetScope>, amount: &str) -> Accrual {
+    let mut spec = l.op(
+        RequestId::from_ulid(Ulid::new()),
+        0,
+        amount,
+        ChargePolicy::Billable,
+    );
+    let container = ContainerId::new(Ulid::new());
+    spec.role = OperationRole::StorageAccrual;
+    spec.origin = UsageOrigin::System;
+    spec.resource = ResourceRef::Container(container);
+    Accrual {
+        attribution: l.attribution(l.tenant),
+        budgets,
+        spec,
+        detail: UsageDetail::Storage {
+            resource: container,
+            day: Date::constant(2026, 11, 1),
+            usage: Usage::estimated(),
+        },
+        cost: CostBreakdown {
+            total: money(amount),
+            lines: Vec::new(),
+            price_missing: BTreeSet::new(),
+            price_tier_fallback: BTreeSet::new(),
+            price_version: l.price,
+        },
+        period_anchor: today_start(),
+    }
+}
+
 #[tokio::test]
 async fn accrue_is_idempotent_and_skips_hard_budget() {
     bounded(async {
         let cap = SpanCapture::install();
         let l = Ledger::open("billing_accrue", 2).await;
         spend(&l, team_budget(&l, "1.00"), "1.00").await;
-        let mut spec = l.op(
-            RequestId::from_ulid(Ulid::new()),
-            0,
-            "1.00",
-            ChargePolicy::Billable,
-        );
-        let container = ContainerId::new(Ulid::new());
-        spec.role = OperationRole::StorageAccrual;
-        spec.origin = UsageOrigin::System;
-        spec.resource = ResourceRef::Container(container);
-        let accrual = Accrual {
-            attribution: l.attribution(l.tenant),
-            budgets: team_budget(&l, "1.00"),
-            spec,
-            detail: UsageDetail::Storage {
-                resource: container,
-                day: Date::constant(2026, 11, 1),
-                usage: Usage::estimated(),
-            },
-            cost: CostBreakdown {
-                total: money("1.00"),
-                lines: Vec::new(),
-                price_missing: BTreeSet::new(),
-                price_tier_fallback: BTreeSet::new(),
-                price_version: l.price,
-            },
-            period_anchor: today_start(),
-        };
+        let accrual = storage_accrual(&l, team_budget(&l, "1.00"), "1.00");
         let first = l.repo.accrue(accrual.clone()).await.unwrap();
         assert_eq!(
             first.items[0].outcome,
@@ -807,6 +814,100 @@ async fn soft_budget_alert_on_threshold_crossing() {
         .await
         .unwrap();
         assert_eq!(settled, "10.30");
+        l.close().await;
+    })
+    .await;
+}
+
+/// Stores `settings` as the budget thresholds of `org`, or of the platform.
+async fn set_thresholds(l: &Ledger, org: Option<Ulid>, settings: Value) {
+    sqlx::query!(
+        "INSERT INTO alert_detector_settings (detector, org_id, settings)
+         VALUES ('budget_alerts', $1, $2)
+         ON CONFLICT (detector, org_id) DO UPDATE SET settings = EXCLUDED.settings",
+        org.map(to_uuid),
+        settings
+    )
+    .execute(&l.pool)
+    .await
+    .unwrap();
+}
+
+/// A budget of the tenant's team over `period`: soft limit 5.00 and the given hard limit.
+fn alerting_budget(l: &Ledger, period: BudgetPeriod, hard: Option<&str>) -> Vec<BudgetScope> {
+    vec![l.budget(
+        ScopeKind::Team,
+        Budget {
+            hard_limit: hard.map(money),
+            soft_limit: Some(money("5.00")),
+            period,
+        },
+    )]
+}
+
+/// The thresholds of the alerts in the outbox, which this takes out.
+async fn take_alerts(l: &Ledger) -> Vec<String> {
+    let mut names = sqlx::query_scalar!(
+        r#"DELETE FROM event_outbox WHERE kind = 'budget_alert'
+           RETURNING metadata->>'threshold' AS "threshold!""#
+    )
+    .fetch_all(&l.pool)
+    .await
+    .unwrap();
+    names.sort_unstable();
+    names
+}
+
+/// The alerts of settling 9.20 on a 10.00 budget over `period`, an account of its own.
+async fn alerts_over(l: &Ledger, period: BudgetPeriod) -> Vec<String> {
+    spend(l, alerting_budget(l, period, Some("10.00")), "9.20").await;
+    take_alerts(l).await
+}
+
+#[tokio::test]
+async fn an_organization_is_alerted_at_the_thresholds_it_set() {
+    bounded(async {
+        let mut l = Ledger::open("billing_alert_thresholds", 2).await;
+        let own = l.tenant;
+        let other = TenantFixture::insert_org_team_key(&l.pool).await.unwrap();
+        let listed = json!({"thresholds_pct": [50, 90]});
+        set_thresholds(&l, Some(own.org), listed).await;
+        assert_eq!(
+            alerts_over(&l, BudgetPeriod::Day).await,
+            ["pct50", "pct90", "soft_limit"]
+        );
+        let week = alerting_budget(&l, BudgetPeriod::Week, Some("10.00"));
+        let accrual = storage_accrual(&l, week, "9.20");
+        l.repo.accrue(accrual).await.unwrap();
+        assert_eq!(take_alerts(&l).await, ["pct50", "pct90", "soft_limit"]);
+        let soft_only = alerting_budget(&l, BudgetPeriod::Month, None);
+        spend(&l, soft_only, "9.20").await;
+        assert_eq!(take_alerts(&l).await, ["soft_limit"]);
+
+        // The setting of the platform reaches the organizations without one of their own.
+        l.tenant = other;
+        assert_eq!(
+            alerts_over(&l, BudgetPeriod::Day).await,
+            ["pct85", "soft_limit"]
+        );
+        set_thresholds(&l, None, json!({"thresholds_pct": [30]})).await;
+        assert_eq!(
+            alerts_over(&l, BudgetPeriod::Week).await,
+            ["pct30", "soft_limit"]
+        );
+        l.tenant = own;
+        assert_eq!(
+            alerts_over(&l, BudgetPeriod::Total).await,
+            ["pct50", "pct90", "soft_limit"]
+        );
+
+        // A setting nobody can read leaves the designed thresholds, and the money is settled.
+        l.tenant = other;
+        set_thresholds(&l, None, json!({"thresholds_pct": "half"})).await;
+        assert_eq!(
+            alerts_over(&l, BudgetPeriod::Month).await,
+            ["pct85", "soft_limit"]
+        );
         l.close().await;
     })
     .await;

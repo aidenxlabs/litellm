@@ -300,18 +300,44 @@ fn reservation_overflow_fails_closed() {
 fn soft_alert_thresholds_fire_once_per_crossing() {
     let b = bal(Some("100"), Some("50"), "0", "0", "0");
     assert_eq!(
-        crossed_thresholds(&b, m("40"), m("90")),
-        vec![AlertThreshold::SoftLimit, AlertThreshold::Pct85]
+        crossed_thresholds(&b, &DEFAULT_ALERT_PERCENTAGES, m("40"), m("90")),
+        vec![AlertThreshold::SoftLimit, AlertThreshold::Pct(85)]
     );
     assert_eq!(
-        crossed_thresholds(&b, m("90"), m("100")),
-        vec![AlertThreshold::Pct95, AlertThreshold::Pct100]
+        crossed_thresholds(&b, &DEFAULT_ALERT_PERCENTAGES, m("90"), m("100")),
+        vec![AlertThreshold::Pct(95), AlertThreshold::Pct(100)]
     );
-    assert_eq!(crossed_thresholds(&b, m("50"), m("60")), vec![]);
+    assert_eq!(
+        crossed_thresholds(&b, &DEFAULT_ALERT_PERCENTAGES, m("50"), m("60")),
+        vec![]
+    );
     let soft_only = bal(None, Some("50"), "0", "0", "0");
     assert_eq!(
-        crossed_thresholds(&soft_only, m("49"), m("51")),
+        crossed_thresholds(&soft_only, &DEFAULT_ALERT_PERCENTAGES, m("49"), m("51")),
         vec![AlertThreshold::SoftLimit]
+    );
+}
+
+#[test]
+fn listed_percentages_replace_the_designed_ones_and_the_soft_limit_stays() {
+    let b = bal(Some("100"), Some("70"), "0", "0", "0");
+    let listed = [1, 50, 90];
+    assert_eq!(
+        crossed_thresholds(&b, &listed, m("0"), m("100")),
+        vec![
+            AlertThreshold::SoftLimit,
+            AlertThreshold::Pct(1),
+            AlertThreshold::Pct(50),
+            AlertThreshold::Pct(90),
+        ]
+    );
+    assert_eq!(
+        crossed_thresholds(&b, &listed, m("50"), m("89.99")),
+        vec![AlertThreshold::SoftLimit]
+    );
+    assert_eq!(
+        crossed_thresholds(&b, &listed, m("84"), m("90")),
+        vec![AlertThreshold::Pct(90)]
     );
 }
 
@@ -319,15 +345,15 @@ fn soft_alert_thresholds_fire_once_per_crossing() {
 fn thresholds_scale_with_adjustments_and_skip_disabled_budgets() {
     let b = bal(Some("100"), None, "0", "0", "100");
     assert_eq!(
-        crossed_thresholds(&b, m("160"), m("171")),
-        vec![AlertThreshold::Pct85]
+        crossed_thresholds(&b, &DEFAULT_ALERT_PERCENTAGES, m("160"), m("171")),
+        vec![AlertThreshold::Pct(85)]
     );
-    let zero = bal(Some("0"), None, "0", "0", "100");
-    assert_eq!(crossed_thresholds(&zero, m("0"), m("500")), vec![]);
-    let neg = bal(Some("10"), None, "0", "0", "-10");
-    assert_eq!(crossed_thresholds(&neg, m("0"), m("500")), vec![]);
-    let big = bal(Some(MAX_DEC), None, "0", "0", "0");
-    assert_eq!(crossed_thresholds(&big, m("0"), m("1")), vec![]);
+    let none_crossed = |b: AccountBalance, after: &str| {
+        crossed_thresholds(&b, &DEFAULT_ALERT_PERCENTAGES, m("0"), m(after)).is_empty()
+    };
+    assert!(none_crossed(bal(Some("0"), None, "0", "0", "100"), "500"));
+    assert!(none_crossed(bal(Some("10"), None, "0", "0", "-10"), "500"));
+    assert!(none_crossed(bal(Some(MAX_DEC), None, "0", "0", "0"), "1"));
 }
 
 #[test]

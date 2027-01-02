@@ -7,7 +7,8 @@ mod policy;
 mod scope;
 
 pub use budget::{
-    AccountBalance, AlertThreshold, BudgetDecision, check_reservation, crossed_thresholds,
+    AccountBalance, AlertThreshold, BudgetDecision, DEFAULT_ALERT_PERCENTAGES, check_reservation,
+    crossed_thresholds,
 };
 pub use period::{BudgetPeriod, period_id, period_start};
 pub use policy::{
