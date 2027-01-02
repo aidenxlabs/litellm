@@ -227,9 +227,9 @@ pub fn grantable_capabilities(
 }
 
 /// The permission names a plain holder of `role` has where the role applies (design §8.11 model):
-/// the platform roles platform-wide, an organization role in an organization, the team roles in a
-/// team (a member for its own objects), a project administrator in a project. Placeholder ids
-/// stand for the scope, since only the shape of the role matters here.
+/// the platform roles platform-wide, an organization role in an organization and on its identity
+/// objects, the team roles in a team (a member for its own objects), a project administrator in a
+/// project. Placeholder ids stand for the scope, since only the shape of the role matters here.
 pub fn role_permissions(role: crate::authz::Role) -> BTreeSet<&'static str> {
     use crate::authz::{Caller, Role, RoleGrant, RoleScope, Subject, Target};
     use crate::ids::{OrgId, ProjectId, TeamId, UserId};
@@ -274,5 +274,9 @@ pub fn role_permissions(role: crate::authz::Role) -> BTreeSet<&'static str> {
         caller: Caller::Session { user },
         grants: vec![RoleGrant { role, scope }],
     };
-    permissions_of(&subject, &at)
+    let mut names = permissions_of(&subject, &at);
+    if role == Role::OrgAdmin {
+        names.extend(permissions_of(&subject, &Target::own_identity(org)));
+    }
+    names
 }

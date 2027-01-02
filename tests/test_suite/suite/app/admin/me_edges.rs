@@ -36,6 +36,34 @@ fn actor(caller: Caller, grants: Vec<RoleGrant>) -> Actor {
     }
 }
 
+/// What an org admin may do to the identities of its organization is told to it, and to nobody
+/// below it.
+#[tokio::test]
+async fn an_org_admin_is_told_its_rights_over_the_identities_of_its_organization() {
+    bounded(async {
+        let fx = fixture("me_identities").await;
+        let me = me_service(&fx);
+        let rights = [
+            "identity_providers:read",
+            "role_mappings:write",
+            "scim_tokens:write",
+            "mcp:terminate_session",
+            "mcp:revoke_user_credential",
+        ];
+        let caller = Caller::Session { user: fx.owner };
+        let of_org = actor(caller.clone(), at(Role::OrgAdmin, RoleScope::Org(fx.org)));
+        let of_team = actor(caller, at(Role::TeamAdmin, RoleScope::Team(fx.team)));
+        let org_admin = me.profile(&of_org).await;
+        let team_admin = me.profile(&of_team).await;
+        for name in rights {
+            assert!(org_admin.permissions.contains(name), "{name}");
+            assert!(!team_admin.permissions.contains(name), "{name}");
+        }
+        assert_eq!(org_admin.orgs, [fx.org]);
+    })
+    .await;
+}
+
 /// A key and an external principal act for their owner: the owner's team and organization are
 /// reported. The master key has no user and no targets beyond the platform's.
 #[tokio::test]

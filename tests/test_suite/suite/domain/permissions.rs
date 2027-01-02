@@ -3,12 +3,14 @@
 use std::collections::BTreeSet;
 
 use litellm_domain::authz::{
-    Action, AdminResource, Caller, Decision, Role, RoleGrant, RoleScope, Subject, Target, authorize,
+    Action, AdminResource, Caller, Decision, OwnerReach, ProviderScope, Role, RoleGrant, RoleScope,
+    Subject, Target, authorize,
 };
 use litellm_domain::controls::rules::Capability;
 use litellm_domain::ids::{OrgId, TeamId, UserId};
 use litellm_domain::permissions::{
     effective_capabilities, grantable_capabilities, permission_name, permissions_of,
+    role_permissions,
 };
 use ulid::Ulid;
 
@@ -206,6 +208,80 @@ fn permissions_of_matches_authorize_for_every_name() {
                 });
             assert!(backed, "{name} is listed but no action allows it");
         }
+    }
+}
+
+/// What `authorize` lets an org admin do at the organization and at the identity objects of it is
+/// what its list names, no more and no less; the identity objects of anybody else stay refused.
+#[test]
+fn the_names_of_an_org_admin_are_what_it_may_do_in_its_organization() {
+    let org = OrgId::new(u(1));
+    let subject = Subject {
+        caller: Caller::Session {
+            user: UserId::new(u(100)),
+        },
+        grants: vec![RoleGrant {
+            role: Role::OrgAdmin,
+            scope: RoleScope::Org(org),
+        }],
+    };
+    let plain = Target {
+        org: Some(org),
+        ..Target::default()
+    };
+    let identity = |scope, reach| Target {
+        provider_scope: Some(scope),
+        owner_reach: Some(reach),
+        ..plain
+    };
+    let own = identity(ProviderScope::Org(org), OwnerReach::OrgOnly);
+    let allowed = |places: &[Target]| -> BTreeSet<&'static str> {
+        AdminResource::ALL
+            .iter()
+            .flat_map(|r| [Action::Read(*r), Action::Write(*r)])
+            .chain(privileged_actions())
+            .filter(|action| {
+                places
+                    .iter()
+                    .any(|at| authorize(&subject, action, at) == Decision::Allow)
+            })
+            .map(|action| permission_name(&action))
+            .collect()
+    };
+
+    let named = role_permissions(Role::OrgAdmin);
+    assert_eq!(named, allowed(&[plain, own]));
+    let of_identities = [
+        "identity_providers:read",
+        "identity_providers:write",
+        "role_mappings:read",
+        "role_mappings:write",
+        "scim_tokens:read",
+        "scim_tokens:write",
+        "sessions:read",
+        "sessions:write",
+        "mcp_sessions:read",
+        "mcp_user_credentials:read",
+        "mcp:terminate_session",
+        "mcp:revoke_user_credential",
+    ];
+    let others = [
+        identity(ProviderScope::Platform, OwnerReach::NotInOrg),
+        identity(ProviderScope::Org(OrgId::new(u(2))), OwnerReach::Platform),
+    ];
+    for name in of_identities {
+        assert!(named.contains(name), "{name} is not listed");
+        for at in [plain, others[0], others[1]] {
+            assert!(!allowed(&[at]).contains(name), "{name} at {at:?}");
+        }
+    }
+    for name in [
+        "identity_providers:debug_login",
+        "mcp_user_credentials:write",
+        "auth_settings:write",
+        "role_mappings:confirm",
+    ] {
+        assert!(!named.contains(name), "{name} is listed");
     }
 }
 

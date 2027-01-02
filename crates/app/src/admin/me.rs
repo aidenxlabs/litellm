@@ -152,6 +152,7 @@ where
     /// The target each grant reaches, read from the database: a grant whose target cannot be
     /// loaded (deleted, or the read failed) contributes nothing, so a failure never widens what
     /// the console shows. `owner_user` is the caller, so a member's own-object permissions show.
+    /// An organization is also judged at its identity objects, which `authorize` decides apart.
     async fn grant_targets(
         &self,
         actor: &Actor,
@@ -175,10 +176,15 @@ where
                 }
             };
             match loaded {
-                Ok(target) => targets.push(Target {
-                    owner_user: me,
-                    ..target
-                }),
+                Ok(target) => {
+                    targets.push(Target {
+                        owner_user: me,
+                        ..target
+                    });
+                    if let RoleScope::Org(org) = grant.scope {
+                        targets.push(Target::own_identity(org));
+                    }
+                }
                 Err(error) => {
                     tracing::warn!(%error, role = grant.role.name(), "a grant's target could not be loaded; it adds no permission");
                 }

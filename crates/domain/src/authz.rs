@@ -313,6 +313,20 @@ pub struct Target {
     pub owner_reach: Option<OwnerReach>,
 }
 
+impl Target {
+    /// An identity object of `org` itself: of a provider it owns, and of a user who holds roles
+    /// there alone. An org admin is judged on identities at such a target only; the organization
+    /// without its provider and user says nothing of them.
+    pub fn own_identity(org: OrgId) -> Target {
+        Target {
+            org: Some(org),
+            provider_scope: Some(ProviderScope::Org(org)),
+            owner_reach: Some(OwnerReach::OrgOnly),
+            ..Target::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProviderScope {
     Platform,
