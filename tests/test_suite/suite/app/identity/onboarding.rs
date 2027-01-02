@@ -1533,7 +1533,7 @@ async fn sso_enforced_org_issues_no_onboarding_token() {
         rig.policy(true).await;
         assert_eq!(
             rig.onboarding.get_token(&invite).await.unwrap_err(),
-            OnboardingError::PolicyRequiresSso
+            OnboardingError::PolicyRequiresSso { provider: None }
         );
     })
     .await;
@@ -1548,7 +1548,7 @@ async fn token_minted_before_sso_enforcement_cannot_set_a_password() {
         rig.policy(true).await;
         assert_eq!(
             rig.claim(&token).await.unwrap_err(),
-            OnboardingError::PolicyRequiresSso
+            OnboardingError::PolicyRequiresSso { provider: None }
         );
         assert_eq!(rig.user_of("before@example.test").await, None);
 

@@ -17,7 +17,8 @@ use litellm_app::identity::onboarding::{InviteRequest, Onboarding};
 use litellm_app::{SystemClock, UlidGen};
 use litellm_domain::authz::Role;
 use litellm_domain::identity::password::PasswordPolicy;
-use litellm_domain::ids::InvitationId;
+use litellm_domain::identity::provider::ProviderKind;
+use litellm_domain::ids::{IdentityProviderId, InvitationId};
 use litellm_infra_http::UrlPolicy;
 use litellm_infra_identity::{Argon2Hasher, HibpClient};
 use litellm_infra_postgres::invitations::PgInvitationRepo;
@@ -30,6 +31,7 @@ use litellm_util::secret::SecretValue;
 use rand::RngCore;
 use rand::rngs::OsRng;
 use serde_json::{Value, json};
+use ulid::Ulid;
 use url::Url;
 
 use super::{
@@ -496,6 +498,45 @@ async fn an_organization_that_enforces_single_sign_on_is_refused_as_sso_required
         let refused = Req::get(&token_query(&link)).send(&rig.app).await;
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
         assert_eq!(body_json(refused).await, json!({"code": "sso_required"}));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_invited_person_is_told_the_provider_of_the_organization_and_nobody_else_is() {
+    bounded(async {
+        let rig = Rig::new("http_onboarding_own_provider").await;
+        let link = rig.invite("own@example.test").await;
+        let token = rig.onboarding_token(&link).await;
+        let own = IdentityProviderId::new(Ulid::new());
+        let config = json!({
+            "template": "generic", "issuer": "https://idp.example.test", "client_id": "cid",
+            "scopes": ["openid", "email"], "email_trust": "verified_claim",
+        });
+        rig.base
+            .provider(own, Some(rig.base.org), ProviderKind::Oidc, config)
+            .await;
+        rig.base.set_sso_enforced(true).await;
+
+        let told = json!({"code": "sso_required", "details": {"provider": {
+            "id": own.to_string(), "kind": "oidc", "name": format!("provider-{own}"),
+        }}});
+        let asked = Req::get(&token_query(&link)).send(&rig.app).await;
+        assert_eq!(asked.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_json(asked).await, told);
+        let claimed = Req::post("/onboarding/claim_token")
+            .json(&json!({"invitation_link": token, "password": PASSWORD}))
+            .send(&rig.app)
+            .await;
+        assert_eq!(claimed.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_json(claimed).await, told);
+
+        let stranger = Req::get(&token_query("not-a-link")).send(&rig.app).await;
+        assert_eq!(stranger.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(stranger).await, json!({"code": "invalid_token"}));
+        let sign_in = super::auth_v1::app(&rig.base, edge(&[], true, None));
+        let public = Req::get("/auth/v1/providers").send(&sign_in).await;
+        assert_eq!(body_json(public).await, json!({"providers": []}));
     })
     .await;
 }

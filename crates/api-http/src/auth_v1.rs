@@ -23,7 +23,7 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use litellm_app::auth::AuthError;
 use litellm_app::identity::local::{LocalFlows, LoginError, LoginResult};
 use litellm_app::identity::sessions::{IssuedSession, SessionFlows};
-use litellm_app::identity::sso::{SsoError, SsoFlows, same_origin_path};
+use litellm_app::identity::sso::{LoginProvider, SsoError, SsoFlows, same_origin_path};
 use litellm_domain::ids::IdentityProviderId;
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
@@ -179,12 +179,17 @@ fn requested_return_to(parts: &Parts) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// A provider as a sign-in page reads it.
+pub(crate) fn provider_json(p: &LoginProvider) -> Value {
+    json!({"id": p.id.to_string(), "name": p.name, "kind": p.kind.name()})
+}
+
 async fn providers<A: SsoFlows>(State(st): State<Surface<A>>) -> Response {
     let listed: Vec<Value> = st
         .service
         .login_providers()
-        .into_iter()
-        .map(|p| json!({"id": p.id.to_string(), "name": p.name, "kind": p.kind.name()}))
+        .iter()
+        .map(provider_json)
         .collect();
     json_reply(StatusCode::OK, &json!({"providers": listed}))
 }

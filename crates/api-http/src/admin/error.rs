@@ -328,7 +328,7 @@ impl From<OnboardingError> for AdminError {
                 "sso_unavailable",
                 "single sign-on is required but not available",
             ),
-            OnboardingError::PolicyRequiresSso => AdminError::new(
+            OnboardingError::PolicyRequiresSso { provider: _ } => AdminError::new(
                 StatusCode::FORBIDDEN,
                 "sso_required",
                 "the organization requires single sign-on",

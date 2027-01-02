@@ -184,6 +184,16 @@ pub struct LoginProvider {
     pub kind: ProviderKind,
 }
 
+impl LoginProvider {
+    pub(super) fn of(provider: &LoadedProvider) -> LoginProvider {
+        LoginProvider {
+            id: provider.row.id,
+            name: provider.row.name.clone(),
+            kind: provider.row.kind,
+        }
+    }
+}
+
 impl<L, S, C, I, G, W, F, O, K, V, P> Sso<L, S, C, I, G, W, F, O, K, V, P>
 where
     L: LoginRepo,
@@ -261,12 +271,8 @@ where
         self.sessions
             .directory()
             .platform_login_providers()
-            .into_iter()
-            .map(|p| LoginProvider {
-                id: p.row.id,
-                name: p.row.name.clone(),
-                kind: p.row.kind,
-            })
+            .iter()
+            .map(|p| LoginProvider::of(p))
             .collect()
     }
 

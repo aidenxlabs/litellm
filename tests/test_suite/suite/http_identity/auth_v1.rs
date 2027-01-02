@@ -24,7 +24,7 @@ use crate::support::saml_idp::{IDP_ENTITY, SP_ENTITY, Spec, metadata_xml, rsa_ke
 
 const SAML_CASE_ACS_BODY: usize = 400 * 1024;
 
-fn app(base: &Base, edge: PublicEdge) -> Router {
+pub(super) fn app(base: &Base, edge: PublicEdge) -> Router {
     router(AuthV1State {
         sso: base.sso(),
         local: base.local_login(),

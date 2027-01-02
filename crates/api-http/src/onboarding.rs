@@ -18,10 +18,12 @@ use http::header::RETRY_AFTER;
 use http::request::Parts;
 use litellm_app::identity::local::{Blocked, FailureGate};
 use litellm_app::identity::onboarding::{OnboardingError, OnboardingFlows};
+use litellm_app::identity::sso::LoginProvider;
 use litellm_util::secret::SecretValue;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::auth_v1::provider_json;
 use crate::session::{
     PublicEdge, error_reply, form_pairs, internal_error, json_reply, only, public_context,
     read_json, retry_seconds, set_session_cookies,
@@ -81,6 +83,19 @@ fn counts_as_bad_token(error: &OnboardingError) -> bool {
     )
 }
 
+/// 403 `sso_required`. The holder of the invitation is told the organization's own provider when it
+/// has one: the public list of providers names the platform's alone.
+fn sso_required(provider: Option<&LoginProvider>) -> Response {
+    let code = "sso_required";
+    match provider {
+        Some(provider) => json_reply(
+            StatusCode::FORBIDDEN,
+            &json!({"code": code, "details": {"provider": provider_json(provider)}}),
+        ),
+        None => error_reply(StatusCode::FORBIDDEN, code),
+    }
+}
+
 fn error_response(error: &OnboardingError) -> Response {
     match error {
         OnboardingError::InvalidToken => error_reply(StatusCode::BAD_REQUEST, "invalid_token"),
@@ -89,7 +104,7 @@ fn error_response(error: &OnboardingError) -> Response {
         OnboardingError::AlreadyAccepted => error_reply(StatusCode::CONFLICT, "already_accepted"),
         OnboardingError::AccountExists => error_reply(StatusCode::CONFLICT, "account_exists"),
         OnboardingError::SsoUnavailable => error_reply(StatusCode::CONFLICT, "sso_unavailable"),
-        OnboardingError::PolicyRequiresSso => error_reply(StatusCode::FORBIDDEN, "sso_required"),
+        OnboardingError::PolicyRequiresSso { provider } => sso_required(provider.as_ref()),
         OnboardingError::Forbidden | OnboardingError::RoleAboveActor => {
             error_reply(StatusCode::FORBIDDEN, "forbidden")
         }

@@ -45,6 +45,7 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use super::sessions::{IssuedSession, Sessions, random_token, token_hash, well_formed};
+use super::sso::LoginProvider;
 use crate::admin::failure::AdminFailure;
 use crate::admin::tenancy::audit_entry;
 use crate::admin::throttle::{AdminCallClass, AdminRateGate};
@@ -77,8 +78,10 @@ pub enum OnboardingError {
     AccountExists,
     #[error("the organization requires single sign-on but has no active provider")]
     SsoUnavailable,
+    /// `provider` is the organization's own one, where its members sign in; `None` when it has
+    /// none that is active. Only the holder of an invitation is told it.
     #[error("the organization requires single sign-on")]
-    PolicyRequiresSso,
+    PolicyRequiresSso { provider: Option<LoginProvider> },
     #[error("invalid token")]
     InvalidToken,
     #[error("the invitation has expired")]
@@ -680,13 +683,17 @@ where
     }
 
     fn require_password_onboarding(&self, org: OrgId) -> Result<(), OnboardingError> {
-        let policy = self
-            .sessions
-            .directory()
+        let directory = self.sessions.directory();
+        let policy = directory
             .org_policy(org)
             .ok_or(OnboardingError::InvalidToken)?;
         if policy.sso_enforced {
-            return Err(OnboardingError::PolicyRequiresSso);
+            return Err(OnboardingError::PolicyRequiresSso {
+                provider: directory
+                    .org_sso_provider(org)
+                    .as_deref()
+                    .map(LoginProvider::of),
+            });
         }
         Ok(())
     }
