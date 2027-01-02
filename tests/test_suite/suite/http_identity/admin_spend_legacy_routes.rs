@@ -172,8 +172,7 @@ async fn legacy_spend_reports_read_the_rollup_of_the_scope_type_they_map_to() {
         assert_eq!(rows[0]["requests"], 5, "{legacy}");
         assert_eq!(rows[0]["period_start"], DAY, "{legacy}");
     }
-    // The monthly granularity of a daily-activity report reads the month rollup, which has no
-    // row here: an empty page, not an error.
+    // The monthly granularity of a daily-activity report sums the days of the window by month.
     let month = items(
         &rig,
         &admin,
@@ -181,7 +180,7 @@ async fn legacy_spend_reports_read_the_rollup_of_the_scope_type_they_map_to() {
         "month",
     )
     .await;
-    assert!(month.is_empty());
+    assert_eq!(days(&month), vec![("2026-03-01", "3.75", 5)]);
 }
 
 #[tokio::test]
@@ -263,7 +262,11 @@ async fn legacy_agent_reports_find_no_unknown_agent_and_refuse_a_grouping_the_sc
 }
 
 /// An a2a agent row owned by `owner` (`None`: gateway-wide).
-async fn agent(rig: &AdminRig, owner: Option<litellm_domain::ids::OrgId>, name: &str) -> Ulid {
+pub(super) async fn agent(
+    rig: &AdminRig,
+    owner: Option<litellm_domain::ids::OrgId>,
+    name: &str,
+) -> Ulid {
     let id = Ulid::new();
     sqlx::query!(
         "INSERT INTO agents (id, owner_org, name, card, card_version, backend_kind)
@@ -280,7 +283,7 @@ async fn agent(rig: &AdminRig, owner: Option<litellm_domain::ids::OrgId>, name: 
 
 /// One rollup row of the calls `agent` served, booked in the `org_team` scope `org_team`
 /// (`<org>:<team>`), the only scope an agent report sums (design 8.23.7).
-async fn agent_row(
+pub(super) async fn agent_row(
     rig: &AdminRig,
     org_team: &str,
     period: &str,
@@ -307,7 +310,7 @@ async fn agent_row(
 }
 
 /// `(period_start, cost, requests)` of each item, in the order of the page.
-fn days(items: &[Value]) -> Vec<(&str, &str, i64)> {
+pub(super) fn days(items: &[Value]) -> Vec<(&str, &str, i64)> {
     items
         .iter()
         .map(|i| {
@@ -488,19 +491,10 @@ async fn agent_daily_activity_aggregated_reads_the_month_rollup_and_never_mixes_
     let reporting = agent(&rig, Some(org), "reporting-agent").await;
     let mine = format!("{org}:{team}");
     let another_team = format!("{org}:{}", Ulid::new());
-    agent_row(&rig, &mine, "month", "2026-03-01", reporting, "4.15", 4).await;
-    agent_row(
-        &rig,
-        &another_team,
-        "month",
-        "2026-03-01",
-        reporting,
-        "1.00",
-        1,
-    )
-    .await;
-    agent_row(&rig, &mine, "month", "2026-02-01", reporting, "9", 9).await;
     agent_row(&rig, &mine, "day", DAY, reporting, "1.50", 2).await;
+    agent_row(&rig, &another_team, "day", DAY, reporting, "1.00", 1).await;
+    agent_row(&rig, &mine, "day", "2026-03-12", reporting, "2.65", 2).await;
+    agent_row(&rig, &mine, "day", "2026-02-01", reporting, "9", 9).await;
     let of = |extra: &str| uri("agent", &reporting.to_string(), extra);
 
     // `GET /agent/daily/activity/aggregated`: the month of the window, summed over the teams.
@@ -522,14 +516,14 @@ async fn agent_daily_activity_aggregated_reads_the_month_rollup_and_never_mixes_
         days(both["items"].as_array().unwrap()),
         vec![("2026-02-01", "9", 9), ("2026-03-01", "5.15", 5)]
     );
-    // The day report of the same window reads only the day rollup.
+    // The day report of the same window lists the days the month is the sum of.
     assert_eq!(
         days(
             page(&rig, &admin, &of("")).await["items"]
                 .as_array()
                 .unwrap()
         ),
-        vec![(DAY, "1.50", 2)]
+        vec![(DAY, "2.50", 3), ("2026-03-12", "2.65", 2)]
     );
     // Refusals: no spend role, an inverted window.
     assert_eq!(
@@ -546,8 +540,8 @@ async fn agent_daily_activity_aggregated_reads_the_month_rollup_and_never_mixes_
 }
 
 /// The organization rows the organization reports read: two providers on one day, one provider
-/// on the next day, a row before the window and one on its exclusive end, the month rollup, and
-/// a team row that an organization report never reads.
+/// on the next day, a row before the window and one on its exclusive end, and a team row that an
+/// organization report never reads.
 async fn organization_rows(rig: &AdminRig) {
     let pool = &rig.base.pool;
     let (org, team) = (rig.base.org.to_string(), rig.base.team.to_string());
@@ -556,17 +550,6 @@ async fn organization_rows(rig: &AdminRig) {
     rollup(pool, "org", &org, "day", "2026-03-11", "openai", "0.75", 1).await;
     rollup(pool, "org", &org, "day", "2026-02-28", "openai", "9", 9).await;
     rollup(pool, "org", &org, "day", "2026-04-01", "openai", "9", 9).await;
-    rollup(
-        pool,
-        "org",
-        &org,
-        "month",
-        "2026-03-01",
-        "openai",
-        "2.25",
-        4,
-    )
-    .await;
     rollup(pool, "team", &team, "day", DAY, "openai", "100", 100).await;
 }
 
@@ -645,12 +628,14 @@ async fn global_spend_report_lists_the_organizations_spend_per_day_and_provider_
         assert_eq!(item["scope_id"], org.as_str());
         assert_eq!(item["resource_kind"], Value::Null);
     }
-    // The month rollup by provider.
+    // The month by provider: the days of the window, summed.
     let month = page(&rig, &admin, &report("&granularity=month")).await;
-    assert_eq!(month["items"].as_array().unwrap().len(), 1);
-    assert_eq!(month["items"][0]["period_start"], "2026-03-01");
-    assert_eq!(month["items"][0]["provider"], "openai");
-    assert_eq!(month["items"][0]["cost"], "2.25");
+    let months = month["items"].as_array().unwrap();
+    assert_eq!(
+        days(months),
+        vec![("2026-03-01", "2.25", 2), ("2026-03-01", "2.25", 4)]
+    );
+    assert_eq!(providers(months), vec!["anthropic", "openai"]);
     // Keyset pages continue inside a day.
     let first = page(&rig, &admin, &report("&limit=2")).await;
     assert_eq!(first["items"].as_array().unwrap().len(), 2);

@@ -14,7 +14,7 @@ use litellm_domain::money::Money;
 
 use crate::tenancy::TenancyError;
 
-/// The rollup period a query reads.
+/// The period of a row: a query reads the day rollups of its range and sums them by this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Granularity {
     Day,

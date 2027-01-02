@@ -37,7 +37,7 @@ impl PgSpendReadRepo {
     async fn by_resource(&self, q: &SpendQuery) -> Result<Vec<SpendRow>, TenancyError> {
         let after: Option<&SpendKey> = q.after.as_ref();
         let rows = sqlx::query!(
-            r#"SELECT scope_id AS "scope_id!", period_start::text AS "period_start!",
+            r#"SELECT scope_id AS "scope_id!", p.period::text AS "period_start!",
                       resource_kind AS "resource_kind!", resource_id::text AS "resource_id!",
                       sum(cost) AS "cost!", sum(metered_only_cost) AS "metered_only_cost!",
                       sum(input_tokens)::int8 AS "input_tokens!",
@@ -46,13 +46,15 @@ impl PgSpendReadRepo {
                       sum(cache_write_tokens)::int8 AS "cache_write_tokens!",
                       sum(requests)::int8 AS "requests!"
                  FROM spend_rollups
-                WHERE scope_type = $1 AND scope_id = ANY($2) AND period_type = $3
+                CROSS JOIN LATERAL (
+                         SELECT date_trunc($3, period_start::timestamp)::date AS period) p
+                WHERE scope_type = $1 AND scope_id = ANY($2) AND period_type = 'day'
                   AND period_start >= $4::text::date AND period_start < $5::text::date
                   AND ($6::text IS NULL
-                       OR (scope_id, period_start, resource_kind, resource_id)
+                       OR (scope_id, p.period, resource_kind, resource_id)
                           > ($6, $7::text::date, $8::text, $9::text::uuid))
-                GROUP BY scope_id, period_start, resource_kind, resource_id
-                ORDER BY scope_id, period_start, resource_kind, resource_id
+                GROUP BY scope_id, p.period, resource_kind, resource_id
+                ORDER BY scope_id, p.period, resource_kind, resource_id
                 LIMIT $10"#,
             q.scope_type,
             &q.scope_ids,
@@ -90,7 +92,7 @@ impl PgSpendReadRepo {
     async fn by_provider(&self, q: &SpendQuery) -> Result<Vec<SpendRow>, TenancyError> {
         let after: Option<&SpendKey> = q.after.as_ref();
         let rows = sqlx::query!(
-            r#"SELECT scope_id AS "scope_id!", period_start::text AS "period_start!",
+            r#"SELECT scope_id AS "scope_id!", p.period::text AS "period_start!",
                       provider AS "provider!",
                       sum(cost) AS "cost!", sum(metered_only_cost) AS "metered_only_cost!",
                       sum(input_tokens)::int8 AS "input_tokens!",
@@ -99,12 +101,14 @@ impl PgSpendReadRepo {
                       sum(cache_write_tokens)::int8 AS "cache_write_tokens!",
                       sum(requests)::int8 AS "requests!"
                  FROM spend_rollups
-                WHERE scope_type = $1 AND scope_id = ANY($2) AND period_type = $3
+                CROSS JOIN LATERAL (
+                         SELECT date_trunc($3, period_start::timestamp)::date AS period) p
+                WHERE scope_type = $1 AND scope_id = ANY($2) AND period_type = 'day'
                   AND period_start >= $4::text::date AND period_start < $5::text::date
                   AND ($6::text IS NULL
-                       OR (scope_id, period_start, provider) > ($6, $7::text::date, $8::text))
-                GROUP BY scope_id, period_start, provider
-                ORDER BY scope_id, period_start, provider
+                       OR (scope_id, p.period, provider) > ($6, $7::text::date, $8::text))
+                GROUP BY scope_id, p.period, provider
+                ORDER BY scope_id, p.period, provider
                 LIMIT $9"#,
             q.scope_type,
             &q.scope_ids,
@@ -161,7 +165,7 @@ impl SpendReadRepo for PgSpendReadRepo {
     async fn agent_rollups(&self, q: &AgentSpendQuery) -> Result<Vec<SpendRow>, TenancyError> {
         let after: Option<&SpendKey> = q.after.as_ref();
         let rows = sqlx::query!(
-            r#"SELECT period_start::text AS "period_start!",
+            r#"SELECT p.period::text AS "period_start!",
                       resource_kind AS "resource_kind!", resource_id::text AS "resource_id!",
                       sum(cost) AS "cost!", sum(metered_only_cost) AS "metered_only_cost!",
                       sum(input_tokens)::int8 AS "input_tokens!",
@@ -170,12 +174,14 @@ impl SpendReadRepo for PgSpendReadRepo {
                       sum(cache_write_tokens)::int8 AS "cache_write_tokens!",
                       sum(requests)::int8 AS "requests!"
                  FROM spend_rollups
+                CROSS JOIN LATERAL (
+                         SELECT date_trunc($2, period_start::timestamp)::date AS period) p
                 WHERE scope_type = 'org_team' AND resource_kind = 'agent'
-                  AND resource_id = $1 AND period_type = $2
+                  AND resource_id = $1 AND period_type = 'day'
                   AND period_start >= $3::text::date AND period_start < $4::text::date
-                  AND ($5::text IS NULL OR period_start > $5::text::date)
-                GROUP BY period_start, resource_kind, resource_id
-                ORDER BY period_start
+                  AND ($5::text IS NULL OR p.period > $5::text::date)
+                GROUP BY p.period, resource_kind, resource_id
+                ORDER BY p.period
                 LIMIT $6"#,
             to_uuid(q.agent.ulid()),
             q.granularity.as_str(),

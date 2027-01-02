@@ -20,6 +20,7 @@ use ulid::Ulid;
 
 use super::admin_identity::{AdminRig, Browser, code};
 use super::admin_request_logs::key_row;
+use super::admin_spend_legacy_routes::{agent, agent_row, days};
 use super::body_json;
 
 pub(super) const DAY: &str = "2026-03-10";
@@ -613,6 +614,105 @@ async fn pagination_is_stable_while_new_rollups_arrive() {
     );
     let (status, _) = read(&rig, &admin, &uri("team", &team, "&cursor=not-a-cursor")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_month_that_began_before_the_range_is_still_shown() {
+    let rig = AdminRig::new("spend_part_of_a_month").await;
+    rig.bootstrap().await;
+    let admin = rig.admin_browser().await;
+    let team = rig.base.team.to_string();
+    let org_team = format!("{}:{team}", rig.base.org);
+    let reporting = agent(&rig, Some(rig.base.org), "reporting-agent").await;
+    for (period, day, cost, requests) in [
+        ("day", "2026-12-01", "1.00", 1),
+        ("day", "2026-12-10", "2.00", 2),
+        ("month", "2026-12-01", "3.00", 3),
+    ] {
+        let pool = &rig.base.pool;
+        rollup(pool, "team", &team, period, day, "openai", cost, requests).await;
+        agent_row(&rig, &org_team, period, day, reporting, cost, requests).await;
+    }
+    for (scope, id, extra) in [
+        ("team", &team, ""),
+        ("team", &team, "&group_by=provider"),
+        ("agent", &reporting.to_string(), ""),
+    ] {
+        // Only the days of the range count, under the month they are in.
+        for (from, cost, requests) in [("2026-12-02", "2.00", 2), ("2026-12-01", "3.00", 3)] {
+            let uri = format!(
+                "/admin/v1/spend?scope_type={scope}&scope_id={id}&from={from}&to=2027-01-01&granularity=month{extra}"
+            );
+            let (status, page) = read(&rig, &admin, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {page}");
+            assert_eq!(
+                days(page["items"].as_array().unwrap()),
+                vec![("2026-12-01", cost, requests)],
+                "{uri}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn months_are_paged_one_by_one_without_a_loss_or_a_repeat() {
+    let rig = AdminRig::new("spend_month_paging").await;
+    rig.bootstrap().await;
+    let admin = rig.admin_browser().await;
+    let team = rig.base.team.to_string();
+    let org_team = format!("{}:{team}", rig.base.org);
+    let reporting = agent(&rig, Some(rig.base.org), "reporting-agent").await;
+    for (day, openai, anthropic) in [
+        ("2026-12-10", "1.00", "0.10"),
+        ("2026-12-20", "2.00", "0.20"),
+        ("2027-01-05", "4.00", "0.40"),
+        ("2027-01-06", "8.00", "0.80"),
+    ] {
+        let pool = &rig.base.pool;
+        rollup(pool, "team", &team, "day", day, "openai", openai, 1).await;
+        rollup(pool, "team", &team, "day", day, "anthropic", anthropic, 1).await;
+        agent_row(&rig, &org_team, "day", day, reporting, openai, 1).await;
+    }
+    for (scope, id, extra, expected) in [
+        (
+            "team",
+            &team,
+            "",
+            vec![("2026-12-01", "3.30", 4), ("2027-01-01", "13.20", 4)],
+        ),
+        (
+            "team",
+            &team,
+            "&group_by=provider",
+            vec![
+                ("2026-12-01", "0.30", 2),
+                ("2026-12-01", "3.00", 2),
+                ("2027-01-01", "1.20", 2),
+                ("2027-01-01", "12.00", 2),
+            ],
+        ),
+        (
+            "agent",
+            &reporting.to_string(),
+            "",
+            vec![("2026-12-01", "3.00", 2), ("2027-01-01", "12.00", 2)],
+        ),
+    ] {
+        let uri = format!(
+            "/admin/v1/spend?scope_type={scope}&scope_id={id}&from=2026-12-02&to=2027-02-01&granularity=month&limit=1{extra}"
+        );
+        let mut rows = Vec::new();
+        let mut next = Some(String::new());
+        for _ in &expected {
+            let cursor = next.take().expect("another page");
+            let (status, page) = read(&rig, &admin, &format!("{uri}{cursor}")).await;
+            assert_eq!(status, StatusCode::OK, "{uri}{cursor}: {page}");
+            rows.extend(page["items"].as_array().unwrap().iter().cloned());
+            next = page["next_cursor"].as_str().map(|c| format!("&cursor={c}"));
+        }
+        assert_eq!(days(&rows), expected, "{uri}");
+        assert_eq!(next, None, "{uri}: nothing is left");
+    }
 }
 
 /// A settled event of `org`/`team` with the given request id.
