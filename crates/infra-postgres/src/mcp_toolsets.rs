@@ -2,7 +2,7 @@
 //! grant unit and a route scope. Each write bumps the revision of the owner scope and writes its
 //! audit entry in the same transaction.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use litellm_domain::ids::{McpServerId, McpToolsetId, OrgId};
 use litellm_domain::mcp::permission::ToolsetDef;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
-use crate::mcp::scope_of;
+use crate::mcp::{scope_of, visible_servers};
 use crate::memories::reach_params;
 use crate::pools::PgPools;
 use crate::revision;
@@ -108,32 +108,18 @@ async fn fetch(
 }
 
 /// Every server must be live and visible to the toolset: a global toolset lists global servers
-/// only, an organization toolset lists global servers and its own.
+/// only, an organization toolset lists its own and the global ones the organization sees.
 async fn check_members(
     conn: &mut PgConnection,
     owner: Option<OrgId>,
     tools: &ToolsetDef,
 ) -> Result<(), ToolsetRepoError> {
     let wanted: Vec<Uuid> = tools.tools.keys().map(|id| to_uuid(id.ulid())).collect();
-    let found = sqlx::query!(
-        "SELECT id, owner_org FROM mcp_servers
-          WHERE id = ANY($1) AND deleted_at IS NULL AND approval_status = 'active'",
-        &wanted
-    )
-    .fetch_all(conn)
-    .await
-    .map_err(db)?;
-    let visible = |server_owner: Option<Uuid>| match (owner, server_owner) {
-        (_, None) => true,
-        (Some(org), Some(server_org)) => to_uuid(org.ulid()) == server_org,
-        (None, Some(_)) => false,
-    };
-    let reachable: BTreeSet<Uuid> = found
-        .iter()
-        .filter(|server| visible(server.owner_org))
-        .map(|server| server.id)
-        .collect();
-    if wanted.iter().all(|id| reachable.contains(id)) {
+    let org = owner.map(|org| [to_uuid(org.ulid())]);
+    let visible = visible_servers(conn, org.as_ref().map(<[Uuid; 1]>::as_slice), &wanted)
+        .await
+        .map_err(db)?;
+    if wanted.iter().all(|id| visible.contains(id)) {
         Ok(())
     } else {
         Err(ToolsetRepoError::UnknownServer)

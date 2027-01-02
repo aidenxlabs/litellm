@@ -238,15 +238,16 @@ where
         id: AccessGroupId,
     ) -> Result<Vec<AccessGroupMember>, TenancyError> {
         self.get_access_group(actor, id).await?;
-        self.admin.access_group_members(id).await
+        let scope = visible_scope(&actor.subject, AdminResource::AccessGroups);
+        self.admin.access_group_members(&scope, id).await
     }
 
     /// Replaces the members of each kind named in `members` (a kind left `None` stays as it is).
     /// A global group holds global model groups only; an organization's holds its own private
     /// ones and the global ones granted to the organization. A global group holds global MCP
-    /// servers only; an organization's holds global ones and its own. A server must be live and
-    /// approved. Plugins follow the same
-    /// rule as MCP servers.
+    /// servers only; an organization's holds its own and the global ones open to every key or
+    /// granted in the organization. A server must be live and approved. A global plugin goes into
+    /// any group, and an organization's own into that organization's groups.
     pub async fn set_members(
         &self,
         actor: &Actor,
@@ -342,13 +343,11 @@ where
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let owners = self.admin.mcp_server_owners(&servers).await?;
-        let reachable = |server: &McpServerId| {
-            owners.iter().any(|(found, owner)| {
-                found == server && (owner.is_none() || *owner == group.owner_org)
-            })
-        };
-        if !servers.iter().all(reachable) {
+        let visible = self
+            .admin
+            .visible_mcp_servers(group.owner_org, &servers)
+            .await?;
+        if !servers.iter().all(|server| visible.contains(server)) {
             return Err(TenancyError::Validation(
                 "an MCP server is not one this access group may hold".to_owned(),
             ));

@@ -458,6 +458,41 @@ impl World {
         id.to_string()
     }
 
+    /// A grant made by the platform; the id of the grant.
+    async fn mcp_grant(&self, body: Value) -> String {
+        let (status, reply) = self
+            .call("POST", "/admin/v1/mcp-grants", "platform", Some(body))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{reply}");
+        reply["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn revoke_mcp_grant(&self, id: &str) {
+        let (status, reply) = self
+            .call(
+                "DELETE",
+                &format!("/admin/v1/mcp-grants/{id}"),
+                "platform",
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
+    }
+
+    /// The servers the snapshot gives in `org`, each with its grantee.
+    async fn servers_granted_in(&self, org: OrgId) -> Vec<(McpServerId, Grantee)> {
+        let snapshot = snapshot_source(self).load_full().await.unwrap();
+        snapshot.orgs[&org]
+            .mcp
+            .grants
+            .iter()
+            .filter_map(|grant| match grant.target {
+                McpGrantTarget::Server(server) => Some((server, grant.grantee)),
+                McpGrantTarget::Toolset(_) => None,
+            })
+            .collect()
+    }
+
     async fn seen_tool(&self, server: &str, name: &str) -> Ulid {
         let id = Ulid::new();
         sqlx::query!(
@@ -526,6 +561,7 @@ async fn toolset_org_private_cannot_include_invisible_server() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
     assert_eq!(reply["error"]["code"], "unknown_server");
+    // A global server that was not given to the organization is no more visible than a foreign one.
     let (status, reply) = w
         .call(
             "POST",
@@ -534,7 +570,91 @@ async fn toolset_org_private_cannot_include_invisible_server() {
             Some(body(&global)),
         )
         .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+    assert_eq!(reply["error"]["code"], "unknown_server");
+    let grant = w
+        .mcp_grant(json!({"mcp_server_id": global, "team_id": w.team_a1.to_string()}))
+        .await;
+    let (status, set) = w
+        .call(
+            "POST",
+            "/admin/v1/mcp-toolsets",
+            &w.org_admin(w.org_a),
+            Some(body(&global)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{set}");
+    // Once the grant is gone the set cannot be written with the server again.
+    w.revoke_mcp_grant(&grant).await;
+    let (status, reply) = w
+        .req(
+            "PUT",
+            &format!("/admin/v1/mcp-toolsets/{}", set["id"].as_str().unwrap()),
+            &w.org_admin(w.org_a),
+            Some(1),
+            Some(json!({"tools": {global.as_str(): ["search", "read"]}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+    assert_eq!(reply["error"]["code"], "unknown_server");
+    w.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_global_server_in_the_group_of_an_organization_is_not_reached() {
+    let w = world("http_mcp_catalog_group_escape").await;
+    let global = w.server("global_one", None).await;
+    let private = w.server("alpha_private", Some(w.org_a)).await;
+    let group = w.group(Some(w.org_a), "own", &[&global, &private]).await;
+    let (status, reply) = w
+        .call(
+            "POST",
+            "/admin/v1/mcp-grants",
+            &w.org_admin(w.org_a),
+            Some(json!({"access_group_id": group, "org_id": w.org_a.to_string()})),
+        )
+        .await;
     assert_eq!(status, StatusCode::CREATED, "{reply}");
+    assert_eq!(
+        w.servers_granted_in(w.org_a).await,
+        [(private.parse().unwrap(), Grantee::Org(w.org_a))],
+        "the group gives the organization's own server and not the global one"
+    );
+    w.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_taken_back_by_the_platform_ends_the_use_through_a_group() {
+    let w = world("http_mcp_catalog_group_revoked").await;
+    let global = w.server("global_one", None).await;
+    let direct = w
+        .mcp_grant(json!({"mcp_server_id": global, "org_id": w.org_a.to_string()}))
+        .await;
+    let group = w.group(Some(w.org_a), "own", &[&global]).await;
+    w.mcp_grant(json!({"access_group_id": group, "team_id": w.team_a1.to_string()}))
+        .await;
+    assert_eq!(
+        w.servers_granted_in(w.org_a).await,
+        [(global.parse().unwrap(), Grantee::Org(w.org_a))],
+        "the platform's grant is the one that gives the server"
+    );
+    w.revoke_mcp_grant(&direct).await;
+    assert_eq!(w.servers_granted_in(w.org_a).await, []);
+    w.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_global_group_still_gives_its_servers() {
+    let w = world("http_mcp_catalog_group_global").await;
+    let global = w.server("global_one", None).await;
+    let group = w.group(None, "shared", &[&global]).await;
+    w.mcp_grant(json!({"access_group_id": group, "team_id": w.team_a2.to_string()}))
+        .await;
+    assert_eq!(
+        w.servers_granted_in(w.org_a).await,
+        [(global.parse().unwrap(), Grantee::Team(w.team_a2))]
+    );
+    assert_eq!(w.servers_granted_in(w.org_b).await, []);
     w.close().await;
 }
 

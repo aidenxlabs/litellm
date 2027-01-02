@@ -392,6 +392,17 @@ async fn access_groups_are_listed_and_each_reads_back_its_mcp_server_members() {
     let org = rig.base.org;
     let global = mcp_server(&rig, None, "global_tools", "active").await;
     let own = mcp_server(&rig, Some(org), "own_tools", "active").await;
+    // The platform gives the global server to the organization, so its group may hold it.
+    sqlx::query!(
+        "INSERT INTO grants (id, mcp_server_id, org_id, created_by_user_id)
+         SELECT $1, $2, $3, id FROM users WHERE email = 'root@example.test'",
+        to_uuid(Ulid::new()),
+        to_uuid(global.ulid()),
+        to_uuid(org.ulid())
+    )
+    .execute(&rig.base.pool)
+    .await
+    .unwrap();
     let create = |body: Value| {
         call(
             &rig,

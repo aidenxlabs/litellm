@@ -12,13 +12,14 @@ use litellm_ports::tenancy::{
     AccessGroupMember, AccessGroupRow, AuditEntry, ConflictKind, GrantAdminRepo, GrantFilter,
     GrantRow, MemberSet, TenancyError,
 };
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::admin_tenancy::{
     check_violation, expected, nonneg, scope_arrays, stale_or_missing, version_of,
 };
 use crate::ids::{from_uuid, to_uuid};
+use crate::mcp::visible_servers;
 use crate::pools::PgPools;
 use crate::tenancy::{
     Audited, blocked_by, bump_owner, commit, create_slot, finish_slot, org_id, persistence, record,
@@ -84,6 +85,34 @@ fn group_row(
 fn owner_orgs(owner: Option<Uuid>) -> (Option<OrgId>, BTreeSet<OrgId>) {
     let owner = owner.map(org_id);
     (owner, owner.into_iter().collect())
+}
+
+/// The servers of `ids`, members of a global group, that `scope` does not read: the ones none of
+/// its organizations sees. The platform reads every one.
+async fn hidden_servers(
+    conn: &mut PgConnection,
+    scope: &VisibleScope,
+    ids: Vec<Uuid>,
+) -> Result<BTreeSet<Uuid>, TenancyError> {
+    let (platform, mut orgs, teams, projects) = scope_arrays(scope).unwrap_or_default();
+    if platform || ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    orgs.extend(
+        sqlx::query_scalar!(
+            r#"SELECT org_id AS "org_id!" FROM teams WHERE id = ANY($1)
+               UNION SELECT org_id FROM projects WHERE id = ANY($2)"#,
+            &teams,
+            &projects
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(persistence)?,
+    );
+    let visible = visible_servers(conn, Some(&orgs), &ids)
+        .await
+        .map_err(persistence)?;
+    Ok(ids.into_iter().filter(|id| !visible.contains(id)).collect())
 }
 
 impl GrantAdminRepo for PgGrantAdminRepo {
@@ -380,18 +409,32 @@ impl GrantAdminRepo for PgGrantAdminRepo {
 
     async fn access_group_members(
         &self,
+        scope: &VisibleScope,
         id: AccessGroupId,
     ) -> Result<Vec<AccessGroupMember>, TenancyError> {
+        let mut conn = self.pool.acquire().await.map_err(persistence)?;
         let rows = sqlx::query!(
-            "SELECT model_group_id, mcp_server_id, agent_id, claude_code_plugin_id FROM access_group_members
-              WHERE access_group_id = $1 ORDER BY id",
+            "SELECT m.model_group_id, m.mcp_server_id, m.agent_id, m.claude_code_plugin_id,
+                    ag.owner_org
+               FROM access_group_members m JOIN access_groups ag ON ag.id = m.access_group_id
+              WHERE m.access_group_id = $1 ORDER BY m.id",
             to_uuid(id.ulid())
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(persistence)?;
+        let of_global: Vec<Uuid> = rows
+            .iter()
+            .filter(|r| r.owner_org.is_none())
+            .filter_map(|r| r.mcp_server_id)
+            .collect();
+        let hidden = hidden_servers(&mut conn, scope, of_global).await?;
         Ok(rows
             .into_iter()
+            .filter(|r| {
+                r.mcp_server_id
+                    .is_none_or(|server| !hidden.contains(&server))
+            })
             .map(|r| AccessGroupMember {
                 model_group: r.model_group_id.map(|m| ModelGroupId::new(from_uuid(m))),
                 mcp_server: r
@@ -514,27 +557,20 @@ impl GrantAdminRepo for PgGrantAdminRepo {
         version_of(row.version)
     }
 
-    async fn mcp_server_owners(
+    async fn visible_mcp_servers(
         &self,
+        owner: Option<OrgId>,
         ids: &[litellm_domain::ids::McpServerId],
-    ) -> Result<Vec<(litellm_domain::ids::McpServerId, Option<OrgId>)>, TenancyError> {
+    ) -> Result<BTreeSet<litellm_domain::ids::McpServerId>, TenancyError> {
         let raw: Vec<Uuid> = ids.iter().map(|s| to_uuid(s.ulid())).collect();
-        let rows = sqlx::query!(
-            "SELECT id, owner_org FROM mcp_servers
-              WHERE id = ANY($1) AND deleted_at IS NULL AND approval_status = 'active'",
-            &raw
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(persistence)?;
-        Ok(rows
+        let org = owner.map(|org| [to_uuid(org.ulid())]);
+        let mut conn = self.pool.acquire().await.map_err(persistence)?;
+        let visible = visible_servers(&mut conn, org.as_ref().map(<[Uuid; 1]>::as_slice), &raw)
+            .await
+            .map_err(persistence)?;
+        Ok(visible
             .into_iter()
-            .map(|r| {
-                (
-                    litellm_domain::ids::McpServerId::new(from_uuid(r.id)),
-                    r.owner_org.map(org_id),
-                )
-            })
+            .map(|id| litellm_domain::ids::McpServerId::new(from_uuid(id)))
             .collect())
     }
 

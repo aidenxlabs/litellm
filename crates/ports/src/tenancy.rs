@@ -1295,8 +1295,11 @@ pub trait GrantAdminRepo: Send + Sync {
         id: AccessGroupId,
     ) -> impl Future<Output = Result<(), TenancyError>> + Send;
 
+    /// The members of a group as `scope` reads them: of a global group, a scope below the platform
+    /// reads the MCP servers its organizations see and not the others.
     fn access_group_members(
         &self,
+        scope: &litellm_domain::admin::VisibleScope,
         id: AccessGroupId,
     ) -> impl Future<Output = Result<Vec<AccessGroupMember>, TenancyError>> + Send;
 
@@ -1310,14 +1313,14 @@ pub trait GrantAdminRepo: Send + Sync {
         members: &MemberSet,
     ) -> impl Future<Output = Result<u64, TenancyError>> + Send;
 
-    /// The owner of each live, approved MCP server in `ids` (`None` = global); a server that is
-    /// missing, deleted or not approved is absent from the answer.
-    fn mcp_server_owners(
+    /// The MCP servers of `ids` a group of `owner` may hold: live, approved, and global for a
+    /// global group; for an organization's group its own, and the global ones open to every key or
+    /// granted in the organization.
+    fn visible_mcp_servers(
         &self,
+        owner: Option<OrgId>,
         ids: &[litellm_domain::ids::McpServerId],
-    ) -> impl Future<
-        Output = Result<Vec<(litellm_domain::ids::McpServerId, Option<OrgId>)>, TenancyError>,
-    > + Send;
+    ) -> impl Future<Output = Result<BTreeSet<litellm_domain::ids::McpServerId>, TenancyError>> + Send;
 
     /// The owner of each live model group in `ids` (`None` = global); a missing one is
     /// `NotFound`.

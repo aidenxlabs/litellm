@@ -511,7 +511,11 @@ fn grantee_of(
     }
 }
 
-async fn fetch_grants(
+/// The MCP grants in force, keyed by the organization the grantee belongs to. A grant of an access
+/// group is one grant of each server the group holds and gives: a global group gives its servers,
+/// an organization's group gives that organization's own ones. A global server an organization put
+/// into its own group is given by the platform's grant alone, so it ends with that grant.
+pub(crate) async fn fetch_grants(
     conn: &mut PgConnection,
     org_ids: &[Uuid],
 ) -> Result<BTreeMap<OrgId, Vec<McpGrantRow>>, SnapshotError> {
@@ -530,6 +534,7 @@ async fn fetch_grants(
             WHERE (g.mcp_server_id IS NOT NULL OR g.mcp_toolset_id IS NOT NULL
                    OR m.mcp_server_id IS NOT NULL)
               AND (ag.owner_org IS NULL OR ag.owner_org = COALESCE(g.org_id, t.org_id, p.org_id))
+              AND (g.access_group_id IS NULL OR s.owner_org IS NOT DISTINCT FROM ag.owner_org)
               AND COALESCE(g.org_id, t.org_id, p.org_id) = ANY($1)
               AND t.deleted_at IS NULL AND p.deleted_at IS NULL AND s.deleted_at IS NULL
               AND (s.owner_org IS NULL OR s.owner_org = COALESCE(g.org_id, t.org_id, p.org_id))
@@ -556,6 +561,47 @@ async fn fetch_grants(
             });
     }
     Ok(out)
+}
+
+/// The servers of `ids` an owner scope may name: live, approved and visible to it. The global scope
+/// (`None`) sees the global servers. Organizations see their own servers and the global ones that
+/// are open to every key or granted to one of them or to a team or project of theirs.
+pub(crate) async fn visible_servers(
+    conn: &mut PgConnection,
+    orgs: Option<&[Uuid]>,
+    ids: &[Uuid],
+) -> Result<BTreeSet<Uuid>, SnapshotError> {
+    let found = sqlx::query!(
+        "SELECT id, owner_org, visibility FROM mcp_servers
+          WHERE id = ANY($1) AND deleted_at IS NULL AND approval_status = 'active'",
+        ids
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(snapshot_db)?;
+    let granted: BTreeSet<Uuid> = match orgs {
+        Some(orgs) => fetch_grants(conn, orgs)
+            .await?
+            .into_values()
+            .flatten()
+            .filter_map(|grant| match grant.target {
+                McpGrantTarget::Server(id) => Some(to_uuid(id.ulid())),
+                McpGrantTarget::Toolset(_) => None,
+            })
+            .collect(),
+        None => BTreeSet::new(),
+    };
+    Ok(found
+        .into_iter()
+        .filter(|server| match (orgs, server.owner_org) {
+            (None, owner) => owner.is_none(),
+            (Some(orgs), Some(owner)) => orgs.contains(&owner),
+            (Some(_), None) => {
+                server.visibility == Visibility::AllKeys.name() || granted.contains(&server.id)
+            }
+        })
+        .map(|server| server.id)
+        .collect())
 }
 
 #[derive(Deserialize)]

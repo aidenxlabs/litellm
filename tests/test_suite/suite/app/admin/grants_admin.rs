@@ -462,6 +462,28 @@ async fn org_revision(rig: &Rig, org: OrgId) -> i64 {
     .unwrap()
 }
 
+/// The grant of a server by the platform, as the MCP grant routes write it.
+async fn grant_server(rig: &Rig, server: McpServerId, grantee: Grantee) {
+    let (org, team, project) = match grantee {
+        Grantee::Org(o) => (Some(to_uuid(o.ulid())), None, None),
+        Grantee::Team(t) => (None, Some(to_uuid(t.ulid())), None),
+        Grantee::Project(p) => (None, None, Some(to_uuid(p.ulid()))),
+    };
+    sqlx::query!(
+        "INSERT INTO grants (id, mcp_server_id, org_id, team_id, project_id, created_by_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+        to_uuid(Ulid::new()),
+        to_uuid(server.ulid()),
+        org,
+        team,
+        project,
+        to_uuid(rig.root_user.ulid())
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+}
+
 fn servers(list: Vec<McpServerId>) -> MemberSet {
     MemberSet {
         mcp_servers: Some(list),
@@ -510,7 +532,9 @@ async fn mcp_server_members_follow_the_owner_scope_and_the_approval_of_the_serve
         .unwrap();
     assert_eq!(members.len(), 1, "a duplicate is one member");
     assert_eq!(members[0].mcp_server, Some(global));
-    // An organization's group holds global servers and its own, live and approved.
+    // An organization's group holds its own servers and the global ones given to it, live and
+    // approved.
+    grant_server(&rig, global, Grantee::Org(rig.org_a)).await;
     let boss = actor(
         rig.member("a@example.test", Role::OrgAdmin, rig.org_a, None)
             .await,
@@ -567,6 +591,128 @@ async fn mcp_server_members_follow_the_owner_scope_and_the_approval_of_the_serve
             .await,
         Err(TenancyError::Conflict(_))
     ));
+}
+
+#[tokio::test]
+async fn a_group_takes_no_server_its_organization_may_not_see() {
+    let rig = rig("access_groups_unseen_server").await;
+    let unseen = mcp_server(&rig, None, "unseen_srv", "active").await;
+    let to_org = mcp_server(&rig, None, "org_srv", "active").await;
+    let to_team = mcp_server(&rig, None, "team_srv", "active").await;
+    let to_other = mcp_server(&rig, None, "other_srv", "active").await;
+    let open = mcp_server(&rig, None, "open_srv", "active").await;
+    sqlx::query!(
+        "UPDATE mcp_servers SET visibility = 'all_keys' WHERE id = $1",
+        to_uuid(open.ulid())
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    grant_server(&rig, to_org, Grantee::Org(rig.org_a)).await;
+    grant_server(&rig, to_team, Grantee::Team(rig.team_a)).await;
+    grant_server(&rig, to_other, Grantee::Org(rig.org_b)).await;
+    let boss = actor(
+        rig.member("a@example.test", Role::OrgAdmin, rig.org_a, None)
+            .await,
+        Role::OrgAdmin,
+        RoleScope::Org(rig.org_a),
+    );
+    let group = rig
+        .grants
+        .create_access_group(&boss, Some(rig.org_a), "team-a-servers".into(), None, None)
+        .await
+        .unwrap();
+    for refused in [vec![unseen], vec![to_other], vec![to_org, unseen]] {
+        assert!(matches!(
+            rig.grants
+                .set_members(&boss, group, 1, servers(refused))
+                .await,
+            Err(TenancyError::Validation(_))
+        ));
+    }
+    rig.grants
+        .set_members(&boss, group, 1, servers(vec![to_org, to_team, open]))
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.grants
+            .access_group_members(&boss, group)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn a_global_group_shows_an_organization_the_servers_it_may_see() {
+    let rig = rig("access_groups_hidden_server").await;
+    let given = mcp_server(&rig, None, "given_srv", "active").await;
+    let unseen = mcp_server(&rig, None, "unseen_srv", "active").await;
+    let model = model_group(&rig, None, "shared-chat").await;
+    grant_server(&rig, given, Grantee::Team(rig.team_a)).await;
+    let group = rig
+        .grants
+        .create_access_group(&rig.root, None, "shared".into(), None, None)
+        .await
+        .unwrap();
+    rig.grants
+        .set_members(
+            &rig.root,
+            group,
+            1,
+            MemberSet {
+                model_groups: Some(vec![model]),
+                mcp_servers: Some(vec![given, unseen]),
+                ..MemberSet::default()
+            },
+        )
+        .await
+        .unwrap();
+    let boss = actor(
+        rig.member("a@example.test", Role::OrgAdmin, rig.org_a, None)
+            .await,
+        Role::OrgAdmin,
+        RoleScope::Org(rig.org_a),
+    );
+    let lead = actor(
+        rig.member(
+            "t@example.test",
+            Role::TeamAdmin,
+            rig.org_a,
+            Some(rig.team_a),
+        )
+        .await,
+        Role::TeamAdmin,
+        RoleScope::Team(rig.team_a),
+    );
+    let other = actor(
+        rig.member("b@example.test", Role::OrgAdmin, rig.org_b, None)
+            .await,
+        Role::OrgAdmin,
+        RoleScope::Org(rig.org_b),
+    );
+    let mut both = vec![given, unseen];
+    both.sort();
+    for (who, seen) in [
+        (&rig.root, both),
+        (&boss, vec![given]),
+        (&lead, vec![given]),
+        (&other, vec![]),
+    ] {
+        let members = rig.grants.access_group_members(who, group).await.unwrap();
+        let mut listed: Vec<McpServerId> = members.iter().filter_map(|m| m.mcp_server).collect();
+        listed.sort();
+        assert_eq!(listed, seen);
+        assert_eq!(
+            members
+                .iter()
+                .filter_map(|m| m.model_group)
+                .collect::<Vec<_>>(),
+            [model],
+            "the other kinds of member are read as before"
+        );
+    }
 }
 
 #[tokio::test]
