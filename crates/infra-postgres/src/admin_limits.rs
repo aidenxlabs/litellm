@@ -24,8 +24,8 @@ use crate::end_users::notify_end_user;
 use crate::ids::{from_uuid, to_uuid};
 use crate::pools::PgPools;
 use crate::tenancy::{
-    Audited, blocked_by, bump_org, commit, create_slot, finish_slot, org_id, persistence, record,
-    write_error,
+    Audited, NewLimits, blocked_by, bump_org, commit, create_slot, finish_slot, limit_target_name,
+    org_id, persistence, record, write_error, write_limits,
 };
 
 /// Templates through the admin pool.
@@ -425,111 +425,11 @@ impl LimitTemplateRepo for PgLimitTemplateRepo {
         &self,
         audit: &AuditEntry,
         target: LimitTarget,
-        template: Option<LimitTemplateId>,
+        template: LimitTemplateId,
         expected_version: u64,
     ) -> Result<u64, TenancyError> {
-        let version = expected(expected_version)?;
-        let tpl = template.map(|t| to_uuid(t.ulid()));
-        let mut tx = self.pool.begin().await.map_err(persistence)?;
-        let owner = match tpl {
-            Some(raw) => Some(
-                sqlx::query_scalar!(
-                    "SELECT owner_org FROM limit_policy_templates
-                      WHERE id = $1 AND deleted_at IS NULL FOR KEY SHARE",
-                    raw
-                )
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(persistence)?
-                .ok_or(TenancyError::NotFound)?,
-            ),
-            None => None,
-        };
-        let (org, new_version, kind, entity, end_user) = match target {
-            LimitTarget::Team(id) => {
-                let r = sqlx::query!(
-                    r#"UPDATE teams SET limit_template_id = $3, limit_policy = NULL,
-                              version = version + 1, updated_at = now()
-                        WHERE id = $1 AND version = $2 AND deleted_at IS NULL
-                    RETURNING org_id, version"#,
-                    to_uuid(id.ulid()),
-                    version,
-                    tpl
-                )
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(check_violation)?;
-                let exists = r.is_some()
-                    || sqlx::query_scalar!(
-                        r#"SELECT true AS "x!" FROM teams WHERE id = $1 AND deleted_at IS NULL"#,
-                        to_uuid(id.ulid())
-                    )
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(persistence)?
-                    .is_some();
-                let Some(r) = r else {
-                    return Err(stale_or_missing(exists, expected_version));
-                };
-                (r.org_id, r.version, "team", id.to_string(), None)
-            }
-            LimitTarget::EndUser(id) => {
-                let r = sqlx::query!(
-                    r#"UPDATE end_users SET limit_template_id = $3, limit_policy = NULL,
-                              version = version + 1
-                        WHERE id = $1 AND version = $2
-                    RETURNING org_id, version"#,
-                    to_uuid(id.ulid()),
-                    version,
-                    tpl
-                )
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(check_violation)?;
-                let exists = r.is_some()
-                    || sqlx::query_scalar!(
-                        r#"SELECT true AS "x!" FROM end_users WHERE id = $1"#,
-                        to_uuid(id.ulid())
-                    )
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(persistence)?
-                    .is_some();
-                let Some(r) = r else {
-                    return Err(stale_or_missing(exists, expected_version));
-                };
-                (r.org_id, r.version, "end_user", id.to_string(), Some(id))
-            }
-            LimitTarget::Key(id) => {
-                // A key's limit is its lineage's: the root row is locked and versioned.
-                let r = sqlx::query!(
-                    r#"UPDATE api_keys e SET limit_template_id = $3, limit_policy = NULL,
-                              limit_version = e.limit_version + 1, updated_at = now()
-                         FROM (SELECT r.id FROM api_keys k JOIN api_keys r ON r.id = k.lineage_root_id
-                                WHERE k.id = $1 AND k.deleted_at IS NULL FOR UPDATE OF r) cur
-                        WHERE e.id = cur.id AND e.limit_version = $2
-                    RETURNING e.org_id, e.limit_version AS "version!""#,
-                    to_uuid(id.ulid()),
-                    version,
-                    tpl
-                )
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(check_violation)?;
-                let exists = r.is_some()
-                    || sqlx::query_scalar!(
-                        r#"SELECT true AS "x!" FROM api_keys WHERE id = $1 AND deleted_at IS NULL"#,
-                        to_uuid(id.ulid())
-                    )
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(persistence)?
-                    .is_some();
-                let Some(r) = r else {
-                    return Err(stale_or_missing(exists, expected_version));
-                };
-                (r.org_id, r.version, "key", id.to_string(), None)
-            }
+        match target {
+            LimitTarget::Team(_) | LimitTarget::EndUser(_) | LimitTarget::Key(_) => {}
             LimitTarget::Org(_)
             | LimitTarget::Project(_)
             | LimitTarget::Membership(_)
@@ -538,34 +438,37 @@ impl LimitTemplateRepo for PgLimitTemplateRepo {
                     "only teams, end users and keys take a limit policy template".to_owned(),
                 ));
             }
-        };
+        }
+        let mut tx = self.pool.begin().await.map_err(persistence)?;
+        // Locked before the entity, in the order an edit of the template locks them: an edit at the
+        // same time is over before the amounts are copied, or starts after them.
+        let found = sqlx::query!(
+            "SELECT owner_org, policy FROM limit_policy_templates
+              WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
+            to_uuid(template.ulid())
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(persistence)?
+        .ok_or(TenancyError::NotFound)?;
+        let policy: LimitPolicy = serde_json::from_value(found.policy).map_err(persistence)?;
+        let limits = NewLimits::Template(template, &policy);
+        let (org, version) = write_limits(&mut tx, target, limits, expected_version).await?;
         // The template is global or the entity's own organization's (checked after the write so
         // the row lock decides; the transaction rolls back on refusal).
-        if let Some(Some(owner)) = owner
-            && owner != org
-        {
+        if found.owner_org.is_some_and(|owner| org_id(owner) != org) {
             return Err(TenancyError::Forbidden);
         }
-        let org = org_id(org);
-        if let Some(end_user) = end_user {
-            notify_end_user(&mut tx, org, end_user)
-                .await
-                .map_err(persistence)?;
-        }
-        record(
-            &mut tx,
-            audit,
-            Audited {
-                action: "limit_template.assign",
-                target_kind: kind,
-                target_id: entity,
-                org: Some(org),
-                team: None,
-            },
-        )
-        .await?;
-        bump_org(&mut tx, org).await?;
+        let (kind, id) = limit_target_name(target);
+        let what = Audited {
+            action: "limit_template.assign",
+            target_kind: kind,
+            target_id: id,
+            org: Some(org),
+            team: None,
+        };
+        record(&mut tx, audit, what).await?;
         commit(tx).await?;
-        version_of(new_version)
+        Ok(version)
     }
 }

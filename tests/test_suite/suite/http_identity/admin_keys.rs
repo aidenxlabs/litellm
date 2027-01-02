@@ -1064,6 +1064,52 @@ async fn the_limits_of_a_key_are_read_and_changed_at_the_version_read() {
     }
 }
 
+/// A call is held to the limit its budget account carries: one taken off a key ends with the write,
+/// not with the month it was set in, and the audit log says that the limits were changed.
+#[tokio::test]
+async fn a_limit_taken_off_a_key_ends_in_the_month_it_was_set_in() {
+    let rig = AdminRig::new("keys_limit_taken_off").await;
+    let alice = member(&rig, "alice@example.test").await;
+    let boss = rig.browser_with("oa@example.test", None, true).await;
+    let mut body = create_body(rig.base.team);
+    body["limit_policy"] = monthly("5");
+    let (status, made) = create(&rig, &alice, "idem-1", &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let key = made["key_id"].as_str().unwrap();
+    // The month's account of the key, as a call left it.
+    sqlx::query!(
+        "INSERT INTO budget_accounts (id, scope_kind, scope_id, period_type, period_start,
+                                      hard_limit, policy_version)
+         VALUES ($1, 'key', $2, 'month',
+                 date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC')::date, 5, 1)",
+        to_uuid(Ulid::new()),
+        key
+    )
+    .execute(&rig.base.pool)
+    .await
+    .unwrap();
+
+    let limits = format!("/admin/v1/keys/{key}/limit-policy");
+    let (status, body) = put(&rig, &boss, &limits, Some(1), &json!({"policy": null})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let held = sqlx::query_scalar!(
+        "SELECT hard_limit FROM budget_accounts WHERE scope_kind = 'key' AND scope_id = $1",
+        key
+    )
+    .fetch_one(&rig.base.pool)
+    .await
+    .unwrap();
+    assert_eq!(held, None);
+    let changes = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM audit_log WHERE action = 'limit_policy.set' AND target_id = $1"#,
+        key
+    )
+    .fetch_one(&rig.base.pool)
+    .await
+    .unwrap();
+    assert_eq!(changes, 1);
+}
+
 #[tokio::test]
 async fn the_passthrough_routes_of_a_key_are_read_back_as_written() {
     let rig = AdminRig::new("keys_passthrough_read").await;

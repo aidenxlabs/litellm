@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT owner_org, policy FROM limit_policy_templates\n              WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner_org",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "limit_policy_templates",
+            "name": "owner_org"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "policy",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "limit_policy_templates",
+            "name": "policy"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "512a9c81a0dbdda63a6508eb138eb3c5b35ef9c0c5f659465ab58fd95b260178"
+}

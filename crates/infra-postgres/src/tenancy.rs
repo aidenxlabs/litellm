@@ -9,7 +9,7 @@ use litellm_domain::admin::settings::OrgBounds;
 use litellm_domain::admission::end_user;
 use litellm_domain::authz::{Role, RoleGrant, RoleScope, Target};
 use litellm_domain::ids::{
-    ApiKeyId, CredentialId, GrantId, MembershipId, ModelGroupId, OrgId, ProjectId,
+    ApiKeyId, CredentialId, GrantId, LimitTemplateId, MembershipId, ModelGroupId, OrgId, ProjectId,
     ServiceAccountId, TagId, TeamId, UserId,
 };
 use litellm_domain::limits::{Budget, LimitPolicy, LimitScope, ScopeKind};
@@ -630,9 +630,6 @@ impl TenancyRepo for PgTenancyRepo {
         commit(tx).await
     }
 
-    /// Version CAS on the entity row, then (D5) the limit copies of the entity's current-period
-    /// budget accounts, then the organization bump and audit. End users are not in the
-    /// configuration snapshot (§6.1), so an end-user policy bumps no revision.
     async fn set_limit_policy(
         &self,
         audit: &AuditEntry,
@@ -640,66 +637,20 @@ impl TenancyRepo for PgTenancyRepo {
         policy: Option<&LimitPolicy>,
         expected_version: u64,
     ) -> Result<u64, TenancyError> {
-        let json = policy_json(policy)?;
-        let expected = i64::try_from(expected_version)
-            .map_err(|_| TenancyError::Validation("expected_version is out of range".into()))?;
         let mut tx = self.pool.begin().await.map_err(persistence)?;
-        let cas = limit_cas(&mut tx, target, json, expected).await?;
-        let new_version = match cas {
-            None => return Err(TenancyError::NotFound),
-            Some(Cas { updated: None, .. }) => {
-                return Err(TenancyError::Conflict(format!(
-                    "limit policy is no longer at version {expected_version}"
-                )));
-            }
-            Some(Cas {
-                org,
-                owner,
-                old,
-                updated: Some(v),
-            }) => {
-                let version = u64::try_from(v).map_err(persistence)?;
-                let old = stored_policy(old)?;
-                let copies = match target {
-                    LimitTarget::EndUser(_) => {
-                        end_user_copies(&mut tx, org, old, policy, version).await?
-                    }
-                    _ => Copies {
-                        old,
-                        new: policy.cloned(),
-                        version,
-                    },
-                };
-                refresh_copies(
-                    &mut tx,
-                    owner_scope(target, owner),
-                    copies.old.as_ref(),
-                    copies.new.as_ref(),
-                    copies.version,
-                )
-                .await?;
-                // End users are not part of the configuration snapshot: their change evicts the
-                // EndUser cache entry instead of bumping the organization (D16).
-                match target {
-                    LimitTarget::EndUser(id) => notify_end_user(&mut tx, org, id)
-                        .await
-                        .map_err(persistence)?,
-                    _ => bump_org(&mut tx, org).await?,
-                }
-                let (kind, id) = limit_target_name(target);
-                let what = Audited {
-                    action: "limit_policy.set",
-                    target_kind: kind,
-                    target_id: id,
-                    org: Some(org),
-                    team: None,
-                };
-                record(&mut tx, audit, what).await?;
-                version
-            }
+        let (org, version) =
+            write_limits(&mut tx, target, NewLimits::Own(policy), expected_version).await?;
+        let (kind, id) = limit_target_name(target);
+        let what = Audited {
+            action: "limit_policy.set",
+            target_kind: kind,
+            target_id: id,
+            org: Some(org),
+            team: None,
         };
+        record(&mut tx, audit, what).await?;
         commit(tx).await?;
-        Ok(new_version)
+        Ok(version)
     }
 
     /// Read through `principal_keys` (the authentication read, as `KeyRepo::ceiling` does), so the
@@ -1990,7 +1941,7 @@ pub(crate) fn grantee_columns(g: Grantee) -> (Option<Uuid>, Option<Uuid>, Option
     }
 }
 
-fn limit_target_name(t: LimitTarget) -> (&'static str, String) {
+pub(crate) fn limit_target_name(t: LimitTarget) -> (&'static str, String) {
     match t {
         LimitTarget::Org(id) => ("organization", id.to_string()),
         LimitTarget::Team(id) => ("team", id.to_string()),
@@ -2024,6 +1975,64 @@ fn owner_scope(t: LimitTarget, owner: Uuid) -> LimitScope {
         LimitTarget::EndUser(_) => ScopeKind::EndUser,
     };
     LimitScope::owner(kind, from_uuid(owner).to_string())
+}
+
+/// What an entity's limits come from after a write: its own policy (`None` for no limits), or a
+/// template with the policy it has now.
+pub(crate) enum NewLimits<'a> {
+    Own(Option<&'a LimitPolicy>),
+    Template(LimitTemplateId, &'a LimitPolicy),
+}
+
+/// The one write of an entity's limits: version CAS on the entity row, then (D5) the limit copies of
+/// the entity's current-period budget accounts, then the organization bump. End users are not in
+/// the configuration snapshot (§6.1): their change evicts the EndUser cache entry instead (D16).
+/// Returns the entity's organization and its new version; the caller writes the audit row.
+pub(crate) async fn write_limits(
+    conn: &mut PgConnection,
+    target: LimitTarget,
+    limits: NewLimits<'_>,
+    expected_version: u64,
+) -> Result<(OrgId, u64), TenancyError> {
+    let expected = i64::try_from(expected_version)
+        .map_err(|_| TenancyError::Validation("expected_version is out of range".into()))?;
+    let (own, template, policy) = match limits {
+        NewLimits::Own(policy) => (policy_json(policy)?, None, policy),
+        NewLimits::Template(id, policy) => (None, Some(to_uuid(id.ulid())), Some(policy)),
+    };
+    let cas = limit_cas(conn, target, (own, template), expected)
+        .await?
+        .ok_or(TenancyError::NotFound)?;
+    let updated = cas.updated.ok_or_else(|| {
+        TenancyError::Conflict(format!(
+            "limit policy is no longer at version {expected_version}"
+        ))
+    })?;
+    let version = u64::try_from(updated).map_err(persistence)?;
+    let old = stored_policy(cas.old)?;
+    let copies = match target {
+        LimitTarget::EndUser(_) => end_user_copies(conn, cas.org, old, policy, version).await?,
+        _ => Copies {
+            old,
+            new: policy.cloned(),
+            version,
+        },
+    };
+    refresh_copies(
+        conn,
+        owner_scope(target, cas.owner),
+        copies.old.as_ref(),
+        copies.new.as_ref(),
+        copies.version,
+    )
+    .await?;
+    match target {
+        LimitTarget::EndUser(id) => notify_end_user(conn, cas.org, id)
+            .await
+            .map_err(persistence)?,
+        _ => bump_org(conn, cas.org).await?,
+    }
+    Ok((cas.org, version))
 }
 
 /// The policies and version a limit write refreshes the budget-account copies with.
@@ -2108,16 +2117,16 @@ struct Cas {
 }
 
 /// Locks the live entity row and replaces its policy when it is at `expected`; `None` when the
-/// entity does not exist (or is deleted).
+/// entity does not exist (or is deleted). `template` is for the entities that take one.
 async fn limit_cas(
     conn: &mut PgConnection,
     target: LimitTarget,
-    policy: Option<serde_json::Value>,
+    (policy, template): (Option<serde_json::Value>, Option<Uuid>),
     expected: i64,
 ) -> Result<Option<Cas>, TenancyError> {
     macro_rules! cas {
-        ($sql:literal, $id:expr) => {
-            sqlx::query!($sql, to_uuid($id.ulid()), policy, expected)
+        ($sql:literal, $id:expr $(, $template:expr)?) => {
+            sqlx::query!($sql, to_uuid($id.ulid()), policy, expected $(, $template)?)
                 .fetch_optional(&mut *conn)
                 .await
                 .map_err(persistence)?
@@ -2145,12 +2154,13 @@ async fn limit_cas(
                            COALESCE(limit_policy, (SELECT p.policy FROM limit_policy_templates p
                                                     WHERE p.id = teams.limit_template_id AND p.deleted_at IS NULL)) AS limit_policy
                       FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE),
-                    upd AS (UPDATE teams e SET limit_policy = $2, limit_template_id = NULL, version = e.version + 1,
+                    upd AS (UPDATE teams e SET limit_policy = $2, limit_template_id = $4, version = e.version + 1,
                                    updated_at = now()
                               FROM cur WHERE e.id = cur.id AND cur.version = $3
                             RETURNING e.version)
                SELECT cur.org_id AS "org!", cur.id AS "owner!", cur.limit_policy AS old, (SELECT version FROM upd) AS updated FROM cur"#,
-            id
+            id,
+            template
         ),
         LimitTarget::Project(id) => cas!(
             r#"WITH cur AS (SELECT id, org_id, version, limit_policy FROM projects
@@ -2171,12 +2181,13 @@ async fn limit_cas(
                                                       WHERE p.id = r.limit_template_id AND p.deleted_at IS NULL)) AS limit_policy
                               FROM api_keys k JOIN api_keys r ON r.id = k.lineage_root_id
                              WHERE k.id = $1 AND k.deleted_at IS NULL FOR UPDATE OF r),
-                    upd AS (UPDATE api_keys e SET limit_policy = $2, limit_template_id = NULL,
+                    upd AS (UPDATE api_keys e SET limit_policy = $2, limit_template_id = $4,
                                    limit_version = e.limit_version + 1, updated_at = now()
                               FROM cur WHERE e.id = cur.id AND cur.limit_version = $3
                             RETURNING e.limit_version)
                SELECT cur.org_id AS "org!", cur.id AS "owner!", cur.limit_policy AS old, (SELECT limit_version FROM upd) AS updated FROM cur"#,
-            id
+            id,
+            template
         ),
         LimitTarget::Membership(id) => cas!(
             r#"WITH cur AS (SELECT id, org_id, version, limit_policy FROM memberships WHERE id = $1 FOR UPDATE),
@@ -2202,11 +2213,12 @@ async fn limit_cas(
                            COALESCE(limit_policy, (SELECT p.policy FROM limit_policy_templates p
                                                     WHERE p.id = end_users.limit_template_id AND p.deleted_at IS NULL)) AS limit_policy
                       FROM end_users WHERE id = $1 FOR UPDATE),
-                    upd AS (UPDATE end_users e SET limit_policy = $2, limit_template_id = NULL, version = e.version + 1
+                    upd AS (UPDATE end_users e SET limit_policy = $2, limit_template_id = $4, version = e.version + 1
                               FROM cur WHERE e.id = cur.id AND cur.version = $3
                             RETURNING e.version)
                SELECT cur.org_id AS "org!", cur.id AS "owner!", cur.limit_policy AS old, (SELECT version FROM upd) AS updated FROM cur"#,
-            id
+            id,
+            template
         ),
     };
     Ok(cas)

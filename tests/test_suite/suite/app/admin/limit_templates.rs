@@ -2,12 +2,13 @@
 //! referrer, a referenced template cannot be deleted, and the ownership rules hold.
 
 use litellm_domain::authz::{Role, RoleScope};
-use litellm_domain::ids::LimitTemplateId;
-use litellm_domain::limits::{Budget, BudgetPeriod, LimitPolicy};
+use litellm_domain::ids::{ApiKeyId, LimitTemplateId};
+use litellm_domain::limits::{Budget, BudgetPeriod, LimitPolicy, RateLimits};
 use litellm_domain::money::Money;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::tenancy::{ConflictKind, LimitSource, LimitTarget, TenancyError};
 use rust_decimal::Decimal;
+use ulid::Ulid;
 
 use super::rig::{Rig, actor, rig};
 
@@ -305,6 +306,150 @@ async fn org_template_cannot_be_referenced_from_another_org() {
     .await
     .unwrap();
     assert_eq!(referenced, 0);
+}
+
+/// The refusal says nothing of what the template of another organization holds: one within the
+/// limits of the key's team and one above them are refused alike.
+#[tokio::test]
+async fn a_key_is_refused_a_foreign_template_whatever_its_limits() {
+    let rig = rig("templates_foreign_key").await;
+    let boss = actor(
+        rig.member("b@example.test", Role::OrgAdmin, rig.org_b, None)
+            .await,
+        Role::OrgAdmin,
+        RoleScope::Org(rig.org_b),
+    );
+    rig.templates
+        .assign_limit_source(
+            &rig.root,
+            LimitTarget::Team(rig.team_b),
+            Some(LimitSource::Inline(hard("10"))),
+            1,
+        )
+        .await
+        .unwrap();
+    let owner = rig.user("owner@example.test").await;
+    let key = rig.key(rig.org_b, rig.team_b, owner, "active", &[]).await;
+    for limit in ["5", "100"] {
+        let foreign = rig
+            .templates
+            .create_template(
+                &rig.root,
+                Some(rig.org_a),
+                format!("up to {limit}"),
+                hard(limit),
+                None,
+            )
+            .await
+            .unwrap();
+        for who in [&rig.root, &boss] {
+            assert_eq!(
+                rig.templates
+                    .assign_limit_source(
+                        who,
+                        LimitTarget::Key(ApiKeyId::new(key)),
+                        Some(LimitSource::Template(foreign)),
+                        1,
+                    )
+                    .await,
+                Err(TenancyError::Forbidden),
+                "{limit}, {}",
+                who.audit_id
+            );
+        }
+    }
+}
+
+/// The account of `scope` for the current month, as a call under a limit of 5 left it.
+async fn account(rig: &Rig, kind: &str, scope: &str) {
+    sqlx::query!(
+        "INSERT INTO budget_accounts (id, scope_kind, scope_id, period_type, period_start,
+                                      hard_limit, policy_version)
+         VALUES ($1, $2, $3, 'month',
+                 date_trunc('month', transaction_timestamp() AT TIME ZONE 'UTC')::date, 5, 1)",
+        to_uuid(Ulid::new()),
+        kind,
+        scope
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+}
+
+/// A call is held to the limit its budget account carries, so a change of where the limits come
+/// from reaches the account of the current period with the write, and so does their end.
+#[tokio::test]
+async fn a_change_of_source_reaches_the_account_of_the_current_period() {
+    let rig = rig("templates_accounts").await;
+    let budgeted = global_template(&rig, "gold", "100").await;
+    let rate_only = LimitPolicy {
+        rate: Some(RateLimits {
+            rpm: Some(60),
+            ..RateLimits::default()
+        }),
+        ..LimitPolicy::default()
+    };
+    let without_budget = rig
+        .templates
+        .create_template(&rig.root, None, "rate".into(), rate_only, None)
+        .await
+        .unwrap();
+    let customer = rig
+        .ends
+        .create_end_user(&rig.root, rig.org_a, "customer".into(), None)
+        .await
+        .unwrap();
+    let customer_version = rig
+        .ends
+        .get_end_user(&rig.root, customer)
+        .await
+        .unwrap()
+        .version;
+    let owner = rig.user("owner@example.test").await;
+    let key = ApiKeyId::new(rig.key(rig.org_a, rig.team_a, owner, "active", &[]).await);
+    for (target, kind, scope, mut version) in [
+        (
+            LimitTarget::Team(rig.team_a),
+            "team",
+            rig.team_a.to_string(),
+            team_version(&rig).await,
+        ),
+        (LimitTarget::Key(key), "key", key.to_string(), 1),
+        (
+            LimitTarget::EndUser(customer),
+            "end_user",
+            customer.to_string(),
+            customer_version,
+        ),
+    ] {
+        account(&rig, kind, &scope).await;
+        for (source, limit) in [
+            (Some(budgeted), Some(100)),
+            (Some(without_budget), None),
+            (Some(budgeted), Some(100)),
+            (None, None),
+        ] {
+            version = rig
+                .templates
+                .assign_limit_source(
+                    &rig.root,
+                    target,
+                    source.map(LimitSource::Template),
+                    version,
+                )
+                .await
+                .unwrap();
+            let held = sqlx::query_scalar!(
+                "SELECT hard_limit FROM budget_accounts WHERE scope_kind = $1 AND scope_id = $2",
+                kind,
+                scope
+            )
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+            assert_eq!(held, limit.map(Decimal::from), "{kind}, {source:?}");
+        }
+    }
 }
 
 #[tokio::test]

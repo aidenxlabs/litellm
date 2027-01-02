@@ -250,12 +250,17 @@ where
                     .await?;
                 if let LimitTarget::Key(_) = target {
                     let found = self.templates.get_template(template).await;
-                    let policy = found.map_err(refused)?.policy;
+                    let found = found.map_err(refused)?;
+                    // Before the ceiling, whose refusal would tell what another organization's
+                    // template allows.
+                    if found.owner_org.is_some_and(|owner| Some(owner) != at.org) {
+                        return Err(refused(TenancyError::Forbidden));
+                    }
                     check_key_write_ceilings(
                         &self.tenancy.repo,
                         at.team.map(|team| (team, at.project)),
                         &actor.subject.caller,
-                        KeyWriteBounds::limit(Some(&policy)),
+                        KeyWriteBounds::limit(Some(&found.policy)),
                     )
                     .await?;
                 }
@@ -263,7 +268,7 @@ where
                     .assign_template(
                         &self.tenancy.audit(actor),
                         target,
-                        Some(template),
+                        template,
                         expected_version,
                     )
                     .await
@@ -271,19 +276,7 @@ where
             }
             None => {
                 self.tenancy
-                    .authorized_target(actor, AdminResource::Limits, target)
-                    .await?;
-                if let LimitTarget::Key(_) = target {
-                    check_key_write_ceilings(
-                        &self.tenancy.repo,
-                        None,
-                        &actor.subject.caller,
-                        KeyWriteBounds::limit(None),
-                    )
-                    .await?;
-                }
-                self.templates
-                    .assign_template(&self.tenancy.audit(actor), target, None, expected_version)
+                    .set_limit_policy(actor, target, None, expected_version)
                     .await
             }
         }

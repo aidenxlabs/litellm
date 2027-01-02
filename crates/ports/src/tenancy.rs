@@ -1194,14 +1194,14 @@ pub trait LimitTemplateRepo: Send + Sync {
         id: LimitTemplateId,
     ) -> impl Future<Output = Result<(), TenancyError>> + Send;
 
-    /// Points the entity at `template`, or back at no limits (`None`), at `expected_version`
-    /// (a key's is its lineage's `limit_version`). Only teams, end users and key lineages take a
-    /// template. The template must be global or owned by the entity's organization.
+    /// Points the entity at `template` at `expected_version` (a key's is its lineage's
+    /// `limit_version`). Only teams, end users and key lineages take a template. The template must
+    /// be global or owned by the entity's organization.
     fn assign_template(
         &self,
         audit: &AuditEntry,
         target: LimitTarget,
-        template: Option<LimitTemplateId>,
+        template: LimitTemplateId,
         expected_version: u64,
     ) -> impl Future<Output = Result<u64, TenancyError>> + Send;
 }

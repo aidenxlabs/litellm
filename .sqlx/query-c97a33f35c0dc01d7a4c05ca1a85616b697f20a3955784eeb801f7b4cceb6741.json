@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH cur AS (SELECT id, org_id, version,\n                           COALESCE(limit_policy, (SELECT p.policy FROM limit_policy_templates p\n                                                    WHERE p.id = teams.limit_template_id AND p.deleted_at IS NULL)) AS limit_policy\n                      FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE),\n                    upd AS (UPDATE teams e SET limit_policy = $2, limit_template_id = $4, version = e.version + 1,\n                                   updated_at = now()\n                              FROM cur WHERE e.id = cur.id AND cur.version = $3\n                            RETURNING e.version)\n               SELECT cur.org_id AS \"org!\", cur.id AS \"owner!\", cur.limit_policy AS old, (SELECT version FROM upd) AS updated FROM cur",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "org!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "teams",
+            "name": "org_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "teams",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "old",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "updated",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "c97a33f35c0dc01d7a4c05ca1a85616b697f20a3955784eeb801f7b4cceb6741"
+}
