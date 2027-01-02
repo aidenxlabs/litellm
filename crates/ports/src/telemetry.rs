@@ -677,8 +677,8 @@ pub trait PlatformMetrics: Send + Sync {
 
     /// A snapshot load left out (or kept as an unavailable placeholder) one configuration entry
     /// that does not decode (design §8.12 E-T9-1). `kind` is the entry kind, a closed set of
-    /// static names (`model_group`, `model_group_preferences`, `router_profile`, `deployment`,
-    /// `mcp_server`), never tenant text.
+    /// static names (`model_group`, `model_group_preferences`, `routing_defaults`,
+    /// `router_profile`, `deployment`, `mcp_server`), never tenant text.
     fn config_entry_isolated(&self, kind: &'static str);
 }
 

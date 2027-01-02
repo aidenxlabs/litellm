@@ -80,7 +80,7 @@ Verify. `litellm_config_snapshot_revision` is equal on every instance and the sn
 
 ### Configuration entries left out of the snapshot
 
-Symptom. `litellm_config_entry_isolated_total` rises for a `kind` (`model_group`, `model_group_preferences`, `router_profile`, `deployment` or `mcp_server`), with an ERROR log line `config_entry_isolated` naming the table and id. The entry does not decode, so each snapshot load leaves it out: a model group stays as an unavailable placeholder that answers 503 under its name, a deployment or MCP server is not used, a router profile or group preference is ignored.
+Symptom. `litellm_config_entry_isolated_total` rises for a `kind` (`model_group`, `model_group_preferences`, `routing_defaults`, `router_profile`, `deployment` or `mcp_server`), with an ERROR log line `config_entry_isolated` naming the table and id. The entry does not decode, so each snapshot load leaves it out: a model group stays as an unavailable placeholder that answers 503 under its name, a deployment or MCP server is not used, a router profile or group preference is ignored. `routing_defaults` names a model group that the global routing defaults would make invalid, or the `routing-defaults` setting itself: the group goes on with its own routing policy.
 
 First action. Read the entry named in the log line through the admin API and fix or delete it. The counter rises on every load while the entry stays broken.
 

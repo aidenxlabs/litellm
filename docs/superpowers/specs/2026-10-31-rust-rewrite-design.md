@@ -3266,7 +3266,7 @@ key 创建、rotate、claim 必须带 `Idempotency-Key`，记录只保存请求�
 | `cost-adjustments` | CRUD（按 provider 或模型组的 margin 与 discount，带生效时间） | `pricing:write` | P | — |
 | `pricing/estimate` | `POST`（按模型、token 数和价格版本试算，不写库；可选 `predict_cache` 按 prompt cache 观测重新计价，见 A.3.3 prompt_cache_prediction） | `pricing:read` | 已登录 | — |
 | `catalog-versions` | list、get、`activate`、`rollback`、`refresh`（立即拉取远程源） | `catalog:write` | P | — |
-| `routing-defaults` | GET、PUT（全局默认策略、重试、cooldown、超时、全局 fallback；存于 `settings` 的 `routing-defaults` namespace） | `routing:write` | P | — |
+| `routing-defaults` | GET、PUT（全局默认策略、重试、cooldown、超时、全局 fallback；存于 `settings` 的 `routing-defaults` namespace）。与模型组合并的规则：策略、重试、cooldown、超时和四条 fallback 链逐节比较，模型组某一节等于内置默认（链为空）就算没有设置，整节改用全局默认，否则整节用模型组自己的，不逐字段拼合。全局 fallback 只作用于全局模型组，不作用于组织的私有模型组（否则它的提示词会送到平台的模型），也不让一个组回退到自己；其余四节作用于全部模型组。因此模型组没有办法表达“就要内置默认，不要全局默认”。全局默认自身必须是合法的路由策略，否则保存时 422；某个组合并后不合法时记 ERROR，该组沿用自己的策略。`model-groups/{id}/routing-policy` 返回的始终是组自己存的那份 | `routing:write` | P | — |
 | `router-profiles` | CRUD（auto、complexity、quality、adaptive 四种智能路由配置，§8.24）、`test-routing`、`validate`、`benchmarks`、`shadow-evals`（start、stop、get）、`state`（adaptive 状态） | `routing:write` | P；O | `auto_router`（§8.17.4 表 A：旧门控只在每种能力超过 1 个的新建与成员写入，`P/management_endpoints/auto_router_endpoints.py:285,291,476`；benchmarks、shadow-evals、state 不另设门控）**[设计方决定]** |
 | `passthrough-endpoints` | CRUD | `passthrough:write` | P；O | — |
 | `hub-settings` | GET、PUT（是否开放公开目录、介绍、useful links） | `settings:write` | P | — |

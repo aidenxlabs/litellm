@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::sync::Arc;
 
-use litellm_domain::admin::settings::WebsearchInterceptionSettings;
+use litellm_domain::admin::fallback_graph::GroupOwner;
+use litellm_domain::admin::settings::{RoutingDefaults, WebsearchInterceptionSettings};
 use litellm_domain::admission::end_user::EndUserSource;
 use litellm_domain::admission::models::{
     ModelGroupKind, WildcardPolicy, names_wildcard_group, validate_group_name,
@@ -299,8 +300,10 @@ async fn load_entities(
         fetch_router_profiles(conn, want_global, &uuids, metrics).await?,
         |r| r.owner_org,
     );
+    // Read on every load, a single organization's included: its groups are filled from them too.
+    let routing_defaults = fetch_routing_defaults(conn, metrics).await?;
     let (g_groups, mut o_groups) = partition(
-        fetch_groups(conn, want_global, &uuids, metrics).await?,
+        fetch_groups(conn, want_global, &uuids, &routing_defaults, metrics).await?,
         |r| r.owner_org,
     );
     let (g_deps, mut o_deps) = partition(
@@ -626,6 +629,7 @@ async fn fetch_groups(
     conn: &mut PgConnection,
     want_global: bool,
     org_ids: &[Uuid],
+    defaults: &RoutingDefaults,
     metrics: &dyn PlatformMetrics,
 ) -> Result<Vec<ModelGroupRow>, SnapshotError> {
     let rows = sqlx::query_as!(
@@ -640,7 +644,9 @@ async fn fetch_groups(
     .fetch_all(conn)
     .await
     .map_err(db)?;
-    rows.into_iter().map(|r| group_row(r, metrics)).collect()
+    rows.into_iter()
+        .map(|r| group_row(r, defaults, metrics))
+        .collect()
 }
 
 struct GroupRecord {
@@ -664,9 +670,14 @@ const GROUPS: &str = "model_groups";
 /// (E-T9-1); the table's CHECK keeps `kind` valid, the name decides it otherwise.
 fn group_row(
     r: GroupRecord,
+    defaults: &RoutingDefaults,
     metrics: &dyn PlatformMetrics,
 ) -> Result<ModelGroupRow, SnapshotError> {
-    let settings = isolate_failed(metrics, "model_group", group_settings(&r));
+    let settings =
+        isolate_failed(metrics, "model_group", group_settings(&r)).map(|settings| GroupSettings {
+            routing: routing_in_force(&r, settings.routing, defaults, metrics),
+            ..settings
+        });
     let routing_preferences = r.routing_preferences.clone().and_then(|raw| {
         isolate_failed(
             metrics,
@@ -719,6 +730,27 @@ fn group_settings(r: &GroupRecord) -> Result<GroupSettings, SnapshotError> {
         routing,
         wildcard,
     })
+}
+
+/// The policy of the group as requests go by it: what it set itself, the rest from the routing
+/// defaults. A group those make invalid goes on with its own policy.
+fn routing_in_force(
+    r: &GroupRecord,
+    own: RoutingPolicy,
+    defaults: &RoutingDefaults,
+    metrics: &dyn PlatformMetrics,
+) -> RoutingPolicy {
+    let owner = r
+        .owner_org
+        .map_or(GroupOwner::Global, |org| GroupOwner::Org(org_id(org)));
+    let filled = defaults
+        .for_group(ModelGroupId::new(from_uuid(r.id)), owner)
+        .fill(own.clone());
+    let checked = filled.validate().map(|()| filled).map_err(|e| {
+        let reason = format!("routing_policy with the routing defaults: {e}");
+        decode(GROUPS, from_uuid(r.id), reason)
+    });
+    isolate_failed(metrics, ROUTING_DEFAULTS, checked).unwrap_or(own)
 }
 
 fn group_kind(table: &'static str, id: Uuid, kind: &str) -> Result<ModelGroupKind, SnapshotError> {
@@ -803,7 +835,8 @@ fn profile_config(
 
 /// Entry failure isolation (E-T9-1): ERROR `config_entry_isolated` with the entry `kind` and
 /// `config_entry_isolated_total{kind}` counted once per isolated entry per load. A deployment or
-/// an MCP server is left out; a group keeps an unavailable placeholder.
+/// an MCP server is left out; a group keeps an unavailable placeholder; routing defaults leave the
+/// groups their own policies.
 pub(crate) fn isolate_failed<T>(
     metrics: &dyn PlatformMetrics,
     kind: &'static str,
@@ -970,6 +1003,34 @@ async fn fetch_kek(conn: &mut PgConnection) -> Result<Option<KekState>, Snapshot
             .map_err(|reason| decode("kek_state", 1, reason))
     })
     .transpose()
+}
+
+/// The kind under which routing defaults that do not go are isolated.
+const ROUTING_DEFAULTS: &str = "routing_defaults";
+
+/// The `routing-defaults` settings, read on the snapshot's connection so a write and the revision
+/// it bumps arrive together; the built-in defaults when there is no row or it does not decode.
+async fn fetch_routing_defaults(
+    conn: &mut PgConnection,
+    metrics: &dyn PlatformMetrics,
+) -> Result<RoutingDefaults, SnapshotError> {
+    let row = sqlx::query_scalar!(
+        "SELECT value FROM settings WHERE namespace = 'routing-defaults' AND owner_org IS NULL AND owner_team IS NULL"
+    )
+    .fetch_optional(conn)
+    .await
+    .map_err(db)?;
+    let Some(value) = row else {
+        return Ok(RoutingDefaults::default());
+    };
+    let defaults = serde_json::from_value::<RoutingDefaults>(value).map_err(|e| {
+        decode(
+            "settings",
+            "routing-defaults",
+            value_free_de_message(&e.to_string()),
+        )
+    });
+    Ok(isolate_failed(metrics, ROUTING_DEFAULTS, defaults).unwrap_or_default())
 }
 
 /// The platform row of the `websearch-interception` settings, read on the snapshot's connection so a

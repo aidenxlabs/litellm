@@ -286,7 +286,7 @@ fn routing_defaults_are_the_policy_of_a_group_that_sets_nothing_else() {
     .unwrap();
     assert_eq!(defaults.validate(), Ok(()));
     assert_eq!(
-        defaults.as_policy(),
+        defaults.fill(RoutingPolicy::default()),
         RoutingPolicy {
             strategy: Strategy::LeastBusy,
             cooldown: defaults.cooldown.clone(),
@@ -294,9 +294,150 @@ fn routing_defaults_are_the_policy_of_a_group_that_sets_nothing_else() {
         }
     );
     assert_eq!(
-        RoutingDefaults::default().as_policy(),
+        RoutingDefaults::default().fill(RoutingPolicy::default()),
         RoutingPolicy::default()
     );
+}
+
+/// A section the group changed stays as the group wrote it, whole; the others are the defaults',
+/// each fallback chain on its own. What the defaults have no section for is the group's.
+#[test]
+fn a_group_keeps_each_section_it_sets_and_takes_the_rest_from_the_defaults() {
+    use litellm_domain::admin::settings::RoutingDefaults;
+    use litellm_domain::router::policy::RoutingPolicy;
+    use litellm_domain::router::retry::RetryPolicy;
+
+    let (a, b, c) = (group_id(1), group_id(2), group_id(3));
+    let defaults: RoutingDefaults = serde_json::from_value(json!({
+        "strategy": "least_busy",
+        "retry": {"per_class": {"server": 5}, "base_ms": 100, "max_ms": 900},
+        "fallbacks": {"generic": [a], "context_window": [b]},
+        "cooldown": {"cooldown_ms": 5000},
+        "timeouts": {"max_retries": 7},
+    }))
+    .unwrap();
+    let own: RoutingPolicy = serde_json::from_value(json!({
+        "retry": {"base_ms": 50},
+        "fallbacks": {"generic": [c]},
+        "mid_stream_continuation": true,
+    }))
+    .unwrap();
+    let filled = defaults.fill(own);
+    assert_eq!(
+        filled.retry,
+        RetryPolicy {
+            base_ms: 50,
+            ..RetryPolicy::default()
+        },
+        "the retries of the group are taken whole"
+    );
+    assert_eq!(filled.fallbacks.generic, [c]);
+    assert_eq!(filled.fallbacks.context_window, [b]);
+    assert!(filled.fallbacks.content_policy.is_empty() && filled.fallbacks.budget.is_empty());
+    assert_eq!(filled.strategy, defaults.strategy);
+    assert_eq!(filled.cooldown, defaults.cooldown);
+    assert_eq!(filled.timeouts, defaults.timeouts);
+    assert!(filled.mid_stream_continuation);
+
+    let set: RoutingPolicy = serde_json::from_value(json!({
+        "strategy": "usage_based",
+        "cooldown": {"cooldown_ms": 1},
+        "timeouts": {"max_retries": 1},
+    }))
+    .unwrap();
+    let kept = defaults.fill(set.clone());
+    assert_eq!(
+        (kept.strategy, kept.cooldown, kept.timeouts),
+        (set.strategy, set.cooldown, set.timeouts)
+    );
+    assert_eq!(kept.retry, defaults.retry);
+}
+
+/// The global fallbacks are for global groups: the prompts of an organization's private group do
+/// not reach a model of the platform by them. No group falls back to itself.
+#[test]
+fn the_global_fallbacks_go_for_global_groups_and_never_to_the_group_itself() {
+    use litellm_domain::admin::fallback_graph::GroupOwner;
+    use litellm_domain::admin::settings::RoutingDefaults;
+    use litellm_domain::ids::OrgId;
+    use litellm_domain::router::fallback::FallbackPolicy;
+
+    let (a, b) = (group_id(1), group_id(2));
+    let defaults: RoutingDefaults = serde_json::from_value(json!({
+        "strategy": "least_busy",
+        "fallbacks": {"generic": [a, b], "context_window": [b, a], "content_policy": [b],
+            "budget": [a]},
+    }))
+    .unwrap();
+    assert_eq!(
+        defaults.for_group(group_id(3), GroupOwner::Global),
+        defaults
+    );
+    assert_eq!(
+        defaults.for_group(b, GroupOwner::Global),
+        RoutingDefaults {
+            fallbacks: FallbackPolicy {
+                generic: vec![a],
+                context_window: vec![a],
+                content_policy: Vec::new(),
+                budget: vec![a],
+            },
+            ..defaults.clone()
+        }
+    );
+    let org = GroupOwner::Org(OrgId::new(ulid::Ulid::from(9u128)));
+    assert_eq!(
+        defaults.for_group(group_id(3), org),
+        RoutingDefaults {
+            fallbacks: FallbackPolicy::default(),
+            ..defaults.clone()
+        }
+    );
+}
+
+/// The defaults are in force for every group that sets nothing, so what makes no valid policy is
+/// refused when it is saved, at its section.
+#[test]
+fn routing_defaults_that_make_no_valid_policy_are_refused() {
+    use litellm_domain::admin::settings::RoutingDefaults;
+
+    for (value, path) in [
+        (json!({"retry": {"base_ms": 900, "max_ms": 100}}), "retry"),
+        (json!({"retry": {"base_ms": 9000}}), "retry"),
+        (
+            json!({"timeouts": {"timeouts": {"idle_ms": 0}}}),
+            "timeouts",
+        ),
+    ] {
+        let defaults: RoutingDefaults = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            defaults.validate().unwrap_err().path,
+            path,
+            "{value} is refused at {path}"
+        );
+    }
+    let usable: RoutingDefaults =
+        serde_json::from_value(json!({"retry": {"base_ms": 100, "max_ms": 100}})).unwrap();
+    assert_eq!(usable.validate(), Ok(()));
+}
+
+fn group_id(n: u128) -> litellm_domain::ids::ModelGroupId {
+    litellm_domain::ids::ModelGroupId::new(ulid::Ulid::from(n))
+}
+
+/// Each of the two lists of the console settings is refused at its own path.
+#[test]
+fn each_navigation_list_that_is_too_long_is_named() {
+    let of = |nav: usize, pages: usize| UiSettings {
+        theme: None,
+        nav_visibility: vec!["spend".to_owned(); nav],
+        page_access: vec!["spend".to_owned(); pages],
+        banner: None,
+        default_language: "auto".to_owned(),
+    };
+    assert_eq!(of(100, 100).validate(), Ok(()));
+    assert_eq!(of(101, 0).validate().unwrap_err().path, "nav_visibility");
+    assert_eq!(of(0, 101).validate().unwrap_err().path, "page_access");
 }
 
 #[test]

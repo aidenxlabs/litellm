@@ -296,7 +296,9 @@ pub fn check_asset(bytes: &[u8]) -> Result<ImageKind, AssetRefusal> {
     ImageKind::sniff(bytes).ok_or(AssetRefusal::UnsupportedType)
 }
 
-use crate::router::policy::{CooldownPolicy, RoutingPolicy, TimeoutPolicy};
+use crate::admin::fallback_graph::GroupOwner;
+use crate::ids::ModelGroupId;
+use crate::router::policy::{CooldownPolicy, PolicyError, RoutingPolicy, TimeoutPolicy};
 use crate::router::{fallback::FallbackPolicy, retry::RetryPolicy, strategy::Strategy};
 
 /// The global routing defaults (`routing-defaults`, design §8.11.4): the policy, retries,
@@ -313,22 +315,78 @@ pub struct RoutingDefaults {
 }
 
 impl RoutingDefaults {
-    /// The defaults as the policy of a group with nothing else set.
-    pub fn as_policy(&self) -> RoutingPolicy {
-        RoutingPolicy {
-            strategy: self.strategy,
-            retry: self.retry.clone(),
-            fallbacks: self.fallbacks.clone(),
-            cooldown: self.cooldown.clone(),
-            timeouts: self.timeouts,
-            ..RoutingPolicy::default()
+    /// The defaults as they go for the group `id` of `owner`. A private group of an organization
+    /// takes no fallback chain from them: its prompts would reach a model of the platform. No
+    /// group falls back to itself.
+    pub fn for_group(&self, id: ModelGroupId, owner: GroupOwner) -> RoutingDefaults {
+        let fallbacks = match owner {
+            GroupOwner::Global => {
+                let others = |chain: &[ModelGroupId]| -> Vec<ModelGroupId> {
+                    chain.iter().copied().filter(|group| *group != id).collect()
+                };
+                FallbackPolicy {
+                    generic: others(&self.fallbacks.generic),
+                    context_window: others(&self.fallbacks.context_window),
+                    content_policy: others(&self.fallbacks.content_policy),
+                    budget: others(&self.fallbacks.budget),
+                }
+            }
+            GroupOwner::Org(_) => FallbackPolicy::default(),
+        };
+        RoutingDefaults {
+            fallbacks,
+            ..self.clone()
         }
     }
 
-    /// The defaults hold only types that validate themselves when read; nothing is left to check
-    /// here, and the method exists so every namespace validates the same way.
+    /// `group` with each section it leaves at the built-in default taken from these defaults:
+    /// the strategy, the retries, the cooldown, the timeouts and each of the four fallback chains.
+    /// A section is taken whole or not at all, so a policy never mixes two retry settings.
+    pub fn fill(&self, group: RoutingPolicy) -> RoutingPolicy {
+        RoutingPolicy {
+            strategy: section(group.strategy, &self.strategy),
+            retry: section(group.retry, &self.retry),
+            fallbacks: FallbackPolicy {
+                generic: section(group.fallbacks.generic, &self.fallbacks.generic),
+                context_window: section(
+                    group.fallbacks.context_window,
+                    &self.fallbacks.context_window,
+                ),
+                content_policy: section(
+                    group.fallbacks.content_policy,
+                    &self.fallbacks.content_policy,
+                ),
+                budget: section(group.fallbacks.budget, &self.fallbacks.budget),
+            },
+            cooldown: section(group.cooldown, &self.cooldown),
+            timeouts: section(group.timeouts, &self.timeouts),
+            ..group
+        }
+    }
+
+    /// The defaults go for every group that sets nothing, so they make a valid policy by
+    /// themselves.
     pub fn validate(&self) -> Result<(), SettingsError> {
-        Ok(())
+        let Err(error) = self.fill(RoutingPolicy::default()).validate() else {
+            return Ok(());
+        };
+        let (path, reason) = if matches!(error, PolicyError::RetryBackoff { .. }) {
+            ("retry", "base_ms must not exceed max_ms")
+        } else if matches!(error, PolicyError::ZeroTimeout) {
+            ("timeouts", "every timeout must be positive")
+        } else {
+            ("strategy", "needs arguments that only a model group can set")
+        };
+        Err(SettingsError { path, reason })
+    }
+}
+
+/// What a group set itself, or `default` for what it left at the built-in default.
+fn section<T: Default + PartialEq + Clone>(own: T, default: &T) -> T {
+    if own == T::default() {
+        default.clone()
+    } else {
+        own
     }
 }
 

@@ -9,11 +9,15 @@ use litellm_domain::admission::models::{
 use litellm_domain::admission::priority::GroupAdmission;
 use litellm_domain::cache::CachePolicy;
 use litellm_domain::ids::{DeploymentId, ModelGroupId, OrgId};
-use litellm_domain::router::policy::{DeploymentParams, Endpoint, RoutingPolicy};
+use litellm_domain::router::fallback::FallbackPolicy;
+use litellm_domain::router::policy::{DeploymentParams, Endpoint, RoutingPolicy, TimeoutPolicy};
+use litellm_domain::router::strategy::Strategy;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::snapshot::PgSnapshotSource;
-use litellm_ports::config::{GroupSettings, ModelGroupRow, SnapshotError, SnapshotSource};
+use litellm_ports::config::{
+    ConfigScope, GroupSettings, ModelGroupRow, SnapshotError, SnapshotSource,
+};
 use litellm_ports::telemetry::PlatformMetrics;
 use litellm_test_suite::pg::{TestDb, sqlstate, test_pool_sizes};
 use litellm_test_suite::tenant::{GroupPolicy, ModelFixture};
@@ -142,6 +146,21 @@ impl Harness {
         )
         .await
         .unwrap()
+    }
+
+    /// Stores the routing defaults of the platform, replacing what was there.
+    async fn routing_defaults(&self, value: serde_json::Value) {
+        sqlx::query!("DELETE FROM settings WHERE namespace = 'routing-defaults'")
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        sqlx::query!(
+            "INSERT INTO settings (namespace, value) VALUES ('routing-defaults', $1)",
+            value
+        )
+        .execute(&self.pool)
+        .await
+        .unwrap();
     }
 
     /// A group row whose jsonb columns are written verbatim, bypassing the domain types.
@@ -484,6 +503,133 @@ async fn invalid_policy_json_isolates_entry() {
         h.close().await;
     })
     .await;
+}
+
+/// The routing defaults are in force for every group that sets nothing of its own: the platform's,
+/// with the global fallbacks, and an organization's private ones, without. A change of them and a
+/// load of one organization alone both carry the values stored now.
+#[tokio::test]
+async fn the_routing_defaults_go_for_the_groups_of_the_platform_and_of_organizations() {
+    bounded(async {
+        let h = harness("snapshot_p3_routing_defaults").await;
+        let org = h.org("defaults").await;
+        let spare = h.exact(None, "spare").await;
+        let global = h.exact(None, "global").await;
+        let private = h.exact(Some(org), "private").await;
+        let only_org = [ConfigScope::Org(org)].into();
+
+        let untouched = h.source.load_full().await.unwrap();
+        assert_eq!(
+            routing_of(&untouched.global.model_groups, global),
+            RoutingPolicy::default()
+        );
+        let defaults = |cooldown_ms: u64| {
+            json!({"cooldown": {"cooldown_ms": cooldown_ms}, "timeouts": {"max_retries": 7},
+                "fallbacks": {"generic": [spare]}})
+        };
+        h.routing_defaults(defaults(7_000)).await;
+        let full = h.source.load_full().await.unwrap();
+        let of_global = routing_of(&full.global.model_groups, global);
+        assert_eq!(of_global.cooldown.cooldown_ms.get(), 7_000);
+        assert_eq!(of_global.timeouts.max_retries, 7);
+        assert_eq!(of_global.fallbacks.generic, [spare]);
+        assert!(
+            routing_of(&full.global.model_groups, spare)
+                .fallbacks
+                .generic
+                .is_empty(),
+            "a group does not fall back to itself"
+        );
+        let of_private = routing_of(&full.orgs[&org].model_groups, private);
+        assert_eq!(of_private.cooldown, of_global.cooldown);
+        assert_eq!(of_private.timeouts, of_global.timeouts);
+        assert_eq!(of_private.fallbacks, FallbackPolicy::default());
+
+        let alone = h.source.load_scopes(&only_org).await.unwrap();
+        assert_eq!(
+            routing_of(&alone.orgs[&org].as_ref().unwrap().model_groups, private),
+            of_private,
+            "a load of the organization alone keeps the defaults"
+        );
+
+        h.routing_defaults(defaults(8_000)).await;
+        let changed = h.source.load_full().await.unwrap();
+        for group in [
+            routing_of(&changed.global.model_groups, global),
+            routing_of(&changed.orgs[&org].model_groups, private),
+        ] {
+            assert_eq!(group.cooldown.cooldown_ms.get(), 8_000);
+        }
+        h.close().await;
+    })
+    .await;
+}
+
+/// Defaults that make a group's policy invalid are left out of that group alone: it is logged and
+/// stays available with its own policy, and so do all groups when the defaults do not decode.
+#[tokio::test]
+async fn a_group_the_routing_defaults_make_invalid_keeps_its_own_policy() {
+    bounded(async {
+        let (logs, _guard) = capture_logs();
+        let h = harness("snapshot_p3_defaults_refused").await;
+        let args = json!({"confidence_threshold_low": 0.9});
+        let own = h
+            .raw_group(
+                "own-args",
+                "exact",
+                json!({"strategy_args": args}),
+                json!({}),
+                None,
+            )
+            .await;
+        let plain = h.exact(None, "plain").await;
+        let before = h.source.load_full().await.unwrap().global.model_groups;
+        h.routing_defaults(json!({"strategy": "lar1", "timeouts": {"max_retries": 7}}))
+            .await;
+        let isolations = Arc::new(Isolations::default());
+        let source = h
+            .source
+            .clone()
+            .with_metrics(Arc::clone(&isolations) as Arc<dyn PlatformMetrics>);
+        let groups = source.load_full().await.unwrap().global.model_groups;
+        let of_own = routing_of(&groups, own);
+        assert_eq!(
+            (of_own.strategy, of_own.timeouts),
+            (Strategy::default(), TimeoutPolicy::default())
+        );
+        assert_eq!(of_own, routing_of(&before, own));
+        let of_plain = routing_of(&groups, plain);
+        assert_eq!(
+            (of_plain.strategy, of_plain.timeouts.max_retries),
+            (Strategy::Lar1, 7)
+        );
+        assert_eq!(
+            isolations.counts(),
+            BTreeMap::from([("routing_defaults", 1)])
+        );
+        let text = logs.text();
+        let line = text
+            .lines()
+            .find(|l| l.contains(&own.ulid().to_string()))
+            .unwrap_or_else(|| panic!("no log line for the group in {text}"));
+        assert!(line.contains("ERROR") && line.contains("lar1 thresholds"), "{line}");
+
+        h.routing_defaults(json!({"strategy": "no-such-strategy"}))
+            .await;
+        let groups = source.load_full().await.unwrap().global.model_groups;
+        assert_eq!(routing_of(&groups, plain), RoutingPolicy::default());
+        assert_eq!(
+            isolations.counts(),
+            BTreeMap::from([("routing_defaults", 2)])
+        );
+        h.close().await;
+    })
+    .await;
+}
+
+fn routing_of(groups: &[ModelGroupRow], id: ModelGroupId) -> RoutingPolicy {
+    let row = groups.iter().find(|group| group.id == id).unwrap();
+    row.settings.clone().unwrap().routing
 }
 
 #[tokio::test]
