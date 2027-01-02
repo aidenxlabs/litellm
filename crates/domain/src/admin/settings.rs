@@ -106,9 +106,15 @@ impl UiSettings {
                 reason: "is longer than 500 characters",
             });
         }
-        if self.nav_visibility.len() > MAX_LIST || self.page_access.len() > MAX_LIST {
+        if self.nav_visibility.len() > MAX_LIST {
             return Err(SettingsError {
                 path: "nav_visibility",
+                reason: "has too many entries",
+            });
+        }
+        if self.page_access.len() > MAX_LIST {
+            return Err(SettingsError {
+                path: "page_access",
                 reason: "has too many entries",
             });
         }
