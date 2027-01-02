@@ -12,10 +12,6 @@ use axum::extract::{FromRequest, Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use litellm_domain::ids::OrgId;
-use litellm_infra_postgres::ids::to_uuid;
-use litellm_infra_postgres::revision::bump;
-use litellm_ports::config::ConfigScope;
 use litellm_test_suite::env::TestEnv;
 use litellm_test_suite::fake_smtp::{FakeSmtp, TlsKind};
 use litellm_test_suite::mcp_fixture::{FakeMcpConfig, FakeMcpUpstream};
@@ -26,7 +22,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use ulid::Ulid;
 
 use crate::server::wait_until_applied;
 
@@ -272,23 +267,6 @@ struct Lacking {
     defect: String,
 }
 
-/// A budget of one membership: nothing in the management API sets it.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MemberLimits {
-    membership: Ulid,
-    org: OrgId,
-    limit_policy: Value,
-}
-
-/// A model group that routes by a profile: nothing in the management API makes one.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RouterGroup {
-    name: String,
-    profile: Ulid,
-}
-
 type Told = Result<Json<Value>, Refused>;
 
 async fn rows(State(desk): State<Arc<Shared>>, Json(asked): Json<Rows>) -> Told {
@@ -351,43 +329,6 @@ async fn lacking(State(desk): State<Arc<Shared>>, Json(found): Json<Lacking>) ->
     Ok(Json(Value::Null))
 }
 
-async fn member_limits(State(desk): State<Arc<Shared>>, Json(wanted): Json<MemberLimits>) -> Told {
-    let mut tx = desk.pool.begin().await.map_err(broken)?;
-    let done = sqlx::query!(
-        "UPDATE memberships SET limit_policy = $2, version = version + 1 WHERE id = $1",
-        to_uuid(wanted.membership),
-        wanted.limit_policy
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(broken)?;
-    if done.rows_affected() != 1 {
-        return Err(unknown("such membership"));
-    }
-    let scope = ConfigScope::Org(wanted.org);
-    bump(&mut tx, &scope).await.map_err(broken)?;
-    tx.commit().await.map_err(broken)?;
-    Ok(Json(Value::Null))
-}
-
-async fn router_group(State(desk): State<Arc<Shared>>, Json(wanted): Json<RouterGroup>) -> Told {
-    let id = Ulid::new();
-    let mut tx = desk.pool.begin().await.map_err(broken)?;
-    sqlx::query!(
-        "INSERT INTO model_groups (id, name, kind, router_profile_id)
-         VALUES ($1, $2, 'smart_router', $3)",
-        to_uuid(id),
-        wanted.name,
-        to_uuid(wanted.profile)
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(broken)?;
-    bump(&mut tx, &ConfigScope::Global).await.map_err(broken)?;
-    tx.commit().await.map_err(broken)?;
-    Ok(Json(json!({"id": id.to_string()})))
-}
-
 pub(super) struct Desk {
     url: String,
     shared: Arc<Shared>,
@@ -412,8 +353,6 @@ impl Desk {
             .route("/stand-ins/{id}/asked", post(asked))
             .route("/stand-ins/{id}/answers", post(answers))
             .route("/lacking", post(lacking))
-            .route("/member-limits", post(member_limits))
-            .route("/router-groups", post(router_group))
             .with_state(Arc::clone(&shared));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

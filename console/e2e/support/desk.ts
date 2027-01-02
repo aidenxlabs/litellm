@@ -173,14 +173,6 @@ export async function mailServer(): Promise<{ host: string; port: number; ca: st
   return { host, port, ca, mails: () => askedOf(id) };
 }
 
-/** Gives a membership a budget of its own, which nothing in the management API does. */
-export const limitMember = (membership: string, org: string, limit_policy: unknown): Promise<void> =>
-  tell('/member-limits', { membership, org, limit_policy });
-
-/** Makes a model group that routes by `profile`, which nothing in the management API does. */
-export const routerGroup = (name: string, profile: string): Promise<{ id: string }> =>
-  tell('/router-groups', { name, profile });
-
 export interface Reply {
   status: number;
   // The documents of the management API, read as they come.

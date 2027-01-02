@@ -706,10 +706,8 @@
         "the_policy_of_a_team_decides_what_is_kept_of_its_requests_for_others_to_read",
         "a_policy_is_only_written_by_who_may_and_only_as_it_may_be"
       ],
-      "limits": "None, redacted, full and no policy of its own are proven by what a guardrail that checks logged requests finds in what was kept; a destination is told of the requests, but not of what they said. How long and how much is kept is only stored.",
+      "limits": "None, redacted, full and no policy of its own are proven by what a guardrail that checks logged requests finds in what was kept and by what a destination is sent of it. How long and how much is kept is only stored.",
       "defect": [
-        "D131",
-        "D133",
         "D67"
       ]
     },
@@ -888,15 +886,13 @@
       "defect": []
     },
     "admin-panel/nav_visibility_and_page_access": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "the_lists_shape_what_others_are_shown_and_refuse_no_call",
         "a_list_that_is_too_long_or_late_or_of_somebody_else_is_refused"
       ],
-      "limits": "The lists shape what is shown, and are no permission. A list of pages to open that is too long is refused by the name of the other list (D141).",
-      "defect": [
-        "D141"
-      ]
+      "limits": "The lists shape what is shown, and are no permission.",
+      "defect": []
     },
     "admin-panel/user_banner": {
       "status": "proven",
@@ -926,17 +922,15 @@
       "defect": []
     },
     "admin-panel/org_and_team_overrides_only_tighten": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "the_words_of_a_request_are_kept_only_as_far_as_its_organization_and_its_team_both_allow",
         "a_policy_is_refused_when_it_is_wrong_and_to_whoever_may_not_write_it",
         "what_is_kept_of_requests_is_only_ever_tightened_below_the_platform",
         "http_identity::admin_settings::request_logging_org_override_can_only_tighten"
       ],
-      "limits": "What is kept of the words is what a guardrail that only looks at past requests reads of them; the destination, a stand-in for a generic one, is sent none of them, whatever is allowed (D133). What is kept in the log of requests is worked by the API: the page has no form for it below the platform.",
-      "defect": [
-        "D133"
-      ]
+      "limits": "What is kept of the words is what a guardrail that only looks at past requests reads of them and what the destination, a stand-in for a generic one, is sent of them. What is kept in the log of requests is worked by the API: the page has no form for it below the platform.",
+      "defect": []
     },
     "admin-panel/read_only_status_and_test": {
       "status": "proven",
@@ -978,7 +972,6 @@
       "limits": "The provider is a stand-in on this machine. A group of the kind wildcard is only shown to be refused by the page. A model is deleted only once nobody is given it any more, so a call to it already fails before that.",
       "defect": [
         "D151",
-        "D155",
         "D55",
         "D89"
       ]
@@ -1007,17 +1000,14 @@
       ]
     },
     "models-and-endpoints/test_connection": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_stored_and_a_drafted_address_are_asked_once_and_nothing_is_kept",
         "an_address_that_may_not_or_cannot_be_asked_is_named",
         "who_may_not_write_models_has_no_address_asked"
       ],
       "limits": "The provider is a stand-in on this machine. No real provider is connected to.",
-      "defect": [
-        "D40",
-        "D56"
-      ]
+      "defect": []
     },
     "models-and-endpoints/catalog_source_and_reload": {
       "status": "proven",
@@ -1029,7 +1019,7 @@
       "defect": []
     },
     "models-and-endpoints/per_group_routing_policy_and_fallbacks": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "what_stands_in_for_a_model_answers_until_it_is_taken_off",
         "each_chain_is_for_the_error_it_names",
@@ -1039,10 +1029,7 @@
         "only_who_may_write_routing_changes_it"
       ],
       "limits": "The provider is a stand-in on this machine. Of the strategies only those are followed by requests whose choice does not depend on chance or on measured times, and of the errors that are tried again only an answer of 500. The chain of the content policy is followed for Azure, the only one of the two that has a rule for such a refusal: a deployment of OpenAI itself is not shown to follow it.",
-      "defect": [
-        "D154",
-        "D155"
-      ]
+      "defect": []
     },
     "models-and-endpoints/smart_router_config_test_validate": {
       "status": "defective",
@@ -1051,9 +1038,8 @@
         "a_configuration_is_judged_before_and_when_it_is_saved",
         "who_reads_who_writes_and_who_tests_a_router"
       ],
-      "limits": "Neither the page nor the API makes a model that uses a router (D39), so the one that is called is written to the database directly.",
+      "limits": "The providers are stand-ins on this machine, and every tier of a router leads to one model: which tier a request is of is not followed.",
       "defect": [
-        "D39",
         "D55"
       ]
     },
@@ -1078,20 +1064,17 @@
       ],
       "limits": "The provider is a stand-in on this machine. The design does not say by which code an alias of nothing is refused; the case holds the one there is.",
       "defect": [
-        "D153",
-        "D156"
+        "D153"
       ]
     },
     "models-and-endpoints/access_group_assignment": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "what_is_put_into_a_group_is_there_for_whom_the_group_is_granted_to",
         "a_group_takes_nothing_of_another_organization_and_no_late_write"
       ],
       "limits": "The provider is a stand-in on this machine. The design does not say by which code a model of another organization is refused; the case holds the one there is.",
-      "defect": [
-        "D32"
-      ]
+      "defect": []
     },
     "models-and-endpoints/k8s_pods_poll_every_10s": {
       "status": "unproven",
@@ -1115,16 +1098,14 @@
       "defect": []
     },
     "router-settings/global_defaults": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "the_defaults_are_kept_as_typed_and_go_for_every_model",
         "a_default_that_cannot_be_is_refused_and_a_late_one_is_kept_as_typed",
         "the_defaults_are_of_the_whole_gateway"
       ],
       "limits": "The provider is a stand-in on this machine. Of the defaults the fallback after any other error is followed by a request; the others are shown to be stored as typed.",
-      "defect": [
-        "D37"
-      ]
+      "defect": []
     },
     "router-settings/fields_schema": {
       "status": "defective",
@@ -1421,7 +1402,7 @@
       "tests": [
         "the_turns_of_a_router_are_narrowed_to_a_key_a_user_and_days"
       ],
-      "limits": "The model group of a router is written into the database, since nothing in the product makes one (D39). Who may not read the results is offered the section all the same (D69).",
+      "limits": "Every tier of the routers leads to one model. Who may not read the results is offered the section all the same (D69).",
       "defect": [
         "D69"
       ]
@@ -1435,7 +1416,7 @@
         "http_identity::admin_routing_subscriptions::shadow_eval_access_follows_the_router_owner_and_the_visible_scope",
         "http_identity::admin_routing_subscriptions::shadow_eval_start_holds_the_target_until_stop_and_creates_the_budget_account"
       ],
-      "limits": "One forward job for one team, against stand-ins for the models and the judge; the model group of the router is written into the database (D39). A reverse job, the limits of turns and budget and the end after its days are not waited for. D55, D69 and D74 are open.",
+      "limits": "One forward job for one team, against stand-ins for the models and the judge. A reverse job, the limits of turns and budget and the end after its days are not waited for. D55, D69 and D74 are open.",
       "defect": [
         "D55",
         "D69",
@@ -1552,28 +1533,28 @@
       "defect": [
         "D55",
         "D89",
-        "D170",
         "D171"
       ]
     },
     "logging-and-alerts/finops_exports": {
       "status": "defective",
       "tests": [
-        "an_export_is_asked_for_by_whoever_may_change_it_and_by_nobody_else",
+        "a_failed_export_is_listed_as_failed_and_can_be_run_again",
         "infra_integrations::focus::csv_is_rfc4180_with_the_header_and_exact_decimals",
         "infra_integrations::focus::an_empty_window_writes_a_file_with_the_header_only",
         "app::integrations::export::a_manual_request_exports_the_open_day_again_on_the_next_pass",
         "app::integrations::export::missed_windows_are_backfilled_in_order",
-        "app::integrations::export::a_manual_run_is_refused_for_an_unknown_unscheduled_or_running_destination"
+        "app::integrations::export::a_manual_run_is_refused_for_an_unknown_unscheduled_or_running_destination",
+        "server::p8_wiring::a_scheduled_export_stays_out_of_the_delivery_loop_and_runs"
       ],
-      "limits": "The gateway stops every export as misconfigured before its first run, so none is ever made: what the page shows of a run, its pages of them and its Run action have nothing to be tried on, and the cases of a run asked for are of the API alone. That a request to run is taken up, and what a file holds, is proven by the Rust cases.",
+      "limits": "No bucket is at hand: the exports of the cases run and fail, for a store that does not answer and for a missing key. That one is written, and what its file holds, is proven by the Rust cases.",
       "defect": [
         "D88",
-        "D213"
+        "D176"
       ]
     },
     "logging-and-alerts/alert_type_routes": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_route_brings_alerts_of_its_type_to_its_channel_until_it_is_deleted",
         "a_route_lets_through_only_what_its_scope_level_and_filter_admit",
@@ -1583,25 +1564,21 @@
         "app::alerting::router::burst_of_identical_alerts_yields_one_delivery_with_count"
       ],
       "limits": "The channels are webhook stand-ins on this machine; of the alert types only failures of a provider, new keys and new models are raised, and the scope of a team is not followed by an alert.",
-      "defect": [
-        "D214"
-      ]
+      "defect": []
     },
     "logging-and-alerts/alert_settings_thresholds_dedup_silence": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "the_budget_thresholds_of_an_organization_are_kept_for_it",
         "what_a_silence_is_about_is_not_sent_until_the_silence_is_deleted",
         "an_alert_that_is_raised_again_within_a_minute_is_sent_once",
         "a_detector_or_a_silence_that_makes_no_sense_is_not_kept",
         "an_organization_sets_only_its_own_thresholds_and_silences",
-        "app::alerting::router::silence_suppresses_delivery_but_keeps_state"
+        "app::alerting::router::silence_suppresses_delivery_but_keeps_state",
+        "app::alerting::detectors_a::a_changed_detector_setting_applies_to_the_next_run"
       ],
-      "limits": "The settings of outage, slow and hanging are only shown to be checked and refused: the gateway reads them when it starts, and none is started again here. That the state of an alert is kept while it is silent is proven by the Rust case.",
-      "defect": [
-        "D172",
-        "D214"
-      ]
+      "limits": "The settings of outage, slow and hanging are only shown to be checked and refused here; that the next look goes by them is proven by the Rust case, as is that the state of an alert is kept while it is silent.",
+      "defect": []
     },
     "logging-and-alerts/email_event_settings": {
       "status": "defective",
@@ -1615,9 +1592,7 @@
       "defect": [
         "D41",
         "D70",
-        "D174",
-        "D177",
-        "D214"
+        "D177"
       ]
     },
     "logging-and-alerts/ms_teams": {
@@ -1632,8 +1607,7 @@
       ],
       "limits": "That a real gateway reaches Teams is not proven: such an address is https alone and the gateway trusts the roots of the system alone. The way of an alert to a channel made here, and that none comes once it is deleted, is proven with a webhook channel; the card and the address from the credential are proven by the Rust cases.",
       "defect": [
-        "D89",
-        "D214"
+        "D89"
       ]
     },
     "logging-and-alerts/service_connectivity_test": {
@@ -1647,10 +1621,7 @@
       ],
       "limits": "The channels that are reached are a webhook and a mail server on this machine; Teams, Slack and the other kinds are not tested, and that a test is allowed again half a minute later is not waited for.",
       "defect": [
-        "D173",
-        "D179",
-        "D210",
-        "D214"
+        "D210"
       ]
     },
     "guardrails/instance_crud": {
@@ -1772,10 +1743,9 @@
         "the_guardrails_of_a_template_are_tried_on_a_text",
         "whoever_only_reads_policies_is_offered_no_template"
       ],
-      "limits": "A stand-in answers for the model, so that nothing is proven of how good its suggestions are. Whoever only reads policies is offered to enrich and suggest templates and is refused (D75). A model that takes no tools is said to be an unavailable service (D181).",
+      "limits": "A stand-in answers for the model, so that nothing is proven of how good its suggestions are. Whoever only reads policies is offered to enrich and suggest templates and is refused (D75).",
       "defect": [
-        "D75",
-        "D181"
+        "D75"
       ]
     },
     "prompts/crud_versions_environments": {
@@ -2204,14 +2174,13 @@
         "api_http::decisions::every_path_serves_its_endpoint_and_answers_in_the_callers_format",
         "api_http::compliance_routes::both_checks_answer_any_key_with_the_rules_of_the_reference"
       ],
-      "limits": "Against stand-ins for the providers and a tool server of the suite; the model that decides has a price of its own. The gateway as it runs answers a 500 to every decision (D116), so that a decision is that of the model and is paid for is proven by cases of the interface alone. A name that is taken is told as a change of somebody else (D55). Without a source and asserted as they stand: the code invalid_request of an agent without a model, and the 400 of a check without a request id.",
+      "limits": "Against stand-ins for the providers and a tool server of the suite; the model that decides has a price of its own. The page has no form for the route that reads the fields of a document: it is asked without the page. A name that is taken is told as a change of somebody else (D55). Without a source and asserted as they stand: the code invalid_request of an agent without a model, and the 400 of a check without a request id.",
       "defect": [
-        "D55",
-        "D116"
+        "D55"
       ]
     },
     "playground/endpoint_matrix_chat_responses_messages_images_audio_embeddings_realtime": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "each_endpoint_reaches_its_provider_and_is_paid_for_at_its_price",
         "a_request_that_goes_wrong_is_told_and_no_answer_is_paid_for",
@@ -2219,10 +2188,8 @@
         "api_http::realtime_routes::websocket_accepts_the_key_in_the_sdk_subprotocol_on_every_route",
         "api_http::realtime_routes::a_realtime_session_is_recorded_with_the_cost_of_all_its_turns"
       ],
-      "limits": "Against stand-ins for the providers. No stand-in speaks WebSocket, so the page is proven to connect, to send and to be told of the end of a session, but not to show an event of the provider; what goes through a session and what it costs is proven by cases of the interface alone. The log files pictures and speech under other, asserted as it stands. What the page says of a request that goes wrong is compared with the gateway's own answer, whatever its code. The picture has a price of its own by the picture: one that the catalog prices by the token is refused (D117).",
-      "defect": [
-        "D117"
-      ]
+      "limits": "Against stand-ins for the providers. No stand-in speaks WebSocket, so the page is proven to connect, to send and to be told of the end of a session, but not to show an event of the provider; what goes through a session and what it costs is proven by cases of the interface alone. The log files pictures and speech under other, asserted as it stands. What the page says of a request that goes wrong is compared with the gateway's own answer, whatever its code. The picture of the page has a price of its own by the picture; one that the catalog prices by the token is asked for without the page.",
+      "defect": []
     },
     "playground/attach_mcp_vector_guardrail_policy": {
       "status": "defective",

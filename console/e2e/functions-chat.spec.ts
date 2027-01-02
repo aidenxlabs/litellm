@@ -21,7 +21,6 @@ import {
   KEY_STATES,
   keyRow,
   lacking,
-  limitMember,
   makeKey,
   makeModel,
   momentIn,
@@ -1232,7 +1231,12 @@ proves(BUDGET, 'what_is_left_goes_down_with_each_call_until_none_is_answered', a
   const key = await makeKey(page.request, 'my-budget');
   const own = await row('memberships', { user_id: uuid(team_admin.user_id) });
   const membership = ulid(String(own['id']));
-  await limitMember(membership, team_admin.org_id, { budget: { hard_limit: '0.005', soft_limit: '0.004', period: 'month' } });
+  /** Gives the member limits of their own, or takes them back. */
+  const limits = async (policy: Row | null) => {
+    const { version } = await row('memberships', { id: own['id'] });
+    await done(admin, 'PUT', `${TEAMS}/${team_admin.team_id}/members/${membership}/limit-policy`, { version, body: { policy } });
+  };
+  await limits({ budget: { hard_limit: '0.005', soft_limit: '0.004', period: 'month' } });
   await settled();
   const spends = () => chat(key.secret, model.name, { max_tokens: 100 });
   const account = { scope_kind: 'membership', scope_id: membership };
@@ -1274,7 +1278,7 @@ proves(BUDGET, 'what_is_left_goes_down_with_each_call_until_none_is_answered', a
   const others = (await done(await as('member'), 'GET', `${BALANCES}?scope=me`)).items as Row[];
   expect(others.filter((one) => one['scope_type'] === 'membership')).toEqual([]);
   // The other cases call as the same member.
-  await limitMember(membership, team_admin.org_id, {});
+  await limits(null);
 });
 
 proves(BUDGET, 'who_has_no_role_is_told_so', async (page) => {
@@ -2798,6 +2802,9 @@ proves(COMPARE, 'decisions_are_those_of_the_model_and_the_checks_go_by_what_they
     { upstream_model: name },
   );
   const free = await priced(admin, name, { input_cost_per_token: 0.000002, output_cost_per_token: 0 });
+  const read = { model: 'clairic', answers: { total: { type: 'number', value: 12.5 } }, truncated: false, usage: { input_tokens: 1000, output_tokens: 6 } };
+  const extracts = await standIn({ json: { result: read, success: true, errors: [], messages: [] } });
+  const reader = await madeFor(admin, 'reads-forms', extracts, 'clairic', 'cloudflare');
   await settled();
   await signIn(page, people().org_admin);
   const { section, key } = await openPlayground(page, COMPARE);
@@ -2805,20 +2812,23 @@ proves(COMPARE, 'decisions_are_those_of_the_model_and_the_checks_go_by_what_they
   const instructions = 'Is it urgent?';
   const decisions = { model: name, input: 'the ticket', questions: [{ type: 'predicate', name: 'urgent', instructions }] };
   const systemone = { model: name, state: 'the ticket', questions: { urgent: { type: 'noul', instructions } } };
-  // The gateway has the two routes, and answers a 500 on both whatever it is asked (D116).
+  // Both are answered in the words they were asked in, by a provider that knows the first of them alone.
   for (const [path, body, answers] of [
-    ['/v1/decisions', decisions, [expect.objectContaining({ type: 'predicate', name: 'urgent', probability: 0.25 })]],
-    ['/v1/systemone', systemone, { urgent: expect.objectContaining({ type: 'noul', noul: 0.25 }) }],
+    ['/v1/decisions', decisions, [{ type: 'predicate', name: 'urgent', probability: 0.25 }]],
+    ['/v1/systemone', systemone, { urgent: { type: 'noul', noul: 0.25 } }],
   ] as const) {
-    const form = await asksWith(part, path, JSON.stringify(body));
-    const said = form.locator('pre.json:not([aria-hidden])').or(form.getByRole('alert'));
-    await expect(said, path).toBeVisible({ timeout: 30_000 });
-    await lacking('D116', /http_error: Internal Server Error/, async () => {
-      const words = await said.innerText();
-      expect(words).toContain('"answers"');
-      expect(JSON.parse(words)).toMatchObject({ answers });
-    });
+    expect(await replyTo(part, path, body), path).toMatchObject({ answers });
   }
+  const decided = await model.provider.asked();
+  expect(decided.map((one) => `${one.method} ${one.path}`)).toEqual(['POST /v1/decisions', 'POST /v1/decisions']);
+  for (const one of decided) expect(documentOf(one)).toMatchObject({ model: name, questions: [{ type: 'predicate', instructions }] });
+  // The page has no form for the third route, which reads the fields of a document.
+  const fields = { total: { type: 'number' } };
+  const extracted = await call(key.secret, '/v1/extraction', { model: reader.name, state: 'invoice total 12.5', fields });
+  expect([extracted.status, extracted.body.answers]).toEqual([200, { total: { type: 'number', value: 12.5 } }]);
+  expect((await reader.provider.asked()).map((one) => one.path)).toEqual([expect.stringMatching(/\/clairic$/)]);
+  // 1000 tokens read: twice at 0.000002, once at 0.0000001.
+  expect(money(sum(await booked(key.id, 3), 'cost'))).toBe(0.0041);
 
   const told = {
     request_id: 'req-1',
@@ -2874,14 +2884,12 @@ proves(COMPARE, 'decisions_are_those_of_the_model_and_the_checks_go_by_what_they
     ['/v1/decisions', { ...decisions, questions: [] }, 400],
     ['/v1/systemone', { ...systemone, model: 'no-such-model' }, 404],
   ];
-  for (const [path, body, status] of unheard) {
-    await lacking('D116', /Received: +500/, async () => expect((await call(key.secret, path, body)).status, path).toBe(status));
-  }
+  for (const [path, body, status] of unheard) expect((await call(key.secret, path, body)).status, path).toBe(status);
   const refusal = await call(key.secret, '/compliance/gdpr', {});
   expect(refusal.status).toBe(400);
   await expect((await asksWith(part, '/compliance/gdpr', '{}')).getByRole('alert')).toContainText(refusal.body.error.code);
-  expect(await model.provider.asked()).toEqual([]);
-  expect(await paidBy(key.id)).toBe(0);
+  expect(await model.provider.asked()).toEqual(decided);
+  expect(await paidBy(key.id)).toBe(0.0041);
   await free();
 });
 
@@ -3242,18 +3250,17 @@ proves(MATRIX, 'each_endpoint_reaches_its_provider_and_is_paid_for_at_its_price'
     });
   }
   expect(money(sum(await booked(key.id, requests), 'cost'))).toBe(money(due));
-  // The catalog has a price for what this one paints, by the token.
-  await lacking('D117', /cost_unbounded/, async () => {
-    await byToken.provider.answers({
-      json: {
-        created: 1,
-        data: [{ b64_json: 'cGljdHVyZQ==' }],
-        usage: { input_tokens: 50, input_tokens_details: { text_tokens: 50, image_tokens: 0 }, output_tokens: 1000, total_tokens: 1050 },
-      },
-    });
-    const { status, body } = await call(key.secret, '/v1/images/generations', { model: byToken.name, prompt: SAID });
-    expect([status, body.error?.code]).toEqual([200, undefined]);
+  // The catalog has a price for what this one paints, by the token: 50 read at 0.000005, 1000 painted at 0.00003.
+  await byToken.provider.answers({
+    json: {
+      created: 1,
+      data: [{ b64_json: 'cGljdHVyZQ==' }],
+      usage: { input_tokens: 50, input_tokens_details: { text_tokens: 50, image_tokens: 0 }, output_tokens: 1000, total_tokens: 1050 },
+    },
   });
+  const painted = await call(key.secret, '/v1/images/generations', { model: byToken.name, prompt: SAID });
+  expect([painted.status, painted.body.error?.code]).toEqual([200, undefined]);
+  expect(money(sum(await booked(key.id, requests + 1), 'cost'))).toBe(money(due + 0.03025));
   await free();
 });
 

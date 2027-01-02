@@ -287,10 +287,8 @@ proves(NAV, 'a_list_that_is_too_long_or_late_or_of_somebody_else_is_refused', as
       await document.fill(JSON.stringify({ ...NO_UI, page_access: many }));
       const closing = await save(form, UI);
       expect([closing.status, closing.body.error.code]).toEqual([422, 'validation_failed']);
+      await expect(form.getByRole('alert')).toContainText('page_access');
       await expect(form.getByRole('alert')).toContainText('has too many entries');
-      await lacking('D141', /Received string: .*nav_visibility/, () =>
-        expect(form.getByRole('alert')).toContainText('page_access', { timeout: 3_000 }),
-      );
     });
 
     // Somebody else was faster: what is ticked here is not written over it.
@@ -1156,7 +1154,7 @@ proves(POLICIES, 'the_words_of_a_request_are_kept_only_as_far_as_its_organizatio
   const areKept = async (secret: string, words: string): Promise<void> => {
     const { read, sent } = await comesOf(secret, words);
     expect(read, words).toEqual(FOUND);
-    await lacking('D133', /Received string: +"null"/, async () => expect(JSON.stringify(sent)).toContain(words));
+    expect(JSON.stringify(sent)).toContain(words);
   };
   const areNot = async (secret: string, words: string): Promise<void> => {
     expect(await comesOf(secret, words), words).toEqual({ read: [], sent: null });

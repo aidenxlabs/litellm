@@ -19,7 +19,6 @@ import {
   proves,
   redisKeys,
   refused,
-  routerGroup,
   row,
   rows,
   send,
@@ -338,9 +337,7 @@ proves(CRUD, 'a_model_made_on_the_page_answers_until_it_is_disabled_or_deleted',
   expect([capped.status, capped.body.error.code]).toEqual([503, 'no_deployment_available']);
   // The same request without a limit of its output.
   const open = await chat(secret, 'crud-model');
-  await lacking('D155', /\+\s+402,\s+\+\s+"cost_unbounded"/, async () =>
-    expect([open.status, open.body.error.code]).toEqual([503, 'no_deployment_available']),
-  );
+  expect([open.status, open.body.error.code]).toEqual([503, 'no_deployment_available']);
   expect(await timesAsked(provider)).toBe(1);
   await openFresh(page, MODELS, CRUD_FN);
   await rowShows(deployments, deployment, /disabled/i, 'gpt-4o');
@@ -843,15 +840,15 @@ proves(PROBE, 'a_stored_and_a_drafted_address_are_asked_once_and_nothing_is_kept
       const draft = formOf(section, 'test_draft');
       await fillAddress(draft, `${drafted.url}/v1`);
       await field(draft, text('fields.credential_secret')).fill(secret);
-      expect(await pressed(draft, 'test_draft')).toMatchObject({ reachable: true, status: 401 });
+      expect(await pressed(draft, 'test_draft')).toMatchObject({ reachable: true, status: 401, credential: 'refused' });
       expect(await shownIn(draft)).toMatchObject({ Reachable: text('kit.yes'), Status: '401' });
+      // The address is asked as it is, and the secret is tried on what the provider lists.
       const asked = await drafted.asked();
-      expect(asked.map(({ method }) => method)).toEqual(['GET', 'GET']);
+      expect(asked.map(({ method, path, headers }) => [method, path, headers['authorization']])).toEqual([
+        ['GET', expect.any(String), undefined],
+        ['GET', '/v1/models', `Bearer ${secret}`],
+      ]);
       await keepsQuiet(page, secret);
-      // The secret is asked for to be tried.
-      await lacking('D40', /the typed secret is tried/, async () =>
-        expect(JSON.stringify(asked).includes(secret), 'the typed secret is tried').toBe(true),
-      );
     }),
   );
 });
@@ -880,8 +877,8 @@ proves(PROBE, 'an_address_that_may_not_or_cannot_be_asked_is_named', async (page
   await saysWhy(stored, 'endpoint', none.body.error.details.fields[0].reason);
   await field(stored, text('objects.deployment')).fill(silent);
   const dead = await press(stored, 'test');
-  expect(dead.status).toBeGreaterThanOrEqual(400);
-  await lacking('D56', /persistence_unavailable/, async () => expect(dead.body.error.code).not.toBe('persistence_unavailable'));
+  expect([dead.status, fieldsOf(dead.body)]).toEqual([422, ['endpoint']]);
+  await saysWhy(stored, 'endpoint', dead.body.error.details.fields[0].reason);
 
   await enter(page, 'org_admin');
   const draft = formOf(await openFresh(page, MODELS, PROBE_FN), 'test_draft');
@@ -976,9 +973,7 @@ proves(ROUTING, 'what_stands_in_for_a_model_answers_until_it_is_taken_off', asyn
   expect([capped.status, (await logged(capped))['served_group_id']]).toEqual([200, uuid(spare.group)]);
   // Most requests name no limit of their output.
   const open = await chat(secret, main.name);
-  await lacking('D155', /\+\s+402,\s+\+\s+"cost_unbounded"/, async () =>
-    expect([open.status, open.body.error?.code]).toEqual([200, undefined]),
-  );
+  expect([open.status, open.body.error?.code]).toEqual([200, undefined]);
   await done(admin, 'POST', `${DEPLOYMENTS}/${main.deployment}/enable`);
   const stoodIn = await timesAsked(spare.provider);
 
@@ -1068,8 +1063,8 @@ proves(ROUTING, 'a_request_is_tried_again_as_often_as_the_policy_says', async (p
   expect([none.reply.status, none.reply.body.error.code, none.times]).toEqual([502, 'upstream_server', 1]);
   await retries(1);
   const alone = await tried();
-  // The policy allows a second attempt, and the only deployment is not asked for it.
-  await lacking('D154', /\+\s+502,\s+\+\s+1,/, async () => expect([alone.reply.status, alone.times]).toEqual([200, 2]));
+  // The policy allows a second attempt, for which the only deployment is asked again.
+  expect([alone.reply.status, alone.times]).toEqual([200, 2]);
   // Where there is another deployment, here of the same provider, the same policy goes.
   await done(admin, 'POST', DEPLOYMENTS, {
     body: {
@@ -1215,7 +1210,7 @@ proves(SMART, 'a_router_sends_requests_where_its_page_says', async (page) => {
   await field(form, 'Kind').selectOption('complexity');
   await field(form, text('fields.config')).fill(JSON.stringify(allTo(one.name)));
   await addFree(form, 'Tags', 'smart-tag');
-  const { id } = await pressed(form, 'create');
+  const { id, model_group_id } = await pressed(form, 'create');
   const stored = () => row('router_profiles', { id: uuid(id) });
   const made = await stored();
   expect(made).toMatchObject({
@@ -1227,14 +1222,13 @@ proves(SMART, 'a_router_sends_requests_where_its_page_says', async (page) => {
     owner_org: null,
     deleted_at: null,
   });
-  // What was made has no name that a request could call it by.
-  await lacking('D39', /Received:\s+0/, async () =>
-    expect((await rows('model_groups', { router_profile_id: uuid(id) })).length).toBeGreaterThan(0),
-  );
-  const router = await routerGroup('smart-router', id);
-  await grant(admin, router.id);
+  // A model comes with it, under its name, which is what a request calls it by.
+  expect(await rows('model_groups', { router_profile_id: uuid(id) })).toMatchObject([
+    { id: uuid(model_group_id), name: 'smart-profile', kind: 'smart_router', owner_org: null },
+  ]);
+  await grant(admin, model_group_id);
   const counts = async () => [await timesAsked(one.provider), await timesAsked(other.provider)];
-  await billed(await chatIs(secret, 'smart-router', 200));
+  await billed(await chatIs(secret, 'smart-profile', 200));
   expect(await counts()).toEqual([1, 0]);
 
   const routesTo = async (name: string) => {
@@ -1245,7 +1239,7 @@ proves(SMART, 'a_router_sends_requests_where_its_page_says', async (page) => {
     // The settings that were not named are kept with what they are by default.
     expect(steady(await stored())).toEqual({ ...steady(made), config: { ...(made['config'] as Row), ...allTo(name) } });
     await settled();
-    await billed(await chat(secret, 'smart-router'));
+    await billed(await chat(secret, 'smart-profile'));
   };
   await routesTo(other.name);
   expect(await counts()).toEqual([1, 1]);
@@ -1253,12 +1247,12 @@ proves(SMART, 'a_router_sends_requests_where_its_page_says', async (page) => {
   // Where a request would go is told without sending it.
   const test_routing = formOf(blockOf(section, 'test_routing.router-profiles/test-routing'), 'test_routing');
   await unchanged('spend_events', { team_id: uuid(team_id) }, async () => {
-    await field(test_routing, 'Model').fill('smart-router');
-    await page.getByRole('option', { name: 'smart-router', exact: true }).click();
+    await field(test_routing, 'Model').fill('smart-profile');
+    await page.getByRole('option', { name: 'smart-profile', exact: true }).click();
     await field(test_routing, 'Team').fill(team_id);
     await field(test_routing, text('fields.prompt')).fill('hello');
     const told = await pressed(test_routing, 'test_routing');
-    expect(told).toMatchObject({ router: 'smart-router', routed_model: other.name });
+    expect(told).toMatchObject({ router: 'smart-profile', routed_model: other.name });
     expect(await shownIn(test_routing)).toMatchObject({ 'Routed model': other.name });
     expect(await counts()).toEqual([1, 1]);
   });
@@ -1359,8 +1353,7 @@ proves(SMART, 'who_reads_who_writes_and_who_tests_a_router', async (page) => {
   const profile = await done(admin, 'POST', PROFILES, {
     body: { name: 'judge-profile', kind: 'complexity', config: allTo(model.name) },
   });
-  const router = await routerGroup('judge-router', profile.id);
-  await grant(admin, router.id);
+  await grant(admin, profile.model_group_id);
   await settled();
   const config = allTo(model.name);
   await unchanged('router_profiles', {}, async () => {
@@ -1375,7 +1368,7 @@ proves(SMART, 'who_reads_who_writes_and_who_tests_a_router', async (page) => {
     );
     await denied(['platform_viewer', ...OUTSIDERS], [['POST', `${PROFILES}/validate`, { body: { kind: 'complexity', config } }]]);
   });
-  const asks = (team_id: string) => ({ body: { model: 'judge-router', team_id, prompt: 'hello' } });
+  const asks = (team_id: string) => ({ body: { model: 'judge-profile', team_id, prompt: 'hello' } });
   for (const [name, team_id] of [
     ['admin', who.org_admin.team_id],
     ['org_admin', who.org_admin.team_id],
@@ -1656,10 +1649,13 @@ proves(NICKNAMES, 'a_name_for_nothing_or_no_document_or_an_old_version_is_refuse
     return press(form, 'save');
   };
   await unchanged('teams', { id: uuid(team_id) }, async () => {
-    const { status, body } = await named('nick-unheard-of');
-    expect([status, body.error.code]).toEqual([400, 'invalid_request']);
-    expect(body.error.message).toContain('model_aliases.nick-nothing');
-    await saysWhy(form, body.error.message);
+    // What the organization was not given it cannot use under another name either.
+    for (const target of ['nick-unheard-of', 'nick-kept-away']) {
+      const { status, body } = await named(target);
+      expect([status, body.error.code], target).toEqual([400, 'invalid_request']);
+      expect(body.error.message).toContain('model_aliases.nick-nothing');
+      await saysWhy(form, body.error.message);
+    }
     const sent: string[] = [];
     page.on('request', (request) => {
       if (request.method() === 'PATCH') sent.push(request.url());
@@ -1670,11 +1666,7 @@ proves(NICKNAMES, 'a_name_for_nothing_or_no_document_or_an_old_version_is_refuse
     expect(sent).toEqual([]);
   });
 
-  // What the organization was not given it cannot use either, and the name for it leads nowhere.
-  const away = await named('nick-kept-away');
-  await lacking('D156', /Received:\s+200/, async () => expect(away.status).toBe(400));
   await chatIs(secret, 'nick-nothing', 404, 'model_not_found');
-  await nickname(admin, team_id, before);
 
   await openFresh(page, MODELS, NICKNAMES_FN);
   await field(form, text('objects.team')).fill(team_id);
@@ -1757,7 +1749,7 @@ proves(MEMBERS, 'what_is_put_into_a_group_is_there_for_whom_the_group_is_granted
   expect(await members()).toEqual({ models: [uuid(model.group)], servers: [uuid(server.id)] });
   await settled();
   await expect.poll(tool).toBe(200);
-  await lacking('D32', /Received:\s+404/, async () => expect((await chat(secret, 'members-model')).status).toBe(200));
+  await chatIs(secret, 'members-model', 200);
 
   // Only the models are changed: the servers stay as the page read them.
   await openFresh(page, MODELS, MEMBERS_FN);
@@ -2079,8 +2071,7 @@ proves(GLOBAL, 'the_defaults_are_kept_as_typed_and_go_for_every_model', async (p
   await openFresh(page, ROUTER, GLOBAL_FN);
   await expect(generic).toHaveValue(spare.group);
 
-  const answered = await status();
-  await lacking('D37', /Received:\s+(429|502|503)/, async () => expect(answered).toBe(200));
+  expect(await status()).toBe(200);
   await generic.fill('');
   await saved(form);
   expect((await storedDefaults()).value).toEqual(before.value);

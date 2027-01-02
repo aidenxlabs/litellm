@@ -1449,7 +1449,7 @@ proves(TEAM_LOGGING, 'the_policy_of_a_team_decides_what_is_kept_of_its_requests_
       await expect.poll(async () => (await eventsOf(team)).length, { timeout: 45_000 }).toBe(asked);
       await expect.poll(() => found(team), { timeout: 45_000 }).toEqual(Array.from({ length: kept }, () => ['logging_only', 'flagged']));
       const event = (await eventsOf(team)).at(-1);
-      await lacking('D133', /Received string: +"null"/, async () => expect(JSON.stringify(event?.['content'])).toContain(words));
+      expect(JSON.stringify(event?.['content'])).toContain(words);
     };
     await settled();
     // A round of deliveries goes by the consents it began with: nobody is left out once one has brought what a team
@@ -1535,8 +1535,9 @@ proves(TEAM_LOGGING, 'a_policy_is_only_written_by_who_may_and_only_as_it_may_be'
     await days.fill('3651');
     expect((await wrote(page, path, () => press(form, 'save'))).status).toBe(422);
     await expect(form.getByRole('alert').first()).toBeVisible();
-    // Which of the fields it is, neither the answer nor the page says.
-    await lacking('D131', /toHaveAttribute[\s\S]*Received: +"false"/, () => expect(days).toHaveAttribute('aria-invalid', 'true', { timeout: 3_000 }));
+    // The page marks the one that was refused, and no other.
+    await expect(days).toHaveAttribute('aria-invalid', 'true');
+    await expect(loggingField(form, 'header_allowlist')).toHaveAttribute('aria-invalid', 'false');
   });
 
   // Who administers the team and no more has the right to write it.

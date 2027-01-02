@@ -81,12 +81,8 @@ async function each(names: readonly Who[], ask: (as: APIRequestContext, name: Wh
   for (const name of names) await test.step(name, async () => ask(await sessionOf(credentialsOf(name)), name));
 }
 
-const ABSENT_TO_THEM = /\+ +404,/;
-
-/** `as` may not read what is at `path`, which the design has the alerts refuse with 403 to everybody: they say instead
- * that there is nothing. */
-const shut = (as: APIRequestContext, method: string, path: string): Promise<void> =>
-  lacking('D214', ABSENT_TO_THEM, () => refused(as, method, path, 403, 'forbidden'));
+/** `as` may not read what is at `path`: for them there is nothing. */
+const shut = (as: APIRequestContext, method: string, path: string): Promise<void> => refused(as, method, path, 404, 'not_found');
 
 /** What the list in `section` shows of `id` under the head `column`. */
 async function cellOf(section: Locator, id: string, column: string): Promise<string | undefined> {
@@ -281,17 +277,14 @@ proves(DESTINATIONS, 'the_test_of_a_destination_says_what_came_of_it', async (pa
     const tried = await tries(good);
     expect(tried.status).toBe(200);
     expect(await audited('integration.test', good)).toMatchObject([{ target_kind: 'integration' }]);
-    // The event of a test is of a kind that this driver leaves out: nothing is sent, and that is called a success.
-    await lacking('D170', /Received: +0/, async () => expect((await sink.asked()).length).toBe(1));
+    expect((await sink.asked()).length).toBe(1);
     await lacking('D171', /element\(s\) not found/, () =>
       expect(section.getByText(/delivered/i).first()).toBeVisible({ timeout: 3_000 }),
     );
     const failed = await tries(bad);
     // The test itself was made, whatever came of it; what the destination said is in the reply.
     expect(failed.status).toBe(200);
-    await lacking('D170', /\+ +"delivered": true/, async () =>
-      expect(failed.body).toMatchObject({ delivered: false, status: 500 }),
-    );
+    expect(failed.body).toMatchObject({ delivered: false, status: 500 });
   });
 });
 
@@ -413,7 +406,9 @@ const exportTo = (name: string, scope: Row, endpoint: string, more: Row = {}): R
   kind: 'focus', name, scope, config: { endpoint, store: 's3', bucket: 'console-focus', region: 'us-east-1', format: 'csv' }, ...more,
 });
 
-proves(EXPORTS, 'an_export_is_asked_for_by_whoever_may_change_it_and_by_nobody_else', async (page) => {
+proves(EXPORTS, 'a_failed_export_is_listed_as_failed_and_can_be_run_again', async (page) => {
+  // The gateway looks for exports that are due every 300 seconds, and nothing makes it look sooner.
+  test.setTimeout(480_000);
   const { org_id } = people().org_admin;
   const admin = await sessionOf(people().admin);
   await tidied(async (later) => {
@@ -422,59 +417,113 @@ proves(EXPORTS, 'an_export_is_asked_for_by_whoever_may_change_it_and_by_nobody_e
       later(() => gone(admin, `${integrations}/${id}`));
       return id;
     };
-    const nowhere = 'https://127.0.0.1';
-    const credential = await done(admin, 'POST', '/admin/v1/credentials', {
-      body: {
-        kind: 'integration_secret', name: 'log-export-keys', allowed_origins: [nowhere],
-        payload: { values: { access_key_id: randomUUID(), secret_access_key: randomUUID() } },
-      },
-    });
-    later(() => gone(admin, `/admin/v1/credentials/${credential.id}`));
+    const keysFor = async (origin: string, owner_org_id: string | null): Promise<string> => {
+      const { id } = await done(admin, 'POST', '/admin/v1/credentials', {
+        body: {
+          owner_org_id, kind: 'integration_secret', name: 'log-export-keys', allowed_origins: [origin],
+          payload: { values: { access_key_id: randomUUID(), secret_access_key: randomUUID() } },
+        },
+      });
+      later(() => gone(admin, `/admin/v1/credentials/${id}`));
+      return id;
+    };
+    const [nowhere, unknown] = ['https://127.0.0.1', 'https://exports.invalid'];
+    const [ours, own] = [await keysFor(nowhere, null), await keysFor(unknown, org_id)];
     // An integration is checked against the credentials the gateway goes by, which a new one joins a moment later.
     await settled();
-    const daily = await makes(exportTo('log-daily', { type: 'global' }, nowhere, { credential_id: credential.id }));
-    const theirs = await makes(exportTo('log-of-one', { type: 'org', org_id }, 'https://exports.invalid'));
-    const never = await makes(exportTo('log-never', { type: 'global' }, 'https://exports.invalid'));
+    // Nothing answers where two of them send their file, and the other has no key to sign it with.
+    const unreached = await makes(exportTo('log-unreached', { type: 'global' }, nowhere, { credential_id: ours }));
+    const unsigned = await makes(exportTo('log-unsigned', { type: 'global' }, unknown));
+    const theirs = await makes(exportTo('log-of-one', { type: 'org', org_id }, unknown, { credential_id: own }));
+    const never = await makes(exportTo('log-never', { type: 'global' }, unknown));
     await done(admin, 'POST', `${integrations}/${never}/pause`);
     const events = await makes({
       kind: 'generic_api', name: 'log-no-export', scope: { type: 'global' }, config: { endpoint: 'https://logs.invalid/events' },
     });
 
     await signIn(page, people().admin);
-    const section = await opened(page, EXPORTS);
+    let section = await opened(page, EXPORTS);
     await lacking('D88', /element\(s\) not found/, () =>
       expect(rowButton(section, text('actions.details'), never)).toBeVisible({ timeout: 3_000 }),
     );
 
-    // Destinations that are told of requests are taken up the oldest first, and an export is none of them: it is
-    // left to its schedule. The newest has been taken up by now, so an export that was, was before it.
-    const cursorOf = (id: string): Promise<Row[]> => rows('integration_cursors', { integration_id: uuid(id) });
-    await expect.poll(async () => Number((await cursorOf(events))[0]?.['lease_epoch'])).toBeGreaterThan(0);
-    await expect.poll(async () => (await cursorOf(daily)).filter(({ lease_owner }) => lease_owner !== null)).toEqual([]);
-    const planned = await done(admin, 'GET', `${integrations}/${daily}/status`);
-    await lacking('D213', /\+ +"misconfigured",\n\+ +"[^"]*no_driver/, async () =>
-      expect([planned.state, planned.last_error]).toEqual(['active', null]),
+    const ran = [unreached, unsigned, theirs];
+    const failed = async () => (await rows('export_runs', { status: 'failed' })).map((run) => run.integration_id).sort();
+    await expect.poll(failed, { timeout: 330_000, intervals: [2_000] }).toEqual(ran.map(uuid).sort());
+
+    const runs = await rows('export_runs');
+    expect(runs).toHaveLength(3);
+    const { data } = await done(admin, 'GET', exports);
+    expect(data.map((run: Row) => [uuid(String(run['integration_id'])), run['status'], run['rows']]).sort()).toEqual(
+      runs.map((run) => [run['integration_id'], 'failed', run['row_count']]).sort(),
+    );
+    const paged: string[] = [];
+    let cursor: string | null = '';
+    while (cursor !== null) {
+      const next: Reply['body'] = await done(admin, 'GET', `${exports}?limit=1${cursor && `&cursor=${encodeURIComponent(cursor)}`}`);
+      expect(next.data.length).toBeLessThanOrEqual(1);
+      paged.push(...next.data.map((run: Row) => run.integration_id));
+      cursor = next.next_cursor ?? null;
+    }
+    expect(paged.sort()).toEqual([...ran].sort());
+
+    // What no later try can mend stops the export, what a later try may mend does not.
+    expect(await done(admin, 'GET', `${integrations}/${unsigned}/status`)).toMatchObject({
+      state: 'misconfigured', last_error: expect.stringContaining('missing_secret'),
+    });
+    for (const id of [unreached, theirs]) {
+      expect((await done(admin, 'GET', `${integrations}/${id}/status`)).state).not.toBe('misconfigured');
+    }
+
+    section = await opened(page, EXPORTS);
+    for (const id of ran) {
+      await turnToRow(section, id);
+      expect(await cellOf(section, id, 'status')).toBe(text('states.failed'));
+    }
+    const detail = await openRow(section, unsigned);
+    await expect(detail).toContainText(text('states.failed'));
+    await lacking('D176', /Expected substring: +"missing_secret"[^]*Failed/, () =>
+      expect(detail).toContainText('missing_secret', { timeout: 3_000 }),
     );
 
-    const asks = (as: APIRequestContext, id: string): Promise<Reply> => send(as, 'POST', `${exports}/${id}/run`);
-    expect((await asks(admin, daily)).status).toBe(202);
-    expect(await audited('integration.export_run', daily)).toMatchObject([{ target_kind: 'integration', org_id: null }]);
-    const unplanned = await asks(admin, events);
-    expect([unplanned.status, unplanned.body.error.code]).toEqual([409, 'not_scheduled']);
-    expect(await audited('integration.export_run', events)).toEqual([]);
+    section = await opened(page, EXPORTS);
+    const before = await rows('export_runs', { integration_id: uuid(unreached) });
+    const asked = await wrote(page, `${exports}/${unreached}/run`, () => act(section, 'run', unreached, false));
+    expect(asked.status).toBe(202);
+    expect(await audited('integration.export_run', unreached)).toMatchObject([{ target_kind: 'integration', org_id: null }]);
+    // The gateway takes the request up when it next looks, not at once.
+    expect(await rows('export_runs', { integration_id: uuid(unreached) })).toEqual(before);
 
+    const unplanned = await send(admin, 'POST', `${exports}/${events}/run`);
+    expect([unplanned.status, unplanned.body.error.code]).toEqual([409, 'not_scheduled']);
+    // One that is stopped, by a fault or by hand, would take the request and export nothing.
+    for (const id of [unsigned, never]) await refused(admin, 'POST', `${exports}/${id}/run`, 409, 'export_paused');
+    for (const id of [events, unsigned, never]) expect(await audited('integration.export_run', id)).toEqual([]);
+
+    const seen = async (as: APIRequestContext): Promise<string[]> =>
+      (await done(as, 'GET', exports)).data.map((run: Row) => run.integration_id).sort();
     await each(['platform_viewer'], async (as) => {
-      for (const id of [daily, theirs]) await refused(as, 'POST', `${exports}/${id}/run`, 403, 'forbidden');
+      expect(await seen(as)).toEqual([...ran].sort());
+      await refused(as, 'POST', `${exports}/${unreached}/run`, 403, 'forbidden');
     });
     await each(['org_admin'], async (as) => {
-      await refused(as, 'POST', `${exports}/${daily}/run`, 404, 'not_found');
-      expect((await asks(as, theirs)).status).toBe(202);
+      expect(await seen(as)).toEqual([theirs]);
+      await refused(as, 'POST', `${exports}/${unreached}/run`, 404, 'not_found');
+      expect((await send(as, 'POST', `${exports}/${theirs}/run`)).status).toBe(202);
     });
     await each(['team_admin', 'member', 'viewer', 'billing_admin'], async (as) => {
       await refused(as, 'POST', `${exports}/${theirs}/run`, 404, 'not_found');
     });
-    expect(await audited('integration.export_run', daily)).toHaveLength(1);
     expect(await audited('integration.export_run', theirs)).toHaveLength(1);
+
+    await become(page, people().org_admin);
+    section = await opened(page, EXPORTS);
+    await turnToRow(section, theirs);
+    for (const id of [unreached, unsigned]) await expect(rowButton(section, text('actions.details'), id)).toHaveCount(0);
+    await become(page, people().platform_viewer);
+    section = await opened(page, EXPORTS);
+    await turnToRow(section, theirs);
+    await expect(rowButton(section, text('kit.actions'), theirs)).toHaveCount(0);
   });
 });
 
@@ -793,7 +842,7 @@ proves(RULES, 'the_budget_thresholds_of_an_organization_are_kept_for_it', async 
     };
     const warned = async () => (await told(sink)).filter(({ budget_scope }) => budget_scope?.id === key.id);
     await spends(0.0035);
-    await lacking('D172', /Received length: +0/, async () => expect(await warned()).toHaveLength(1));
+    expect(await warned()).toHaveLength(1);
 
     await spends(0.007);
     const warnings = await warned();
@@ -1000,7 +1049,7 @@ proves(RULES, 'an_organization_sets_only_its_own_thresholds_and_silences', async
 async function mailed(
   admin: APIRequestContext,
   later: (undo: () => Promise<void>) => void,
-): Promise<{ channel: string; about: (key: string) => Promise<Mail[]> }> {
+): Promise<{ channel: string; about: (key: string) => Promise<Mail[]>; mails: () => Promise<Mail[]> }> {
   const { host, port, ca, mails } = await mailServer();
   const config = { host, port, sender: 'console@alerts.test', tls_ca_pem: ca };
   const { id } = await done(admin, 'POST', channels, { body: { kind: 'smtp', config, credential_id: null, owner_org: null } });
@@ -1013,7 +1062,7 @@ async function mailed(
   });
   await routed(admin, id, KEY_MADE);
   await settled();
-  return { channel: id, about: async (key) => (await mails()).filter((mail) => mail.text.includes(key)) };
+  return { channel: id, about: async (key) => (await mails()).filter((mail) => mail.text.includes(key)), mails };
 }
 
 /** A new key that a member of the team holds: the mail about it goes to them. */
@@ -1134,7 +1183,7 @@ proves(MAILS, 'an_organization_switches_an_event_off_for_itself_alone', async (p
     const theirs = await makeKey(admin, 'mail-theirs', { team_id: other_org.team_id, owner: { user_id: dual.user_id } });
     await expect.poll(() => mailsOf(theirs.id), NEXT_ALERT).toHaveLength(1);
     expect((await mailsOf(theirs.id))[0]?.to).toEqual([expect.stringContaining(dual.email)]);
-    await lacking('D174', /Received length: +1/, async () => expect(await mailsOf(own.id)).toHaveLength(0));
+    expect(await mailsOf(own.id)).toHaveLength(0);
   });
 });
 
@@ -1418,7 +1467,7 @@ proves(TRIALS, 'a_channel_is_tested_three_times_in_a_row_and_no_more', async (pa
     expect([fourth.status, fourth.body.error.code]).toEqual([429, 'rate_limited']);
     const failure = section.getByRole('alert');
     await expect(failure).toBeVisible();
-    await lacking('D173', /Try again shortly/, () => expect(failure).toContainText(/in \d+ seconds/, { timeout: 3_000 }));
+    await expect(failure).toContainText(/in \d+ seconds/);
     // What the third test came to is not what the fourth did.
     await lacking('D210', /Received: +2/, () => expect(formOf(section, 'test').locator('dd')).toHaveCount(0, { timeout: 3_000 }));
     expect(await told(sink)).toHaveLength(3);
@@ -1432,14 +1481,18 @@ proves(TRIALS, 'a_channel_is_tested_three_times_in_a_row_and_no_more', async (pa
 proves(TRIALS, 'a_mail_channel_that_works_is_tested_too', async (page) => {
   const admin = await sessionOf(people().admin);
   await tidied(async (later) => {
-    const { channel, about: mailsOf } = await mailed(admin, later);
+    const { channel, about: mailsOf, mails } = await mailed(admin, later);
     const key = await heldKey(admin, 'trial-mail');
     await expect.poll(() => mailsOf(key.id), NEXT_ALERT).toHaveLength(1);
+    const before = (await mails()).length;
     await signIn(page, people().admin);
     const tried = await triesChannel(await opened(page, TRIALS), channel);
     expect(tried.status).toBe(200);
     expect(await triedSoFar(channel)).toEqual([tried.body.result]);
-    await lacking('D179', /Received: +"failed"/, async () => expect(tried.body.result).toBe('delivered'));
+    expect(tried.body.result).toBe('delivered');
+    // Whoever asked for the test is the one it is mailed to.
+    const came = (await mails()).slice(before);
+    expect(came.map(({ to }) => to)).toEqual([[expect.stringContaining(people().admin.email)]]);
   });
 });
 
@@ -1464,7 +1517,7 @@ proves(TRIALS, 'only_who_may_change_a_channel_tests_it', async (page) => {
     expect([tried.status, tried.body]).toEqual([200, { delivered: false, result: 'failed' }]);
     for (const id of [platform, foreign]) {
       const refusal = await triesChannel(section, id);
-      await lacking('D214', ABSENT_TO_THEM, async () => expect([refusal.status, refusal.body.error.code]).toEqual([403, 'forbidden']));
+      expect([refusal.status, refusal.body.error.code]).toEqual([404, 'not_found']);
       await expect(section.getByRole('alert')).toContainText(refusal.body.error.code);
     }
 

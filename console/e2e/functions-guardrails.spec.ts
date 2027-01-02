@@ -1211,9 +1211,9 @@ proves(TEMPLATES, 'templates_are_suggested_by_a_model_that_is_asked_to', async (
     expect(chatted.status, JSON.stringify(chatted.body)).toBe(400);
     const alert = (await sends(section, 'suggest', { ...wish, model: plain.name })).getByRole('alert');
     await expect(alert).toBeVisible();
-    await lacking('D181', /Received string: +"unavailable: /, () => expect(alert).toContainText('tools_unsupported', { timeout: 3_000 }));
+    await expect(alert).toContainText('tools_unsupported');
     const reply = await send(page.request, 'POST', `${PATTERNS}/suggest`, { body: { ...wish, model: plain.name } });
-    await lacking('D181', /\+ +503,\s+\+ +"unavailable",/, async () => expect([reply.status, reply.body?.error?.code]).toEqual([400, 'tools_unsupported']));
+    expect([reply.status, reply.body?.error?.code]).toEqual([400, 'tools_unsupported']);
     expect((await plain.provider.asked()).length).toBe(asks);
   });
   const asked = await model.provider.asked();
