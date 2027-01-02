@@ -32,7 +32,9 @@ use litellm_domain::credential::CredentialKind;
 use litellm_domain::ids::{
     ApiKeyId, CredentialId, EventId, InstanceId, IntegrationId, OrgId, TeamId, UserId,
 };
-use litellm_domain::integrations::policy::{ContentMode, MAX_RETENTION_DAYS};
+use litellm_domain::integrations::policy::{
+    ContentMode, MAX_CONTENT_BYTES, MAX_RETENTION_DAYS,
+};
 use litellm_domain::integrations::{
     EventBody, EventKind, IntegrationEvent, IntegrationKind, IntegrationScope,
 };
@@ -1522,18 +1524,20 @@ async fn logging_policy_is_scoped_to_its_owner() {
             )
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        let (status, _, body) = site
-            .call(
-                Some(ORG_A),
-                "PUT",
-                &org,
-                Some(json!({"content": "redacted", "retention_days": MAX_RETENTION_DAYS + 1})),
-                &[],
-            )
-            .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-        assert_eq!(body["error"]["field"], "policy");
-        assert_eq!(error_code(&body), refusal_codes::INVALID_LOGGING_POLICY);
+        for (member, refused) in [
+            ("retention_days", json!(MAX_RETENTION_DAYS + 1)),
+            ("max_content_bytes", json!(MAX_CONTENT_BYTES + 1)),
+            ("header_allowlist", json!(["user-agent", "Authorization"])),
+        ] {
+            let mut policy = json!({"content": "redacted"});
+            policy[member] = refused;
+            let (status, _, body) = site
+                .call(Some(ORG_A), "PUT", &org, Some(policy), &[])
+                .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(body["error"]["field"], format!("policy.{member}"));
+            assert_eq!(error_code(&body), refusal_codes::INVALID_LOGGING_POLICY);
+        }
         let (status, _, _) = site
             .call(Some(ORG_A), "PUT", &org, Some(Value::Null), &[])
             .await;

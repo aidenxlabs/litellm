@@ -17,7 +17,7 @@ use litellm_domain::authz::{
 use litellm_domain::ids::{CredentialId, EventId, IntegrationId, OrgId};
 use litellm_domain::integrations::binding::scope_owner;
 use litellm_domain::integrations::consent::{ConsentTarget, DataCategory};
-use litellm_domain::integrations::policy::{ContentMode, LoggingPolicy, validate};
+use litellm_domain::integrations::policy::{ContentMode, LoggingPolicy, PolicyError, validate};
 use litellm_domain::integrations::{
     DeliveryMode, EventKind, IntegrationFamily, IntegrationKind, IntegrationScope,
 };
@@ -197,6 +197,15 @@ fn invalid(field: &str, reason: InvalidReason) -> AdminError {
     AdminError::Invalid {
         field: field.chars().take(FIELD_MAX_CHARS).collect(),
         reason,
+    }
+}
+
+/// The member of a logging policy that `error` is about.
+fn policy_field(error: &PolicyError) -> &'static str {
+    match error {
+        PolicyError::RetentionOutOfRange(_) => "policy.retention_days",
+        PolicyError::ContentBytesOutOfRange(_) => "policy.max_content_bytes",
+        PolicyError::CredentialHeader(_) => "policy.header_allowlist",
     }
 }
 
@@ -988,7 +997,8 @@ impl<S: AdminStore> IntegrationAdmin<S> {
         let (target, owner) = self.policy_target(r).await?;
         manageable(actor, &target)?;
         if let Some(policy) = &policy {
-            validate(policy).map_err(|_| invalid("policy", InvalidReason::Policy))?;
+            validate(policy)
+                .map_err(|error| invalid(policy_field(&error), InvalidReason::Policy))?;
         }
         self.store
             .put_policy_audited(&self.audit(actor), r, owner, policy.as_ref())
