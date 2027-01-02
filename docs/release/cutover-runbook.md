@@ -237,6 +237,53 @@ A database that still has the license tables runs all three scripts in one windo
 
 The only way back is the backup. The statements in the header comment of `2026-12-30-credential-address.sql` do not apply: they lead to a schema that no version starts on while `past_memberships` is there.
 
+## Upgrade that repairs what the console could not do
+
+This version makes settings work that were stored without an effect, and corrects answers of the management API. The schema and its hash stay as they are: `schema_meta.schema_sha256` is `376f4f9cc2d71ae44fb474569acc3df6cef64876eb5ec0409ed772a492cd70ca` before and after. Two scripts repair rows that earlier gateways left behind, so it is a maintenance event all the same.
+
+**It deletes data that cannot be restored.** Until now only the days a team had set for itself deleted the bodies of the request log, and a body without one was kept for 30 days. The days the platform and an organization set in `request-logging` had no effect. From this version the shortest of the platform, the organization and the team decides, and a platform that has set nothing takes the designed 7 days. The first run of the deletion removes every body older than that. To keep bodies for 30 days, do item 1 before the window.
+
+Before the window, with the gateways running:
+
+1. Set the days bodies are kept. Action is to read `GET /admin/v1/settings/request-logging` and, where 7 days are not enough, to store `body_retention_days` with `PUT` on the same path, up to 30. Expected result is that `GET` shows the days you want on the platform and no organization shows fewer than it wants.
+2. List the MCP servers that stop being reachable. A server of the platform that is in an access group of an organization no longer comes with that group: only a grant of the platform opens it. Action is `SELECT ag.owner_org, ag.id, ag.name, s.id, s.name FROM access_group_members m JOIN access_groups ag ON ag.id = m.access_group_id JOIN mcp_servers s ON s.id = m.mcp_server_id WHERE ag.owner_org IS NOT NULL AND s.owner_org IS NULL AND s.visibility = 'granted'`. Grant each server that shall stay to its organization.
+3. List the models that become callable. A model in an access group is now given to whom the group is granted. Action is `SELECT ag.name AS access_group, mg.name AS model_group, g.org_id, g.team_id, g.project_id FROM grants g JOIN access_groups ag ON ag.id = g.access_group_id JOIN access_group_members m ON m.access_group_id = ag.id JOIN model_groups mg ON mg.id = m.model_group_id AND mg.deleted_at IS NULL LEFT JOIN teams t ON t.id = g.team_id LEFT JOIN projects p ON p.id = g.project_id WHERE mg.owner_org IS NOT DISTINCT FROM ag.owner_org AND (ag.owner_org IS NULL OR ag.owner_org = COALESCE(g.org_id, t.org_id, p.org_id)) ORDER BY 1, 2`. Take back each grant that shall not open its models.
+4. Read the global routing defaults, `GET /admin/v1/settings/routing-defaults`. They are in force from this version, for every model group that leaves a section at the built-in default. The global fallbacks go for the model groups of the platform only. A model group cannot say that it wants the built-in default. Defaults that make the policy of a group invalid are logged as an error, and the group keeps its own policy.
+5. Check who receives the text of requests. A logging destination that asks for content gets it from this version for each organization whose consent names `content`. Until now it got none.
+6. Check the allowed harnesses of projects. `allowed_harnesses` of a project is in force from this version: another harness gets 403.
+7. Check the alert settings of organizations. A mail that an organization switched off is no longer sent, by SMTP or by a SendGrid or Resend channel of the platform. Budget thresholds that an organization set replace the designed 85, 95 and 100 percent: without 100 in the list there is no alert when the budget is used up. The alert of the soft limit stays.
+
+In the window:
+
+8. Drain and stop every gateway. Expected result is no gateway process and no session named `litellm_...` in `pg_stat_activity`.
+9. Take a full backup and check that it can be listed with `pg_restore --list`.
+10. Run `psql -X "<database URL>" -f scripts/upgrades/2027-01-02-finops-exports.sql`. Expected result is exit code 0 and the list of the exports it restored: those of the kinds `focus`, `vantage`, `mavvrik`, `ternary`, `cloudzero` and `datadog_cost_management` that an earlier gateway stopped with `no_driver`. They run from this version. A restored export starts `backfill_days` before today. For earlier days raise that setting of the destination, to 31 at most, before item 12.
+11. Run `psql -X "<database URL>" -f scripts/upgrades/2027-01-02-router-groups.sql`. Expected result is exit code 0, the list of the model groups it made for router profiles that had none, and the list of the profiles that still have none because their name is taken or has a `*`. Grant each new group of the platform to the organizations that may use it. Each script runs in one transaction, stops by itself when a gateway is still connected, and changes no row when it is run again.
+12. Start the new version on one instance, then on the others. Expected result is `GET /health/ready` 200 on every instance.
+
+What changes for requests:
+
+- A model group of one deployment is tried again as often as its retry policy says. While an upstream fails it gets up to three times the requests under the designed policy, and the fallback answers later. A credential or an account that was refused is not asked again.
+- A request without an output limit whose model group has no deployment left goes to its fallback instead of 402, and is charged there.
+- `/v1/decisions`, `/v1/systemone` and `/v1/extraction` answer. The new section `[decisions]` of the configuration is optional: `max_images` 8, `max_image_bytes` 10 MiB, `max_total_bytes` 20 MiB.
+- `gpt-image-1`, `gpt-image-1-mini`, `gpt-image-2`, `gpt-image-2.5-flare` and `gpt-image-2.5-sunburst` are let through under a hard budget. A request that names no size and no quality reserves the most it may cost, about 0.71 USD for an image of `gpt-image-2`.
+- A chat request of user messages alone is searched for by the gateway too, where web search interception is on for its provider.
+- The bodies of a request are redacted before they are cut to their length. `store_upstream_request` stores what is sent upstream, which takes storage wherever it was switched on before. A failed request is logged with the status of its last attempt.
+
+What changes in the management API:
+
+- 503 becomes 409 for a stale version of a Claude Code plugin, for the deletion of a credential that is still in use, and for a rename of an organization, a team, an access group or a limit template to a name that is taken.
+- 503 becomes 422 on `endpoint` for a connection test of an address that does not answer, and 400 `tools_unsupported` for the policy assistant with a model without tools. 400 becomes 422 on `limit_policy` for team defaults that do not hold.
+- 404 may become 403 for a caller who may not add members to a team. `POST /admin/v1/prompts/convert-dotprompt` and `GET /admin/v1/search-tools/providers` are refused with 403 to a caller who may neither write prompts nor read search tools anywhere.
+- `POST /admin/v1/agents/{id}/make-public` is gone. `PUT /admin/v1/agents/{id}/visibility` takes `{"visibility": "public"}` or `{"visibility": "private"}` with `If-Match`, and its audit action is `agent.set_visibility`.
+- `GET /admin/v1/keys` lists keys that wait to be claimed too. `GET /admin/v1/tags` filters by `org_id`, which it ignored.
+- A team alias names a model of the organization, or one that is granted to the organization, the team or a project of the team. Anything else is 400, an alias that is already stored included, the next time the aliases are written.
+- A new router profile comes with a model group of its name. A name that is taken is 409, and the group is deleted before the profile.
+- `public_skills_index` of an organization is off until an administrator of the platform switches it on. An archive that was downloaded before it is switched off may stay in a cache for an hour.
+- The test of a logging destination sends one event to it, labelled `litellm-test` and without cost. The test of a mail channel sends one mail to whoever asked for it; with the master key it only connects and signs in. A test that is refused with 429 says in `Retry-After` when the next is allowed.
+
+The previous version starts on the upgraded database, and it stops the scheduled exports again. The bodies of the request log that were deleted do not come back.
+
 ## After the cut-over
 
 1. On-call mode runs for 14 calendar days. Thresholds in `docs/parity/alert_baseline.toml` switch from `threshold_normal` to `threshold_on_call`, which is half of the normal value, and the implementation team stays on call. Expected result is the on-call handbook in `docs/release/oncall-handbook.md` in use and a dated entry for the start and the end of the period.
