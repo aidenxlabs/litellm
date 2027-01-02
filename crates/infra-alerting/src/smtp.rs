@@ -1,7 +1,8 @@
 //! SMTP: the `EmailSender` every mail of the gateway goes through, and the channel that mails
 //! budget alerts to the recipients configured for the budget account and the mails of a new or
-//! rotated key to its owner. A connection is always encrypted (implicit TLS on port 465, STARTTLS
-//! required otherwise), so credentials and bodies never cross the network in clear.
+//! rotated key to its owner; a test of it mails the administrator who asked. A connection is always
+//! encrypted (implicit TLS on port 465, STARTTLS required otherwise), so credentials and bodies
+//! never cross the network in clear.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Certificate, Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use litellm_domain::alerting::AlertType;
-use litellm_domain::ids::ApiKeyId;
+use litellm_domain::ids::{ApiKeyId, UserId};
 use litellm_domain::integrations::DeliveryError;
 use litellm_infra_http::{PolicyLookup, PolicyViolation};
 use litellm_ports::alerting::{
@@ -28,7 +29,7 @@ use serde::Deserialize;
 use crate::permanent;
 use crate::templates::{
     BUDGET_TEMPLATE, KEY_CREATED_TEMPLATE, KEY_ROTATED_TEMPLATE, alert_mail, key_created_mail,
-    key_rotated_mail,
+    key_rotated_mail, test_mail,
 };
 
 pub const IMPLICIT_TLS_PORT: u16 = 465;
@@ -169,6 +170,18 @@ impl SmtpSender {
             builder = builder.credentials(credentials.clone());
         }
         Ok(builder.build())
+    }
+
+    /// Connects and logs in like a send does, and mails nobody.
+    async fn check(&self) -> Result<(), EmailError> {
+        match self.transport().await?.test_connection().await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(EmailError::Retryable),
+            Err(error) => {
+                tracing::warn!(permanent = error.is_permanent(), "smtp check failed");
+                Err(classify(&error))
+            }
+        }
     }
 }
 
@@ -330,6 +343,49 @@ impl SmtpChannel {
         }
     }
 
+    fn sender(
+        &self,
+        config: &SmtpConfig,
+        cx: &ChannelCx<'_>,
+    ) -> Result<SmtpSender, DeliveryError> {
+        SmtpSettings::from_config(config, cx.secrets)
+            .and_then(|settings| SmtpSender::new(&settings, self.lookup.clone()))
+            .map_err(delivery_error)
+    }
+
+    /// Mails `tester` and nobody else; a caller without an address (the master key) has the
+    /// connection and the login checked. A test leaves no delivery row.
+    async fn deliver_test(
+        &self,
+        cx: &ChannelCx<'_>,
+        tester: Option<UserId>,
+    ) -> Result<(), DeliveryError> {
+        let config = SmtpConfig::deserialize(cx.config).map_err(|_| permanent("config_invalid"))?;
+        let address = match tester {
+            Some(user) => self
+                .recipients
+                .user_address(user)
+                .await
+                .map_err(unreadable)?,
+            None => None,
+        };
+        let sender = self.sender(&config, cx)?;
+        let outcome = match address {
+            Some(to) => {
+                let (subject, body) = test_mail();
+                sender
+                    .send(Mail {
+                        to: vec![to],
+                        subject,
+                        body,
+                    })
+                    .await
+            }
+            None => sender.check().await,
+        };
+        outcome.map_err(delivery_error)
+    }
+
     async fn deliver(&self, cx: &ChannelCx<'_>, msg: &RenderedAlert) -> Result<(), DeliveryError> {
         let config = SmtpConfig::deserialize(cx.config).map_err(|_| permanent("config_invalid"))?;
         let cap = config
@@ -339,9 +395,7 @@ impl SmtpChannel {
         if planned.recipients.is_empty() {
             return Err(permanent("no_recipients"));
         }
-        let sender = SmtpSettings::from_config(&config, cx.secrets)
-            .and_then(|settings| SmtpSender::new(&settings, self.lookup.clone()))
-            .map_err(delivery_error)?;
+        let sender = self.sender(&config, cx)?;
         let mut delivered = 0usize;
         let mut first_error = None;
         for to in &planned.recipients {
@@ -379,5 +433,14 @@ impl AlertChannel for SmtpChannel {
         msg: &'a RenderedAlert,
     ) -> BoxFuture<'a, Result<(), DeliveryError>> {
         Box::pin(self.deliver(cx, msg))
+    }
+
+    fn send_test<'a>(
+        &'a self,
+        cx: &'a ChannelCx<'a>,
+        _msg: &'a RenderedAlert,
+        tester: Option<UserId>,
+    ) -> BoxFuture<'a, Result<(), DeliveryError>> {
+        Box::pin(self.deliver_test(cx, tester))
     }
 }

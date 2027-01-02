@@ -12,7 +12,7 @@ use litellm_domain::alerting::{
 };
 use litellm_domain::ids::{
     ApiKeyId, ChannelId, CredentialId, DeploymentId, IntegrationId, OperationId, OrgId, RequestId,
-    TeamId,
+    TeamId, UserId,
 };
 use litellm_ports::alerting::{
     AlertAdminExtraRepo, AlertAdminRepo, AlertDelivery, AlertRepo, AlertStateRow, ChannelKind,
@@ -362,6 +362,18 @@ impl RecipientRepo for PgAlerts {
                 "SELECT u.email FROM api_keys k JOIN users u ON u.id = k.owner_user_id
                   WHERE k.id = $1 AND u.status = 'active'",
                 to_uuid(key.ulid())
+            )
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(repo_db)
+        })
+    }
+
+    fn user_address(&self, user: UserId) -> Boxed<'_, Result<Option<String>, RepoError>> {
+        Box::pin(async move {
+            sqlx::query_scalar!(
+                "SELECT email FROM users WHERE id = $1 AND status = 'active'",
+                to_uuid(user.ulid())
             )
             .fetch_optional(&self.pool)
             .await

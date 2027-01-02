@@ -7,7 +7,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_domain::alerting::{AlertRoute, AlertType, BudgetScope, Level, Silence};
-use litellm_domain::ids::{ApiKeyId, ChannelId, CredentialId, OrgId};
+use litellm_domain::ids::{ApiKeyId, ChannelId, CredentialId, OrgId, UserId};
 use litellm_domain::integrations::DeliveryError;
 use litellm_util::secret::SecretValue;
 
@@ -89,6 +89,17 @@ pub trait AlertChannel: Send + Sync {
         cx: &'a ChannelCx<'a>,
         msg: &'a RenderedAlert,
     ) -> BoxFuture<'a, Result<(), DeliveryError>>;
+
+    /// Sends the test message `msg` asked for by `tester` (`None` for the master key) to where
+    /// the channel delivers; a channel whose recipients depend on the alert sends it to `tester`.
+    fn send_test<'a>(
+        &'a self,
+        cx: &'a ChannelCx<'a>,
+        msg: &'a RenderedAlert,
+        _tester: Option<UserId>,
+    ) -> BoxFuture<'a, Result<(), DeliveryError>> {
+        self.send(cx, msg)
+    }
 }
 
 /// `Debug` omits the body: mail bodies carry invitation links and budget figures.
@@ -132,7 +143,8 @@ pub trait EmailSender: Send + Sync {
     fn send<'a>(&'a self, mail: Mail) -> BoxFuture<'a, Result<(), EmailError>>;
 }
 
-/// Who an event mail goes to: the addresses configured for a budget account, and the owner of a key.
+/// Who a mail goes to: the addresses configured for a budget account, the owner of a key and the
+/// administrator who tests a channel.
 pub trait RecipientRepo: Send + Sync {
     /// At most `limit` addresses, in a stable order.
     fn recipients<'a>(
@@ -144,6 +156,9 @@ pub trait RecipientRepo: Send + Sync {
     /// The address of the active user who owns `key`; `None` for a key of a service account, a key
     /// without an owner and an owner who is not active.
     fn key_owner(&self, key: ApiKeyId) -> BoxFuture<'_, Result<Option<String>, RepoError>>;
+
+    /// The address of `user`; `None` unless the user is active.
+    fn user_address(&self, user: UserId) -> BoxFuture<'_, Result<Option<String>, RepoError>>;
 }
 
 /// Whether an event mail is switched on (`email_event_settings`); `org` `None` asks for the
@@ -332,7 +347,7 @@ pub trait HangingRepo: Send + Sync {
 /// days before `day`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSpend {
-    pub user: litellm_domain::ids::UserId,
+    pub user: UserId,
     pub org: OrgId,
     pub day: rust_decimal::Decimal,
     pub month: rust_decimal::Decimal,

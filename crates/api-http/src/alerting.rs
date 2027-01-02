@@ -824,6 +824,8 @@ pub struct AlertChannelView {
 }
 
 /// `delivered` is true when the test message reached the channel; `result` is the outcome code.
+/// The test of an SMTP channel is one mail to the caller's own address; the master key has none,
+/// so its test connects and logs in.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct AlertChannelTestReply {
     pub delivered: bool,

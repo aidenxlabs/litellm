@@ -89,6 +89,7 @@ impl ChannelTester for Delivery {
         &'a self,
         _row: &'a ChannelRow,
         _msg: &'a RenderedAlert,
+        _tester: Option<UserId>,
     ) -> BoxFuture<'a, Result<(), DeliveryError>> {
         Box::pin(async move {
             *self.sent.lock().unwrap_or_else(PoisonError::into_inner) += 1;

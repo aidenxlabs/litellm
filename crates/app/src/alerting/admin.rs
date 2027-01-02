@@ -19,7 +19,7 @@ use litellm_domain::alerting::{
 use litellm_domain::authz::{
     Action, AdminResource, Decision, DenyReason, Role, RoleScope, Target, authorize,
 };
-use litellm_domain::ids::{ChannelId, CredentialId, EventId, OrgId};
+use litellm_domain::ids::{ChannelId, CredentialId, EventId, OrgId, UserId};
 use litellm_domain::integrations::DeliveryError;
 use litellm_domain::integrations::binding::inline_secret_path;
 use litellm_ports::alerting::{
@@ -37,7 +37,7 @@ use ulid::Ulid;
 
 use crate::admin::tenancy::audit_entry;
 use crate::admin::visible_keyset;
-use crate::platform::admin_reach;
+use crate::platform::{acting_user, admin_reach};
 
 const REASON_MAX_CHARS: usize = 500;
 const DIGEST_MAX: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -155,12 +155,14 @@ pub struct NewSilence {
 }
 
 /// Sends one synthetic alert to a stored channel through the same environment and driver as a
-/// real delivery: one attempt, no breaker, no delivery log.
+/// real delivery: one attempt, no breaker, no delivery log. `tester` is who asked for it, the one
+/// recipient of a channel that mails by alert; `None` for the master key.
 pub trait ChannelTester: Send + Sync {
     fn send_test<'a>(
         &'a self,
         row: &'a ChannelRow,
         msg: &'a RenderedAlert,
+        tester: Option<UserId>,
     ) -> BoxFuture<'a, Result<(), DeliveryError>>;
 }
 
@@ -681,8 +683,9 @@ impl AlertAdmin {
     }
 
     /// Sends one clearly marked synthetic alert to the stored channel. The channel is read from
-    /// the store, never from the request; the attempt is counted against the rate limit whether
-    /// it succeeds or not, and the call is audited with its result and nothing else.
+    /// the store, never from the request, and an SMTP channel mails the caller's own address,
+    /// which the request cannot change; the attempt is counted against the rate limit whether it
+    /// succeeds or not, and the call is audited with its result and nothing else.
     pub async fn test_channel(
         &self,
         actor: &Actor,
@@ -709,7 +712,8 @@ impl AlertAdmin {
             key: None,
             org: row.owner_org,
         };
-        let result = match self.tester.send_test(&row, &msg).await {
+        let tester = acting_user(actor);
+        let result = match self.tester.send_test(&row, &msg, tester).await {
             Ok(()) => TestResult::Delivered,
             Err(error) => {
                 tracing::warn!(event = "alert_channel_test_failed", %error);

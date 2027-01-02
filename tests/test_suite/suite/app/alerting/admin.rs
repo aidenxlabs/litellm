@@ -2,6 +2,7 @@
 //! who may write which channel, route and silence, what a route may point at, and the audit
 //! record of every write.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -11,24 +12,29 @@ use jiff::{SignedDuration, Timestamp};
 use litellm_api_http::refusal_codes;
 use litellm_app::UlidGen;
 use litellm_app::alerting::{
-    AlertAdmin, AlertAdminError, AlertAdminParts, AlertInvalidReason, ChannelPatch, ChannelTester,
-    NewChannel, NewSilence, TestResult,
+    AlertAdmin, AlertAdminError, AlertAdminParts, AlertInvalidReason, ChannelEnv, ChannelPatch,
+    ChannelResources, ChannelSender, ChannelTester, NewChannel, NewSilence, RetryPolicy, TestResult,
 };
 use litellm_domain::alerting::{AlertPattern, AlertRoute, AlertType, Level, RouteScope};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{ChannelId, CredentialId, OrgId, UserId};
 use litellm_domain::integrations::DeliveryError;
+use litellm_infra_alerting::SmtpChannel;
 use litellm_infra_guardrails_local::cel::CelAlertFilter;
 use litellm_infra_postgres::ids::to_uuid;
+use litellm_infra_postgres::integrations::PgOpsAlertWriter;
 use litellm_ports::alerting::{
     AlertRepo, ChannelKind, ChannelRow, EmailEventSettings, RenderedAlert,
 };
+use litellm_ports::clock::Clock;
 use litellm_ports::tenancy::Actor;
+use litellm_test_suite::fake_smtp::{FakeSmtp, Fault, Stage, TlsKind, smtp_lookup};
 use litellm_test_suite::tenant::TenantFixture;
+use litellm_util::secret::SecretValue;
 use serde_json::json;
 use ulid::Ulid;
 
-use super::router::World;
+use super::router::{NoEgress, World};
 use crate::support::bounded;
 
 fn actor(role: Role, scope: RoleScope) -> Actor {
@@ -51,9 +57,17 @@ fn org_admin(org: OrgId) -> Actor {
     actor(Role::OrgAdmin, RoleScope::Org(org))
 }
 
+fn user_of(actor: &Actor) -> UserId {
+    match actor.subject.caller {
+        Caller::Session { user } => user,
+        _ => unreachable!("every actor of these tests but the master key is a session"),
+    }
+}
+
 /// Records what it was asked to send and answers as told; it stands for the delivery path.
 struct Probe {
     sent: Mutex<Vec<(ChannelId, serde_json::Value, String)>>,
+    testers: Mutex<Vec<Option<UserId>>>,
     fail: AtomicBool,
 }
 
@@ -61,6 +75,7 @@ impl Probe {
     fn new() -> Arc<Probe> {
         Arc::new(Probe {
             sent: Mutex::new(Vec::new()),
+            testers: Mutex::new(Vec::new()),
             fail: AtomicBool::new(false),
         })
     }
@@ -78,8 +93,13 @@ impl ChannelTester for Probe {
         &'a self,
         row: &'a ChannelRow,
         msg: &'a RenderedAlert,
+        tester: Option<UserId>,
     ) -> BoxFuture<'a, Result<(), DeliveryError>> {
         Box::pin(async move {
+            self.testers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(tester);
             self.sent
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -92,13 +112,13 @@ impl ChannelTester for Probe {
     }
 }
 
-fn service_with(w: &World, probe: Arc<Probe>) -> AlertAdmin {
+fn service_with(w: &World, tester: Arc<dyn ChannelTester>) -> AlertAdmin {
     AlertAdmin::new(AlertAdminParts {
         repo: w.repo.clone(),
         extra: w.repo.clone(),
         alerts: w.repo.clone(),
         filter: Arc::new(CelAlertFilter::new()),
-        tester: probe,
+        tester,
         clock: w.clock.clone(),
         ids: Arc::new(UlidGen),
     })
@@ -663,6 +683,11 @@ async fn channel_test_endpoint_is_redacted_and_rate_limited() {
             sent[0].2.starts_with("[TEST]"),
             "the synthetic alert is marked as a test"
         );
+        assert_eq!(
+            *probe.testers.lock().unwrap_or_else(PoisonError::into_inner),
+            [Some(user_of(&actor_a))],
+            "the driver is told who asked"
+        );
 
         probe.fail.store(true, Ordering::SeqCst);
         assert_eq!(
@@ -713,6 +738,131 @@ async fn channel_test_endpoint_is_redacted_and_rate_limited() {
         for expected in ["delivered", "failed", "rate_limited"] {
             assert!(results.iter().any(|r| r == expected), "{expected}");
         }
+        w.close().await;
+    })
+    .await;
+}
+
+const PASSWORD: &str = "smtp-password-1";
+
+/// Opens every channel with the SMTP password; the SMTP channel sends no HTTP request.
+struct PasswordEnv;
+
+impl ChannelEnv for PasswordEnv {
+    fn open<'a>(
+        &'a self,
+        _row: &'a ChannelRow,
+    ) -> BoxFuture<'a, Result<ChannelResources, DeliveryError>> {
+        Box::pin(async {
+            Ok(ChannelResources {
+                egress: Arc::new(NoEgress),
+                secrets: BTreeMap::from([("password".to_owned(), SecretValue::new(PASSWORD))]),
+            })
+        })
+    }
+}
+
+/// The delivery path of the gateway with its SMTP driver.
+fn smtp_sender(w: &World) -> Arc<ChannelSender> {
+    let clock: Arc<dyn Clock> = w.clock.clone();
+    Arc::new(ChannelSender::new(
+        w.repo.clone(),
+        vec![Arc::new(SmtpChannel::new(
+            w.repo.clone(),
+            w.repo.clone(),
+            smtp_lookup().unwrap(),
+        ))],
+        Arc::new(PasswordEnv),
+        Arc::new(PgOpsAlertWriter::new(&w.pools, clock.clone())),
+        clock,
+        RetryPolicy::default(),
+    ))
+}
+
+fn smtp_channel(smtp: &FakeSmtp) -> NewChannel {
+    NewChannel {
+        kind: ChannelKind::Smtp,
+        owner_org: None,
+        config: json!({
+            "host": "localhost",
+            "port": smtp.port(),
+            "username": "mailer",
+            "sender": "alerts@example.com",
+            "tls_ca_pem": smtp.ca_pem(),
+        }),
+        credential: None,
+    }
+}
+
+/// The test of a mail channel tells a good server from a bad one: the administrator who asked gets
+/// one mail at their own address; the master key has no address, so its test connects and logs in.
+#[tokio::test]
+async fn a_mail_channel_is_tested_with_one_mail_to_the_caller() {
+    bounded(async {
+        const ADMIN: &str = "platform-admin@example.com";
+        let w = World::open("alert_admin_mail_test").await;
+        let smtp = FakeSmtp::start(TlsKind::Starttls).await.unwrap();
+        let admin = service_with(&w, smtp_sender(&w));
+        let caller = platform();
+        for (id, email) in [
+            (user_of(&caller), ADMIN),
+            (UserId::new(Ulid::new()), "somebody-else@example.com"),
+        ] {
+            sqlx::query!(
+                "INSERT INTO users (id, email) VALUES ($1, $2)",
+                to_uuid(id.ulid()),
+                email
+            )
+            .execute(&w.pool)
+            .await
+            .unwrap();
+        }
+        let channel = admin
+            .create_channel(&caller, smtp_channel(&smtp))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            admin.test_channel(&caller, channel.id).await.unwrap(),
+            TestResult::Delivered
+        );
+        let sent = smtp.messages();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].to, [ADMIN], "the caller's own address and no other");
+
+        let mut master = platform();
+        master.subject.caller = Caller::MasterKey;
+        assert_eq!(
+            admin.test_channel(&master, channel.id).await.unwrap(),
+            TestResult::Delivered
+        );
+        assert_eq!(smtp.messages().len(), 1, "the master key mails nobody");
+        assert_eq!(
+            smtp.credentials(),
+            vec![("mailer".to_owned(), PASSWORD.to_owned()); 2],
+            "both tests logged in"
+        );
+
+        smtp.set_fault(Some(Fault::Reply(
+            Stage::Auth,
+            "535 authentication failed".to_owned(),
+        )));
+        assert_eq!(
+            admin.test_channel(&master, channel.id).await.unwrap(),
+            TestResult::Failed,
+            "a server that refuses the login is not a good channel"
+        );
+        w.clock.advance(31);
+        assert_eq!(
+            admin.test_channel(&caller, channel.id).await.unwrap(),
+            TestResult::Failed
+        );
+        assert_eq!(smtp.messages().len(), 1);
+        let rows = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM alert_deliveries"#)
+            .fetch_one(&w.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0, "a test is audited, it is not a delivery");
         w.close().await;
     })
     .await;

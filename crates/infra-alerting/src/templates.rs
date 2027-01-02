@@ -1,5 +1,5 @@
-//! What a channel says about an alert: the level and group names every channel uses and the
-//! default budget and key mails.
+//! What a channel says about an alert: the level and group names every channel uses, the default
+//! budget and key mails and the mail of a channel test.
 
 use litellm_domain::alerting::{AlertType, Level};
 use litellm_domain::ids::ApiKeyId;
@@ -53,6 +53,18 @@ pub fn alert_mail(msg: &RenderedAlert) -> (String, String) {
         format!("Budget scope: {} {}\n", scope.kind, scope.id)
     });
     (subject, format!("{}\n\n{scope}", msg.body))
+}
+
+/// The mail of a channel test, to the administrator who asked for it: fixed words, in the two
+/// languages of the console.
+pub fn test_mail() -> (String, String) {
+    (
+        "LiteLLM: Alert Channel Test / 告警渠道测试".to_owned(),
+        "This is a test of an alert channel. You asked for it, and it was sent to your address \
+         only. No action is needed.\n\n\
+         这是一封告警渠道测试邮件，由你发起，只发到你自己的地址，无需处理。\n"
+            .to_owned(),
+    )
 }
 
 /// The mail to the owner of a new key. It names the key by its id only: the key itself is shown

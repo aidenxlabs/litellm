@@ -1105,7 +1105,11 @@ async fn a_channel_test_opens_the_channel_with_its_owner_scope_and_keeps_the_pri
         let private = json!({ "endpoint": "https://10.0.0.5/hook" });
         assert_eq!(
             sender
-                .send_test(&row(ChannelKind::Webhook, Some(org), private), &test_message())
+                .send_test(
+                    &row(ChannelKind::Webhook, Some(org), private),
+                    &test_message(),
+                    None
+                )
                 .await,
             Err(DeliveryError::PermanentBatch {
                 reason: "destination_refused"
@@ -1115,10 +1119,20 @@ async fn a_channel_test_opens_the_channel_with_its_owner_scope_and_keeps_the_pri
 
         let mut owned = row(ChannelKind::Webhook, Some(org), json!({}));
         owned.credential = Some(CredentialId::new(Ulid::new()));
-        assert!(sender.send_test(&owned, &test_message()).await.is_err());
+        assert!(
+            sender
+                .send_test(&owned, &test_message(), None)
+                .await
+                .is_err()
+        );
         let mut platform_row = row(ChannelKind::Webhook, None, json!({}));
         platform_row.credential = Some(CredentialId::new(Ulid::new()));
-        assert!(sender.send_test(&platform_row, &test_message()).await.is_err());
+        assert!(
+            sender
+                .send_test(&platform_row, &test_message(), None)
+                .await
+                .is_err()
+        );
         let scopes = secrets
             .0
             .lock()

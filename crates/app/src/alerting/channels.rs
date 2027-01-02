@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_domain::alerting::{AlertType, Level};
-use litellm_domain::ids::ChannelId;
+use litellm_domain::ids::{ChannelId, UserId};
 use litellm_domain::integrations::{DeliveryError, backoff};
 use litellm_domain::resilience::{
     Admit, BreakerSnapshot, BreakerState, INTEGRATION_BREAKER, admit, begin_probe, record,
@@ -275,6 +275,7 @@ impl super::admin::ChannelTester for ChannelSender {
         &'a self,
         row: &'a ChannelRow,
         msg: &'a RenderedAlert,
+        tester: Option<UserId>,
     ) -> BoxFuture<'a, Result<(), DeliveryError>> {
         Box::pin(async move {
             let driver = self
@@ -292,7 +293,7 @@ impl super::admin::ChannelTester for ChannelSender {
                 egress: resources.egress.as_ref(),
                 now: self.clock.now(),
             };
-            driver.send(&cx, msg).await
+            driver.send_test(&cx, msg, tester).await
         })
     }
 }
