@@ -395,12 +395,21 @@ impl RequestLogContext {
         });
     }
 
-    pub fn add_attempt(&self, upstream_status: Option<u16>, fallback: bool) {
+    /// An attempt is about to call its upstream, a `fallback` one on another group than the request
+    /// asked for. What an earlier attempt sent and was answered is not part of this one. Attempts
+    /// are counted by their settlements, not here.
+    pub fn start_attempt(&self, fallback: bool) {
         self.with(|f| {
-            f.attempts = f.attempts.saturating_add(1);
-            f.upstream_status = upstream_status.or(f.upstream_status);
             f.fallback_used |= fallback;
+            f.upstream_status = None;
+            f.upstream_request = None;
         });
+    }
+
+    /// The status the upstream failed the attempt with; `None` when it served the call or failed
+    /// it without a status.
+    pub fn set_upstream_status(&self, status: Option<u16>) {
+        self.with(|f| f.upstream_status = status);
     }
 
     /// The session and the W3C trace the client attached to the call.
@@ -503,12 +512,24 @@ impl RequestLogContext {
         self.body_budget().is_some()
     }
 
+    /// Whether the policy of this request's team keeps the request sent to the upstream.
+    pub fn wants_upstream_request(&self) -> bool {
+        self.body_policy()
+            .is_some_and(|policy| policy.store_upstream_request)
+    }
+
     /// The largest body the policy of this request keeps, `None` when it keeps none.
     pub fn body_budget(&self) -> Option<usize> {
+        self.body_policy()
+            .map(|policy| policy.max_body_bytes as usize)
+    }
+
+    /// The policy of this request's team, `None` when it keeps no body.
+    fn body_policy(&self) -> Option<RetentionPolicy> {
         let p = self.with(|f| f.principal)?;
         let policy = self.hook.policies.resolve(p.org, p.team);
         (policy.body_mode != litellm_domain::request_log::retention::BodyMode::None)
-            .then_some(policy.max_body_bytes as usize)
+            .then_some(policy)
     }
 
     /// The request asked for redaction (`litellm.logging.redact = true`, A.3.13.8, which only

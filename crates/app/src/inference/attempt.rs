@@ -3,6 +3,7 @@
 //! own operation, admitted and settled on its own (§8.3 "每个目标新 attempt").
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use litellm_domain::admission::models::ResolvedModel;
@@ -21,8 +22,8 @@ use litellm_domain::usage::event::{ErrorClass, EventControls, RequestEnd, Timeli
 use litellm_ports::billing::{OperationKey, SettleOutcome};
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::provider::{
-    Call, DeploymentView, Outcome, Protocol, ProviderId, signature_family, upstream_model_of,
-    within_request,
+    Call, DeploymentView, Outcome, Protocol, ProviderId, noting_sent, signature_family,
+    upstream_model_of, within_request,
 };
 use litellm_ports::telemetry::{
     DeploymentLabel, MEDIA_IMAGES_GENERATED, MEDIA_VIDEO_SECONDS, RoutingEvent, StatusClass,
@@ -56,6 +57,7 @@ use crate::cache::{CacheProvenance, CachedResponse};
 use crate::catalog::lookup;
 use crate::error::AppError;
 use crate::identity::api_auth::ApiAuthentication;
+use crate::request_log::RequestLogContext;
 use crate::router::{
     AttemptFailure, AttemptOutcome, InFlight, RouteDecision, RouteRequest, RouterError, group_row,
 };
@@ -1278,7 +1280,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 client_headers: f.client_headers.clone(),
             };
             let call = bridge.call(ports, shell).ok_or_else(internal_failure)?;
-            let outcome = within_request(f.request_id, call).await?;
+            let outcome = within_attempt(f, target, call).await?;
             return bridge.open::<E>(outcome, f.streaming, &svc.effort, &svc.metrics);
         }
         let call = Call {
@@ -1298,7 +1300,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             .get(&ProviderId(prepared.row.provider.clone()))
             .and_then(|ports| E::invoke(ports, call));
         match invoked {
-            Some(future) => match within_request(f.request_id, future).await? {
+            Some(future) => match within_attempt(f, target, future).await? {
                 Outcome::Complete(resp, usage) if !f.streaming => {
                     span.record(
                         "gen_ai.usage.input_tokens",
@@ -1809,6 +1811,25 @@ fn family_of(row: &DeploymentRow, base: &url::Url, captured: Option<&str>) -> St
     })
 }
 
+/// Runs the provider call of an attempt on `target` as part of its request. A call of the client
+/// starts an attempt in the request log, which takes what is sent when the log's policy keeps it.
+async fn within_attempt<E: CallEndpoint, F: Future>(
+    f: &Frozen<E>,
+    target: &ResolvedModel,
+    call: F,
+) -> F::Output {
+    let call = within_request(f.request_id, call);
+    let Some(log) = RequestLogContext::current().filter(|_| f.of_client()) else {
+        return call.await;
+    };
+    log.start_attempt(target.group != f.requested.group || f.budget_from.is_some());
+    if !log.wants_upstream_request() {
+        return call.await;
+    }
+    let note = Arc::new(move |body: &bytes::Bytes| log.set_upstream_request(body.clone()));
+    noting_sent(note, call).await
+}
+
 /// An adapter that has no port for the endpoint, or returned a stream for a non-streaming call.
 pub(super) fn internal_failure() -> litellm_ports::provider::UpstreamError {
     litellm_ports::provider::UpstreamError {
@@ -1837,6 +1858,10 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         let Some(in_flight) = in_flight else {
             return;
         };
+        if f.of_client() {
+            let status = failure.as_ref().and_then(|failure| failure.status);
+            RequestLogContext::with_current(|log| log.set_upstream_status(status));
+        }
         if f.controls.credentials.is_some() {
             drop(in_flight);
             return;

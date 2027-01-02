@@ -1767,20 +1767,26 @@ pub(crate) fn chat(model: &str) -> Value {
     json!({ "model": model, "messages": [{ "role": "user", "content": "hi" }] })
 }
 
+/// A record of the request log and the bodies it keeps.
+pub(in crate::app) type Logged = (
+    litellm_domain::request_log::RequestLogRecord,
+    Option<litellm_ports::request_log::BodyPayload>,
+);
+
 /// A request log sink that keeps every record it is given.
 #[derive(Default)]
-pub(in crate::app) struct LoggedRecords(Mutex<Vec<litellm_domain::request_log::RequestLogRecord>>);
+pub(in crate::app) struct LoggedRecords(Mutex<Vec<Logged>>);
 
 impl litellm_ports::request_log::RequestLogSink for LoggedRecords {
     fn try_record(
         &self,
         record: litellm_domain::request_log::RequestLogRecord,
-        _body: Option<litellm_ports::request_log::BodyPayload>,
+        body: Option<litellm_ports::request_log::BodyPayload>,
     ) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(record);
+            .push((record, body));
     }
 }
 
@@ -1792,11 +1798,29 @@ impl Rig {
         status: u16,
         work: impl std::future::Future<Output = T>,
     ) -> (T, litellm_domain::request_log::Outcome) {
+        let policy = litellm_domain::request_log::RetentionPolicy::default();
+        let (out, (record, _)) = self.recorded(policy, status, work).await;
+        (out, record.outcome)
+    }
+
+    /// As [`Rig::logged`], under a log `policy`, with the whole record and the bodies it keeps.
+    pub(in crate::app) async fn recorded<T>(
+        &self,
+        policy: litellm_domain::request_log::RetentionPolicy,
+        status: u16,
+        work: impl std::future::Future<Output = T>,
+    ) -> (T, Logged) {
         let records = Arc::new(LoggedRecords::default());
+        let policies = litellm_app::request_log::PolicyCache::new();
+        policies.apply(litellm_ports::request_log::PolicyRows {
+            platform: Some(policy),
+            orgs: Vec::new(),
+            teams: Vec::new(),
+        });
         let hook = litellm_app::request_log::RequestLogHook::new(
             records.clone(),
-            Arc::new(litellm_app::request_log::PolicyCache::new()),
-            litellm_util::redaction::SecretRedactor::new(16).unwrap(),
+            Arc::new(policies),
+            litellm_util::redaction::SecretRedactor::for_bodies(16).unwrap(),
             litellm_domain::request_log::AuthFailureDetailLimiter::new(50, 20),
             Arc::new(litellm_app::OsRandom),
             Arc::new(SystemClock),
@@ -1818,23 +1842,22 @@ impl Rig {
             ttft_ms: None,
         });
         // A hold of work that outlives the response (a settlement) records when it is released.
-        let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        let logged = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let first = records
+                let made = records
                     .0
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .first()
-                    .map(|record| record.outcome);
-                if let Some(outcome) = first {
-                    return outcome;
+                    .pop();
+                if let Some(logged) = made {
+                    return logged;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
         .expect("the request was recorded");
-        (out, outcome)
+        (out, logged)
     }
 }
 

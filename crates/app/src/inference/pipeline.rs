@@ -201,6 +201,12 @@ impl<E: CallEndpoint> Frozen<E> {
             .is_some_and(|refusal| refusal.reason == NO_DEPLOYMENT)
     }
 
+    /// Whether the call is one of the client, as the rounds of a tool loop are, and not one the
+    /// gateway makes beside it (a guardrail's, a judge's, an embedding).
+    pub(super) fn of_client(&self) -> bool {
+        self.internal.is_none_or(|call| call.guarded)
+    }
+
     /// The `part_index` the call's own operations are booked under.
     pub(super) fn part(&self) -> u32 {
         self.internal.map_or(0, |call| call.part_index)

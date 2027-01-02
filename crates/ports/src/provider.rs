@@ -609,8 +609,12 @@ pub struct Call<'a, Req> {
     pub client_headers: ClientHeaders,
 }
 
+/// Takes each request body a provider call sends ([`noting_sent`]).
+pub type SentBodyNote = Arc<dyn Fn(&Bytes) + Send + Sync>;
+
 tokio::task_local! {
     static CALL_REQUEST: RequestId;
+    static SENT_BODY: SentBodyNote;
 }
 
 /// Runs the provider call `work` as part of the gateway request `request_id`, so an exchange
@@ -630,6 +634,20 @@ pub fn request_in_scope() -> Option<RequestId> {
 /// gets a name of its own.
 pub fn recording_request() -> RequestId {
     request_in_scope().unwrap_or_else(|| RequestId::from_ulid(ulid::Ulid::new()))
+}
+
+/// Runs the provider call `work` and hands `note` every request body it sends.
+pub async fn noting_sent<F: std::future::Future>(note: SentBodyNote, work: F) -> F::Output {
+    SENT_BODY.scope(note, work).await
+}
+
+/// Hands `body`, which is about to be sent, to the note of the call it belongs to. A request
+/// without a body (a poll, a download) says nothing of the call, and a call outside
+/// [`noting_sent`] is not noted.
+pub fn note_sent(body: &Bytes) {
+    if !body.is_empty() {
+        SENT_BODY.try_with(|note| note(body)).ok();
+    }
 }
 
 pub type CallResult<'a, R, C> = BoxFuture<'a, Result<Outcome<R, C>, UpstreamError>>;

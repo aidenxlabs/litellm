@@ -10,14 +10,15 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use litellm_app::error::AppError;
-use litellm_app::inference::ResponseBody;
+use litellm_app::inference::{InternalCall, ResponseBody};
+use litellm_domain::admin::settings::BodyMode;
 use litellm_domain::admission::models::ModelGroupKind;
-use litellm_domain::billing::{PartialReason, SettlementBasis};
+use litellm_domain::billing::{PartialReason, SettlementBasis, UsageOrigin};
 use litellm_domain::cost::apply::{PricingContext, apply};
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
-use litellm_domain::ids::DeploymentId;
+use litellm_domain::ids::{DeploymentId, ModelGroupId};
 use litellm_domain::money::Money;
-use litellm_domain::request_log::Outcome;
+use litellm_domain::request_log::{Outcome, RetentionPolicy};
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::policy::RoutingPolicy;
 use litellm_domain::usage::event::ErrorClass;
@@ -777,6 +778,187 @@ async fn a_rejected_answer_is_still_settled() {
         assert!(
             rig.cache_slot.lock().unwrap().is_none(),
             "a rejected answer is not cached"
+        );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// An upstream that answers every request with `reply`.
+async fn answering(reply: Reply) -> RecordingServer {
+    let upstream = RecordingServer::start().await.unwrap();
+    upstream.queue(reply);
+    upstream
+}
+
+fn failing(status: u16) -> Reply {
+    Reply::json(status, &json!({"error": {"message": "no"}}))
+}
+
+fn completion() -> Reply {
+    Reply::json(
+        200,
+        &json!({
+            "id": "chatcmpl-1", "object": "chat.completion", "created": 1_793_084_842_u64,
+            "model": "mistral-small-latest",
+            "choices": [{
+                "index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": "ok"}
+            }],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+        }),
+    )
+}
+
+/// A group that the real `mistral` adapter serves from `upstream`, tried once there before the
+/// call goes on to `next`.
+async fn over_http(
+    rig: &Rig,
+    name: &str,
+    upstream: &RecordingServer,
+    next: Option<ModelGroupId>,
+) -> ModelGroupId {
+    let once = quick(|routing| {
+        routing.retry.per_class.clear();
+        routing.fallbacks.generic = next.into_iter().collect();
+    });
+    let group = rig.group(name, ModelGroupKind::Exact, once).await;
+    let base = url::Url::parse(&upstream.base_url()).unwrap();
+    rig.deployment(group, "mistral", base, "mistral-small-latest")
+        .await;
+    group
+}
+
+/// A log policy that keeps every body, and the request sent upstream when `upstream` says so.
+fn keeping_bodies(upstream: bool) -> RetentionPolicy {
+    RetentionPolicy {
+        body_mode: BodyMode::All,
+        store_upstream_request: upstream,
+        ..RetentionPolicy::default()
+    }
+}
+
+#[tokio::test]
+async fn a_failed_call_is_logged_with_the_status_of_its_last_attempt_and_its_fallback() {
+    bounded(async {
+        let mut rig = Rig::open("inf_log_status", Setup::default()).await;
+        let (first, second) = (answering(failing(500)).await, answering(failing(503)).await);
+        let backup = over_http(&rig, "backup", &second, None).await;
+        over_http(&rig, "primary", &first, Some(backup)).await;
+        let third = answering(failing(422)).await;
+        over_http(&rig, "alone", &third, None).await;
+        rig.publish().await;
+        for (group, status, fallback, attempts) in
+            [("primary", 503, true, 2), ("alone", 422, false, 1)]
+        {
+            let (outcome, (record, _)) = rig
+                .recorded(RetentionPolicy::default(), 502, rig.call(chat(group), &[]))
+                .await;
+            assert!(matches!(outcome, Err(AppError::Upstream(_))), "{outcome:?}");
+            assert_eq!(record.upstream_status, Some(status), "{group}");
+            assert_eq!(record.fallback_used, fallback, "{group}");
+            assert_eq!(record.attempts, attempts, "{group}");
+        }
+        assert_eq!(first.requests().len(), 1);
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_call_served_by_its_fallback_is_logged_without_an_upstream_status() {
+    bounded(async {
+        let mut rig = Rig::open("inf_log_recovered", Setup::default()).await;
+        let (first, second) = (answering(failing(500)).await, answering(completion()).await);
+        let backup = over_http(&rig, "backup", &second, None).await;
+        over_http(&rig, "primary", &first, Some(backup)).await;
+        rig.publish().await;
+        let (outcome, (record, _)) = rig
+            .recorded(RetentionPolicy::default(), 200, rig.call(chat("primary"), &[]))
+            .await;
+        outcome.unwrap();
+        assert_eq!(first.requests().len(), 1, "the first attempt failed with 500");
+        assert_eq!(record.upstream_status, None);
+        assert!(record.fallback_used);
+        assert_eq!(record.attempts, 2);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// `store_upstream_request` (design §8.26.4): what the last attempt sent is kept beside the
+/// client's request, redacted as that is, and only when the policy asks for it.
+#[tokio::test]
+async fn the_request_sent_upstream_is_logged_when_the_policy_keeps_it() {
+    const SECRET: &str = "sk-abcdefghijklmnopqrstuvwxyz";
+    bounded(async {
+        let mut rig = Rig::open("inf_log_sent", Setup::default()).await;
+        let (first, second) = (answering(failing(500)).await, answering(completion()).await);
+        let backup = over_http(&rig, "backup", &second, None).await;
+        over_http(&rig, "primary", &first, Some(backup)).await;
+        rig.publish().await;
+        for (keeps, group) in [(true, "primary"), (false, "backup")] {
+            let asked = json!({"model": group,
+                               "messages": [{"role": "user", "content": format!("use {SECRET}")}]});
+            let (outcome, (_, body)) = rig
+                .recorded(keeping_bodies(keeps), 200, rig.call(asked, &[]))
+                .await;
+            outcome.unwrap();
+            let body = body.expect("the policy keeps bodies");
+            let sent = second.requests().last().unwrap().text();
+            assert!(sent.contains("mistral-small-latest") && sent.contains(SECRET));
+            let kept = body
+                .upstream_request
+                .map(|sent| String::from_utf8(sent).unwrap());
+            assert_eq!(kept, keeps.then(|| sent.replace(SECRET, "REDACTED")));
+            let request = String::from_utf8(body.request).unwrap();
+            assert!(request.contains(group) && !request.contains(SECRET));
+        }
+        assert_eq!(first.requests().len(), 1);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// A guardrail's or a judge's model call runs beside the client's and shares its log.
+#[tokio::test]
+async fn a_call_the_gateway_makes_beside_the_clients_leaves_its_log_alone() {
+    bounded(async {
+        let mut rig = Rig::open("inf_log_beside", Setup::default()).await;
+        let (client, judge) = (answering(failing(500)).await, answering(failing(503)).await);
+        over_http(&rig, "asked", &client, None).await;
+        over_http(&rig, "judge", &judge, None).await;
+        rig.publish().await;
+        let beside = InternalCall {
+            parent: None,
+            origin: UsageOrigin::User,
+            single_attempt: false,
+            part_index: 0,
+            guarded: false,
+            run_gateway_plugins: false,
+            job_budget: None,
+            deadline: None,
+        };
+        let work = async {
+            let failed = rig.call(chat("asked"), &[]).await;
+            let judged = rig
+                .pipe
+                .run_internal(
+                    rig.principal().await,
+                    rig.inbound(chat("judge"), &[]),
+                    serde_json::from_value(chat("judge")).unwrap(),
+                    beside,
+                )
+                .await;
+            assert!(failed.is_err() && judged.is_err());
+        };
+        let ((), (record, body)) = rig.recorded(keeping_bodies(true), 500, work).await;
+        assert_eq!(judge.requests().len(), 1);
+        assert_eq!(record.upstream_status, Some(500));
+        let kept = body.and_then(|body| body.upstream_request).unwrap();
+        assert_eq!(
+            String::from_utf8(kept).unwrap(),
+            client.requests()[0].text()
         );
         rig.close().await;
     })

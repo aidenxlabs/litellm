@@ -13,7 +13,7 @@ use litellm_infra_http::{
     ClientTimeouts, Egress, HttpClients, HttpError, OutboundClient, OutboundResponse,
     PolicyViolation, PoolKey, TargetScope, TlsProfile, UploadBody, UrlPolicy,
 };
-use litellm_ports::provider::{Call, DeploymentView, UpstreamError, recording_request};
+use litellm_ports::provider::{Call, DeploymentView, UpstreamError, note_sent, recording_request};
 
 use crate::error::transport_error;
 
@@ -247,11 +247,14 @@ impl Transport {
             .await
             .map_err(|err| transport_error(&err))?;
         let response = match req.into() {
-            Outgoing::Buffered(req) => match self.recording() {
-                Some(recording) => client.send_recorded(req, recording).await,
-                None => client.send(req).await,
+            Outgoing::Buffered(req) => {
+                note_sent(req.body());
+                match self.recording() {
+                    Some(recording) => client.send_recorded(req, recording).await,
+                    None => client.send(req).await,
+                }
+                .map_err(|err| transport_error(&err))?
             }
-            .map_err(|err| transport_error(&err))?,
             Outgoing::Streamed(req) => client
                 .send_stream(req)
                 .await

@@ -1469,7 +1469,7 @@
   "settings.request_logging.store_client_ip": "Keep the address of the caller",
   "settings.request_logging.store_client_ip.hint": "Records the IP address with each request.",
   "settings.request_logging.store_upstream_request": "Keep the request sent to the provider",
-  "settings.request_logging.store_upstream_request.hint": "Stored beside the request the gateway received.",
+  "settings.request_logging.store_upstream_request.hint": "Stored beside the request the gateway received. Covers model calls, not passthrough, agent or realtime ones.",
   "settings.request_logging.redaction.extra_patterns": "More patterns to redact",
   "settings.request_logging.redaction.extra_patterns.hint": "Regular expressions. Built-in secret patterns are always redacted. A pattern that needs its end to match may miss text longer than 64 KiB where a body is cut.",
   "settings.request_logging.redaction.use_guardrail_mask": "Reuse guardrail masking",

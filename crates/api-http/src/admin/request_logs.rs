@@ -269,7 +269,7 @@ async fn detail<Au: AdminAuthority, S: RequestLogFlows>(
 
 #[utoipa::path(get, path = "/admin/v1/request-logs/{request_id}/body", tag = "request-logs", operation_id = "request_logs_body",
     params(("request_id" = String, Path)),
-    responses((status = 200, body = Object), (status = 403, body = crate::admin::openapi::ErrorEnvelope),
+    responses((status = 200, description = "`upstream_request` is the body the last attempt of a model call sent to its deployment, null where the policy does not keep it; passthrough, agent and realtime calls have none", body = Object), (status = 403, body = crate::admin::openapi::ErrorEnvelope),
               (status = 404, body = crate::admin::openapi::ErrorEnvelope)))]
 async fn body<Au: AdminAuthority, S: RequestLogFlows>(
     State(st): State<Group<Au, S>>,

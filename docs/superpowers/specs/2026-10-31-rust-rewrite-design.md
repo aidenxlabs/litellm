@@ -7382,7 +7382,7 @@ Lens 远程适配是否实现见附录 A.4"Lens 远程适配"一行（已决定�
 | `route_family` | 协议或端点族枚举，例如 `chat`、`messages`、`responses`、`embeddings`、`mcp_tools_call` |
 | `http_status`、`outcome` | `outcome` 为 domain 枚举：`success`、`client_cancelled`、`rejected_auth`、`rejected_forbidden`、`rejected_invalid`、`rejected_rate_limit`、`rejected_budget`、`upstream_error`、`gateway_error`、`unavailable`、`blocked_by_guardrail`、`aborted_by_plugin`（后两值见 §8.20.6 ruling 222） |
 | `error_code`、`error_message` | 领域错误码（§6.5）与脱敏后的消息（≤ 2 KiB） |
-| `upstream_status` | 最后一次 attempt 的上游状态码 |
+| `upstream_status` | 最后一次 attempt 的上游状态码，成功时为空 |
 | `key_id`、`key_prefix` | 认证成功时写 `key_id`。认证失败时只写调用方提供的前缀（`sk-<prefix8>` 部分，§8.1），**永不**写完整 key 或 hash |
 | `org_id`、`team_id`、`project_id`、`user_id`、`service_account_id`、`end_user_id`、`agent_id` | 认证失败时全部为空 |
 | `client_ip`（`inet`）、`user_agent`（截断到 256 字节） | 按 §8.21 的可信代理规则解析 |

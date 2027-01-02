@@ -940,6 +940,37 @@ fn words(len: usize) -> String {
 }
 
 #[test]
+fn an_attempt_starts_without_what_the_one_before_it_sent_and_was_answered() {
+    let mut policy = keeping(litellm_domain::admin::settings::BodyMode::All);
+    policy.store_upstream_request = true;
+    let sink = Arc::new(Recorder::default());
+    let hook = hook_with_policy(sink.clone(), policy);
+    for again in [false, true] {
+        let ctx = begin(&hook);
+        ctx.set_principal(&principal());
+        ctx.set_early_request(bytes::Bytes::from(RAW));
+        ctx.set_guardrails_free();
+        ctx.start_attempt(false);
+        ctx.set_upstream_request(bytes::Bytes::from_static(b"first"));
+        ctx.set_upstream_status(Some(500));
+        if again {
+            // The client leaves while the second attempt, on a fallback, waits for its answer.
+            ctx.start_attempt(true);
+        }
+        assert!(ctx.finish(end(499, Some(id()), true)));
+    }
+    let records = sink.0.lock().expect("records");
+    let of = |index: usize| {
+        let (record, body) = &records[index];
+        let sent = body.as_ref().and_then(|body| body.upstream_request.clone());
+        (record.upstream_status, record.fallback_used, sent)
+    };
+    assert_eq!(of(0), (Some(500), false, Some(b"first".to_vec())));
+    assert_eq!(of(1), (None, true, None));
+    assert_eq!(records[1].0.attempts, 0, "settlements count the attempts");
+}
+
+#[test]
 fn a_secret_across_the_cut_is_not_kept_in_part() {
     let max = 1024;
     let private_key = format!(
