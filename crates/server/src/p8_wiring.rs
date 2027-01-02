@@ -17,11 +17,11 @@ use litellm_app::alerting::{
 };
 use litellm_app::alerting::{
     AlertAdmin, AlertAdminParts, AlertPipelineWatchdog, AlertRouter, AlertSidecar, ChannelEnv,
-    ChannelSender, DailyReport, DeprecationDetector, DetectorSettings, EgressChannelEnv,
-    EmailInvitationDelivery, FallbackReport, HangingDetector, JobFailureWatch, OutageDetector,
-    ProjectedLimitDetector, ProviderBill, ROUTER_NAME, RetryPolicy, SettlementFailureCounter,
-    SidecarTargets, SlowDetector, SpendCaptureCheck, SpendReports, SpendSettings,
-    StateAlertSweeper, TrackingDetector, UserSpendDetector,
+    ChannelSender, DailyReport, DeprecationDetector, DetectorPace, DetectorSettingsHandle,
+    EgressChannelEnv, EmailInvitationDelivery, FallbackReport, HangingDetector, JobFailureWatch,
+    OutageDetector, ProjectedLimitDetector, ProviderBill, ROUTER_NAME, RetryPolicy,
+    SettlementFailureCounter, SidecarTargets, SlowDetector, SpendCaptureCheck, SpendReports,
+    SpendSettings, StateAlertSweeper, TrackingDetector, UserSpendDetector,
 };
 use litellm_app::cache::retention::{RetentionDefaults, SnapshotRetention};
 use litellm_app::config::SnapshotHandle;
@@ -353,7 +353,7 @@ pub(crate) struct P8 {
     targets: Arc<SidecarTargets>,
     settlement: Arc<dyn SettlementObserver>,
     windows: Arc<RedisAlertWindows>,
-    detectors: DetectorSettings,
+    detectors: DetectorSettingsHandle,
     spend: SpendSettings,
     openai_bill: Option<Arc<dyn BillingSource>>,
     binder: Arc<SnapshotGuardrailBinder>,
@@ -383,7 +383,7 @@ fn startup_failure<E: std::fmt::Display>(kind: &'static str) -> impl FnOnce(E) -
     fail(STEP, Exit::Other, kind)
 }
 
-pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupError> {
+pub(crate) fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupError> {
     let cfg = parts.cfg;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let ids: Arc<dyn IdGen> = Arc::new(UlidGen);
@@ -651,13 +651,6 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
         usage: Arc::new(GuardrailUsage::new(PgGuardrailUsage::new(parts.pools))),
     }));
 
-    let detectors = match alerts.detector_settings(&AdminReach::All).await {
-        Ok(rows) => DetectorSettings::from_rows(&rows),
-        Err(error) => {
-            tracing::warn!(%error, "detector_settings_unavailable: the designed defaults are used");
-            DetectorSettings::default()
-        }
-    };
     let openai_bill = match (&cfg.alerting.spend_capture.openai, parts.openai_bill_key) {
         (Some(section), Some(key)) => {
             let endpoint = section.endpoint().map_err(fail(
@@ -704,7 +697,7 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
         targets,
         settlement,
         windows,
-        detectors,
+        detectors: DetectorSettingsHandle::default(),
         spend: SpendSettings::default(),
         openai_bill,
         binder,
@@ -782,8 +775,8 @@ impl P8 {
         Arc::clone(&self.windows) as Arc<dyn AlertWindows>
     }
 
-    pub(crate) fn slow_after(&self) -> Duration {
-        self.detectors.hanging_after
+    pub(crate) fn detector_settings(&self) -> DetectorSettingsHandle {
+        self.detectors.clone()
     }
 
     pub(crate) fn settlements(&self) -> Arc<dyn SettlementObserver> {
@@ -806,7 +799,10 @@ impl P8 {
         let clock = || Arc::clone(&self.clock);
         let spend = || Arc::new(PgSpendAlerts::new(&self.pools)) as Arc<dyn SpendAlertSource>;
         let exports = Arc::new(PgExports::new(&self.pools));
-        let detectors = &self.detectors;
+        let pace = || {
+            let stored = Arc::clone(&self.alerts) as Arc<dyn AlertAdminRepo>;
+            DetectorPace::new(stored, self.detectors.clone())
+        };
         let spend_settings = &self.spend;
         let mut jobs: Vec<Box<dyn DynJob>> = vec![
             Box::new(OutboxSequencer::new(
@@ -824,20 +820,20 @@ impl P8 {
                 self.snapshot.clone(),
                 ops(),
                 clock(),
-                detectors,
+                pace(),
             )),
             Box::new(SlowDetector::new(
                 self.windows(),
                 self.snapshot.clone(),
                 ops(),
                 clock(),
-                detectors,
+                pace(),
             )),
             Box::new(HangingDetector::new(
                 PgAlerts::new(&self.pools),
                 ops(),
                 clock(),
-                detectors,
+                pace(),
             )),
             Box::new(UserSpendDetector::new(
                 spend(),
@@ -931,8 +927,9 @@ impl P8 {
         jobs
     }
 
-    /// Starts the per-instance loops: the sidecar's snapshot refresh and flush on every role, the
-    /// delivery worker and the internal consumers on the roles that admit requests.
+    /// Starts the per-instance loops: the refresh of the sidecar's targets and of the detector
+    /// settings and the sidecar's flush on every role, the delivery worker and the internal
+    /// consumers on the roles that admit requests.
     pub(crate) async fn start(&self, role: Role, tasks: Tasks<'_>) {
         self.refresher().run().await;
         let Tasks { stop, set } = tasks;
@@ -969,6 +966,7 @@ impl P8 {
             alerts: Arc::clone(&self.alerts),
             env: Arc::clone(&self.env),
             channels: self.channels.clone(),
+            detectors: self.detectors.clone(),
         }
     }
 
@@ -1010,6 +1008,7 @@ struct SidecarRefresh {
     alerts: Arc<PgAlerts>,
     env: Arc<EgressChannelEnv>,
     channels: Vec<Arc<dyn AlertChannel>>,
+    detectors: DetectorSettingsHandle,
 }
 
 impl SidecarRefresh {
@@ -1020,5 +1019,7 @@ impl SidecarRefresh {
         if let Err(error) = self.targets.refresh(core, repo, env, &self.channels).await {
             tracing::warn!(%error, "sidecar_targets_unavailable");
         }
+        // An instance that leads no detector counts slow attempts by the same settings.
+        self.detectors.refresh(&*self.alerts).await;
     }
 }

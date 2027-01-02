@@ -23,8 +23,8 @@ pub use channels::{
     ChannelSender, DELIVERED, EMAIL_EVENT_DISABLED, FAILED, NO_DRIVER, RATE_LIMITED, RetryPolicy,
 };
 pub use detectors::{
-    DetectorSettings, HANGING_JOB, HangingDetector, OUTAGE_JOB, OutageDetector, SLOW_JOB,
-    SlowDetector,
+    DETECTOR_TICK, DetectorPace, DetectorSettings, DetectorSettingsHandle, HANGING_JOB,
+    HangingDetector, OUTAGE_JOB, OutageDetector, SLOW_JOB, SlowDetector,
 };
 pub use detectors_spend::{
     DAILY_REPORT_JOB, DEPRECATION_JOB, DailyReport, DeprecationDetector, FALLBACK_JOB,

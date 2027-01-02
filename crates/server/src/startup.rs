@@ -1091,8 +1091,7 @@ async fn start(
             rerun: rerun.clone(),
         },
         p8_core,
-    )
-    .await?;
+    )?;
     for job in p8.jobs() {
         jobs.register(job);
     }
@@ -1931,7 +1930,7 @@ fn inference(parts: InferenceParts<'_>) -> Result<Inference, StartupError> {
     let health_view = HealthView::new(store.clone(), Arc::clone(&clock))
         .with_cooldown_metrics(snapshot.clone(), Arc::clone(&service_metrics))
         .with_cooldown_alerts(p8.ops())
-        .with_alert_windows(p8.windows(), snapshot.clone(), p8.slow_after())
+        .with_alert_windows(p8.windows(), snapshot.clone(), p8.detector_settings())
         .with_health_history(Arc::new(PgHealthChecks::new(pools)), instance);
     let health = Arc::new(if cfg.alerting.notify_recovery {
         health_view.with_recovery_alerts()

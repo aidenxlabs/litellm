@@ -2,19 +2,23 @@
 //! request alerts. The first three read the per-minute window counters the data plane feeds;
 //! hanging requests are read from `billing_operations`, the truth about what is in flight. Each
 //! runs on the instance leading its job and alerts through the ops writer, whose dedup key
-//! (type, subject and the type's dedup window) keeps one alert per subject and window.
+//! (type, subject and the type's dedup window) keeps one alert per subject and window. The
+//! periods and the hanging threshold are settings, read again at every wake of a job.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
+use jiff::Timestamp;
 use litellm_domain::alerting::{AlertType, Level, Tier, hanging_cutoff, outage_tier};
 use litellm_ports::alerting::{
-    AlertWindows, DetectorSetting, HangingRepo, OpsAlert, OpsAlertWriter, WindowCell, WindowKind,
+    AlertAdminRepo, AlertWindows, DetectorSetting, HangingRepo, OpsAlert, OpsAlertWriter,
+    WindowCell, WindowKind,
 };
 use litellm_ports::clock::Clock;
 use litellm_ports::config::DeploymentRow;
 use litellm_ports::jobs::{JobError, JobName, LeaderLease};
+use litellm_ports::platform::AdminReach;
 use serde_json::json;
 
 use crate::config::SnapshotHandle;
@@ -23,6 +27,9 @@ use crate::jobs::{Job, Schedule};
 pub const OUTAGE_JOB: JobName = JobName("alert_detector_outage");
 pub const SLOW_JOB: JobName = JobName("alert_detector_slow");
 pub const HANGING_JOB: JobName = JobName("alert_detector_hanging");
+
+/// How often a detector's job wakes to see whether its period has passed; no period is shorter.
+pub const DETECTOR_TICK: Duration = Duration::from_secs(5);
 
 const HANGING_BATCH: usize = 500;
 
@@ -76,6 +83,70 @@ impl DetectorSettings {
     }
 }
 
+/// The detector settings in force on this instance: the detectors take their periods and the
+/// hanging threshold from it, and the health view counts an attempt as slow by that threshold.
+#[derive(Debug, Clone, Default)]
+pub struct DetectorSettingsHandle(Arc<RwLock<DetectorSettings>>);
+
+impl DetectorSettingsHandle {
+    pub fn new(settings: DetectorSettings) -> DetectorSettingsHandle {
+        DetectorSettingsHandle(Arc::new(RwLock::new(settings)))
+    }
+
+    pub fn load(&self) -> DetectorSettings {
+        *self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes over the stored settings; those in force stay when the stored ones cannot be read.
+    pub async fn refresh(&self, repo: &dyn AlertAdminRepo) {
+        match repo.detector_settings(&AdminReach::All).await {
+            Ok(rows) => {
+                *self.0.write().unwrap_or_else(PoisonError::into_inner) =
+                    DetectorSettings::from_rows(&rows);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "detector_settings_unavailable: those in force are kept");
+            }
+        }
+    }
+}
+
+/// When a detector looks: once its period has passed since its last look, by the settings stored
+/// at that moment. A look that failed is made again at the next wake. The last look is kept in
+/// memory: a newly elected leader looks at once, and the dedup window keeps that from alerting
+/// twice.
+pub struct DetectorPace {
+    repo: Arc<dyn AlertAdminRepo>,
+    settings: DetectorSettingsHandle,
+    last: Mutex<Option<Timestamp>>,
+}
+
+impl DetectorPace {
+    pub fn new(repo: Arc<dyn AlertAdminRepo>, settings: DetectorSettingsHandle) -> DetectorPace {
+        DetectorPace {
+            repo,
+            settings,
+            last: Mutex::new(None),
+        }
+    }
+
+    /// Whether a look is due at `now`; `every` picks the period from the stored settings.
+    async fn due(&self, now: Timestamp, every: fn(&DetectorSettings) -> Duration) -> bool {
+        self.settings.refresh(self.repo.as_ref()).await;
+        let period = every(&self.settings.load()).as_secs();
+        let last = *self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.is_none_or(|at| {
+            u64::try_from(now.as_second().saturating_sub(at.as_second()))
+                .is_ok_and(|passed| passed >= period)
+        })
+    }
+
+    /// Records a look made at `now`.
+    fn looked(&self, now: Timestamp) {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+    }
+}
+
 fn minute_of(clock: &dyn Clock) -> i64 {
     clock.now().as_second().div_euclid(60)
 }
@@ -124,7 +195,7 @@ pub struct OutageDetector {
     snapshot: SnapshotHandle,
     ops: Arc<dyn OpsAlertWriter>,
     clock: Arc<dyn Clock>,
-    every: Duration,
+    pace: DetectorPace,
 }
 
 impl OutageDetector {
@@ -133,14 +204,14 @@ impl OutageDetector {
         snapshot: SnapshotHandle,
         ops: Arc<dyn OpsAlertWriter>,
         clock: Arc<dyn Clock>,
-        settings: &DetectorSettings,
+        pace: DetectorPace,
     ) -> OutageDetector {
         OutageDetector {
             windows,
             snapshot,
             ops,
             clock,
-            every: settings.outage_every,
+            pace,
         }
     }
 
@@ -216,7 +287,7 @@ impl Job for OutageDetector {
     }
 
     fn schedule(&self) -> Schedule {
-        Schedule::Every(self.every)
+        Schedule::Every(DETECTOR_TICK)
     }
 
     fn admin_only(&self) -> bool {
@@ -224,7 +295,11 @@ impl Job for OutageDetector {
     }
 
     async fn run_once(&self, _lease: &LeaderLease) -> Result<(), JobError> {
-        self.detect().await;
+        let now = self.clock.now();
+        if self.pace.due(now, |s| s.outage_every).await {
+            self.detect().await;
+            self.pace.looked(now);
+        }
         Ok(())
     }
 }
@@ -235,7 +310,7 @@ pub struct SlowDetector {
     snapshot: SnapshotHandle,
     ops: Arc<dyn OpsAlertWriter>,
     clock: Arc<dyn Clock>,
-    every: Duration,
+    pace: DetectorPace,
 }
 
 impl SlowDetector {
@@ -244,14 +319,14 @@ impl SlowDetector {
         snapshot: SnapshotHandle,
         ops: Arc<dyn OpsAlertWriter>,
         clock: Arc<dyn Clock>,
-        settings: &DetectorSettings,
+        pace: DetectorPace,
     ) -> SlowDetector {
         SlowDetector {
             windows,
             snapshot,
             ops,
             clock,
-            every: settings.slow_every,
+            pace,
         }
     }
 
@@ -301,7 +376,7 @@ impl Job for SlowDetector {
     }
 
     fn schedule(&self) -> Schedule {
-        Schedule::Every(self.every)
+        Schedule::Every(DETECTOR_TICK)
     }
 
     fn admin_only(&self) -> bool {
@@ -309,7 +384,11 @@ impl Job for SlowDetector {
     }
 
     async fn run_once(&self, _lease: &LeaderLease) -> Result<(), JobError> {
-        self.detect().await;
+        let now = self.clock.now();
+        if self.pace.due(now, |s| s.slow_every).await {
+            self.detect().await;
+            self.pace.looked(now);
+        }
         Ok(())
     }
 }
@@ -319,8 +398,7 @@ pub struct HangingDetector<R> {
     repo: R,
     ops: Arc<dyn OpsAlertWriter>,
     clock: Arc<dyn Clock>,
-    every: Duration,
-    after: Duration,
+    pace: DetectorPace,
 }
 
 impl<R: HangingRepo> HangingDetector<R> {
@@ -328,19 +406,19 @@ impl<R: HangingRepo> HangingDetector<R> {
         repo: R,
         ops: Arc<dyn OpsAlertWriter>,
         clock: Arc<dyn Clock>,
-        settings: &DetectorSettings,
+        pace: DetectorPace,
     ) -> HangingDetector<R> {
         HangingDetector {
             repo,
             ops,
             clock,
-            every: settings.hanging_every,
-            after: settings.hanging_after,
+            pace,
         }
     }
 
     pub async fn detect(&self) -> Result<(), JobError> {
-        let cutoff = hanging_cutoff(self.clock.now(), self.after);
+        let after = self.pace.settings.load().hanging_after;
+        let cutoff = hanging_cutoff(self.clock.now(), after);
         let hanging = self
             .repo
             .hanging(cutoff, HANGING_BATCH)
@@ -374,7 +452,7 @@ impl<R: HangingRepo> Job for HangingDetector<R> {
     }
 
     fn schedule(&self) -> Schedule {
-        Schedule::Every(self.every)
+        Schedule::Every(DETECTOR_TICK)
     }
 
     fn admin_only(&self) -> bool {
@@ -382,6 +460,11 @@ impl<R: HangingRepo> Job for HangingDetector<R> {
     }
 
     async fn run_once(&self, _lease: &LeaderLease) -> Result<(), JobError> {
-        self.detect().await
+        let now = self.clock.now();
+        if self.pace.due(now, |s| s.hanging_every).await {
+            self.detect().await?;
+            self.pace.looked(now);
+        }
+        Ok(())
     }
 }

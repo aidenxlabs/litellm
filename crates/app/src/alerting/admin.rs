@@ -35,6 +35,7 @@ use litellm_ports::tenancy::Actor;
 use serde_json::Value;
 use ulid::Ulid;
 
+use super::detectors::DETECTOR_TICK;
 use crate::admin::tenancy::audit_entry;
 use crate::admin::visible_keyset;
 use crate::platform::{acting_user, admin_reach};
@@ -579,10 +580,11 @@ fn thresholds_ok(value: &Value) -> bool {
 /// The detector names and what each accepts; `org_scoped` detectors may be set per organization.
 fn detector_valid(detector: &str, settings: &Value) -> Result<bool, AlertAdminError> {
     let keys = settings.as_object().map_or(0, serde_json::Map::len);
+    let period_ok = seconds_in(settings, "every_s", DETECTOR_TICK.as_secs(), 3600);
     let (ok, org_scoped, expected) = match detector {
-        "outage" | "slow" => (seconds_in(settings, "every_s", 5, 3600), false, 1),
+        "outage" | "slow" => (period_ok, false, 1),
         "hanging" => (
-            seconds_in(settings, "every_s", 5, 3600) && seconds_in(settings, "after_s", 30, 86_400),
+            period_ok && seconds_in(settings, "after_s", 30, 86_400),
             false,
             2,
         ),

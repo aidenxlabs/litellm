@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::deployment_metrics::ORG_PRIVATE;
+use crate::alerting::DetectorSettingsHandle;
 use crate::config::SnapshotHandle;
 
 const UNKNOWN_PROVIDER: &str = "unknown";
@@ -35,7 +36,7 @@ const UNKNOWN_PROVIDER: &str = "unknown";
 struct AlertFeed {
     windows: Arc<dyn AlertWindows>,
     snapshot: SnapshotHandle,
-    slow_after: Duration,
+    settings: DetectorSettingsHandle,
 }
 
 type WindowCounts = HashMap<(WindowKind, String, i64), (u64, u64)>;
@@ -201,18 +202,19 @@ impl HealthView {
         self
     }
 
-    /// Counts the upstream errors (408, 5xx) and the attempts slower than `slow_after` that this
-    /// instance sees into the alert windows; they reach the store with the next flush.
+    /// Counts the upstream errors (408, 5xx) and the attempts slower than the hanging threshold of
+    /// `settings` that this instance sees into the alert windows; they reach the store with the
+    /// next flush.
     pub fn with_alert_windows(
         mut self,
         windows: Arc<dyn AlertWindows>,
         snapshot: SnapshotHandle,
-        slow_after: Duration,
+        settings: DetectorSettingsHandle,
     ) -> HealthView {
         self.feed = Some(AlertFeed {
             windows,
             snapshot,
-            slow_after,
+            settings,
         });
         self
     }
@@ -233,7 +235,7 @@ impl HealthView {
         let Some(feed) = &self.feed else {
             return;
         };
-        if litellm_domain::alerting::slow_request(latency, feed.slow_after) {
+        if litellm_domain::alerting::slow_request(latency, feed.settings.load().hanging_after) {
             let ms = u64::try_from(latency.as_millis()).unwrap_or(u64::MAX);
             self.note_window(WindowKind::Slow, k.deployment.to_string(), ms);
         }

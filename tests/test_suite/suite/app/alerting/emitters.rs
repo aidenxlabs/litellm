@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use litellm_app::SystemClock;
+use litellm_app::alerting::{DetectorSettings, DetectorSettingsHandle};
 use litellm_app::router::health::{Failure, HealthView, Outcome};
 use litellm_domain::alerting::{AlertType, Level};
 use litellm_domain::ids::ModelGroupId;
@@ -27,7 +28,7 @@ use ulid::Ulid;
 use crate::app::router::fixture::World;
 
 #[derive(Default)]
-struct OpeningStore {
+pub(super) struct OpeningStore {
     opened: Mutex<Vec<CooldownOpened>>,
 }
 
@@ -218,6 +219,14 @@ impl AlertWindows for RecordingWindows {
     }
 }
 
+/// Settings by which an attempt longer than `secs` is slow.
+fn slow_after(secs: u64) -> DetectorSettingsHandle {
+    DetectorSettingsHandle::new(DetectorSettings {
+        hanging_after: Duration::from_secs(secs),
+        ..DetectorSettings::default()
+    })
+}
+
 fn status_failure(status: u16) -> Failure {
     Failure {
         status,
@@ -237,7 +246,7 @@ async fn health_view_counts_server_errors_and_slow_attempts_into_the_windows() {
     let view = HealthView::new(Arc::new(OpeningStore::default()), clock).with_alert_windows(
         windows.clone(),
         snapshot,
-        Duration::from_secs(10),
+        slow_after(10),
     );
     let k = HealthKey {
         deployment,
@@ -378,7 +387,7 @@ async fn increment_shares_the_health_report_pipeline_without_an_extra_round_trip
     let fed = HealthView::new(store.clone(), Arc::clone(&clock)).with_alert_windows(
         windows.clone(),
         snapshot,
-        Duration::from_secs(10),
+        slow_after(10),
     );
     attempts(&fed);
     assert!(

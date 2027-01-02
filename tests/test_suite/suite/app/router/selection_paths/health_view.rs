@@ -5,9 +5,9 @@
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use litellm_app::alerting::DetectorSettingsHandle;
 use litellm_app::router::health::{Failure, HealthView, Outcome};
 use litellm_domain::ids::DeploymentId;
 use litellm_domain::router::UpstreamErrorClass;
@@ -106,7 +106,7 @@ async fn a_report_outage_is_logged_once_and_its_end_once_and_refused_alert_write
             .with_alert_windows(
                 windows.clone(),
                 World::new().publish().await,
-                Duration::from_secs(30),
+                DetectorSettingsHandle::default(),
             );
         let k = key();
         let (logs, _guard) = capture_logs();
