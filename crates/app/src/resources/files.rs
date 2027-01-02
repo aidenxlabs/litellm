@@ -542,8 +542,8 @@ pub struct ByteUpload {
     /// The length the source announces, when it does.
     pub declared_length: Option<u64>,
     pub team_cap: Option<u64>,
-    /// The resource the file is stored for, when there is one: the file takes its key from it when
-    /// the principal has none.
+    /// The resource the file is stored for, when there is one: a file an administrator stores in
+    /// the seat of its owner takes its key from it.
     pub made_for: Option<String>,
 }
 

@@ -252,8 +252,8 @@ async fn a_fallback_success_is_marked_and_names_the_serving_group() {
         assert_eq!(response.headers.response_cost, Some(expected_cost(&rig)));
         assert_eq!(
             rig.stack.in_state("settled").await,
-            2,
-            "the failed attempt and the served one"
+            4,
+            "the three tries of the only deployment of the group and the served one"
         );
         rig.close().await;
     })

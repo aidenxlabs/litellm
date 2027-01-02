@@ -233,16 +233,17 @@ impl ManagedResourceService {
         })
     }
 
-    /// The owner of a new resource and the key its row names: the caller's key or, for a caller
-    /// without one (an administrator in the seat of a store's owner), the key of the resource the
-    /// new one belongs to or is made for. A row's key is one of its own team.
+    /// The owner of a new resource and the key its row names: the caller's key or, for an
+    /// administrator in the seat of a store's owner, the key of the resource the new one belongs
+    /// to or is made for. Any other caller without a key makes nothing. A row's key is one of its
+    /// own team.
     async fn owner_and_key(
         &self,
         principal: &Principal,
         spec: &CreateSpec,
     ) -> Result<(Owner, ApiKeyId), AppError> {
         let holder = spec.parent.as_deref().or(spec.made_for.as_deref());
-        let (None, Some(holder)) = (principal.key, holder) else {
+        let (true, Some(holder)) = (principal.seated_by_gateway(), holder) else {
             return owner_of(principal);
         };
         let held = self.usable(holder, &viewer_of(principal)).await?;

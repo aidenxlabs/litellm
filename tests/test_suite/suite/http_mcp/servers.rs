@@ -16,7 +16,7 @@ use litellm_api_http::client_ip::TrustedProxies;
 use litellm_api_http::session::{CookieConfig, PublicEdge};
 use litellm_app::UlidGen;
 use litellm_app::mcp::servers::ServerService;
-use litellm_domain::ids::{OrgId, TeamId, UserId};
+use litellm_domain::ids::{McpServerId, OrgId, TeamId, UserId};
 use litellm_infra_postgres::mcp_servers::PgMcpServerRepo;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
@@ -564,7 +564,29 @@ async fn toolset_org_private_cannot_include_invisible_server() {
             "tools": {server: ["echo"]},
         })
     };
-    // An organization toolset may list global servers and its own, not another organization's.
+    // An organization toolset may list its own servers and the global ones it was granted, not
+    // another organization's.
+    let (status, body) = w
+        .call(
+            "POST",
+            "/admin/v1/mcp-toolsets",
+            &admin_a,
+            &[],
+            Some(toolset("not_granted", Some(w.org_a), &global)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["code"], "unknown_server");
+    sqlx::query!(
+        "INSERT INTO grants (id, mcp_server_id, org_id, created_by_user_id)
+         VALUES (gen_random_uuid(), $1, $2, $3)",
+        litellm_infra_postgres::ids::to_uuid(global.parse::<McpServerId>().unwrap().ulid()),
+        litellm_infra_postgres::ids::to_uuid(w.org_a.ulid()),
+        litellm_infra_postgres::ids::to_uuid(w.admin.ulid())
+    )
+    .execute(&w.pool)
+    .await
+    .unwrap();
     for (name, server) in [("ok_global", &global), ("ok_own", &own)] {
         let (status, body) = w
             .call(

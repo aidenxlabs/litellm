@@ -129,6 +129,12 @@ pub struct Principal {
 }
 
 impl Principal {
+    /// Whether gateway code took this seat (an administrator in the seat of a resource's owner,
+    /// [`OwnerSeats`]): no credential from outside makes such a principal.
+    pub fn seated_by_gateway(&self) -> bool {
+        self.via == AuthMethod::System
+    }
+
     /// Records on `span` the JWT subject acting through the principal's key (§8.21.8), as the
     /// `jwt_subject` and `jwt_provider` fields the request spans declare; nothing for any other
     /// caller.
