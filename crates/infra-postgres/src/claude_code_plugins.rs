@@ -200,6 +200,7 @@ impl ClaudeCodePluginRepo for PgClaudeCodePluginRepo {
         .await
         .map_err(db)?;
         let Some(row) = row else {
+            tx.rollback().await.map_err(db)?;
             return Err(self.missing_or_stale(id).await);
         };
         let owner = row.owner_org.map(|org| OrgId::new(from_uuid(org)));
@@ -233,6 +234,7 @@ impl ClaudeCodePluginRepo for PgClaudeCodePluginRepo {
         .await
         .map_err(db)?;
         let Some(row) = row else {
+            tx.rollback().await.map_err(db)?;
             return Err(self.missing_or_stale(id).await);
         };
         let owner = row.owner_org.map(|org| OrgId::new(from_uuid(org)));
@@ -286,7 +288,8 @@ impl ClaudeCodePluginRepo for PgClaudeCodePluginRepo {
 }
 
 impl PgClaudeCodePluginRepo {
-    /// Why an update touched no row: the plugin is gone, or it changed since it was read.
+    /// Why an update touched no row: the plugin is gone, or it changed since it was read. Reads on
+    /// a connection of its own, so the caller ends its transaction first.
     async fn missing_or_stale(&self, id: ClaudeCodePluginId) -> ClaudeCodePluginRepoError {
         match ClaudeCodePluginRepo::get(self, id).await {
             Ok(Some(_)) => ClaudeCodePluginRepoError::VersionConflict,

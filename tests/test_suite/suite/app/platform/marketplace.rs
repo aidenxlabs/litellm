@@ -15,15 +15,17 @@ use litellm_api_http::claude_code::{self, MarketplaceApi};
 use litellm_api_http::client_ip::TrustedProxies;
 use litellm_api_http::mcp::public::{IpLimiter, PublicRateLimit};
 use litellm_api_http::session::{CookieConfig, PublicEdge};
+use litellm_app::UlidGen;
 use litellm_app::auth::{ApiCredentials, AuthError, Credentials, Principal, RequestContext};
 use litellm_app::identity::api_auth::{ApiAuthentication, McpAuthenticated};
 use litellm_app::integrations::Actor;
 
 use litellm_app::platform::claude_code_marketplace::{
-    HubSettingsSwitch, KeySource, Marketplace, MarketplaceError, MarketplaceFlows, SkillHubError,
-    SkillHubSwitch,
+    HubSettingsSwitch, KeySource, Marketplace, MarketplaceError, MarketplaceFlows, PluginAdmin,
+    PluginAdminFlows, PluginError, PluginSubmission, SkillHubError, SkillHubSwitch,
 };
-use litellm_domain::ids::{ApiKeyId, ClaudeCodePluginId, EventId, OrgId, TeamId};
+use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
+use litellm_domain::ids::{ApiKeyId, ClaudeCodePluginId, EventId, OrgId, TeamId, UserId};
 use litellm_infra_postgres::claude_code_plugins::PgClaudeCodePluginRepo;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
@@ -175,6 +177,71 @@ pub(crate) fn names(plugins: Vec<ClaudeCodePlugin>) -> Vec<String> {
     let mut names: Vec<String> = plugins.into_iter().map(|plugin| plugin.name).collect();
     names.sort();
     names
+}
+
+fn platform_admin() -> Actor {
+    Actor {
+        subject: Subject {
+            caller: Caller::Session {
+                user: UserId::new(Ulid::new()),
+            },
+            grants: vec![RoleGrant {
+                role: Role::PlatformAdmin,
+                scope: RoleScope::Platform,
+            }],
+        },
+        audit_id: "user:test".to_owned(),
+    }
+}
+
+/// The administration pool of these tests holds one connection, which the refused write gives
+/// back before it asks why it touched no row.
+#[tokio::test]
+async fn a_change_from_an_old_version_is_a_conflict_and_leaves_the_plugin_as_it_is() {
+    bounded(async {
+        let env = env("marketplace_stale_version").await;
+        let read = env.plugin(Some(env.mine.org), "mine-on", true).await;
+        let admin = PluginAdmin::new(PgClaudeCodePluginRepo::new(&env.pools), UlidGen);
+        let actor = platform_admin();
+        let current = admin
+            .set_enabled(&actor, read.id, read.version, false)
+            .await
+            .unwrap();
+
+        let replacement = PluginSubmission {
+            plugin_version: Some("2.0.0".to_owned()),
+            description: Some("another".to_owned()),
+            manifest: read.manifest.clone(),
+            enabled: true,
+        };
+        assert_eq!(
+            admin
+                .replace(&actor, read.id, read.version, replacement)
+                .await,
+            Err(PluginError::VersionConflict)
+        );
+        for enabled in [true, false] {
+            assert_eq!(
+                admin
+                    .set_enabled(&actor, read.id, read.version, enabled)
+                    .await,
+                Err(PluginError::VersionConflict),
+                "{enabled}"
+            );
+        }
+
+        assert_eq!(admin.get(&actor, read.id).await, Ok(current));
+        let written = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "count!" FROM audit_log WHERE target_id = $1"#,
+            read.id.to_string()
+        )
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        assert_eq!(written, 2, "the creation and the one change that was made");
+        env.close().await;
+    })
+    .await;
 }
 
 #[tokio::test]
