@@ -884,7 +884,7 @@
         "an_approval_that_is_out_of_range_or_of_somebody_else_is_refused",
         "app::identity::scim::destructive_burst_trips_guard_with_503_and_alert"
       ],
-      "limits": "The case itself is the client of SCIM, with a guard that lets two go. The administrator of an organization watches over the guard of its own provider by the API alone: the page is closed to them (D65).",
+      "limits": "The case itself is the client of SCIM, with a guard that lets two go. The administrator of an organization watches over the guard of its own provider on the page, which offers them no section of the whole gateway.",
       "defect": []
     },
     "admin-panel/nav_visibility_and_page_access": {

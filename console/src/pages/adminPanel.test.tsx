@@ -155,6 +155,37 @@ describe('admin-panel', () => {
     ]);
   });
 
+  it('pages_admin_panel::an_organization_administrator_has_the_sections_of_its_organization_alone', async () => {
+    const asked: URL[] = [];
+    const refused: string[] = [];
+    const { me } = await openAs('org_admin', 'admin-panel', () => {
+      const live = runtime.fetch;
+      runtime.fetch = async (input, init) => {
+        const reply = await live(input, init);
+        asked.push(new URL(String(input)));
+        if (!reply.ok) refused.push(`${reply.status} ${String(input)}`);
+        return reply;
+      };
+      return Promise.resolve();
+    });
+    const own = [
+      'idp_crud_and_test',
+      'group_to_role_mapping',
+      'org_email_domains',
+      'scim_tokens_shown_once',
+      'scim_guard_approve_reset',
+      'org_and_team_overrides_only_tighten',
+    ];
+    const directory = await screen.findByRole('navigation', { name: say('kit.sections') });
+    const names = within(directory).getAllByRole('link').map((link) => link.textContent);
+    expect(names).toEqual(own.map((fn) => say(`pages.admin-panel.${fn}`)));
+    for (const fn of own) await settled(await sectionOf('admin-panel', fn));
+    expect(refused).toEqual([]);
+    // The domains are those of an organization: the gateway tells nobody else of all of them.
+    const domains = asked.filter(({ pathname }) => pathname === '/admin/v1/org-email-domains');
+    expect(domains.map(({ searchParams }) => searchParams.get('org_id'))).toEqual([me.orgs[0]]);
+  });
+
   it('pages_admin_panel::whoever_may_write_identity_providers_is_offered_to_create_one', async () => {
     await openAs('admin', 'admin-panel');
     const section = await sectionOf('admin-panel', 'idp_crud_and_test');

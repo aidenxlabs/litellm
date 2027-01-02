@@ -58,6 +58,8 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
       rowActions: [remove(`${IDP}/{idp_id}/role-mappings/{id}`, 'role_mappings:write')],
     }),
     org_email_domains: list('/admin/v1/org-email-domains', {
+      filters: ['org_id'],
+      perOrganization: true,
       create: { method: 'POST', path: '/admin/v1/org-email-domains', needs: 'email_domains:write', fields: [body] },
       rowActions: [
         row('verify', 'POST', '/admin/v1/org-email-domains/{id}/verify', { needs: 'email_domains:write' }),
@@ -66,6 +68,7 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
       ],
     }),
     platform_ip_allowlist_with_lockout_confirmation: setting(AUTH, {
+      readers: 'platform',
       method: 'PATCH',
       value: 'settings',
       version: 'version',
@@ -74,6 +77,7 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
       ...settingFields('auth', 'admin-panel.platform_ip_allowlist_with_lockout_confirmation'),
     }),
     login_throttle_and_password_policy: setting(AUTH, {
+      readers: 'platform',
       method: 'PATCH',
       value: 'settings',
       version: 'version',
@@ -82,6 +86,7 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
       ...settingFields('auth', 'admin-panel.login_throttle_and_password_policy'),
     }),
     session_limits: setting(AUTH, {
+      readers: 'platform',
       method: 'PATCH',
       value: 'settings',
       version: 'version',
@@ -118,21 +123,25 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
       ],
     }),
     nav_visibility_and_page_access: setting('/admin/v1/ui-settings', {
+      readers: 'platform',
       value: 'value',
       needs: 'ui_settings:write',
       ...settingFields('ui', 'admin-panel.nav_visibility_and_page_access'),
     }),
     user_banner: setting('/admin/v1/ui-settings', {
+      readers: 'platform',
       value: 'value',
       needs: 'ui_settings:write',
       ...settingFields('ui', 'admin-panel.user_banner'),
     }),
     default_language: setting('/admin/v1/ui-settings', {
+      readers: 'platform',
       value: 'value',
       needs: 'ui_settings:write',
       ...settingFields('ui', 'admin-panel.default_language'),
     }),
     body_mode_retention_redaction: setting('/admin/v1/settings/request-logging', {
+      readers: 'platform',
       value: 'value',
       needs: 'settings:write',
       ...settingFields('request_logging', 'admin-panel.body_mode_retention_redaction'),
@@ -150,11 +159,16 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
       }),
     ],
     read_only_status_and_test: [
-      list('/admin/v1/system/secret-backends', { idField: 'name', columns: ['name', 'configured', 'reachable', 'latency_ms'] }),
+      list('/admin/v1/system/secret-backends', {
+        readers: 'platform',
+        idField: 'name',
+        columns: ['name', 'configured', 'reachable', 'latency_ms'],
+      }),
       form('test', { method: 'POST', path: '/admin/v1/system/secret-backends:test', needs: 'system:write' }),
     ],
     plugin_list_and_enable: [
       list(UI_PLUGINS, {
+        readers: 'platform',
         detail: { path: `${UI_PLUGINS}/{id}` },
         columns: ['name', 'display_name', 'url', 'enabled', 'id', 'version'],
         secondary: ['display_name'],
@@ -170,9 +184,10 @@ export const adminPanelSpecs: Readonly<Record<string, PageSpec>> = {
           remove(`${UI_PLUGINS}/{id}`, 'ui_plugins:write'),
         ],
       }),
-      widget('ui_plugins'),
+      widget('ui_plugins', 'platform'),
     ],
     settings_read_write: setting('/admin/v1/settings/websearch-interception', {
+      readers: 'platform',
       value: 'value',
       needs: 'settings:write',
       ...settingFields('websearch', 'admin-panel.settings_read_write'),

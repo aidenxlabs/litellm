@@ -8,6 +8,7 @@ import {
   chatAnswer,
   chatIs,
   done,
+  everyItem,
   lacking,
   makeKey,
   makeModel,
@@ -52,9 +53,11 @@ import {
 const PANEL = 'admin-panel';
 const CONFLICT = text('shell.conflict');
 
-/** Everybody the page is closed to. An organization administrator is one of them, whatever the gateway lets
- * them do of it. */
-const OUTSIDERS = ['org_admin', 'team_admin', 'billing_admin', 'member'] as const;
+/** Everybody the page is closed to. */
+const KEPT_OUT = ['team_admin', 'billing_admin', 'member'] as const;
+/** Everybody without a role of the whole gateway. Who administers an organization has the page, with what is of
+ * that organization alone. */
+const OUTSIDERS = ['org_admin', ...KEPT_OUT] as const;
 type Who = (typeof OUTSIDERS)[number] | 'platform_viewer';
 
 /** Asks as each of `whom`, one after the other. */
@@ -123,9 +126,15 @@ async function onlyShows(form: Locator, ...controls: Locator[]): Promise<void> {
   await expect(form.getByRole('button', { name: text('actions.save'), exact: true })).toHaveCount(0);
 }
 
-/** The page is refused to each of `whom`, and no menu of theirs names it. */
-async function closedTo(page: Page, ...whom: Who[]): Promise<void> {
-  for (const who of whom) {
+/** Nobody without a role of the whole gateway has the section of `fn`: the page is refused to all but who
+ * administers an organization, and no menu of theirs names it; to that one it offers no such section. */
+async function closedToOutsiders(page: Page, fn: string): Promise<void> {
+  await become(page, people().org_admin);
+  await page.goto(consoleUrl(`/${PANEL}`));
+  const directory = page.getByRole('navigation', { name: text('kit.sections'), exact: true });
+  await expect(directory.getByRole('link', { name: text(`pages.${PANEL}.${GUARD_FN}`), exact: true })).toBeVisible();
+  await expect(directory.getByRole('link', { name: text(`pages.${PANEL}.${fn}`), exact: true })).toHaveCount(0);
+  for (const who of KEPT_OUT) {
     await become(page, people()[who]);
     await page.goto(consoleUrl(`/${PANEL}`));
     await expect(page.getByRole('alert').filter({ hasText: text('shell.forbidden') }), who).toBeVisible();
@@ -298,7 +307,7 @@ proves(NAV, 'a_list_that_is_too_long_or_late_or_of_somebody_else_is_refused', as
     await become(page, people().platform_viewer);
     const shown = await settingsOf(page, NAV_FN);
     await onlyShows(shown, pageBox(shown, 'nav_visibility', 'teams'), pageBox(shown, 'page_access', 'teams'));
-    await closedTo(page, ...OUTSIDERS);
+    await closedToOutsiders(page, NAV_FN);
   } finally {
     await store(admin, UI, NO_UI);
   }
@@ -554,7 +563,7 @@ proves(BACKENDS, 'a_viewer_reads_the_backends_and_only_an_administrator_tests_th
   await expect(section.getByRole('row')).toHaveCount(2);
   await showsBackend(section);
   await expect(section.getByRole('button', { name: text('actions.test'), exact: true })).toHaveCount(0);
-  await closedTo(page, ...OUTSIDERS);
+  await closedToOutsiders(page, BACKENDS_FN);
 });
 
 const PLUGINS = 'admin-panel/plugin_list_and_enable';
@@ -771,7 +780,7 @@ proves(PLUGINS, 'a_plugin_on_the_console_or_by_a_bad_name_or_an_old_row_is_refus
     await turnToRow(section, id);
     await expect(page.getByRole('button', { name: text('actions.create'), exact: true })).toHaveCount(0);
     await expect(rowButton(section, text('kit.actions'), id)).toHaveCount(0);
-    await closedTo(page, ...OUTSIDERS);
+    await closedToOutsiders(page, PLUGINS_FN);
   } finally {
     await dropPlugin(admin, id);
   }
@@ -1703,14 +1712,18 @@ proves(GUARD, 'an_approval_that_is_out_of_range_or_of_somebody_else_is_refused',
       });
     });
 
-    // Who administers an organization watches over its own provider, if not on this page.
+    // Who administers an organization watches over its own provider, and is told of no other.
     await each(['org_admin'], async (as) => {
-      const body = soon();
-      await done(as, 'POST', `${guardPath(ofOrg.id)}/approve`, { body });
-      expect(Date.parse(String((await guardRow(ofOrg.id))['approved_until']))).toBe(Date.parse(body.until));
-      await done(as, 'POST', `${guardPath(ofOrg.id)}/reset`);
-      expect((await guardRow(ofOrg.id))['approved_until']).toBeNull();
+      const told = (await everyItem(as, PROVIDERS)).map(({ id }) => id);
+      expect([told.includes(ofOrg.id), told.includes(ofAll.id)]).toEqual([true, false]);
     });
+    await become(page, people().org_admin);
+    const until = inSeconds(600);
+    const own = await guardOf(page, ofOrg.id);
+    expect((await sends(own, 'approve', ofOrg.id, await clockOf(page, until))).status).toBe(204);
+    expect(Date.parse(String((await guardRow(ofOrg.id))['approved_until']))).toBe(until);
+    expect((await sends(await guardOf(page, ofOrg.id), 'reset', ofOrg.id)).status).toBe(204);
+    expect((await guardRow(ofOrg.id))['approved_until']).toBeNull();
 
     await become(page, people().platform_viewer);
     const section = await guardOf(page, ofAll.id);
