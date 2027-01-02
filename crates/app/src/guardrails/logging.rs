@@ -48,7 +48,7 @@ use litellm_domain::usage::event::{UsageEvent, UsageEventStatus};
 use litellm_ports::alerting::{OpsAlert, OpsAlertWriter};
 use litellm_ports::billing::{BillingScopes, OperationKey, SettleItem};
 use litellm_ports::clock::Clock;
-use litellm_ports::event_payloads::{PayloadRefs, PayloadRepo};
+use litellm_ports::event_payloads::{PayloadRef, PayloadRefs, PayloadRepo};
 use litellm_ports::guardrail::{
     GuardrailVerdict, GuardrailVerdictWriter, Metering, PiiVault, PolicyFacts, ResolveCtx,
     UnitBasis,
@@ -94,6 +94,15 @@ pub trait LoggedContent: Send + Sync {
         team: TeamId,
         destination: ContentMode,
     ) -> BoxFuture<'a, Result<LoggedBody, PayloadError>>;
+
+    /// The content of each of `events`, by its seq, under the rules of [`LoggedContent::read`].
+    /// An event without content, or whose content is withheld or can never be opened, is left
+    /// out; content that cannot be read now fails the call.
+    fn read_many<'a>(
+        &'a self,
+        events: &'a [(u64, TeamId)],
+        destination: ContentMode,
+    ) -> BoxFuture<'a, Result<BTreeMap<u64, EventContent>, PayloadError>>;
 }
 
 /// [`LoggedContent`] over the payload store: the reference of the event comes from the log and the
@@ -117,7 +126,7 @@ impl<E: Envelope, R: TeamDekRepo, P: PayloadRepo> LoggedContent for StoredConten
         destination: ContentMode,
     ) -> BoxFuture<'a, Result<LoggedBody, PayloadError>> {
         Box::pin(async move {
-            let Some(payload_ref) = self.refs.payload_ref(seq).await? else {
+            let Some(payload_ref) = self.refs.payload_refs(&[seq]).await?.remove(&seq) else {
                 return Ok(LoggedBody::Absent);
             };
             Ok(
@@ -126,6 +135,31 @@ impl<E: Envelope, R: TeamDekRepo, P: PayloadRepo> LoggedContent for StoredConten
                     None => LoggedBody::Withheld,
                 },
             )
+        })
+    }
+
+    fn read_many<'a>(
+        &'a self,
+        events: &'a [(u64, TeamId)],
+        destination: ContentMode,
+    ) -> BoxFuture<'a, Result<BTreeMap<u64, EventContent>, PayloadError>> {
+        Box::pin(async move {
+            if events.is_empty() {
+                return Ok(BTreeMap::new());
+            }
+            let seqs: Vec<u64> = events.iter().map(|(seq, _)| *seq).collect();
+            let refs = self.refs.payload_refs(&seqs).await?;
+            let wanted: Vec<(TeamId, PayloadRef)> = events
+                .iter()
+                .filter_map(|(seq, team)| refs.get(seq).map(|payload_ref| (*team, *payload_ref)))
+                .collect();
+            let mut bodies = self.store.read_many(&wanted, destination).await?;
+            Ok(refs
+                .into_iter()
+                .filter_map(|(seq, payload_ref)| {
+                    bodies.remove(&payload_ref).map(|content| (seq, content))
+                })
+                .collect())
         })
     }
 }

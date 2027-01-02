@@ -2,7 +2,7 @@
 //! the content gates, the seal and its binding, expiry, and the write inside the settlement
 //! transaction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -74,13 +74,12 @@ struct CountingRepo {
 }
 
 impl PayloadRepo for CountingRepo {
-    fn get<'a>(
+    fn get_many<'a>(
         &'a self,
-        team: TeamId,
-        payload_ref: PayloadRef,
-    ) -> BoxFuture<'a, Result<Option<StoredPayload>, PayloadRepoError>> {
+        wanted: &'a [(TeamId, PayloadRef)],
+    ) -> BoxFuture<'a, Result<HashMap<PayloadRef, StoredPayload>, PayloadRepoError>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        self.inner.get(team, payload_ref)
+        self.inner.get_many(wanted)
     }
 }
 
@@ -759,12 +758,124 @@ async fn a_sealing_failure_keeps_the_body_out_and_never_fails_the_call() {
 struct Refs(BTreeMap<u64, PayloadRef>);
 
 impl PayloadRefs for Refs {
-    fn payload_ref<'a>(
+    fn payload_refs<'a>(
         &'a self,
-        seq: u64,
-    ) -> BoxFuture<'a, Result<Option<PayloadRef>, PayloadRepoError>> {
-        Box::pin(async move { Ok(self.0.get(&seq).copied()) })
+        seqs: &'a [u64],
+    ) -> BoxFuture<'a, Result<BTreeMap<u64, PayloadRef>, PayloadRepoError>> {
+        Box::pin(async move {
+            Ok(seqs
+                .iter()
+                .filter_map(|seq| Some((*seq, *self.0.get(seq)?)))
+                .collect())
+        })
     }
+}
+
+/// The events a destination reads are opened with one read of the log and one of the bodies. One
+/// that can never be opened does not hold the others back; a key out of reach fails the read.
+#[tokio::test]
+async fn the_bodies_of_several_events_are_read_at_once() {
+    bounded(async {
+        let rig = Rig::open("payloads_read_many").await;
+        let mut refs = Vec::new();
+        for text in ["damaged body", "first body", "second body"] {
+            let payload = rig
+                .seal(
+                    policy(ContentMode::Full),
+                    &request_with(text),
+                    &response_with("ok"),
+                )
+                .await
+                .unwrap();
+            refs.push(payload.payload_ref);
+            rig.settle(Some(payload)).await;
+        }
+        sqlx::query!(
+            "UPDATE event_payloads SET sealed = sealed || '\\x00'::bytea WHERE payload_ref = $1",
+            to_uuid(refs[0].ulid())
+        )
+        .execute(&rig.l.pool)
+        .await
+        .unwrap();
+        for (seq, payload_ref) in [
+            (1, Some(refs[0])),
+            (2, Some(refs[1])),
+            (3, None),
+            (4, Some(refs[2])),
+        ] {
+            sqlx::query!(
+                "INSERT INTO event_log (seq, event_day, event_id, kind, payload_ref, metadata)
+                 VALUES ($1, current_date, gen_random_uuid(), 'usage', $2, '{}'::jsonb)",
+                seq,
+                payload_ref.map(|r| to_uuid(r.ulid()))
+            )
+            .execute(&rig.l.pool)
+            .await
+            .unwrap();
+        }
+        let refs_of_log = || Arc::new(PgEventPayloads::new(&rig.l.pools)) as Arc<dyn PayloadRefs>;
+        let logged = StoredContent::new(rig.store(), refs_of_log());
+        let other_team = TeamId::new(Ulid::new());
+        let wanted = [
+            (1, rig.team()),
+            (2, rig.team()),
+            (3, rig.team()),
+            (4, rig.team()),
+            (5, rig.team()),
+        ];
+
+        let before = rig.reads.load(Ordering::SeqCst);
+        let read = logged.read_many(&wanted, ContentMode::Full).await.unwrap();
+        assert_eq!(read.keys().copied().collect::<Vec<_>>(), [2, 4]);
+        assert!(read[&2].messages.to_string().contains("first body"));
+        assert!(read[&4].messages.to_string().contains("second body"));
+        assert_eq!(rig.reads.load(Ordering::SeqCst), before + 1);
+        for (events, mode, why) in [
+            (
+                (2, other_team),
+                ContentMode::Full,
+                "the body of another team reads as absent",
+            ),
+            (
+                (2, rig.team()),
+                ContentMode::Redacted,
+                "a body kept whole is withheld from a stricter destination",
+            ),
+        ] {
+            let read = logged.read_many(&[events], mode).await.unwrap();
+            assert!(read.is_empty(), "{why}");
+        }
+
+        let mut material = [0u8; 32];
+        OsRng.fill_bytes(&mut material);
+        let without_the_kek = KeyRing::from_material(
+            KekId("another-kek".to_owned()),
+            SecretValue::new(STANDARD.encode(material)),
+        )
+        .unwrap();
+        let locked = StoredContent::new(
+            PayloadStore::new(
+                Arc::new(TeamSealer::new(
+                    without_the_kek,
+                    PgTeamDekRepo::new(&rig.l.pools),
+                    rig.world.publish().await,
+                    Duration::from_secs(60),
+                    16,
+                )),
+                PgEventPayloads::new(&rig.l.pools),
+                Arc::new(UlidGen),
+                Arc::clone(&rig.clock) as Arc<dyn Clock>,
+            ),
+            refs_of_log(),
+        );
+        let refused = locked.read_many(&wanted, ContentMode::Full).await;
+        assert!(
+            matches!(refused, Err(PayloadError::KeyUnavailable)),
+            "{refused:?}"
+        );
+        rig.close().await;
+    })
+    .await;
 }
 
 #[tokio::test]

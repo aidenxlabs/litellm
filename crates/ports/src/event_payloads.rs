@@ -2,6 +2,7 @@
 //! call pipeline to the settlement transaction as a [`SealedPayload`], and a destination that
 //! needs content reads it back through [`PayloadRepo`].
 
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use futures_util::future::BoxFuture;
@@ -69,22 +70,21 @@ impl fmt::Debug for StoredPayload {
 pub struct PayloadRepoError(pub &'static str);
 
 pub trait PayloadRepo: Send + Sync {
-    /// The payload of `payload_ref` that belongs to `team`; a reference that names another
-    /// team's payload reads as absent.
-    fn get<'a>(
+    /// The payloads of `wanted`, each of the team it is asked for. A reference that holds no
+    /// payload, or that names another team's, is left out.
+    fn get_many<'a>(
         &'a self,
-        team: TeamId,
-        payload_ref: PayloadRef,
-    ) -> BoxFuture<'a, Result<Option<StoredPayload>, PayloadRepoError>>;
+        wanted: &'a [(TeamId, PayloadRef)],
+    ) -> BoxFuture<'a, Result<HashMap<PayloadRef, StoredPayload>, PayloadRepoError>>;
 }
 
 /// Which payload an event of the log carries. The log read does not load content, so a consumer
 /// that needs the body of an event asks for its reference here and opens it through the payload
 /// store.
 pub trait PayloadRefs: Send + Sync {
-    /// The payload reference of the event at `seq`; `None` when the event kept no content.
-    fn payload_ref<'a>(
+    /// The payload reference of each event of `seqs`; an event that kept no content is left out.
+    fn payload_refs<'a>(
         &'a self,
-        seq: u64,
-    ) -> BoxFuture<'a, Result<Option<PayloadRef>, PayloadRepoError>>;
+        seqs: &'a [u64],
+    ) -> BoxFuture<'a, Result<BTreeMap<u64, PayloadRef>, PayloadRepoError>>;
 }

@@ -6,7 +6,7 @@
 //! watermark lock also orders two sequencers that hold the same lease; the job fence orders a
 //! deposed leader behind its successor.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -775,20 +775,24 @@ impl PgEventPayloads {
 }
 
 impl PayloadRepo for PgEventPayloads {
-    fn get<'a>(
+    fn get_many<'a>(
         &'a self,
-        team: TeamId,
-        payload_ref: PayloadRef,
-    ) -> Boxed<'a, Result<Option<StoredPayload>, PayloadRepoError>> {
+        wanted: &'a [(TeamId, PayloadRef)],
+    ) -> Boxed<'a, Result<HashMap<PayloadRef, StoredPayload>, PayloadRepoError>> {
         Box::pin(async move {
-            let row = sqlx::query!(
-                r#"SELECT sealed, redaction_version,
-                          (extract(epoch FROM expires_at) * 1000000)::bigint AS "expires_us!"
-                     FROM event_payloads WHERE payload_ref = $1 AND team_id = $2"#,
-                to_uuid(payload_ref.ulid()),
-                to_uuid(team.ulid())
+            let refs: Vec<Uuid> = wanted.iter().map(|(_, r)| to_uuid(r.ulid())).collect();
+            let teams: Vec<Uuid> = wanted.iter().map(|(t, _)| to_uuid(t.ulid())).collect();
+            let rows = sqlx::query!(
+                r#"SELECT p.payload_ref AS "payload_ref!", p.sealed AS "sealed!",
+                          p.redaction_version AS "redaction_version!",
+                          (extract(epoch FROM p.expires_at) * 1000000)::bigint AS "expires_us!"
+                     FROM unnest($1::uuid[], $2::uuid[]) AS wanted (payload_ref, team_id)
+                     JOIN event_payloads p
+                       ON p.payload_ref = wanted.payload_ref AND p.team_id = wanted.team_id"#,
+                &refs,
+                &teams
             )
-            .fetch_optional(&self.pool)
+            .fetch_all(&self.pool)
             .await
             .map_err(|e| {
                 let code = match &e {
@@ -801,38 +805,49 @@ impl PayloadRepo for PgEventPayloads {
                 );
                 PayloadRepoError("read")
             })?;
-            row.map(|r| {
-                Ok(StoredPayload {
-                    sealed: r.sealed,
-                    redaction_version: u32::try_from(r.redaction_version)
-                        .map_err(|_| PayloadRepoError("redaction_version"))?,
-                    expires_at: Timestamp::from_microsecond(r.expires_us)
-                        .map_err(|_| PayloadRepoError("expires_at"))?,
+            rows.into_iter()
+                .map(|r| {
+                    let stored = StoredPayload {
+                        sealed: r.sealed,
+                        redaction_version: u32::try_from(r.redaction_version)
+                            .map_err(|_| PayloadRepoError("redaction_version"))?,
+                        expires_at: Timestamp::from_microsecond(r.expires_us)
+                            .map_err(|_| PayloadRepoError("expires_at"))?,
+                    };
+                    Ok((PayloadRef::new(from_uuid(r.payload_ref)), stored))
                 })
-            })
-            .transpose()
+                .collect()
         })
     }
 }
 
 impl PayloadRefs for PgEventPayloads {
-    fn payload_ref<'a>(
+    fn payload_refs<'a>(
         &'a self,
-        seq: u64,
-    ) -> Boxed<'a, Result<Option<PayloadRef>, PayloadRepoError>> {
+        seqs: &'a [u64],
+    ) -> Boxed<'a, Result<BTreeMap<u64, PayloadRef>, PayloadRepoError>> {
         Box::pin(async move {
-            let seq = i64::try_from(seq).map_err(|_| PayloadRepoError("seq"))?;
-            let row = sqlx::query_scalar!(
-                "SELECT payload_ref FROM event_log WHERE seq = $1 AND payload_ref IS NOT NULL",
-                seq
+            let seqs = seqs
+                .iter()
+                .map(|seq| i64::try_from(*seq).map_err(|_| PayloadRepoError("seq")))
+                .collect::<Result<Vec<i64>, _>>()?;
+            let rows = sqlx::query!(
+                r#"SELECT seq, payload_ref AS "payload_ref!" FROM event_log
+                    WHERE seq = ANY($1) AND payload_ref IS NOT NULL"#,
+                &seqs
             )
-            .fetch_optional(&self.pool)
+            .fetch_all(&self.pool)
             .await
             .map_err(|e| {
                 tracing::error!(event = "event_payload_ref_read_failed", error = %e);
                 PayloadRepoError("read_ref")
             })?;
-            Ok(row.flatten().map(|id| PayloadRef::new(from_uuid(id))))
+            rows.into_iter()
+                .map(|r| {
+                    let seq = u64::try_from(r.seq).map_err(|_| PayloadRepoError("seq"))?;
+                    Ok((seq, PayloadRef::new(from_uuid(r.payload_ref))))
+                })
+                .collect()
         })
     }
 }

@@ -18,6 +18,7 @@ use litellm_app::integrations::{
 use litellm_app::jobs::Job;
 use litellm_domain::alerting::AlertType;
 use litellm_domain::ids::{EventId, InstanceId, IntegrationId, OrgId};
+use litellm_domain::integrations::consent::DataCategory;
 use litellm_domain::integrations::export::{Cadence, DayWindow, LastDone, plan};
 use litellm_domain::integrations::policy::ContentMode;
 use litellm_domain::integrations::{DeliveryError, IntegrationKind, IntegrationScope};
@@ -511,8 +512,14 @@ impl IntegrationRepo for Repo {
     fn consenting_orgs(
         &self,
         _id: IntegrationId,
-    ) -> BoxFuture<'_, Result<BTreeSet<OrgId>, RepoError>> {
-        Box::pin(async move { Ok(self.consenting.clone()) })
+    ) -> BoxFuture<'_, Result<BTreeMap<OrgId, BTreeSet<DataCategory>>, RepoError>> {
+        Box::pin(async move {
+            Ok(self
+                .consenting
+                .iter()
+                .map(|org| (*org, BTreeSet::new()))
+                .collect())
+        })
     }
 }
 

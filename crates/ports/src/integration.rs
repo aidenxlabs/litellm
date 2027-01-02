@@ -447,11 +447,11 @@ pub trait IntegrationRepo: Send + Sync {
     fn delete(&self, id: IntegrationId) -> BoxFuture<'_, Result<(), RepoError>>;
 
     /// The organizations that consented (`plugin_consents`) to the global destination `id`
-    /// receiving their events.
+    /// receiving their events, each with the categories of data its consent names.
     fn consenting_orgs(
         &self,
         id: IntegrationId,
-    ) -> BoxFuture<'_, Result<BTreeSet<OrgId>, RepoError>>;
+    ) -> BoxFuture<'_, Result<BTreeMap<OrgId, BTreeSet<DataCategory>>, RepoError>>;
 }
 
 /// A scope as a writer names it, before the database says what the named row belongs to.

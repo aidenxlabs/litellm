@@ -5,7 +5,7 @@
 //! a send is in flight (D25) and a round is bounded by [`ROUND_BUDGET`], so a slow or dead
 //! destination never delays another and never touches the request path.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,8 +13,9 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_domain::alerting::AlertType;
-use litellm_domain::ids::{InstanceId, IntegrationId, OrgId};
+use litellm_domain::ids::{InstanceId, IntegrationId, OrgId, TeamId};
 use litellm_domain::integrations::binding::{endpoint_of, scope_owner};
+use litellm_domain::integrations::consent::DataCategory;
 use litellm_domain::integrations::policy::ContentMode;
 use litellm_domain::integrations::{
     BatchPolicy, DeliveryError, EventBody, EventKind, IntegrationEvent, IntegrationKind,
@@ -43,6 +44,7 @@ use uuid::Uuid;
 
 use super::bisect::{BisectOutcome, Probe, bisect};
 use super::secret_opener::{IntegrationSecrets, SecretOpenError};
+use crate::guardrails::logging::LoggedContent;
 
 /// The longest one destination keeps a slot in one round, bisection included (D25).
 pub const ROUND_BUDGET: Duration = Duration::from_secs(300);
@@ -61,6 +63,10 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub const IDLE_RECLAIM: Duration = Duration::from_secs(1);
 
 const MAX_JITTER_PERMILLE: u32 = 200;
+
+/// Bodies opened at once for a destination that receives content: a batch is filled in steps of
+/// this many events, so a long range of large bodies is not held in memory to be cut afterwards.
+const CONTENT_CHUNK: usize = 32;
 
 #[derive(Debug, Clone, Copy)]
 pub struct DeliveryConfig {
@@ -89,6 +95,7 @@ impl DeliveryConfig {
 pub struct DeliveryServices {
     pub drivers: Arc<dyn DriverRegistry>,
     pub internal: Vec<Arc<dyn InternalConsumer>>,
+    pub content: Arc<dyn LoggedContent>,
     pub egress: Arc<dyn EgressProvider>,
     pub secrets: Arc<dyn IntegrationSecrets>,
     pub ops: Arc<dyn OpsAlertWriter>,
@@ -302,7 +309,7 @@ struct Round<'a, C> {
     lease: Lease<'a, C>,
     rec: IntegrationRecord,
     target: Target,
-    consented: BTreeSet<OrgId>,
+    consented: BTreeMap<OrgId, BTreeSet<DataCategory>>,
     cursor: u64,
     breaker: BreakerSnapshot,
     worked: bool,
@@ -536,9 +543,12 @@ where
         })
     }
 
-    async fn consented(&self, rec: &IntegrationRecord) -> Result<BTreeSet<OrgId>, Stop> {
+    async fn consented(
+        &self,
+        rec: &IntegrationRecord,
+    ) -> Result<BTreeMap<OrgId, BTreeSet<DataCategory>>, Stop> {
         if rec.scope != IntegrationScope::Global || rec.kind == IntegrationKind::Internal {
-            return Ok(BTreeSet::new());
+            return Ok(BTreeMap::new());
         }
         self.integrations
             .consenting_orgs(rec.id)
@@ -605,22 +615,64 @@ where
             up_to_seq: watermark,
             limit,
         };
-        let read = self.events.read_range(&query).await.map_err(|error| {
+        let mut read = self.events.read_range(&query).await.map_err(|error| {
             tracing::warn!(integration = %round.rec.id, %error, "event log range unreadable");
             Stop::Yield
         })?;
-        Ok(assemble(
-            read,
-            limit,
-            watermark,
-            &Reach {
-                scope: &round.rec.scope,
-                id: round.rec.id,
-                consented: &round.consented,
-                internal: round.target.is_internal(),
-            },
-            policy,
-        ))
+        let reach = Reach {
+            scope: &round.rec.scope,
+            id: round.rec.id,
+            consented: &round.consented,
+            internal: round.target.is_internal(),
+        };
+        let range_ended = read.len() < usize::try_from(limit).unwrap_or(usize::MAX);
+        let ready = self.fill(&round.rec, &reach, &mut read, policy).await?;
+        let exhausted = range_ended && ready == read.len();
+        read.truncate(ready);
+        Ok(assemble(read, exhausted, watermark, &reach, policy))
+    }
+
+    /// Gives the leading events of `read` the content `rec` asks for, enough of them for one
+    /// batch, and answers how many are ready. Content that cannot be read now ends the round: an
+    /// event does not go out as if its request had kept none.
+    async fn fill(
+        &self,
+        rec: &IntegrationRecord,
+        reach: &Reach<'_>,
+        read: &mut [IntegrationEvent],
+        policy: BatchPolicy,
+    ) -> Result<usize, Stop> {
+        if rec.content == ContentMode::None {
+            return Ok(read.len());
+        }
+        let (mut ready, mut bytes) = (0usize, 0usize);
+        for chunk in read.chunks_mut(CONTENT_CHUNK) {
+            if bytes > policy.max_bytes {
+                break;
+            }
+            let wanted: Vec<(u64, TeamId)> = chunk
+                .iter()
+                .filter(|event| reach.admits_content(event))
+                .filter_map(|event| event.team.map(|team| (event.seq, team)))
+                .collect();
+            let mut bodies = self
+                .svc
+                .content
+                .read_many(&wanted, rec.content)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(integration = %rec.id, %error, "event content unreadable");
+                    Stop::Yield
+                })?;
+            for event in chunk.iter_mut() {
+                event.content = bodies.remove(&event.seq);
+                if reach.admits(event) {
+                    bytes = bytes.saturating_add(encoded_len(event));
+                }
+            }
+            ready += chunk.len();
+        }
+        Ok(ready)
     }
 
     /// A destination with nothing to send still goes behind the others in the claim order.
@@ -1035,15 +1087,31 @@ fn lag_of(event: &IntegrationEvent, now: Timestamp) -> Option<Duration> {
 struct Reach<'a> {
     scope: &'a IntegrationScope,
     id: IntegrationId,
-    consented: &'a BTreeSet<OrgId>,
+    consented: &'a BTreeMap<OrgId, BTreeSet<DataCategory>>,
     internal: bool,
 }
 
 impl Reach<'_> {
     fn admits(&self, event: &IntegrationEvent) -> bool {
         self.internal
-            || (delivers_to(self.scope, event, &|org| self.consented.contains(&org))
+            || (delivers_to(self.scope, event, &|org| self.consented.contains_key(&org))
                 && !event.left_out_of(self.id))
+    }
+
+    /// Whether the destination may receive what the request of `event` said: a gateway-wide one
+    /// only from an organization whose consent names `content`. Only a usage event carries the
+    /// masks its request asked for, so no other event is given content.
+    fn admits_content(&self, event: &IntegrationEvent) -> bool {
+        let agreed = match self.scope {
+            IntegrationScope::Global => event
+                .org
+                .and_then(|org| self.consented.get(&org))
+                .is_some_and(|categories| categories.contains(&DataCategory::Content)),
+            IntegrationScope::Org(_)
+            | IntegrationScope::Team { .. }
+            | IntegrationScope::Key { .. } => true,
+        };
+        agreed && matches!(event.body, EventBody::Usage(_)) && self.admits(event)
     }
 
     fn masked(&self, event: IntegrationEvent) -> IntegrationEvent {
@@ -1057,15 +1125,14 @@ impl Reach<'_> {
 
 /// Cuts the next batch out of what a range read returned. `to` is where the cursor stands once
 /// the batch is delivered: the last event taken while more deliverable events wait, otherwise
-/// the end of what was read (the watermark when the read found the end of the range).
+/// the end of what was read (the watermark when `exhausted`: nothing of the range is left).
 fn assemble(
     read: Vec<IntegrationEvent>,
-    limit: u32,
+    exhausted: bool,
     watermark: u64,
     reach: &Reach<'_>,
     policy: BatchPolicy,
 ) -> Plan {
-    let exhausted = read.len() < usize::try_from(limit).unwrap_or(usize::MAX);
     let read_end = read.last().map_or(watermark, |event| event.seq);
     let mut deliverable: Vec<IntegrationEvent> = read
         .into_iter()
@@ -1091,12 +1158,16 @@ fn assemble(
     }
 }
 
+fn encoded_len(event: &IntegrationEvent) -> usize {
+    serde_json::to_vec(event).map_or(0, |encoded| encoded.len())
+}
+
 /// How many leading events fit the policy (at least one) and their serialized size.
 fn fit(events: &[IntegrationEvent], policy: BatchPolicy) -> (usize, usize) {
     let mut bytes = 0usize;
     let mut taken = 0usize;
     for event in events {
-        let size = serde_json::to_vec(event).map_or(0, |encoded| encoded.len());
+        let size = encoded_len(event);
         if taken > 0
             && (taken >= policy.max_events || bytes.saturating_add(size) > policy.max_bytes)
         {

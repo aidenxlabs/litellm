@@ -12,9 +12,10 @@ use base64::Engine;
 use futures_util::future::BoxFuture;
 use jiff::{SignedDuration, Timestamp};
 use litellm_app::SystemClock;
+use litellm_app::guardrails::logging::{LoggedBody, LoggedContent};
 use litellm_app::integrations::{
     CredentialRows, DeliveryConfig, DeliveryServices, DeliveryWorker, IntegrationSecrets,
-    InternalConsumer, SecretOpenError, SecretOpener,
+    InternalConsumer, PayloadError, SecretOpenError, SecretOpener,
 };
 use litellm_app::secrets::{CredentialService, PlaintextCache};
 use litellm_domain::alerting::{AlertType, Level};
@@ -25,8 +26,9 @@ use litellm_domain::ids::{
     ApiKeyId, CredentialId, InstanceId, IntegrationId, OrgId, TeamId, UserId,
 };
 use litellm_domain::integrations::policy::ContentMode;
-use litellm_domain::integrations::{BatchPolicy, IntegrationKind, IntegrationScope};
+use litellm_domain::integrations::{BatchPolicy, EventContent, IntegrationKind, IntegrationScope};
 use litellm_domain::secret_ref::SecretRef;
+use litellm_domain::usage::event::EventControls;
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_integrations_core::{EgressConfig, EgressFactory};
 use litellm_infra_postgres::credentials::PgCredentialRepo;
@@ -40,6 +42,7 @@ use litellm_infra_secrets::KeyRing;
 use litellm_ports::clock::Clock;
 use litellm_ports::config::{ConfigScope, CredentialRow, SnapshotSource};
 use litellm_ports::egress::{Egress, EgressError, EgressProvider};
+use litellm_ports::event_payloads::PayloadRepoError;
 use litellm_ports::integration::{
     CursorRepo, DlqRepo, EventLogRepo, IntegrationRecord, IntegrationRepo,
 };
@@ -64,6 +67,7 @@ use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 use zeroize::Zeroizing;
 
+use super::request_controls::{log_audit, log_usage};
 use crate::support::{bounded, capture_logs};
 
 pub(crate) const WIDE: BatchPolicy = BatchPolicy {
@@ -255,11 +259,93 @@ impl IntegrationSecrets for FailingSecrets {
     }
 }
 
+/// The content the log keeps of each event, by seq; its first `failures` reads find the store
+/// down.
+#[derive(Default)]
+struct Kept {
+    bodies: BTreeMap<u64, EventContent>,
+    failures: AtomicU32,
+    reads: Mutex<Vec<(Vec<u64>, ContentMode)>>,
+}
+
+impl Kept {
+    /// `question <seq>` and `answer <seq>`, each followed by `filler`, for every seq of `seqs`.
+    fn of(seqs: impl IntoIterator<Item = u64>, filler: &str) -> Kept {
+        Kept {
+            bodies: seqs
+                .into_iter()
+                .map(|seq| {
+                    let question = format!("question {seq}{filler}");
+                    let content = EventContent {
+                        messages: json!([{ "role": "user", "content": question }]),
+                        response: json!({ "text": format!("answer {seq}{filler}") }),
+                        redaction_version: 1,
+                    };
+                    (seq, content)
+                })
+                .collect(),
+            ..Kept::default()
+        }
+    }
+
+    fn reads(&self) -> Vec<(Vec<u64>, ContentMode)> {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl LoggedContent for Kept {
+    fn read<'a>(
+        &'a self,
+        seq: u64,
+        _team: TeamId,
+        _destination: ContentMode,
+    ) -> BoxFuture<'a, Result<LoggedBody, PayloadError>> {
+        Box::pin(async move {
+            Ok(self
+                .bodies
+                .get(&seq)
+                .cloned()
+                .map_or(LoggedBody::Absent, LoggedBody::Content))
+        })
+    }
+
+    fn read_many<'a>(
+        &'a self,
+        events: &'a [(u64, TeamId)],
+        destination: ContentMode,
+    ) -> BoxFuture<'a, Result<BTreeMap<u64, EventContent>, PayloadError>> {
+        Box::pin(async move {
+            let seqs: Vec<u64> = events.iter().map(|(seq, _)| *seq).collect();
+            self.reads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((seqs.clone(), destination));
+            let down = self
+                .failures
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok();
+            if down {
+                return Err(PayloadError::Repo(PayloadRepoError("read")));
+            }
+            Ok(seqs
+                .into_iter()
+                .filter_map(|seq| Some((seq, self.bodies.get(&seq)?.clone())))
+                .collect())
+        })
+    }
+}
+
 /// What a test varies about the worker it starts.
 pub(crate) struct Rig {
     pub(crate) driver: FakeDestinationDriver,
     clock: Arc<dyn Clock>,
     internal: Vec<Arc<dyn InternalConsumer>>,
+    content: Arc<dyn LoggedContent>,
     metrics: Arc<dyn ServiceMetrics>,
     secrets: Arc<dyn IntegrationSecrets>,
     pub(crate) renew_every: Duration,
@@ -278,6 +364,7 @@ impl Rig {
             driver,
             clock: Arc::new(SystemClock),
             internal: Vec::new(),
+            content: Arc::new(Kept::default()),
             metrics: Arc::new(Recorder::default()),
             secrets: Arc::new(NoSecrets),
             renew_every: defaults.lease_renew_every,
@@ -288,6 +375,11 @@ impl Rig {
 
     pub(crate) fn internal(mut self, consumers: Vec<Arc<dyn InternalConsumer>>) -> Rig {
         self.internal = consumers;
+        self
+    }
+
+    fn content(mut self, content: Arc<dyn LoggedContent>) -> Rig {
+        self.content = content;
         self
     }
 
@@ -458,6 +550,7 @@ impl Env {
         let services = DeliveryServices {
             drivers: Arc::new(FakeRegistry::new(rig.driver)),
             internal: rig.internal,
+            content: rig.content,
             egress: if rig.loopback_for_every_scope {
                 Arc::new(AllScopesAsGlobal(self.egress.clone()))
             } else {
@@ -605,16 +698,41 @@ impl Env {
         }
     }
 
-    pub(crate) async fn consent(&self, org: Ulid, id: IntegrationId) {
+    /// The consent of `org` to the destination, naming the given categories of data.
+    pub(crate) async fn consent(&self, org: Ulid, id: IntegrationId, categories: &[&str]) {
+        let categories: Vec<String> = categories.iter().map(|name| (*name).to_owned()).collect();
         sqlx::query!(
-            "INSERT INTO plugin_consents (org_id, target_kind, target_id, consented_by)
-             VALUES ($1, 'integration', $2, 'tests')",
+            "INSERT INTO plugin_consents (org_id, target_kind, target_id, data_categories,
+                                          consented_by)
+             VALUES ($1, 'integration', $2, $3, 'tests')",
             to_uuid(org),
-            to_uuid(id.ulid())
+            to_uuid(id.ulid()),
+            &categories
         )
         .execute(&self.pool)
         .await
         .unwrap();
+    }
+
+    /// A destination that asks for the whole content of requests.
+    async fn add_reading(
+        &self,
+        name: &str,
+        scope: IntegrationScope,
+        endpoint: &str,
+    ) -> IntegrationId {
+        let id = self.add(name, scope, endpoint).await;
+        let mut rec = self.repo().by_id(id).await.unwrap().unwrap();
+        rec.content = ContentMode::Full;
+        self.repo().update(&rec).await.unwrap();
+        id
+    }
+
+    async fn set_watermark(&self, high: i64) {
+        sqlx::query!("UPDATE event_log_watermark SET high = $1", high)
+            .execute(&self.pool)
+            .await
+            .unwrap();
     }
 
     pub(crate) async fn outbox_ops_text(&self) -> String {
@@ -1128,6 +1246,221 @@ async fn batches_respect_max_events_and_max_bytes() {
     .await;
 }
 
+/// The content of every event the destination received, in order; `null` for none.
+fn contents_of(fake: &FakeDestination) -> Vec<serde_json::Value> {
+    fake.received()
+        .iter()
+        .flat_map(|request| {
+            serde_json::from_slice::<Vec<serde_json::Value>>(&request.body).unwrap()
+        })
+        .map(|event| event["content"].clone())
+        .collect()
+}
+
+/// A consent names the categories of data it covers; one without `content` lets the usage of a
+/// request through and nothing of what it said.
+#[tokio::test]
+async fn an_organization_that_agreed_to_usage_only_is_sent_no_words() {
+    bounded(async {
+        let env = setup("delivery_usage_only").await;
+        let org = env.tenant().await;
+        let fake = FakeDestination::start().await.unwrap();
+        let id = env
+            .add_reading("global", IntegrationScope::Global, &fake.endpoint())
+            .await;
+        env.consent(org.org, id, &["identity", "headers"]).await;
+        log_usage(&env, 1, &org, None).await;
+        env.set_watermark(1).await;
+        let kept = Arc::new(Kept::of([1], ""));
+
+        let running = start(env.worker(Rig::new(WIDE).content(kept.clone())));
+        env.wait_cursor(id, 1).await;
+        running.stop().await;
+
+        assert_eq!(fake.delivered_ids().len(), 1, "the usage is delivered");
+        assert_eq!(contents_of(&fake), [serde_json::Value::Null]);
+        assert!(
+            kept.reads().iter().all(|(seqs, _)| seqs.is_empty()),
+            "the words are not even read: {:?}",
+            kept.reads()
+        );
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn words_are_sent_to_whom_they_were_agreed_for() {
+    bounded(async {
+        let env = setup("delivery_words").await;
+        let (agreed, usage_only) = (env.tenant().await, env.tenant().await);
+        let global = FakeDestination::start().await.unwrap();
+        let own = FakeDestination::start().await.unwrap();
+        let plain = FakeDestination::start().await.unwrap();
+        let g = env
+            .add_reading("global", IntegrationScope::Global, &global.endpoint())
+            .await;
+        let o = env
+            .add_reading("own", org_scope(&usage_only), &own.endpoint())
+            .await;
+        let p = env
+            .add("plain", IntegrationScope::Global, &plain.endpoint())
+            .await;
+        for id in [g, p] {
+            env.consent(agreed.org, id, &["content"]).await;
+            env.consent(usage_only.org, id, &["identity"]).await;
+        }
+        log_usage(&env, 1, &agreed, None).await;
+        log_usage(&env, 2, &usage_only, None).await;
+        let masks_input = EventControls {
+            mask_input: true,
+            ..EventControls::default()
+        };
+        log_usage(&env, 3, &agreed, Some(masks_input)).await;
+        log_audit(&env, 4, &agreed).await;
+        log_usage(&env, 5, &agreed, None).await;
+        env.set_watermark(5).await;
+        let kept = Arc::new(Kept::of(1..=4, ""));
+
+        let running = start(
+            env.worker(
+                Rig::new(WIDE)
+                    .loopback_for_every_scope()
+                    .content(kept.clone()),
+            ),
+        );
+        for id in [g, o, p] {
+            env.wait_cursor(id, 5).await;
+        }
+        running.stop().await;
+
+        let words = |seq: u64| {
+            json!({
+                "messages": [{ "role": "user", "content": format!("question {seq}") }],
+                "response": { "text": format!("answer {seq}") },
+                "redaction_version": 1,
+            })
+        };
+        let mut masked = words(3);
+        masked["messages"] = json!("[REDACTED]");
+        let none = serde_json::Value::Null;
+        assert_eq!(
+            contents_of(&global),
+            [
+                words(1),
+                none.clone(),
+                masked,
+                none.clone(),
+                none.clone()
+            ],
+            "the agreed words, masked as their request asked; an audit event and a request that \
+             kept nothing have none"
+        );
+        assert_eq!(
+            contents_of(&own),
+            [words(2)],
+            "an organization's own destination needs no consent"
+        );
+        assert_eq!(
+            contents_of(&plain),
+            vec![none; 5],
+            "a destination that does not ask for content gets none"
+        );
+        assert!(
+            kept.reads().iter().all(|(_, mode)| *mode == ContentMode::Full),
+            "content is read under the setting of the destination"
+        );
+        env.close().await;
+    })
+    .await;
+}
+
+/// An event must not go out as if its request had kept no content while the store is down.
+#[tokio::test]
+async fn words_that_cannot_be_read_now_are_sent_by_a_later_round() {
+    bounded(async {
+        let env = setup("delivery_words_later").await;
+        let org = env.tenant().await;
+        let fake = FakeDestination::start().await.unwrap();
+        let id = env
+            .add_reading("own", org_scope(&org), &fake.endpoint())
+            .await;
+        log_usage(&env, 1, &org, None).await;
+        env.set_watermark(1).await;
+        let kept = Kept::of([1], "");
+        kept.failures.store(2, Ordering::SeqCst);
+        let kept = Arc::new(kept);
+
+        let running = start(
+            env.worker(
+                Rig::new(WIDE)
+                    .loopback_for_every_scope()
+                    .content(kept.clone()),
+            ),
+        );
+        env.wait_cursor(id, 1).await;
+        running.stop().await;
+
+        let sent = contents_of(&fake);
+        assert_eq!(sent.len(), 1, "nothing goes out before the words are read");
+        assert!(sent[0].to_string().contains("answer 1"), "{sent:?}");
+        assert_eq!(kept.reads().len(), 3, "two failed reads and one that works");
+        let row = env.cursor(id).await;
+        assert_eq!((row.state.as_str(), row.consecutive_failures), ("active", 0));
+        env.close().await;
+    })
+    .await;
+}
+
+/// The words of a range are read in steps and the batch is cut by its bytes: every event is sent
+/// once, in order, with its words.
+#[tokio::test]
+async fn a_range_of_large_bodies_is_sent_whole_in_several_batches() {
+    bounded(async {
+        let env = setup("delivery_words_cut").await;
+        let org = env.tenant().await;
+        let fake = FakeDestination::start().await.unwrap();
+        let id = env
+            .add_reading("own", org_scope(&org), &fake.endpoint())
+            .await;
+        for seq in 1..=40 {
+            log_usage(&env, seq, &org, None).await;
+        }
+        env.set_watermark(40).await;
+        let kept = Arc::new(Kept::of(1..=40, &"x".repeat(4_000)));
+        let small = BatchPolicy {
+            max_bytes: 64 * 1024,
+            ..WIDE
+        };
+
+        let running = start(
+            env.worker(
+                Rig::new(small)
+                    .loopback_for_every_scope()
+                    .content(kept.clone()),
+            ),
+        );
+        env.wait_cursor(id, 40).await;
+        running.stop().await;
+
+        let expected: Vec<String> = env.event_ids().await.into_values().collect();
+        assert_eq!(fake.delivered_ids(), expected);
+        let sent = contents_of(&fake);
+        for (seq, content) in (1..=40).zip(&sent) {
+            let text = content["response"]["text"].as_str().unwrap();
+            assert!(text.starts_with(&format!("answer {seq}x")), "{seq}");
+        }
+        assert!(
+            fake.received()
+                .iter()
+                .all(|request| request.body.len() <= small.max_bytes + 1_024),
+            "a batch stays within the bytes the driver takes"
+        );
+        env.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn scope_filter_matches_org_team_key_destinations() {
     bounded(async {
@@ -1146,7 +1479,7 @@ async fn scope_filter_matches_org_team_key_destinations() {
         env.add("org-b", org_scope(&b), &org_b.endpoint()).await;
         env.add("team-a", team_scope(&a), &team_a.endpoint()).await;
         env.add("key-a", key_scope(&a), &key_a.endpoint()).await;
-        env.consent(a.org, g).await;
+        env.consent(a.org, g, &[]).await;
 
         env.log_events(1, 1, Some(&a), true, true).await;
         env.log_events(2, 2, Some(&a), true, false).await;
@@ -1834,7 +2167,7 @@ async fn updated_endpoint_is_checked_again_on_the_next_open() {
 
 /// Lets destinations of any scope reach the loopback fakes, so scope filtering can be tested
 /// without the SSRF rule (which `org_destination_cannot_reach_loopback...` covers).
-struct AllScopesAsGlobal(Arc<EgressFactory>);
+pub(super) struct AllScopesAsGlobal(pub(super) Arc<EgressFactory>);
 
 impl EgressProvider for AllScopesAsGlobal {
     fn egress_for(

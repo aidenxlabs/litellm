@@ -515,6 +515,7 @@ pub(crate) async fn build(parts: P8Parts<'_>, core: Core) -> Result<P8, StartupE
             .chain(parts.shadow_consumer.clone())
             .chain(parts.harness_consumer.clone())
             .collect(),
+            content: Arc::clone(&parts.logged_content),
             egress: Arc::clone(&egress_provider),
             secrets: Arc::clone(&core.secrets),
             ops: Arc::clone(&ops),

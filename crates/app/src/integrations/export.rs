@@ -154,7 +154,7 @@ impl ExportJob {
                 .integrations
                 .consenting_orgs(rec.id)
                 .await
-                .map(Some)
+                .map(|consents| Some(consents.into_keys().collect()))
                 .map_err(|error| JobError::Job(format!("finops_export: {error}"))),
             IntegrationScope::Org(org) => Ok(Some(BTreeSet::from([org]))),
             IntegrationScope::Team { .. } | IntegrationScope::Key { .. } => Ok(None),

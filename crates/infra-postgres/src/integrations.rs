@@ -11,10 +11,11 @@
 //! `next_attempt_at` is the end of the open period (the delivery worker writes it that way), so
 //! a claim rebuilds `open_until` from it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Display;
 use std::future::Future;
 use std::pin::Pin;
+use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::{SignedDuration, Timestamp};
@@ -1015,20 +1016,30 @@ impl IntegrationRepo for PgIntegrations {
         })
     }
 
-    fn consenting_orgs(&self, id: IntegrationId) -> Boxed<'_, Result<BTreeSet<OrgId>, RepoError>> {
+    fn consenting_orgs(
+        &self,
+        id: IntegrationId,
+    ) -> Boxed<'_, Result<BTreeMap<OrgId, BTreeSet<DataCategory>>, RepoError>> {
         Box::pin(async move {
-            let orgs = sqlx::query_scalar!(
-                "SELECT org_id FROM plugin_consents
+            let consents = sqlx::query!(
+                "SELECT org_id, data_categories FROM plugin_consents
                   WHERE target_kind = 'integration' AND target_id = $1",
                 to_uuid(id.ulid())
             )
             .fetch_all(&self.admin)
             .await
             .map_err(repo_db)?;
-            Ok(orgs
+            consents
                 .into_iter()
-                .map(|org| OrgId::new(from_uuid(org)))
-                .collect())
+                .map(|consent| {
+                    let categories = consent
+                        .data_categories
+                        .iter()
+                        .map(|name| DataCategory::from_str(name).map_err(repo_db))
+                        .collect::<Result<BTreeSet<_>, _>>()?;
+                    Ok((OrgId::new(from_uuid(consent.org_id)), categories))
+                })
+                .collect()
         })
     }
 }

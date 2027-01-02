@@ -5,6 +5,7 @@
 //! the database. A body is written only when the effective logging policy allows content, and
 //! the sealed bytes ride the settlement transaction as one extra statement.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -20,14 +21,16 @@ use litellm_domain::integrations::policy::{
 };
 use litellm_domain::usage::event::{EventControls, EventTrace};
 use litellm_ports::clock::{Clock, IdGen};
-use litellm_ports::event_payloads::{PayloadRef, PayloadRepo, PayloadRepoError, SealedPayload};
-use litellm_ports::secrets::{Envelope, TeamDekRepo};
+use litellm_ports::event_payloads::{
+    PayloadRef, PayloadRepo, PayloadRepoError, SealedPayload, StoredPayload,
+};
+use litellm_ports::secrets::{Envelope, EnvelopeError, TeamDekError, TeamDekRepo};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::auth::Principal;
 use crate::config::SnapshotHandle;
-use crate::secrets::TeamSealer;
+use crate::secrets::{SealError, TeamSealer};
 
 /// Written into `event_payloads.redaction_version`: bumped when the redaction output changes.
 pub const REDACTION_VERSION: u32 = 1;
@@ -277,6 +280,9 @@ pub enum PayloadError {
     Seal,
     #[error("the event body cannot be opened")]
     Open,
+    /// The team's data key cannot be had now; the body may open later.
+    #[error("the key of the event body is unavailable")]
+    KeyUnavailable,
     #[error("the stored event body has an unknown format")]
     Format,
     #[error(transparent)]
@@ -290,10 +296,32 @@ impl PayloadError {
         PayloadError::Seal
     }
 
-    /// The open of a stored body failed with `cause`: logged once at ERROR (ruling 146 C1).
-    pub fn open_failed(cause: &dyn std::fmt::Display) -> PayloadError {
-        litellm_ports::cause::report("payload", litellm_ports::cause::Severity::Unexpected, cause);
-        PayloadError::Open
+    /// The open of a stored body failed with `cause`: logged once (ruling 146 C1), at ERROR
+    /// unless the cause passes.
+    pub fn open_failed(cause: &SealError) -> PayloadError {
+        if key_may_return(cause) {
+            litellm_ports::cause::transient("payload", cause, PayloadError::KeyUnavailable)
+        } else {
+            litellm_ports::cause::unexpected("payload", cause, PayloadError::Open)
+        }
+    }
+}
+
+/// Whether a team key that could not be had may be had later: the database or the key that wraps
+/// it is out of reach. A deleted team has no key any more, and a body that fails its
+/// authentication fails it every time.
+fn key_may_return(error: &SealError) -> bool {
+    match error {
+        SealError::NoActiveKek | SealError::Dek(TeamDekError::StaleKek | TeamDekError::Db(_)) => {
+            true
+        }
+        SealError::Dek(TeamDekError::TeamDeleted) => false,
+        SealError::Dek(TeamDekError::Envelope(cause)) | SealError::Envelope(cause) => match cause {
+            EnvelopeError::KekMissing(_) | EnvelopeError::Resolve(_) => true,
+            EnvelopeError::KekLength | EnvelopeError::DuplicateKek(_) | EnvelopeError::Decrypt => {
+                false
+            }
+        },
     }
 }
 
@@ -375,9 +403,56 @@ impl<E: Envelope, R: TeamDekRepo, P: PayloadRepo> PayloadStore<E, R, P> {
         if destination == ContentMode::None {
             return Ok(None);
         }
-        let Some(stored) = self.repo.get(team, payload_ref).await? else {
+        let mut stored = self.repo.get_many(&[(team, payload_ref)]).await?;
+        let Some(stored) = stored.remove(&payload_ref) else {
             return Ok(None);
         };
+        self.open(team, payload_ref, &stored, destination).await
+    }
+
+    /// The bodies of `wanted` under the rules of [`PayloadStore::read`]; what reads as absent is
+    /// left out. A body that can never be opened is left out too, so it does not hold back the
+    /// events around it; a body that may open later fails the read.
+    pub async fn read_many(
+        &self,
+        wanted: &[(TeamId, PayloadRef)],
+        destination: ContentMode,
+    ) -> Result<HashMap<PayloadRef, EventContent>, PayloadError> {
+        let mut bodies = HashMap::new();
+        if destination == ContentMode::None || wanted.is_empty() {
+            return Ok(bodies);
+        }
+        let stored = self.repo.get_many(wanted).await?;
+        for (team, payload_ref) in wanted {
+            let Some(row) = stored.get(payload_ref) else {
+                continue;
+            };
+            match self.open(*team, *payload_ref, row, destination).await {
+                Ok(Some(content)) => {
+                    bodies.insert(*payload_ref, content);
+                }
+                Ok(None) => {}
+                Err(error @ (PayloadError::Open | PayloadError::Format)) => {
+                    tracing::error!(event = "event_content_unreadable", %team, %error);
+                }
+                Err(
+                    error @ (PayloadError::KeyUnavailable
+                    | PayloadError::Repo(_)
+                    | PayloadError::Encode
+                    | PayloadError::Seal),
+                ) => return Err(error),
+            }
+        }
+        Ok(bodies)
+    }
+
+    async fn open(
+        &self,
+        team: TeamId,
+        payload_ref: PayloadRef,
+        stored: &StoredPayload,
+        destination: ContentMode,
+    ) -> Result<Option<EventContent>, PayloadError> {
         if stored.expires_at <= self.clock.now() {
             return Ok(None);
         }

@@ -214,6 +214,22 @@ impl LoggedContent for Content {
             })
         })
     }
+
+    fn read_many<'a>(
+        &'a self,
+        events: &'a [(u64, TeamId)],
+        destination: ContentMode,
+    ) -> BoxFuture<'a, Result<BTreeMap<u64, EventContent>, PayloadError>> {
+        Box::pin(async move {
+            let mut read = BTreeMap::new();
+            for (seq, team) in events {
+                if let LoggedBody::Content(content) = self.read(*seq, *team, destination).await? {
+                    read.insert(*seq, content);
+                }
+            }
+            Ok(read)
+        })
+    }
 }
 
 #[derive(Default)]
@@ -1366,6 +1382,16 @@ struct UnreadableContent {
     store_down: bool,
 }
 
+impl UnreadableContent {
+    fn error(&self) -> PayloadError {
+        if self.store_down {
+            PayloadError::Repo(PayloadRepoError("read"))
+        } else {
+            PayloadError::Open
+        }
+    }
+}
+
 impl LoggedContent for UnreadableContent {
     fn read<'a>(
         &'a self,
@@ -1373,13 +1399,15 @@ impl LoggedContent for UnreadableContent {
         _team: TeamId,
         _destination: ContentMode,
     ) -> BoxFuture<'a, Result<LoggedBody, PayloadError>> {
-        Box::pin(async move {
-            Err(if self.store_down {
-                PayloadError::Repo(PayloadRepoError("read"))
-            } else {
-                PayloadError::Open
-            })
-        })
+        Box::pin(async move { Err(self.error()) })
+    }
+
+    fn read_many<'a>(
+        &'a self,
+        _events: &'a [(u64, TeamId)],
+        _destination: ContentMode,
+    ) -> BoxFuture<'a, Result<BTreeMap<u64, EventContent>, PayloadError>> {
+        Box::pin(async move { Err(self.error()) })
     }
 }
 

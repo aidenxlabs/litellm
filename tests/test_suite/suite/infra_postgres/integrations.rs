@@ -1211,18 +1211,21 @@ async fn consenting_orgs_lists_only_integration_consents_of_that_destination() {
         let c = TenantFixture::insert_org_team_key(&h.pool).await.unwrap();
         let id = h.add("global").await;
         let other = h.add("other").await;
-        for (org, kind, target) in [
-            (a.org, "integration", id),
-            (b.org, "integration", id),
-            (c.org, "integration", other),
-            (c.org, "guardrail", id),
+        for (org, kind, target, categories) in [
+            (a.org, "integration", id, vec!["identity", "content"]),
+            (b.org, "integration", id, vec![]),
+            (c.org, "integration", other, vec!["content"]),
+            (c.org, "guardrail", id, vec!["content"]),
         ] {
+            let categories: Vec<String> = categories.into_iter().map(str::to_owned).collect();
             sqlx::query!(
-                "INSERT INTO plugin_consents (org_id, target_kind, target_id, consented_by)
-                 VALUES ($1, $2, $3, 'tests')",
+                "INSERT INTO plugin_consents (org_id, target_kind, target_id, data_categories,
+                                              consented_by)
+                 VALUES ($1, $2, $3, $4, 'tests')",
                 to_uuid(org),
                 kind,
-                to_uuid(target.ulid())
+                to_uuid(target.ulid()),
+                &categories
             )
             .execute(&h.pool)
             .await
@@ -1230,7 +1233,13 @@ async fn consenting_orgs_lists_only_integration_consents_of_that_destination() {
         }
         assert_eq!(
             h.repo.consenting_orgs(id).await.unwrap(),
-            BTreeSet::from([OrgId::new(a.org), OrgId::new(b.org)])
+            BTreeMap::from([
+                (
+                    OrgId::new(a.org),
+                    BTreeSet::from([DataCategory::Content, DataCategory::Identity])
+                ),
+                (OrgId::new(b.org), BTreeSet::new()),
+            ])
         );
         assert!(
             h.repo
