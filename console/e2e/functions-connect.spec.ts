@@ -188,9 +188,7 @@ proves(PICK, 'a_server_that_comes_with_an_access_group_is_listed', async (page) 
   await signIn(page, member);
   const section = await pickOf(page);
   await turnToRow(section, beside);
-  await lacking('D120', /Received: +0/, () =>
-    expect(rowButton(section, text('actions.details'), server)).toHaveCount(1, { timeout: 3_000 }),
-  );
+  await expect(rowButton(section, text('actions.details'), server)).toHaveCount(1);
   await done(admin, 'DELETE', `${GRANTS}/${grant.id}`);
   await offers(key.secret, 'pick_grouped', []);
   const left = await pickOf(page);
@@ -1376,7 +1374,7 @@ proves(REGISTER, 'a_registration_that_does_not_fit_changes_nothing', async (page
     ];
     for (const one of unfit) await refused(admin, 'POST', PLUGINS, 400, 'invalid_request', { body: one });
     const one = `${PLUGINS}/${id}`;
-    await lacking('D123', /\+ +503/, () => refused(admin, 'POST', `${one}/disable`, 409, 'version_conflict', { version: Number(version) + 1 }));
+    await refused(admin, 'POST', `${one}/disable`, 409, 'version_conflict', { version: Number(version) + 1 });
     await refused(admin, 'POST', `${one}/disable`, 428, 'precondition_required');
     await refused(admin, 'POST', `${PLUGINS}/${NOBODY}/enable`, 404, 'not_found', { version: 1 });
     await refused(admin, 'DELETE', `${PLUGINS}/${NOBODY}`, 404, 'not_found');
@@ -1399,10 +1397,8 @@ proves(REGISTER, 'a_registration_that_does_not_fit_changes_nothing', async (page
   await done(admin, 'PUT', `${PLUGINS}/${id}`, { version, body: { plugin_version: '2.0.0', manifest: manifestOf('plug-taken'), enabled: true } });
   await unchanged('claude_code_plugins', { id: uuid(id) }, async () => {
     const { status, body } = await wrote(page, `${PLUGINS}/${id}/disable`, () => act(section, 'disable', id, false));
-    await lacking('D123', /\+ +503/, async () => expect([status, body.error.code]).toEqual([409, 'version_conflict']));
-    await lacking('D123', /not found/, () =>
-      expect(section.getByRole('alert').filter({ hasText: text('shell.conflict') }).first()).toBeVisible({ timeout: 3_000 }),
-    );
+    expect([status, body.error.code]).toEqual([409, 'version_conflict']);
+    await expect(section.getByRole('alert').filter({ hasText: text('shell.conflict') }).first()).toBeVisible();
   });
 });
 
@@ -1542,6 +1538,15 @@ proves(HOSTED, 'a_skill_is_listed_and_used_until_it_is_deleted', async (page) =>
   expect(await holds(key.secret, second)).toEqual([200, true]);
 });
 
+/** Has the organization `id` show its published skills to everybody, or to nobody. */
+async function showsSkills(admin: APIRequestContext, id: string, public_skills_index: boolean): Promise<void> {
+  const path = `/admin/v1/organizations/${id}`;
+  const { version } = await done(admin, 'GET', path);
+  await done(admin, 'PATCH', path, { version, body: { public_skills_index } });
+  expect((await done(admin, 'GET', path)).public_skills_index).toBe(public_skills_index);
+  await settled();
+}
+
 proves(HOSTED, 'a_published_skill_is_for_everybody_until_it_is_private_again', async (page) => {
   const { admin: root, org_admin } = people();
   const key = await makeKey(await sessionOf(org_admin), 'host-publisher');
@@ -1568,10 +1573,18 @@ proves(HOSTED, 'a_published_skill_is_for_everybody_until_it_is_private_again', a
     expect((await saysOf(await hostedOf(page), skill.id))['Visibility']).toBe(text(`options.visibility.${visibility}`));
   };
   await becomes('public');
-  await lacking('D26', /Received: +404/, () => expect.poll(async () => (await anybody(zip)).status, { timeout: 3_000 }).toBe(200));
-  await lacking('D26', /Expected substring/, () => expect.poll(async () => (await anybody(index)).said, { timeout: 3_000 }).toContain('host-published'));
+  // The platform decides which organizations show anything to everybody, and this one shows nothing yet.
+  await isKeptBack();
+  await showsSkills(page.request, org_admin.org_id, true);
+  await expect.poll(async () => (await anybody(zip)).status).toBe(200);
+  await expect.poll(async () => (await anybody(index)).said).toContain('host-published');
   await becomes('private');
   await isKeptBack();
+  await becomes('public');
+  await expect.poll(async () => (await anybody(zip)).status).toBe(200);
+  await showsSkills(page.request, org_admin.org_id, false);
+  await isKeptBack();
+  await becomes('private');
   expect(await holds(key.secret, skill)).toEqual([200, true]);
 });
 

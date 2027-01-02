@@ -12,7 +12,6 @@ import {
   idsOf,
   keyRow,
   lacking,
-  limitMember,
   mailServer,
   makeKey,
   makeModel,
@@ -1026,9 +1025,6 @@ proves(TEAM_MEMBERS, 'members_are_added_in_bulk_all_or_none', async (page) => {
   });
 });
 
-/** Who cannot see a team is told that there is none, where every other write says that it is not for them. */
-const UNSEEN = /"code":"not_found"[\s\S]*404/;
-
 proves(TEAM_MEMBERS, 'a_team_is_staffed_by_who_administers_it', async (page) => {
   test.setTimeout(150_000);
   const who = people();
@@ -1041,16 +1037,15 @@ proves(TEAM_MEMBERS, 'a_team_is_staffed_by_who_administers_it', async (page) => 
   const lower = await row('memberships', { user_id: uuid(who.viewer.user_id), team_id: uuid(team_id) });
   const path = `${members}/${ulid(String(lower['id']))}`;
   await unchanged('memberships', { org_id: uuid(org_id) }, async () => {
-    await each(['platform_viewer', 'viewer', 'member', 'billing_admin'], async (as, name) => {
-      const one = () => refused(as, 'POST', members, 403, 'forbidden', { body });
-      await (name === 'member' || name === 'billing_admin' ? lacking('D130', UNSEEN, one) : one());
+    await each(['platform_viewer', 'viewer', 'member', 'billing_admin'], async (as) => {
+      await refused(as, 'POST', members, 403, 'forbidden', { body });
       await refused(as, 'POST', `${members}/bulk`, 403, 'forbidden', { body: { members: [body] } });
       await refused(as, 'PATCH', path, 403, 'forbidden', { version: lower['version'], body: { role: 'member' } });
       await refused(as, 'DELETE', path, 403, 'forbidden');
     });
     await refused(await sessionOf(who.org_admin), 'DELETE', `${members}/${above.id}`, 403, 'forbidden');
     const outside = await sessionOf(who.team_admin);
-    await lacking('D130', UNSEEN, () => refused(outside, 'POST', `${TEAMS}/${who.second_team}/members`, 403, 'forbidden', { body }));
+    await refused(outside, 'POST', `${TEAMS}/${who.second_team}/members`, 403, 'forbidden', { body });
     await refused(admin, 'PATCH', path, 409, 'version_conflict', { version: Number(lower['version']) + 1, body: { role: 'member' } });
     await refused(admin, 'POST', members, 409, 'conflict', { body: { user_id: who.viewer.user_id, role: 'member' } });
   });
@@ -1139,11 +1134,11 @@ proves(TEAM_BUDGET, 'a_member_out_of_budget_is_given_more', async (page) => {
   const model = await makeModel(admin, 'budgeted-model');
   const team = await makeTeam(admin, org_id, 'team-budgeted');
   const [short, other] = [await staff(admin, team, 'budgeted-short'), await staff(admin, team, 'budgeted-other')];
-  // The page is to set the limit of a member (design, line 7327). Nothing does, so it is written where it is kept.
   const policy = { budget: { hard_limit: '0.005', period: 'month' } };
-  const limits = await send(admin, 'PUT', `${TEAMS}/${team}/members/${short.membership}/limit-policy`, { version: 1, body: { policy } });
-  await lacking('D219', /Received: +40[45]/, async () => expect(limits.status).toBe(200));
-  for (const { membership } of [short, other]) await limitMember(membership, org_id, policy);
+  for (const { membership } of [short, other]) {
+    await done(admin, 'PUT', `${TEAMS}/${team}/members/${membership}/limit-policy`, { version: 1, body: { policy } });
+    expect((await row('memberships', { id: uuid(membership) }))['limit_policy']).toMatchObject(policy);
+  }
   await settled();
   const spends = (secret: string) => () => chat(secret, model.name, { max_tokens: 100 });
   await untilSpent(short.secret, model.name);
@@ -1661,8 +1656,7 @@ proves(TEAM_DEFAULTS, 'only_the_platform_sets_the_defaults_of_every_team', async
     const limit_policy = { budget: { hard_limit: '1', soft_limit: '2', period: 'month' } };
     const above = await send(admin, 'PUT', path, { version, body: { ...NO_DEFAULTS, limit_policy } });
     expect(JSON.stringify(above.body)).toContain('soft_limit');
-    // It is refused as if it were no document at all, without the place that is wrong.
-    await lacking('D132', /"invalid_request"/, async () => expect([above.status, above.body.error.code]).toEqual([422, 'validation_failed']));
+    expect([above.status, above.body.error.code]).toEqual([422, 'validation_failed']);
 
     await signIn(page, people().admin);
     const form = await defaultsForm(page, 'teams', 'default_team_settings');
@@ -2268,9 +2262,7 @@ proves(USER_BULK, 'one_bad_item_keeps_all_of_them_out', async (page) => {
     await fieldOf(form, 'items').fill(JSON.stringify([{ email: 'mob-new@tenants.test' }, { email: 'mob-without-address' }]));
     expect((await wrote(page, create, () => press(form, 'bulk_create'))).status).toBe(400);
     await expect(form.getByRole('alert')).toContainText('nothing was written');
-    await lacking('D54', /element\(s\) not found/, () =>
-      expect(form.getByRole('alert').filter({ hasText: /must contain/ })).toBeVisible({ timeout: 3_000 }),
-    );
+    await expect(form.getByRole('alert').filter({ hasText: /must contain/ })).toBeVisible();
     await fieldOf(form, 'items').fill('[{"email": ');
     await writesNothing(page, async () => {
       await press(form, 'bulk_create');

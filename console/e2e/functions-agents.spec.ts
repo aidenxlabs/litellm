@@ -1726,10 +1726,7 @@ proves(PLUGIN, 'a_plugin_stays_as_it_is_for_whoever_may_not_turn_it', async (pag
   const path = `${PLUGINS}/${plugin.id}/disable`;
   const { version } = plugin;
   await unchanged('claude_code_plugins', { id: uuid(plugin.id) }, async () => {
-    // The gateway asks for a second connection to say why while it holds the only one.
-    await lacking('D201', /"code":"unavailable"/, () =>
-      refused(admin, 'POST', path, 409, 'version_conflict', { version: Number(version) + 1 }),
-    );
+    await refused(admin, 'POST', path, 409, 'version_conflict', { version: Number(version) + 1 });
     await refused(admin, 'POST', path, 428, 'precondition_required');
     await refused(await sessionOf(who.platform_viewer), 'POST', path, 403, 'forbidden', { version });
     // Whoever may not even read it is told that there is none.
@@ -1756,10 +1753,8 @@ proves(PLUGIN, 'a_plugin_stays_as_it_is_for_whoever_may_not_turn_it', async (pag
   });
   await unchanged('claude_code_plugins', { id: uuid(plugin.id) }, async () => {
     const late = await wrote(page, path, () => act(stale, 'disable', plugin.id, false));
-    await lacking('D201', /unavailable/, async () => {
-      expect([late.status, late.body.error.code]).toEqual([409, 'version_conflict']);
-      await says(stale, text('shell.conflict'));
-    });
+    expect([late.status, late.body.error.code]).toEqual([409, 'version_conflict']);
+    await says(stale, text('shell.conflict'));
   });
   const last = await opened(page, PLUGIN);
   await turnToRow(last, gone.id);

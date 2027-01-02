@@ -927,13 +927,11 @@ proves(LIVE, 'what_names_no_session_of_theirs_ends_none', async (page) => {
   await turnToRow(read, prefix);
   await expect(read.getByRole('button', { name: new RegExp(`^${text('kit.actions')} `) })).toHaveCount(0);
 
-  // Who administers the organization of the user may end the session, and has nothing to do it with.
+  // Who administers the organization of the user may end the session, and has what to do it with.
   await become(page, who.org_admin);
   const own = await openFresh(page, 'mcp-servers', 'sessions_list_terminate');
   await turnToRow(own, prefix);
-  await lacking('D76', /element\(s\) not found/, () =>
-    expect(own.getByRole('button', { name: new RegExp(`^${text('kit.actions')} (.* )?${prefix}$`) })).toBeVisible({ timeout: 3_000 }),
-  );
+  await expect(own.getByRole('button', { name: new RegExp(`^${text('kit.actions')} (.* )?${prefix}$`) })).toBeVisible();
   expect((await done(orgAdmin, 'DELETE', sessionsAt(org_id, prefix))).terminated).toHaveLength(1);
   expect((await listOver(key.secret, session)).status).toBe(404);
 });
@@ -1012,9 +1010,7 @@ proves(THEIRS, 'only_who_administers_all_of_a_user_revokes_what_the_user_stored'
   const section = await openFresh(page, 'mcp-servers', 'user_credentials_and_variables');
   await choose(section, text('fields.server_id'), server);
   await turnToRow(section, who.member.user_id);
-  await lacking('D76', /element\(s\) not found/, () =>
-    expect(section.getByRole('button', { name: new RegExp(`^${text('kit.actions')} (.* )?${who.member.user_id}$`) })).toBeVisible({ timeout: 3_000 }),
-  );
+  await expect(section.getByRole('button', { name: new RegExp(`^${text('kit.actions')} (.* )?${who.member.user_id}$`) })).toBeVisible();
   await done(orgAdmin, 'DELETE', credentialsOf(server, who.member.user_id));
   expect((await rows('mcp_user_credentials', { server_id: uuid(server) })).map((one) => one['user_id'])).toEqual([uuid(who.dual.user_id)]);
   await done(admin, 'DELETE', `${SERVERS}/${server}`);
@@ -1677,17 +1673,13 @@ proves(INGEST, 'a_document_is_found_from_when_it_is_added_until_it_is_deleted', 
   await fieldOf(form, 'file').fill(JSON.stringify(notes(word)));
   await sendsTheStore(form, 'ingest', id);
 
-  // What the form would send is refused, and nothing is stored.
+  // What the form would send is stored for the owner of the store, under the key it was made with.
   const before = (await model.provider.asked()).length;
   await model.provider.answers(...fileAdded('file-filled', 'vs_filled'));
-  const { status, body: said } = await send(admin, 'POST', `${STORES}/${id}/ingest`, { body: { file: notes(word) } });
-  await lacking('D191', /\+ +"managed resources need a key with an owner"/, async () => expect([status, said?.error?.message]).toEqual([200, undefined]));
-  const noted = await rows('audit_log', { action: 'vector_store.ingested', target_id: id });
-  await lacking('D191', /Received length: +0/, async () => expect(noted).toHaveLength(1));
-  expect(await filesIn(id)).toEqual([]);
-  expect((await model.provider.asked()).length).toBe(before);
-
-  const file = await ingest(key.secret, id, word);
+  const stored = await done(admin, 'POST', `${STORES}/${id}/ingest`, { body: { file: notes(word) } });
+  expect(stored).toEqual({ vector_store_id: id, file_id: expect.any(String) });
+  expect(await rows('audit_log', { action: 'vector_store.ingested', target_id: id })).toHaveLength(1);
+  const file: string = stored.file_id;
   const [uploaded, attached, ...more] = (await model.provider.asked()).slice(before);
   expect(more).toEqual([]);
   expect([uploaded?.path, attached?.path]).toEqual(['/v1/files', '/v1/vector_stores/vs_filled/files']);
@@ -1695,7 +1687,13 @@ proves(INGEST, 'a_document_is_found_from_when_it_is_added_until_it_is_deleted', 
   expect(attached?.json).toMatchObject({ file_id: 'file-filled' });
   const [kept, ...others] = await filesIn(id);
   expect(others).toEqual([]);
-  expect(kept).toMatchObject({ state: 'active', parent_id: id, team_id: uuid(people().org_admin.team_id), owner_user_id: uuid(people().org_admin.user_id) });
+  expect(kept).toMatchObject({
+    state: 'active',
+    parent_id: id,
+    team_id: uuid(people().org_admin.team_id),
+    owner_user_id: uuid(people().org_admin.user_id),
+    key_id: uuid(key.id),
+  });
   expect(await hits(found(['file-filled', 'notes.txt', 0.9, word]))).toEqual([file]);
   await model.provider.answers(fileRemoved('file-filled'));
   const removed = await fetch(`${people().base_url}${DATA_STORES}/${id}/files/${file}`, {
@@ -1720,7 +1718,6 @@ proves(INGEST, 'a_document_without_one_source_or_from_who_may_not_is_not_added',
   const inside = await standIn({ text: 'inside', content_type: 'text/plain' });
   await unchanged('managed_resources', {}, async () => {
     for (const body of [{}, { file, file_id: 'file-1', file_url: 'https://documents.invalid/a.txt' }, { file, file_id: 'file-1' }]) {
-      // By its code alone this is no other refusal than the one of every document (D191).
       const { status, body: said } = await send(admin, 'POST', path, { body });
       expect([status, said.error.code]).toEqual([400, 'invalid_request']);
       expect(said.error.message).toMatch(/exactly one of .+ `file_url` and `file_id`/);
@@ -2024,7 +2021,7 @@ proves('search-tools/providers_list', 'every_provider_the_gateway_serves_is_name
   expect(items).toEqual(expect.arrayContaining(['brave', 'tavily']));
   for (const reader of [who.org_admin, who.member]) expect((await done(await sessionOf(reader), 'GET', PROVIDERS)).items).toEqual(items);
   const bare = await send(await sessionOf(who.bare), 'GET', PROVIDERS);
-  await lacking('D192', /\+ +200,/, async () => expect([bare.status, codeOf(bare)]).toEqual([403, 'forbidden']));
+  expect([bare.status, codeOf(bare)]).toEqual([403, 'forbidden']);
 
   await signIn(page, who.admin);
   const open = () => openFresh(page, 'search-tools', 'providers_list');

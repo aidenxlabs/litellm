@@ -654,14 +654,11 @@ proves(ACTIONS, 'a_key_that_is_due_is_claimed_by_its_owner', async (page) => {
   const id = ulid(String(due['id']));
   const section = await keysPage(page);
   await everyRow(section, KEYS, () => searchFor(section, 'turns-over-by-itself'));
-  await lacking('D34', /element\(s\) not found|Timeout/, () =>
-    expect(rowButton(section, text('kit.actions'), id)).toBeVisible({ timeout: 3_000 }),
-  );
   await refused(await sessionOf(people().member), 'POST', `${KEYS}/${id}/claim`, 403, 'forbidden');
-  const claimed = await done(page.request, 'POST', `${KEYS}/${id}/claim`);
-  expect(claimed.key_id).toBe(id);
-  expect(await keyRow(id)).toMatchObject({ state: 'active', key_prefix: claimed.secret.slice(3, 11) });
-  await chatIs(claimed.secret, model.name, 200);
+  await act(section, 'claim', id);
+  const secret = await secretShown(section);
+  expect(await keyRow(id)).toMatchObject({ state: 'active', key_prefix: secret.slice(3, 11) });
+  await chatIs(secret, model.name, 200);
 });
 
 proves(ACTIONS, 'nobody_acts_on_a_key_they_may_not_change', async (page) => {
@@ -1013,7 +1010,7 @@ proves(GROUP, 'a_group_that_is_used_or_named_as_another_stays_as_it_is', async (
       await refused(as, 'DELETE', path, 409, 'cascade_conflict');
       await refused(as, 'PATCH', path, 409, 'version_conflict', { version: 1, body: { name: 'late' } });
       await refused(as, 'PATCH', path, 428, 'precondition_required', { body: { name: 'late' } });
-      await lacking('D92', /persistence_unavailable/, () => refused(as, 'PATCH', path, 409, 'conflict', { version: 2, body: { name: 'ag-other' } }));
+      await refused(as, 'PATCH', path, 409, 'conflict', { version: 2, body: { name: 'ag-other' } });
       for (const name of ['', 'x'.repeat(129)]) await refused(as, 'POST', GROUPS, 400, 'invalid_request', { body: { owner_org_id: org_id, name } });
       expect((await wrote(page, `${GROUPS}/${id}`, () => act(section, 'delete', id))).status).toBe(409);
       await saysWhy(section);
@@ -1211,7 +1208,7 @@ proves(GRANT, 'what_a_group_holds_is_there_for_whom_it_is_granted_to', async (pa
   expect((await row('access_groups', { id: uuid(id) }))['version']).toBe(2);
   await settled();
   await expect.poll(uses).toBe('heard');
-  await lacking('D32', /Received: +404/, () => expect(chat(key.secret, model.name).then(({ status }) => status)).resolves.toBe(200));
+  expect((await chat(key.secret, model.name)).status).toBe(200);
 
   // Nothing is said of the servers this time.
   await fillGroup(section, id, [model.group], []);
@@ -1268,11 +1265,10 @@ proves(GRANT, 'a_server_that_was_not_given_to_an_organization_is_not_reached_thr
   await refused(by, 'POST', '/admin/v1/mcp-grants', 403, 'forbidden', { body: { mcp_server_id: server.id, org_id } });
 
   const group = await done(by, 'POST', GROUPS, { body: { owner_org_id: org_id, name: 'ag-withheld' } });
-  const filled = await send(by, 'PUT', `${GROUPS}/${group.id}/members`, { version: 1, body: { mcp_server_ids: [server.id] } });
-  await lacking('D212', /Received: +200/, () => expect(Promise.resolve(filled.status)).resolves.toBe(400));
+  await refused(by, 'PUT', `${GROUPS}/${group.id}/members`, 400, 'invalid_request', { version: 1, body: { mcp_server_ids: [server.id] } });
   const grant = await done(by, 'POST', '/admin/v1/mcp-grants', { body: { access_group_id: group.id, org_id } });
   await settled();
-  await lacking('D212', /Received: +"heard"/, () => expect(uses()).resolves.toEqual(unknown));
+  expect(await uses()).toEqual(unknown);
 
   await done(by, 'DELETE', `/admin/v1/mcp-grants/${grant.id}`);
   await settled();
@@ -1443,9 +1439,7 @@ proves(TEMPLATE, 'a_template_that_is_none_is_not_kept', async (page) => {
       await refused(as, 'PATCH', `${TEMPLATES}/${id}`, 400, 'invalid_request', { version: 2, body: more });
     }
     await refused(as, 'POST', TEMPLATES, 409, 'conflict', { body: { owner_org_id: org_id, name: 'bt-taken', policy } });
-    await lacking('D92', /persistence_unavailable/, () =>
-      refused(as, 'PATCH', `${TEMPLATES}/${id}`, 409, 'conflict', { version: 2, body: { name: 'bt-taken' } }),
-    );
+    await refused(as, 'PATCH', `${TEMPLATES}/${id}`, 409, 'conflict', { version: 2, body: { name: 'bt-taken' } });
     await refused(as, 'PATCH', `${TEMPLATES}/${id}`, 409, 'version_conflict', { version: 1, body: { name: 'late' } });
     await refused(as, 'PATCH', `${TEMPLATES}/${id}`, 428, 'precondition_required', { body: { name: 'late' } });
 
@@ -1505,18 +1499,32 @@ proves(REFERRERS, 'a_team_takes_a_template_and_is_named_as_one_that_uses_it', as
   const { org_id } = people().org_admin;
   const { id } = await done(as, 'POST', TEMPLATES, { body: { owner_org_id: org_id, name: 'bt-referred', policy: { rate: { rpm: 100 } } } });
   const team = await ownTeam(as, 'bt-referring');
-  await lacking('D29', /: 400 .*"invalid_request"/, () => done(as, 'PATCH', `/admin/v1/teams/${team}`, { version: 1, body: { limit_template_id: id } }));
+  const model = await makeModel(await sessionOf(people().admin), 'bt-referred-model');
+  const { secret } = await teamKey(as, team, 'bt-referring');
+  const { version } = await done(as, 'GET', `/admin/v1/teams/${team}`);
+  await done(as, 'PUT', `/admin/v1/teams/${team}/limit-template`, { version, body: { limit_template_id: id } });
+  for (let n = 0; n < 2; n += 1) await chatIs(secret, model.name, 200);
 
   const using = async (table: string) => idsOf(await rows(table, { limit_template_id: uuid(id) }));
   const told = await done(as, 'GET', `${TEMPLATES}/${id}/referrers`);
   const named = (kind: string) => (told[kind] as Row[]).map((one) => one['id']);
+  expect(named('teams')).toEqual([team]);
   expect([named('teams'), named('keys')]).toEqual([await using('teams'), await using('api_keys')]);
   // An end user takes one by no other way than they do.
   expect(named('end_users')).toEqual([]);
   expect(told.truncated).toBe(false);
   const section = await sectionAt(page, 'budgets', 'referrers_update_together');
   await choose(section, 'Limit template', id);
-  await expect(section.getByRole('table').getByRole('row')).toHaveText([text('table.empty'), text('table.empty'), text('table.empty')]);
+  const [teams, ...others] = await section.getByRole('table').all();
+  if (teams === undefined) throw new Error('nothing is told of the teams');
+  await expect(teams.getByText('bt-referring', { exact: true }).first()).toBeVisible();
+  expect(others).toHaveLength(2);
+  for (const none of others) await expect(none.getByRole('row')).toHaveText([text('table.empty')]);
+
+  // What the template is changed to holds for the team at once, and it stays as long as the team goes by it.
+  await done(as, 'PATCH', `${TEMPLATES}/${id}`, { version: 1, body: { policy: { rate: { rpm: 1 } } } });
+  await chatIs(secret, model.name, 429);
+  await refused(as, 'DELETE', `${TEMPLATES}/${id}`, 409, 'cascade_conflict');
 });
 
 proves(REFERRERS, 'the_uses_of_a_template_one_may_not_see_are_not_told', async (page) => {
@@ -1938,9 +1946,7 @@ proves(TAG, 'a_tag_is_renamed_and_deleted_wherever_it_is_used', async (page) => 
   const [shown, own] = [await everyRow(section, TAGS, () => filterBy(section, 'org_id', org_id)), await ofOrg()];
   await asked;
   expect(own.filter((one) => !shown.includes(one))).toEqual([]);
-  await lacking('D93', /\+ +"[0-9A-HJKMNP-TV-Z]{26}"/, () =>
-    expect(Promise.resolve(shown.filter((one) => !own.includes(one)))).resolves.toEqual([]),
-  );
+  expect(shown.filter((one) => !own.includes(one))).toEqual([]);
 
   const team = await ownTeam(as, 'tm-team', { allowed_tags: ['tm-first', 'tm-other'], default_tags: ['tm-first'] });
   const key = await teamKey(as, team, 'tm-key', { allowed_tags: ['tm-first', 'tm-other'], default_tags: ['tm-first'] });

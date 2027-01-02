@@ -1369,14 +1369,18 @@ proves(PROMPT_VERSIONS, 'a_prompt_of_the_platform_is_for_whom_it_is_granted_to',
   const id = ulid(String(held['id']));
   await judged(secret, model, 'some nougat please', 200);
 
-  const granted = await send(admin, 'POST', '/admin/v1/grants', { body: { grantee_kind: 'org', grantee_id: org_id, prompt_id: id } });
+  // A prompt of the platform is seen by a grant of it alone.
+  const uses = async () => (await prompted(secret, 'pr-global', { who: 'Ada' })).status;
+  expect(await uses()).toBe(404);
+  const grants = `${PROMPTS}/${id}/grants`;
+  const granted = await done(admin, 'POST', grants, { body: { kind: 'org', id: org_id } });
+  expect(await rows('grants', { prompt_id: uuid(id) })).toMatchObject([{ id: uuid(granted.id), org_id: uuid(org_id) }]);
   await settled();
-  const reply = await prompted(secret, 'pr-global', { who: 'Ada' });
-  // A prompt of the platform is seen by a grant of it alone, and nothing makes one.
-  const ofPrompts = (await rows('grants')).filter((grant) => grant['prompt_id'] !== null);
-  await lacking('D180', /invalid_request[\s\S]*Received: 400/, async () => expect(granted.status, JSON.stringify(granted.body)).toBe(201));
-  await lacking('D180', /Received: 404/, async () => expect(reply.status, JSON.stringify(reply.body)).toBe(200));
-  await lacking('D180', /Received length: 0/, async () => expect(ofPrompts).toHaveLength(1));
+  await expect.poll(uses).toBe(200);
+  await done(admin, 'DELETE', `${grants}/${granted.id}`);
+  expect(await rows('grants', { prompt_id: uuid(id) })).toEqual([]);
+  await settled();
+  await expect.poll(uses).toBe(404);
   await done(admin, 'DELETE', `${PROMPTS}/${id}`);
   await restore();
 });
@@ -1495,7 +1499,7 @@ proves(CONVERSIONS, 'only_whoever_writes_prompts_converts_one', async (page) => 
     await signOut(page);
   }
   const member = await sessionOf(people().member);
-  await lacking('D78', /\+\s+200/, () => refused(member, 'POST', path, 403, 'forbidden', { body: { dotprompt: dotprompt('any') } }));
+  await refused(member, 'POST', path, 403, 'forbidden', { body: { dotprompt: dotprompt('any') } });
 });
 
 /** A prompt whose text is kept by the service at `base_url`; `tracked_refs` are the versions of it that are fetched. */
@@ -1604,7 +1608,7 @@ proves(SOURCES, 'the_last_run_of_every_source_is_shown', async (page) => {
   }
 });
 
-proves(SOURCES, 'a_source_is_neither_made_nor_deleted_on_the_page', async (page) => {
+proves(SOURCES, 'a_source_is_made_and_deleted_on_the_page', async (page) => {
   test.setTimeout(120_000);
   const service = await standIn({ status: 404, json: {} });
   await signIn(page, people().admin);
@@ -1616,10 +1620,14 @@ proves(SOURCES, 'a_source_is_neither_made_nor_deleted_on_the_page', async (page)
 
   const panel = await creating(blockOf(await opened(page, PROMPT_VERSIONS), 'prompts'));
   const made = await wrote(page, PROMPTS, () => sends(panel, 'create', kept('pr-from-page', service.url)));
-  await lacking('D42', /Idempotency-Key/, async () => expect(made.status, JSON.stringify(made.body)).toBe(201));
+  expect(made.status, JSON.stringify(made.body)).toBe(201);
+  const held = await row('prompts', { name: 'pr-from-page' });
+  expect(held).toMatchObject({ source_kind: 'generic_api', owner_org: null, deleted_at: null });
 
-  const { prompt } = await done(admin, 'POST', PROMPTS, { body: kept('pr-undeletable', service.url, []), once: null });
+  const id = ulid(String(held['id']));
   const list = blockOf(await opened(page, PROMPT_VERSIONS), 'prompts');
-  const gone = await wrote(page, `${PROMPTS}/${prompt.id}`, () => act(list, 'delete', prompt.id));
-  await lacking('D43', /source_not_authored/, async () => expect(gone.status, JSON.stringify(gone.body)).toBe(204));
+  const gone = await wrote(page, `${PROMPTS}/${id}`, () => act(list, 'delete', id));
+  expect(gone.status, JSON.stringify(gone.body)).toBe(204);
+  expect((await row('prompts', { id: uuid(id) }))['deleted_at']).not.toBeNull();
+  await refused(admin, 'GET', `${PROMPTS}/${id}`, 404, 'not_found');
 });

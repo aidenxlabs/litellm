@@ -183,10 +183,10 @@ proves(TABS, 'each_filter_of_the_spend_list_asks_for_it_and_lists_what_was_booke
   expect(grouped.body.items.map((one: Row) => [one['provider'], one['resource_id'], ...amountsOf(one)])).toEqual([['openai', null, ...amountsIn(held)]]);
   await expect.poll(() => under(place.getByRole('table'), text('columns.requests'))).toEqual(['3']);
 
-  // A month is one of the range when its first day is.
+  // A month is shown by what the days of it in the range have, here those of today alone.
   const first = `${dayIn(0).slice(0, 7)}-01`;
   await asked(page, SPEND, { ...of, group_by: 'provider', granularity: 'month' }, () => filterBy(place, 'granularity', 'month'));
-  const monthly = await asked(page, SPEND, { ...of, granularity: 'month', from: first, to: dayIn(1) }, () => dates(place, first, dayIn(0)));
+  const monthly = await asked(page, SPEND, { ...of, granularity: 'month', from: dayIn(0), to: dayIn(1) }, () => dates(place, dayIn(0), dayIn(0)));
   expect(monthly.body.items.map((one: Row) => [one['period_start'], Number(one['requests'])])).toEqual([[first, 3]]);
 
   // The address keeps what was set: whoever opens it asks for the same.
@@ -1011,21 +1011,6 @@ async function answered(status: string, calls: () => Promise<Reply>): Promise<st
   return id;
 }
 
-/** Calls tool `tool` of server `server` until it answers; the id its request is recorded under, since the answer does
- * not name it (D162). `key` has not called the tool before. */
-async function toolLogged({ id, secret }: { id: string; secret: string }, server: string, tool: string): Promise<string> {
-  await expect.poll(async () => (await callTool(secret, `${server}-${tool}`)).status).toBe(200);
-  let made: Row[] = [];
-  await expect
-    .poll(async () => {
-      const held = await rows('request_logs', { key_id: uuid(id) });
-      made = held.filter((one) => one['http_status'] === 200 && String(one['tool_name']).endsWith(tool));
-      return made.length;
-    }, { timeout: 30_000 })
-    .toBe(1);
-  return String(made[0]?.['request_id']);
-}
-
 /** What is recorded of request `id`, once it is. */
 async function logged(id: string): Promise<Row> {
   await expect.poll(async () => (await rows('request_logs', { request_id: id })).length, { timeout: 30_000 }).toBe(1);
@@ -1105,7 +1090,7 @@ proves(REQUESTS, 'each_filter_lists_the_requests_the_database_has_for_it', async
       await answered('5..', () => chat(secret, broken.name)),
       await answered('404', () => chat(secret, 'logs-not-there')),
       await answered('400', () => chat(secret, slow.name, says('some logs-marzipan'))),
-      await toolLogged({ id, secret }, 'logs_filters', 'echo'),
+      await answered('200', () => callTool(secret, 'logs_filters-echo')),
     ];
     for (const one of ids) await logged(one);
     const { route_family } = await logged(whole);
@@ -2619,10 +2604,9 @@ proves(TOOL_LOGS, 'the_calls_of_a_tool_are_listed_and_counted', async (page) => 
   const tool = await toolIn(admin, secret, server, 'pol_logged', 'echo');
   await toolAnswers(secret, 'pol_logged-echo', 200);
   for (let n = 0; n < 53; n += 1) expect((await callTool(secret, 'pol_logged-echo')).status).toBe(200);
-  const whoami = await toolLogged({ id: key, secret }, 'pol_logged', 'whoami');
-  // Whoever called has nothing to find the request by: the answer does not name it.
-  const { headers } = await callTool(secret, 'pol_logged-echo');
-  await lacking('D162', /Expected value: +"x-request-id"/, async () => expect(Object.keys(headers)).toContain('x-request-id'));
+  const whoami = await answered('200', () => callTool(secret, 'pol_logged-whoami'));
+  // Whoever called finds the request by the id the answer names.
+  expect(await logged(await answered('200', () => callTool(secret, 'pol_logged-echo')))).toMatchObject({ key_id: uuid(key), http_status: 200 });
   const other = String((await logged(whoami))['tool_name']);
   const called = async (name: string) => rows('request_logs', { key_id: uuid(key), tool_name: name });
   const echo = String((await rows('request_logs', { key_id: uuid(key) })).map((one) => one['tool_name']).find((one) => one !== null && one !== other));

@@ -907,7 +907,7 @@ proves(LOGGING, 'what_is_kept_of_a_request_is_what_is_set', async (page) => {
     expect(JSON.parse(read.body.response)).toEqual(JSON.parse(masked(reply.body)));
     expect(read.body.response).toContain('REDACTED is closed');
     const sentOn = JSON.parse(masked((await model.provider.asked()).at(-1)?.json));
-    await lacking('D145', /Received: +null/, async () => expect(JSON.parse(read.body.upstream_request)).toEqual(sentOn));
+    expect(JSON.parse(read.body.upstream_request)).toEqual(sentOn);
     // What the provider and the client get is as it was.
     expect((await model.provider.asked()).at(-1)?.text).toContain('ticket-123456 is open');
     expect(reply.body.choices[0].message.content).toBe('ticket-654321 is closed');
@@ -944,7 +944,7 @@ proves(LOGGING, 'what_is_kept_of_a_request_is_what_is_set', async (page) => {
     const halved = await logOf(await call(secret, '/v1/chat/completions', { model: broken.name, messages: [{ role: 'user', content: through }] }));
     const half = await done(admin, 'GET', bodyPath(halved));
     expect(half.truncated).toBe(true);
-    await lacking('D146', /Received string: .*ticket-123/, async () => expect(half.request).not.toContain('ticket-'));
+    expect(half.request).not.toContain('ticket-');
     await keptNoBody(admin, await logOf(await good()));
 
     // The answer is cut at the same size, which is its own.
@@ -1459,9 +1459,7 @@ proves(WEB, 'a_search_of_the_web_is_done_by_the_gateway_only_as_the_settings_say
     }
     // What a chat says besides makes no difference to who searches.
     const plain = await asks(NATIVE_TOOL, [chatAnswer('Nothing is new.')]);
-    await lacking('D144', /\+ +"type": "web_search"/, async () =>
-      expect(plain.asked[0]?.['tools']).toMatchObject([{ type: 'function', function: { name: WEB_TOOL } }]),
-    );
+    expect(plain.asked[0]?.['tools']).toMatchObject([{ type: 'function', function: { name: WEB_TOOL } }]);
 
     // A model that never stops searching is asked again as often as is set, and its last wish is not passed on.
     const restless = [wantsSearch('one'), wantsSearch('two'), wantsSearch('three'), wantsSearch('four')];
@@ -2106,7 +2104,7 @@ proves(ALLOWLIST, 'a_list_of_no_addresses_or_a_late_one_or_one_of_somebody_else_
     await lists(form, 'ip_allowlist', '127.0.0.1');
     await expect(listBox(form, 'ip_allowlist')).toHaveAccessibleDescription(/IP addresses or CIDR ranges/);
     const single = await save(form, AUTH);
-    await lacking('D143', /Received: +".*ip_allowlist/, async () => expect(single.body.error?.message).toBeUndefined());
+    expect(single.body.error?.message).toBeUndefined();
     await setsAuth(admin);
 
     // It is late before it is anything else, though it would shut its writer out as well.

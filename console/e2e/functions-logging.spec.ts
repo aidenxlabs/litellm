@@ -1240,7 +1240,7 @@ proves(CHANNELS, 'a_teams_channel_never_shows_its_address_and_takes_its_routes_w
     // The address is not taken away from under the channel.
     const withdrawn = await send(admin, 'DELETE', `/admin/v1/credentials/${credential.id}`);
     expect(await rows('credentials', { id: uuid(credential.id) })).toHaveLength(1);
-    await lacking('D211', /Received: +503/, async () => expect(withdrawn.status).toBe(409));
+    expect(withdrawn.status).toBe(409);
 
     await routed(admin, id, 'team_deleted');
     expect(await rows('alert_routes', { channel_id: uuid(id) })).toHaveLength(1);

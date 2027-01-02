@@ -648,12 +648,7 @@ proves(ACCEPTS, 'an_account_of_a_provider_takes_the_membership_and_no_second_acc
 
     await page.goto(consoleUrl('/onboarding'));
     // What the mail holds and the field asks for is a link.
-    const whole = await handIn(page, link.href);
-    await lacking('D100', /Received: +404/, async () => expect(whole.status).toBe(204));
-    expect(await invitationRow(id)).toEqual(before);
-    expect(await rows('memberships', of)).toEqual([]);
-
-    expect(await handIn(page, token)).toEqual({ status: 204, code: undefined });
+    expect(await handIn(page, link.href)).toEqual({ status: 204, code: undefined });
     await expect(fieldOf(acceptForm(page), 'invitation_link')).toHaveValue('');
     const memberships = await rows('memberships', of);
     expect(memberships).toHaveLength(1);
@@ -662,6 +657,11 @@ proves(ACCEPTS, 'an_account_of_a_provider_takes_the_membership_and_no_second_acc
     expect((await rows('users')).length).toBe(accounts);
     const { email, status, platform_role, password_hash } = user;
     expect(await userOf(who.email)).toMatchObject({ email, status, platform_role, password_hash });
+    // What the link holds is used up with it.
+    const accepted = await invitationRow(id);
+    expect(await handIn(page, token)).toEqual({ status: 404, code: 'invalid_token' });
+    expect(await invitationRow(id)).toEqual(accepted);
+    expect(await rows('memberships', of)).toEqual(memberships);
 
     await page.reload();
     await expect.poll(async () => (await whoIs(page)).body.teams).toEqual([team_id]);
@@ -1109,7 +1109,7 @@ proves(THEME, 'a_drawing_a_large_picture_an_unknown_scheme_and_an_old_version_ch
     await unchanged('settings', { namespace: 'ui-settings' }, async () => {
       const { version } = await done(admin, 'GET', UI);
       const reply = await send(admin, 'PUT', UI, { body: { ...UNSET, theme: 'purple' }, version });
-      await lacking('D103', /Received: +422/, async () => expect(reply.status).toBe(400));
+      expect([reply.status, reply.body.error.code]).toEqual([422, 'validation_failed']);
       expect(JSON.stringify(reply.body.error)).toContain('must be light or dark');
     });
 

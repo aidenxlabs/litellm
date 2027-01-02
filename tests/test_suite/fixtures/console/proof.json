@@ -63,10 +63,9 @@
         "an_account_of_a_provider_takes_the_membership_and_no_second_account_is_made",
         "a_password_session_another_address_a_bad_link_and_a_member_are_refused"
       ],
-      "limits": "Against stand-ins for the identity provider and the mail server. The form does not take the link of the mail (D100), only the token in it. An account that is a member already is told that an item changed (D55).",
+      "limits": "Against stand-ins for the identity provider and the mail server. An account that is a member already is told that an item changed (D55).",
       "defect": [
-        "D55",
-        "D100"
+        "D55"
       ]
     },
     "onboarding/sso_link_for_enforced_org": {
@@ -99,11 +98,10 @@
         "an_answer_that_fails_is_told_and_the_next_one_comes",
         "an_answer_that_breaks_off_is_not_shown_as_a_whole_one"
       ],
-      "limits": "Against stand-ins for the providers, which send all events of a stream at once: that the words come one by one on the page is not proven. An answer that failed stays in the conversation as an empty one (D23), and one that breaks off is shown as if it were whole (D110). The log of a request that failed does not tell the status the provider answered with (D114).",
+      "limits": "Against stand-ins for the providers, which send all events of a stream at once: that the words come one by one on the page is not proven. An answer that failed stays in the conversation as an empty one (D23), and one that breaks off is shown as if it were whole (D110).",
       "defect": [
         "D23",
-        "D110",
-        "D114"
+        "D110"
       ]
     },
     "chat/mcp_attach": {
@@ -243,17 +241,15 @@
       ]
     },
     "connect/pick_server": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "the_list_is_what_the_reader_may_use_and_follows_their_access",
         "what_is_kept_for_a_server_is_told_without_the_secret",
         "a_server_that_comes_with_an_access_group_is_listed",
         "whoever_is_in_no_organization_is_told_they_have_none"
       ],
-      "limits": "The list equals what the tables allow a member, a team administrator, an administrator of an organization and somebody in two organizations; the tools of a key of the member follow the same grant when it is given, withdrawn and given again. A server that is reached through an access group is missing from the list.",
-      "defect": [
-        "D120"
-      ]
+      "limits": "The list equals what the tables allow a member, a team administrator, an administrator of an organization and somebody in two organizations; the tools of a key of the member follow the same grant when it is given, withdrawn and given again.",
+      "defect": []
     },
     "connect/per_server_oauth_or_byok": {
       "status": "defective",
@@ -434,7 +430,7 @@
       ]
     },
     "api-keys/rotate_claim_block_unblock_revoke": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_block_stops_a_key_until_it_is_taken_off",
         "a_rotated_key_works_beside_its_successor_until_its_grace_is_over",
@@ -443,10 +439,8 @@
         "a_key_that_is_due_is_claimed_by_its_owner",
         "nobody_acts_on_a_key_they_may_not_change"
       ],
-      "limits": "Against a stand-in for the provider, with a grace of 20 seconds. A key that waits to be claimed is in no list, so it is claimed through the interface behind the page (D34).",
-      "defect": [
-        "D34"
-      ]
+      "limits": "Against a stand-in for the provider, with a grace of 20 seconds.",
+      "defect": []
     },
     "api-keys/bulk_update": {
       "status": "proven",
@@ -484,10 +478,9 @@
         "a_save_over_a_later_one_is_refused",
         "who_may_not_write_a_group_cannot"
       ],
-      "limits": "One gateway and one browser. A name that is taken and a group that is still granted are refused, and the page gives the reason of a later version for it (D55). A group that is given a name that is taken stays as it is, but the gateway says of it that its database is unavailable (D92).",
+      "limits": "One gateway and one browser. A name that is taken and a group that is still granted are refused, and the page gives the reason of a later version for it (D55).",
       "defect": [
-        "D55",
-        "D92"
+        "D55"
       ]
     },
     "access-groups/grant_to_org_team_key": {
@@ -500,13 +493,11 @@
         "a_server_that_was_not_given_to_an_organization_is_not_reached_through_a_group_of_its_own",
         "nobody_hands_out_what_is_not_theirs"
       ],
-      "limits": "Against stand-ins for the provider and for the MCP server. The page grants model groups only (D31), so a group is granted through the interface behind it; there is no grant to a key. The models of a group are not callable by whom it is granted to (D32), what the form leaves empty is taken out of the group (D49), and the grant of a group cannot be taken back on the page (D47). The agents and plugins of a group are not worked here. An administrator of an organization reaches a server of the platform that was never given to it, through a group of its own (D212); that is shown through the interface.",
+      "limits": "Against stand-ins for the provider and for the MCP server. The page grants model groups only (D31), so a group is granted through the interface behind it; there is no grant to a key. What the form leaves empty is taken out of the group (D49), and the grant of a group cannot be taken back on the page (D47). The agents and plugins of a group are not worked here. That a server of the platform is not put into a group by an organization it was not given to is shown through the interface.",
       "defect": [
         "D31",
-        "D32",
         "D47",
-        "D49",
-        "D212"
+        "D49"
       ]
     },
     "access-groups/group_budget": {
@@ -521,29 +512,25 @@
       ]
     },
     "budgets/template_crud": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_template_is_made_changed_and_deleted",
         "a_template_that_is_none_is_not_kept",
         "who_may_not_write_a_template_cannot",
         "app::admin::limit_templates::referenced_template_cannot_be_deleted"
       ],
-      "limits": "One gateway and one browser. A template that is given a name that is taken stays as it is, but the gateway says of it that its database is unavailable (D92). That a template in use cannot be deleted is proven in the Rust suite only, for nothing in the interface puts one to use (D29).",
-      "defect": [
-        "D92"
-      ]
+      "limits": "One gateway and one browser. That a template in use cannot be deleted is proven beside its uses.",
+      "defect": []
     },
     "budgets/referrers_update_together": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_team_takes_a_template_and_is_named_as_one_that_uses_it",
         "the_uses_of_a_template_one_may_not_see_are_not_told",
         "app::admin::limit_templates::edit_applies_to_every_referrer_after_revision"
       ],
-      "limits": "Neither the page nor the interface can have a team, key or end user take a template (D29), so the report is only ever read empty here. That a change reaches everyone who uses a template is proven in the Rust suite by the limits the gateway loads, not by requests that are refused.",
-      "defect": [
-        "D29"
-      ]
+      "limits": "Against a stand-in for the provider. A team takes a template through the interface behind the page, which has no form for it yet; that a key takes one is proven in the Rust suite only.",
+      "defect": []
     },
     "organizations/crud": {
       "status": "defective",
@@ -636,10 +623,9 @@
         "a_tag_that_is_none_is_not_kept",
         "who_may_not_write_a_tag_cannot"
       ],
-      "limits": "Against a stand-in for the provider. The list of a platform administrator is not narrowed by the organization that is chosen (D93). The routing budget of a tag is not worked here, and neither the gateway nor the page tells the limits a tag has: they are read from the database. The tags of a deployment keep the old name of a tag that is renamed. The page gives a wrong reason for a name that is taken (D55).",
+      "limits": "Against a stand-in for the provider. The routing budget of a tag is not worked here, and neither the gateway nor the page tells the limits a tag has: they are read from the database. The tags of a deployment keep the old name of a tag that is renamed. The page gives a wrong reason for a name that is taken (D55).",
       "defect": [
-        "D55",
-        "D93"
+        "D55"
       ]
     },
     "tag-management/tag_usage": {
@@ -667,16 +653,14 @@
       ]
     },
     "teams/members_incl_bulk": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_member_gets_a_key_and_loses_it_with_the_membership",
         "members_are_added_in_bulk_all_or_none",
         "a_team_is_staffed_by_who_administers_it"
       ],
       "limits": "One member and several at a time, with the keys that end with a membership; the cap of 100 is only tried from above.",
-      "defect": [
-        "D130"
-      ]
+      "defect": []
     },
     "teams/member_permissions_read_only": {
       "status": "proven",
@@ -687,14 +671,12 @@
       "defect": []
     },
     "teams/member_budget_adjustment": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_member_out_of_budget_is_given_more"
       ],
-      "limits": "A member who is out of budget calls again after the credit; what becomes of a credit in the next period is not proven. Nothing sets the limit of a member (D219): the case writes it into the database.",
-      "defect": [
-        "D219"
-      ]
+      "limits": "A member who is out of budget calls again after the credit; what becomes of a credit in the next period is not proven. The limit of a member is set through the interface behind the page, which has no form for it yet.",
+      "defect": []
     },
     "teams/models_and_aliases": {
       "status": "defective",
@@ -732,15 +714,13 @@
       ]
     },
     "teams/default_team_settings": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_new_team_starts_with_the_defaults",
         "only_the_platform_sets_the_defaults_of_every_team"
       ],
       "limits": "Models and requests per minute are proven by requests in teams made before and after; of a default budget only one that contradicts itself is tried, which is refused.",
-      "defect": [
-        "D132"
-      ]
+      "defect": []
     },
     "teams/joinable_teams": {
       "status": "defective",
@@ -801,7 +781,6 @@
       ],
       "limits": "Three at a time on the page and one more than the cap over the API; a full hundred is not made.",
       "defect": [
-        "D54",
         "D68"
       ]
     },
@@ -863,16 +842,14 @@
       "defect": []
     },
     "admin-panel/platform_ip_allowlist_with_lockout_confirmation": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_list_of_no_addresses_or_a_late_one_or_one_of_somebody_else_is_refused",
         "whoever_would_shut_themselves_out_is_asked_first",
         "only_the_addresses_that_are_listed_call_and_sign_in"
       ],
-      "limits": "The addresses are told apart by the header of a trusted proxy. One address without a range is refused, though the page asks for addresses or ranges (D143).",
-      "defect": [
-        "D143"
-      ]
+      "limits": "The addresses are told apart by the header of a trusted proxy.",
+      "defect": []
     },
     "admin-panel/login_throttle_and_password_policy": {
       "status": "proven",
@@ -940,16 +917,13 @@
       "defect": []
     },
     "admin-panel/body_mode_retention_redaction": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "what_is_kept_of_a_request_is_what_is_set",
         "bounds_versions_and_rights_guard_what_is_kept"
       ],
-      "limits": "How long bodies are kept is proven to be stored, not to be done: nothing outside the gateway starts its cleaning. Of keeping only what a guardrail masked it is proven that a request no guardrail touched leaves no body. That the request sent on to the provider is kept beside it is not so (D145). A body is cut before it is masked, so half of what has to be masked is kept in the clear when the cut goes through it (D146).",
-      "defect": [
-        "D145",
-        "D146"
-      ]
+      "limits": "How long bodies are kept is proven to be stored, not to be done: nothing outside the gateway starts its cleaning. Of keeping only what a guardrail masked it is proven that a request no guardrail touched leaves no body.",
+      "defect": []
     },
     "admin-panel/org_and_team_overrides_only_tighten": {
       "status": "defective",
@@ -984,16 +958,14 @@
       "defect": []
     },
     "admin-panel/settings_read_write": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_search_of_the_web_is_done_by_the_gateway_only_as_the_settings_say",
         "settings_that_make_no_sense_or_come_late_or_of_somebody_else_are_refused",
         "app::sandbox::websearch_interception::the_models_search_is_answered_with_the_configured_tool_and_the_model_is_asked_again"
       ],
-      "limits": "Against a stand-in for a provider of the OpenAI kind. A provider of searches has to be called over HTTPS, which no stand-in speaks, so here every search fails and the model is told so; that it is told what was found is proven inside the process. The provider's own kind of tool is handed to the client when nothing else in the chat tells its format (D144).",
-      "defect": [
-        "D144"
-      ]
+      "limits": "Against a stand-in for a provider of the OpenAI kind. A provider of searches has to be called over HTTPS, which no stand-in speaks, so here every search fails and the model is told so; that it is told what was found is proven inside the process.",
+      "defect": []
     },
     "models-and-endpoints/group_and_deployment_crud_enable_disable": {
       "status": "defective",
@@ -1538,10 +1510,9 @@
       "tests": [
         "the_calls_of_a_tool_are_listed_and_counted"
       ],
-      "limits": "Against a stand-in for the tool server. The page does not show what the calls of a tool cost (D87); the interface tells it. The answer of a tool call does not name its request, so the request is found by its key (D162). Calls of a tool without a price are counted in the report and are no spend.",
+      "limits": "Against a stand-in for the tool server. The page does not show what the calls of a tool cost (D87); the interface tells it. Calls of a tool without a price are counted in the report and are no spend.",
       "defect": [
-        "D87",
-        "D162"
+        "D87"
       ]
     },
     "lens/basic_trace_browser_by_trace_id_and_session": {
@@ -1662,7 +1633,6 @@
       "limits": "That a real gateway reaches Teams is not proven: such an address is https alone and the gateway trusts the roots of the system alone. The way of an alert to a channel made here, and that none comes once it is deleted, is proven with a webhook channel; the card and the address from the credential are proven by the Rust cases.",
       "defect": [
         "D89",
-        "D211",
         "D214"
       ]
     },
@@ -1816,34 +1786,28 @@
         "what_a_prompt_may_not_be_is_refused",
         "everyone_lists_the_prompts_they_may_see"
       ],
-      "limits": "Against a stand-in for the model provider. The page cannot add a version or an environment to a prompt that is there, so that each has one version. A prompt of the platform can be made but not granted, so that no key can use it (D180). A name that is taken is said to be a change by somebody else (D55).",
+      "limits": "Against a stand-in for the model provider. The page cannot add a version or an environment to a prompt that is there, so that each has one version. A prompt of the platform is granted through the interface behind the page, which has no form for it yet. A name that is taken is said to be a change by somebody else (D55).",
       "defect": [
-        "D180",
         "D55"
       ]
     },
     "prompts/dotprompt_convert": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "what_is_converted_can_be_made_into_a_prompt",
         "only_whoever_writes_prompts_converts_one"
       ],
-      "limits": "Against a stand-in for the model provider. The page is for those who write prompts, but the management API converts for anybody who is signed in (D78).",
-      "defect": [
-        "D78"
-      ]
+      "limits": "Against a stand-in for the model provider.",
+      "defect": []
     },
     "prompts/external_source_sync_status": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "the_last_run_of_every_source_is_shown",
-        "a_source_is_neither_made_nor_deleted_on_the_page"
+        "a_source_is_made_and_deleted_on_the_page"
       ],
-      "limits": "Of the kinds of sources only generic_api is worked, against a stand-in on this machine. The prompts are made by the management API, for the page cannot make one that is kept elsewhere (D42), and nothing can delete it (D43).",
-      "defect": [
-        "D42",
-        "D43"
-      ]
+      "limits": "Of the kinds of sources only generic_api is worked, against a stand-in on this machine.",
+      "defect": []
     },
     "mcp-servers/server_crud_import_discover_openapi": {
       "status": "defective",
@@ -1891,27 +1855,23 @@
       ]
     },
     "mcp-servers/sessions_list_terminate": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_terminated_session_is_over_and_a_new_one_works",
         "what_names_no_session_of_theirs_ends_none",
         "http_mcp::admin::sessions::sessions_delete_requires_a_selector_and_resolves_a_unique_prefix"
       ],
       "limits": "The ids of sessions are random, so two that share the eight characters shown cannot be made here: the refusal of an ambiguous prefix is proven in Rust.",
-      "defect": [
-        "D76"
-      ]
+      "defect": []
     },
     "mcp-servers/user_credentials_and_variables": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_revoked_credential_ends_the_calls_of_its_user_until_a_new_one",
         "only_who_administers_all_of_a_user_revokes_what_the_user_stored"
       ],
       "limits": "Against a stand-in for the tool server, with a key the user brings. The credential is stored through the interface, and the variables of users are not on this page.",
-      "defect": [
-        "D76"
-      ]
+      "defect": []
     },
     "mcp-servers/semantic_filter_and_tool_search_settings": {
       "status": "defective",
@@ -1971,10 +1931,9 @@
         "a_document_is_found_from_when_it_is_added_until_it_is_deleted",
         "a_document_without_one_source_or_from_who_may_not_is_not_added"
       ],
-      "limits": "Against a stand-in for the provider, which is told what a search finds. The form refuses every store (D190) and the route behind it refuses every document (D191), so the effect of a document is proven with one the key of the owner adds; what an administrator adds, its audit entry and who pays for it are not proven. That a document has exactly one source is a rule of the design (line 3303) and of the document of the API; the words of its refusal are in neither and are taken as they stand.",
+      "limits": "Against a stand-in for the provider, which is told what a search finds. The form refuses every store (D190), so an administrator adds the document through the route behind it; who pays for it is proven in the Rust suite. That a document has exactly one source is a rule of the design (line 3303) and of the document of the API; the words of its refusal are in neither and are taken as they stand.",
       "defect": [
-        "D190",
-        "D191"
+        "D190"
       ]
     },
     "vector-stores/retrieval_test": {
@@ -2089,7 +2048,7 @@
       "defect": []
     },
     "memory/list_edit_delete_by_user_and_team": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "the_list_has_the_memories_of_whom_it_is_narrowed_to_and_no_values",
         "a_memory_that_is_changed_or_deleted_is_so_for_who_recalls_it",
@@ -2097,10 +2056,8 @@
         "app::platform::admin_resources::an_oversized_value_is_refused_and_a_deleted_row_is_gone",
         "app::platform::admin_resources::team_roles_and_members_are_refused_the_administrators_view"
       ],
-      "limits": "One gateway. A memory above one MiB is refused with the wrong code, and one of just under that cannot be saved on the page although the data plane keeps it (D113). The code invalid_request of a change without anything in it has no source and is asserted as it stands.",
-      "defect": [
-        "D113"
-      ]
+      "limits": "One gateway. A memory of one MiB is changed through the interface behind the page. The code invalid_request of a change without anything in it has no source and is asserted as it stands.",
+      "defect": []
     },
     "skills/plugin_marketplace_register_toggle_delete": {
       "status": "defective",
@@ -2111,10 +2068,9 @@
         "every_plugin_is_on_some_page_of_the_list",
         "whoever_may_not_register_is_shown_no_way_to"
       ],
-      "limits": "Proven up to the document of the marketplace and the public list of skills; no Claude Code client installed a plugin from it. Whoever loses a race changes nothing, but in a gateway whose management has one connection to the database they wait for a second one and are told that the service is unavailable; a name that is taken is told as a change by somebody else.",
+      "limits": "Proven up to the document of the marketplace and the public list of skills; no Claude Code client installed a plugin from it. The management of the gateway has one connection to the database here. A name that is taken is told as a change by somebody else (D55).",
       "defect": [
-        "D55",
-        "D123"
+        "D55"
       ]
     },
     "skills/hosted_skills": {
@@ -2125,9 +2081,8 @@
         "only_who_may_changes_a_skill",
         "api_http::skills_routes::the_public_index_lists_what_is_published_and_serves_only_listed_archives"
       ],
-      "limits": "The list, the visibility that is kept and the deletion are proven up to the data plane. A public skill is not served to anybody, as nothing opens the public index of an organization; the Rust case that reads one opens it in the database.",
+      "limits": "The list, the visibility and the deletion are proven up to the data plane and the public index. That an organization shows its skills to everybody is set through the interface behind the page, which has no field for it yet.",
       "defect": [
-        "D26",
         "D61"
       ]
     },
@@ -2167,8 +2122,7 @@
       ],
       "limits": "The names are compared with the interface, not with the providers themselves.",
       "defect": [
-        "D45",
-        "D192"
+        "D45"
       ]
     },
     "search-tools/connection_test": {
@@ -2205,7 +2159,7 @@
       "defect": []
     },
     "model-hub-table/claude_code_plugin_toggle": {
-      "status": "defective",
+      "status": "proven",
       "tests": [
         "a_plugin_is_offered_while_it_is_on",
         "a_plugin_stays_as_it_is_for_whoever_may_not_turn_it",
@@ -2217,10 +2171,8 @@
         "server::p9_wiring::marketplace_serves_by_reader_and_auth_required_refuses_anonymous_and_url_keys",
         "server::p9_wiring::the_skill_hub_is_off_until_the_hub_settings_publish_it_and_lists_global_plugins_only"
       ],
-      "limits": "Whether a plugin is offered is read from the documents of the marketplace and of the skill hub, without a key and with the keys of two organizations; no Claude Code installed one from them. The gateway of this proof has one connection for administration: with more of them a change against an old version may be refused as it has to be.",
-      "defect": [
-        "D201"
-      ]
+      "limits": "Whether a plugin is offered is read from the documents of the marketplace and of the skill hub, without a key and with the keys of two organizations; no Claude Code installed one from them. The gateway of this proof has one connection for administration.",
+      "defect": []
     },
     "telemetry/not_applicable_notice": {
       "status": "proven",
@@ -2237,10 +2189,9 @@
         "a_drawing_a_large_picture_an_unknown_scheme_and_an_old_version_change_nothing",
         "who_may_only_read_it_changes_nothing_and_the_rest_do_not_see_it"
       ],
-      "limits": "Pictures in PNG, one gateway and one browser. That a tab shows the icon is taken from the link in the document. A logo or an icon cannot be taken away again (D84), so the gateway keeps those of the case. A color scheme that is not known is refused with 422, and the design says 400 (D103).",
+      "limits": "Pictures in PNG, one gateway and one browser. That a tab shows the icon is taken from the link in the document. A logo or an icon cannot be taken away again (D84), so the gateway keeps those of the case.",
       "defect": [
-        "D84",
-        "D103"
+        "D84"
       ]
     },
     "playground/chat_compare_agent_builder_compliance_systemone": {
@@ -2268,9 +2219,8 @@
         "api_http::realtime_routes::websocket_accepts_the_key_in_the_sdk_subprotocol_on_every_route",
         "api_http::realtime_routes::a_realtime_session_is_recorded_with_the_cost_of_all_its_turns"
       ],
-      "limits": "Against stand-ins for the providers. No stand-in speaks WebSocket, so the page is proven to connect, to send and to be told of the end of a session, but not to show an event of the provider; what goes through a session and what it costs is proven by cases of the interface alone. The log files pictures and speech under other, asserted as it stands. What the page says of a request that goes wrong is compared with the gateway's own answer, whatever its code. The picture has a price of its own by the picture: one that the catalog prices by the token is refused (D117). The log of a request that failed does not tell the status the provider answered with (D114).",
+      "limits": "Against stand-ins for the providers. No stand-in speaks WebSocket, so the page is proven to connect, to send and to be told of the end of a session, but not to show an event of the provider; what goes through a session and what it costs is proven by cases of the interface alone. The log files pictures and speech under other, asserted as it stands. What the page says of a request that goes wrong is compared with the gateway's own answer, whatever its code. The picture has a price of its own by the picture: one that the catalog prices by the token is refused (D117).",
       "defect": [
-        "D114",
         "D117"
       ]
     },

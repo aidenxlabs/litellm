@@ -464,7 +464,7 @@ proves(MULTI_TURN, 'an_answer_that_fails_is_told_and_the_next_one_comes', async 
   await expect(pane.getByRole('alert')).toBeVisible();
   const [failed] = await logsOf(key.id, 'chat', 1);
   expect(failed?.['outcome']).toBe('upstream_error');
-  await lacking('D114', /"upstream_status": null/, async () => expect(failed).toMatchObject({ upstream_status: 500 }));
+  expect(failed).toMatchObject({ upstream_status: 500 });
   await expect(pane.getByRole('alert')).toContainText(String(failed?.['error_code']));
   await paysForFailures(key.id, 1);
 
@@ -2433,9 +2433,7 @@ proves(MEMORY, 'a_change_that_may_not_be_leaves_the_memory_as_it_was', async (pa
     await refused(own, 'PUT', path, 428, 'precondition_required', { body: { value: 'of no version' } });
     await refused(own, 'PUT', path, 400, 'invalid_request', { version: 2, body: {} });
     await refused(own, 'PUT', path, 413, 'memory_too_large', { version: 2, body: { metadata: { long: 'x'.repeat(64 * 1024) } } });
-    await lacking('D113', /payload_too_large/, () =>
-      refused(own, 'PUT', path, 413, 'memory_too_large', { version: 2, body: { value: 'x'.repeat(1024 * 1024 + 1) } }),
-    );
+    await refused(own, 'PUT', path, 413, 'memory_too_large', { version: 2, body: { value: 'x'.repeat(1024 * 1024 + 1) } });
     for (const [method, call] of [
       ['GET', {}],
       ['PUT', { version: 1, body: { value: 'of another organization' } }],
@@ -2462,6 +2460,11 @@ proves(MEMORY, 'a_change_that_may_not_be_leaves_the_memory_as_it_was', async (pa
   await expect(formOf(panel, 'save')).toHaveCount(0);
   await expect(rowButton(read, text('kit.actions'), id)).toHaveCount(0);
   await closedTo(page, '/memory', 'team_admin', 'member', 'viewer', 'billing_admin', 'bare');
+
+  // One that is as long as any may be is kept.
+  const longest = 'x'.repeat(1024 * 1024);
+  await done(admin, 'PUT', path, { version: 2, body: { value: longest } });
+  expect(await recalled(secret, 'memories-refused')).toEqual([200, longest]);
 });
 
 const WORKFLOWS = 'workflows/runs_list_detail_events_messages';
@@ -3294,7 +3297,7 @@ proves(MATRIX, 'a_request_that_goes_wrong_is_told_and_no_answer_is_paid_for', as
   await expect.poll(async () => (await rows('request_logs', holding)).length, { timeout: 30_000 }).toBe(asked.length);
   const [failed] = await rows('request_logs', holding);
   expect(failed?.['route_family']).toBe('chat');
-  await lacking('D114', /"upstream_status": null/, async () => expect(failed).toMatchObject({ upstream_status: 500 }));
+  expect(failed).toMatchObject({ upstream_status: 500 });
   await paysForFailures(key.id, asked.length);
   const { org_admin } = people();
   await each(['bare'], (context) => refused(context, 'POST', MINTS, 403, 'forbidden', { body: { team_id: org_admin.team_id } }));
