@@ -287,7 +287,10 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         }
         let mut guard = ctx.shared.lock().await;
         let (st, excluded) = &mut *guard;
-        let decision = match self.route_open(ctx.f, ctx.target, st, excluded, None).await {
+        let decision = match self
+            .route_open(ctx.f, ctx.target, st, excluded, None, true)
+            .await
+        {
             Ok(decision) => decision,
             Err(error) => {
                 tracing::debug!(event = "hedge_attempt_not_routed", ?error);

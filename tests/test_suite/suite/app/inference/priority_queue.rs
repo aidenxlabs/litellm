@@ -3,7 +3,7 @@
 //! User-Agent rule works without any request log.
 
 use std::num::NonZeroU64;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use litellm_app::error::AppError;
 use litellm_domain::admission::models::ModelGroupKind;
@@ -16,7 +16,7 @@ use litellm_test_suite::tenant::GroupPolicy;
 use litellm_test_suite::wait;
 use serde_json::json;
 
-use super::rig::{Rig, STUB, closed_base};
+use super::rig::{OPENAI_STUB, Rig, STUB, closed_base};
 use super::success::PRICED_MODEL;
 use crate::app::admission::e2e::Setup;
 use crate::support::bounded;
@@ -115,6 +115,60 @@ async fn both_class_admission_and_priority_queue_apply_in_that_order() {
         assert_eq!(admitted_while_waiting, admitted_before + 1);
         let response = response.expect("served once the deployment recovered");
         assert!(response.headers.prioritized);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Brings what the router saw of the deployments to their health at once, until dropped.
+async fn keep_health_current<T>(rig: &Rig) -> T {
+    loop {
+        rig.health.flush().await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A call waits in the queue for a deployment it has not tried. One that failed it and cools down is
+/// not waited for: the fallback answers.
+#[tokio::test]
+async fn a_retry_does_not_queue_for_the_deployment_that_failed_the_call() {
+    bounded(async {
+        let mut rig = Rig::open_queued("inf_queue_retry", Setup::default(), limits()).await;
+        let backup = rig
+            .group("backup", ModelGroupKind::Exact, GroupPolicy::default())
+            .await;
+        rig.deployment(backup, OPENAI_STUB, closed_base(), PRICED_MODEL)
+            .await;
+        let mut alone = cooling_for(8_000);
+        alone.routing.retry.base_ms = 200;
+        alone.routing.retry.max_ms = 200;
+        alone.routing.fallbacks.generic = vec![backup];
+        let group = rig.group("alone", ModelGroupKind::Exact, alone).await;
+        rig.deployment(group, STUB, closed_base(), PRICED_MODEL)
+            .await;
+        rig.publish().await;
+        *rig.stub.fail.lock().unwrap() = Some(litellm_ports::provider::UpstreamError {
+            class: UpstreamErrorClass::RateLimited,
+            status: Some(429),
+            provider_code: None,
+            retry_after: None,
+            sent: true,
+        });
+
+        let started = Instant::now();
+        let body = json!({"model": "alone", "messages": [{"role": "user", "content": "hi"}]});
+        let served = tokio::select! {
+            served = rig.call(body, &[]) => served,
+            served = keep_health_current(&rig) => served,
+        };
+        let served = served.expect("the fallback answers");
+        assert_eq!(served.headers.model_group, "backup");
+        assert!(!served.headers.prioritized);
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "the call waited {:?} for a deployment that cools down",
+            started.elapsed()
+        );
         rig.close().await;
     })
     .await;

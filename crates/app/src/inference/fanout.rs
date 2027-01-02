@@ -1089,7 +1089,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         let mut state = DriveState::routing_only(target.group);
         let mut excluded = BTreeSet::new();
         let decision = match self
-            .route_open(&f, &target, &mut state, &mut excluded, None)
+            .route_open(&f, &target, &mut state, &mut excluded, None, true)
             .await
         {
             Ok(decision) => decision,

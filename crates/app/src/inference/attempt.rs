@@ -497,7 +497,8 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
 
     /// The deployment of the next attempt: one that has not failed the call yet, and when none of
     /// those is left, any of them again, so the retries of the policy are made whatever the number
-    /// of deployments.
+    /// of deployments. One that failed the call and is out for a while is not waited for: the
+    /// fallback answers sooner.
     async fn route_next(
         &self,
         f: &Frozen<E>,
@@ -506,17 +507,21 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         excluded: &mut BTreeSet<DeploymentId>,
         affinity: Option<DeploymentId>,
     ) -> Result<RouteDecision, RouterError> {
-        match self.route_open(f, target, st, excluded, affinity).await {
+        match self
+            .route_open(f, target, st, excluded, affinity, true)
+            .await
+        {
             Err(error) if may_lack_the_excluded(&error) && !excluded.is_subset(&st.unfit) => {
                 excluded.clone_from(&st.unfit);
-                self.route_open(f, target, st, excluded, None).await
+                self.route_open(f, target, st, excluded, None, false).await
             }
             routed => routed,
         }
     }
 
     /// The next deployment of `target` that can serve the call as it is; one that needs a bridge
-    /// is left out and remembered.
+    /// is left out and remembered. With `queued`, a call the group has no capacity for waits its
+    /// turn in the group's priority queue, if it has one.
     pub(super) async fn route_open(
         &self,
         f: &Frozen<E>,
@@ -524,20 +529,27 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         st: &mut DriveState,
         excluded: &mut BTreeSet<DeploymentId>,
         affinity: Option<DeploymentId>,
+        queued: bool,
     ) -> Result<RouteDecision, RouterError> {
         let mut affinity = affinity;
         loop {
             let decision = {
                 let request = self.route_request(f, target, excluded);
-                self.svc
-                    .router
-                    .route_queued(
-                        &request,
-                        affinity.take(),
-                        f.controls.priority.as_deref(),
-                        f.controls.drop_params == Some(true),
-                    )
-                    .await?
+                let router = &self.svc.router;
+                if queued {
+                    router
+                        .route_queued(
+                            &request,
+                            affinity.take(),
+                            f.controls.priority.as_deref(),
+                            f.controls.drop_params == Some(true),
+                        )
+                        .await?
+                } else {
+                    router
+                        .route_with_affinity(&request, affinity.take())
+                        .await?
+                }
             };
             if decision.prioritized {
                 f.prioritized
