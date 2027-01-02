@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO settings (namespace, value) VALUES ('routing-defaults', $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "87ee3572f0559b741734ee4813d5d6be1c6770b3e8dcb7494ee046ee74e6e316"
+}

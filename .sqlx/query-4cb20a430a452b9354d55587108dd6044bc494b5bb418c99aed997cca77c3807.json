@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE api_keys ADD CONSTRAINT api_keys_not_this_name CHECK (name <> 'ci-never')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "4cb20a430a452b9354d55587108dd6044bc494b5bb418c99aed997cca77c3807"
+}

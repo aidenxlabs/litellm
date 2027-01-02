@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM export_runs r\n                 JOIN integrations i ON i.id = r.integration_id\n                WHERE i.name = 'export' AND r.status = 'failed') AS \"ran!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ran!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "42d8d60c42334183a8b1cf04fee6fc72b2bee13a4c3cb002887edf965b79b5f9"
+}

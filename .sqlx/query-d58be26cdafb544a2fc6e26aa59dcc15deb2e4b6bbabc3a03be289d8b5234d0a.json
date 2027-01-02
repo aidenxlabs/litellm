@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO alert_detector_settings (detector, org_id, settings) VALUES ($1, NULL, $2)\n         ON CONFLICT (detector, org_id) DO UPDATE SET settings = EXCLUDED.settings",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d58be26cdafb544a2fc6e26aa59dcc15deb2e4b6bbabc3a03be289d8b5234d0a"
+}

@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.model_group_id, m.mcp_server_id, m.agent_id, m.claude_code_plugin_id,\n                    ag.owner_org\n               FROM access_group_members m JOIN access_groups ag ON ag.id = m.access_group_id\n              WHERE m.access_group_id = $1 ORDER BY m.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "model_group_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "access_group_members",
+            "name": "model_group_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "mcp_server_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "access_group_members",
+            "name": "mcp_server_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "agent_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "access_group_members",
+            "name": "agent_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "claude_code_plugin_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "access_group_members",
+            "name": "claude_code_plugin_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "owner_org",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "access_groups",
+            "name": "owner_org"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "28f8bdfa4a542ac668a9160f16d081c8a5e08bb372fa1bc98c94e1909c25fe94"
+}

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM event_outbox WHERE kind = 'budget_alert'\n           RETURNING metadata->>'threshold' AS \"threshold!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "threshold!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "cad874e3593799b4b8af3968409b23a67122ccd2887f53a3fa61872b840c9226"
+}

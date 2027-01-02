@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM settings WHERE namespace = 'routing-defaults'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "9483312dc4ee28f2544c971364ba39c49e5c62ad4ed1e5731221e1e3a5b4539f"
+}

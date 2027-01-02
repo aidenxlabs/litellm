@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO grants (id, access_group_id, org_id, created_by_user_id)\n         SELECT gen_random_uuid(), $1, $2, id FROM users WHERE email = 'root@example.test'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a13cab155efe7a1b9ef1a54bba4cd5da1f0a1b3e393469496628975a319d4be"
+}

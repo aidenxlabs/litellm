@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE event_payloads SET sealed = sealed || '\\x00'::bytea WHERE payload_ref = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5f77d3244a7f4ca1e8577564988d4f1f3994999328902cff69b0b0cad2d6c0ef"
+}

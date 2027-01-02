@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT floor(extract(epoch FROM now() - b.started_at) / 86400)::bigint AS \"age!\"\n             FROM request_log_bodies b\n             JOIN request_logs r ON r.started_at = b.started_at AND r.request_id = b.request_id\n            WHERE b.team_id = $1 AND r.body_stored ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "age!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e965de78ddda1edef1fef85310c2c4c73bdee0febab5243520d3aed5569cda88"
+}

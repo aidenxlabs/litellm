@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO projects (id, org_id, team_id, name, allowed_harnesses) VALUES ($1, $2, $3, 'sessions', $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7afffb3aac54cf1361a4b9f0cea0f0944f14de9036d8c5a8d3d121fb77dcdd72"
+}

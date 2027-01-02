@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT seq, payload_ref AS \"payload_ref!\" FROM event_log\n                    WHERE seq = ANY($1) AND payload_ref IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "event_log",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "payload_ref!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "event_log",
+            "name": "payload_ref"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "d8d62099432d951470f1ab91d786b51b3e486e61128a47c1e5e58a73d64517a4"
+}

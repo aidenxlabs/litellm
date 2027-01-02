@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE model_groups SET aliases = '{other-name}' WHERE name = 'default'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "4bb559fba2e0ef6f7cfffb222e44ad8fc7e7119bf8e919afb09813b5054cc71d"
+}

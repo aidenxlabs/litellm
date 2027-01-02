@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT details->>'visibility' FROM audit_log\n              WHERE target_id = $1 AND action = 'agent.set_visibility' ORDER BY at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "?column?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7d5243b810dd0b8b6c563e9129ba3ad3abe1b34fe1fa20dfd3491032e38b26d0"
+}

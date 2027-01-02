@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO mcp_servers (id, name, transport, url, auth, credential_id)\n                     VALUES ($1, 'uses_it', 'http', 'https://mcp.example.test', '{}'::jsonb, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cc648b2c44f4756622ab3dfa120eb93667a1ebc878d405a19ac15ca928e2e9a0"
+}

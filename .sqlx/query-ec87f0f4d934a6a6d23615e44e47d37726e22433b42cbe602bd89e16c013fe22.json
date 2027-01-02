@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO plugin_consents (org_id, target_kind, target_id, data_categories,\n                                              consented_by)\n                 VALUES ($1, $2, $3, $4, 'tests')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ec87f0f4d934a6a6d23615e44e47d37726e22433b42cbe602bd89e16c013fe22"
+}

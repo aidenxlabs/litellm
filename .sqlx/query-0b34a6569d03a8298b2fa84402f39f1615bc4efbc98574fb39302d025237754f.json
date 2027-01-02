@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO grants (id, mcp_server_id, org_id, created_by_user_id)\n         SELECT $1, $2, $3, id FROM users WHERE email = 'root@example.test'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0b34a6569d03a8298b2fa84402f39f1615bc4efbc98574fb39302d025237754f"
+}

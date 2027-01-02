@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE job_runs SET last_started_at = now() - interval '1 day'\n          WHERE job_name = 'finops_export'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "a512bcffbc829b4ab9eb088b7e3b73cd05c1fd92c59fe9193562a7701fca61b9"
+}

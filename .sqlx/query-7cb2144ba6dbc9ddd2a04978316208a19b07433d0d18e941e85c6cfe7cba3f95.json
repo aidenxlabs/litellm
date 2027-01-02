@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO integrations (id, scope, kind, name, credential_id, created_by)\n                     VALUES ($1, 'global', 'webhook', 'uses-it', $2, 'suite')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7cb2144ba6dbc9ddd2a04978316208a19b07433d0d18e941e85c6cfe7cba3f95"
+}

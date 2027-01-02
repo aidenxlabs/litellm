@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE integration_cursors SET state = $2, last_error = $3, consecutive_failures = 1\n          WHERE integration_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "30d6bf23ab89f0c5857d4e7c4d6ed66c05c461c6d9bf897b0554ba2bde675e67"
+}

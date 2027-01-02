@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO guardrail_configs (id, name, driver, modes, credential_id)\n                     VALUES ($1, 'uses-it', 'presidio', '{pre_call}', $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fe8c18f5f9fd647895e14e46a4ad0fe7c7bf71c8d81b89bc641ebfbdce79491c"
+}

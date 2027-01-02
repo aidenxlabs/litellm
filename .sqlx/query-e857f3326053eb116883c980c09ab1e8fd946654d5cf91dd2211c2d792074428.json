@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT k.allowed_models, k.allowed_harnesses,\n                      COALESCE(p.allowed_harnesses, '{}') AS \"project_harnesses!\",\n                      (k.kind = 'sandbox_session') AS \"session_key!\"\n                 FROM api_keys k\n                 LEFT JOIN projects p ON p.id = k.project_id\n                WHERE k.id = $1 AND k.deleted_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "allowed_models",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "allowed_models"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "allowed_harnesses",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "api_keys",
+            "name": "allowed_harnesses"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "project_harnesses!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "session_key!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "e857f3326053eb116883c980c09ab1e8fd946654d5cf91dd2211c2d792074428"
+}

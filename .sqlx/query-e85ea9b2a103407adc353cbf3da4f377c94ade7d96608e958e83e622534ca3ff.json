@@ -1,0 +1,118 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH t AS (SELECT timestamptz 'epoch' + $1::bigint * interval '1 microsecond' AS at),\n                    due AS (\n                      SELECT c.integration_id FROM integration_cursors c\n                        JOIN integrations i ON i.id = c.integration_id\n                       CROSS JOIN t\n                       WHERE c.state = 'active' AND i.status = 'active'\n                         AND i.kind <> ALL($5)\n                         AND (c.lease_until IS NULL OR c.lease_until < t.at)\n                         AND c.next_attempt_at <= t.at\n                       ORDER BY c.next_attempt_at\n                         FOR UPDATE OF c SKIP LOCKED\n                       LIMIT $2)\n               UPDATE integration_cursors u\n                  SET lease_owner = $3, lease_epoch = u.lease_epoch + 1,\n                      lease_until = t.at + $4::bigint * interval '1 microsecond'\n                 FROM due, t\n                WHERE u.integration_id = due.integration_id\n               RETURNING u.integration_id, u.cursor_seq, u.lease_epoch, u.consecutive_failures,\n                         u.breaker_state, u.breaker_window_total, u.breaker_window_failed,\n                         (extract(epoch FROM u.breaker_window_start) * 1000000)::bigint AS window_micros,\n                         (extract(epoch FROM u.next_attempt_at) * 1000000)::bigint AS \"next_micros!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "integration_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "integration_cursors",
+            "name": "integration_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "cursor_seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "integration_cursors",
+            "name": "cursor_seq"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "lease_epoch",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "integration_cursors",
+            "name": "lease_epoch"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "consecutive_failures",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "integration_cursors",
+            "name": "consecutive_failures"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "breaker_state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "integration_cursors",
+            "name": "breaker_state"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "breaker_window_total",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "integration_cursors",
+            "name": "breaker_window_total"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "breaker_window_failed",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "integration_cursors",
+            "name": "breaker_window_failed"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "window_micros",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "next_micros!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Uuid",
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "e85ea9b2a103407adc353cbf3da4f377c94ade7d96608e958e83e622534ca3ff"
+}
