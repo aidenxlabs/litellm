@@ -822,9 +822,8 @@ where
     }
 
     /// Changes a team (`teams:write` in its organization). Tags must be well formed, and every
-    /// alias must name a model group the team's organization can see. A patch that sets only the
-    /// member key lifetime cap needs `keys:write` at the team instead, so a team admin governs it
-    /// (ruling 262).
+    /// alias must name a model group the team can use. A patch that sets only the member key
+    /// lifetime cap needs `keys:write` at the team instead, so a team admin governs it (ruling 262).
     pub async fn update_team(
         &self,
         actor: &Actor,
@@ -863,7 +862,7 @@ where
             .await?;
         if let Some(aliases) = &patch.model_aliases {
             let org = target.org.ok_or(TenancyError::Forbidden)?;
-            self.validate_aliases(org, aliases).await?;
+            self.validate_aliases(org, id, aliases).await?;
         }
         if patch
             .allowed_agents
@@ -912,14 +911,16 @@ where
             .await
     }
 
-    /// Every alias target must be a model group the organization can see (a bad alias would
-    /// make the whole configuration snapshot fail to load, P3 E-T9-1 6).
+    /// Every alias target must be a model group of the organization, or one granted to it, to the
+    /// team or to a project of the team (a name that is none would make the whole configuration
+    /// snapshot fail to load, P3 E-T9-1 6; a call through one not granted ends in 404).
     pub async fn validate_aliases(
         &self,
         org: OrgId,
+        team: TeamId,
         aliases: &std::collections::BTreeMap<String, String>,
     ) -> Result<(), TenancyError> {
-        let visible = self.admin.visible_model_group_names(org).await?;
+        let visible = self.admin.visible_model_group_names(org, team).await?;
         for (alias, target) in aliases {
             if alias.trim().is_empty() || !visible.contains(target) {
                 return Err(TenancyError::Validation(format!(

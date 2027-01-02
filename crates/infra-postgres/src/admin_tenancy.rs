@@ -51,6 +51,8 @@ pub(crate) fn version_of(v: i64) -> Result<u64, TenancyError> {
 pub(crate) fn check_violation(e: sqlx::Error) -> TenancyError {
     match e.as_database_error().and_then(|d| d.code()).as_deref() {
         Some("23514") => TenancyError::Validation("a value violates a constraint".to_owned()),
+        // Not the word "version": a conflict that has it is answered as a stale `If-Match`.
+        Some("23505") => TenancyError::Conflict("the name is already taken".to_owned()),
         _ => persistence(e),
     }
 }
@@ -456,13 +458,39 @@ impl TenancyAdminRepo for PgTenancyAdminRepo {
     async fn visible_model_group_names(
         &self,
         org: OrgId,
+        team: TeamId,
     ) -> Result<BTreeSet<String>, TenancyError> {
+        let org_raw = to_uuid(org.ulid());
+        let mut conn = self.pool.acquire().await.map_err(persistence)?;
+        let projects: BTreeSet<ProjectId> = sqlx::query_scalar!(
+            "SELECT id FROM projects WHERE team_id = $1 AND deleted_at IS NULL",
+            to_uuid(team.ulid())
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(persistence)?
+        .into_iter()
+        .map(|p| ProjectId::new(from_uuid(p)))
+        .collect();
+        let granted: Vec<Uuid> = fetch_grants(&mut conn, &[org_raw])
+            .await
+            .map_err(persistence)?
+            .into_values()
+            .flatten()
+            .filter(|grant| match grant.grantee {
+                Grantee::Org(o) => o == org,
+                Grantee::Team(t) => t == team,
+                Grantee::Project(p) => projects.contains(&p),
+            })
+            .map(|grant| to_uuid(grant.model_group_id.ulid()))
+            .collect();
         let names = sqlx::query_scalar!(
             r#"SELECT name AS "name!" FROM model_groups
-                WHERE deleted_at IS NULL AND (owner_org IS NULL OR owner_org = $1)"#,
-            to_uuid(org.ulid())
+                WHERE deleted_at IS NULL AND (owner_org = $1 OR id = ANY($2))"#,
+            org_raw,
+            &granted
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(persistence)?;
         Ok(names.into_iter().collect())

@@ -658,11 +658,12 @@ pub trait TenancyAdminRepo: Send + Sync {
         role: Role,
     ) -> impl Future<Output = Result<u64, TenancyError>> + Send;
 
-    /// The model groups an organization may name in a team alias: global ones and its own
-    /// private ones, by name.
+    /// The model groups an alias of `team` may name, by name: the organization's own ones, and
+    /// the others that are granted to the organization, to the team or to a project of the team.
     fn visible_model_group_names(
         &self,
         org: OrgId,
+        team: TeamId,
     ) -> impl Future<Output = Result<BTreeSet<String>, TenancyError>> + Send;
 
     /// The live teams (`deleted = false`) or the soft-deleted ones (`deleted = true`) the scope

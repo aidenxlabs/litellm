@@ -4,22 +4,32 @@
 use std::collections::BTreeMap;
 
 use litellm_app::UlidGen;
+use litellm_app::admin::failure::AdminFailure;
+use litellm_app::admin::grants::GrantAdmin;
+use litellm_app::admin::limits::LimitTemplateAdmin;
+use litellm_app::admin::scope::failure;
 use litellm_app::admin::tenancy::{Tenancy, TenancyAdmin};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
-use litellm_domain::ids::{OrgId, ProjectId, TeamId, UserId};
+use litellm_domain::ids::{ModelGroupId, OrgId, ProjectId, TeamId, UserId};
+use litellm_domain::limits::LimitPolicy;
+use litellm_infra_postgres::admin_grants::PgGrantAdminRepo;
+use litellm_infra_postgres::admin_limits::PgLimitTemplateRepo;
 use litellm_infra_postgres::admin_tenancy::PgTenancyAdminRepo;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::tenancy::PgTenancyRepo;
+use litellm_ports::config::Grantee;
 use litellm_ports::tenancy::{
-    Actor, NewMembership, NewOrg, NewProject, NewTeam, NewUser, OrgPatch, ProjectPatch, TeamPatch,
-    TenancyError,
+    Actor, MemberSet, NewGrant, NewMembership, NewOrg, NewProject, NewTeam, NewUser, OrgPatch,
+    ProjectPatch, TeamPatch, TenancyError,
 };
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_util::secret::SecretValue;
 use sqlx::PgPool;
 use std::time::Duration;
 use ulid::Ulid;
+
+use super::rig::{Grants, Templates};
 
 type Admin = TenancyAdmin<PgTenancyRepo, PgTenancyAdminRepo, UlidGen>;
 
@@ -28,6 +38,8 @@ struct Rig {
     pool: PgPool,
     admin: Admin,
     tenancy: Tenancy<PgTenancyRepo, UlidGen>,
+    grants: Grants,
+    templates: Templates,
     root: Actor,
     org_a: OrgId,
     org_b: OrgId,
@@ -125,11 +137,15 @@ async fn rig(case: &str) -> Rig {
         .await
         .unwrap();
     let admin = TenancyAdmin::new(make(), PgTenancyAdminRepo::new(&pools));
+    let grants = GrantAdmin::new(make(), PgGrantAdminRepo::new(&pools));
+    let templates = LimitTemplateAdmin::new(make(), PgLimitTemplateRepo::new(&pools));
     Rig {
         _db: db,
         pool,
         admin,
         tenancy,
+        grants,
+        templates,
         root,
         org_a,
         org_b,
@@ -361,6 +377,186 @@ async fn team_alias_to_unknown_or_foreign_group_is_validation_error() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+async fn another_team(rig: &Rig, org: OrgId, name: &str) -> TeamId {
+    rig.tenancy
+        .create_team(
+            &rig.root,
+            NewTeam {
+                org,
+                name: name.into(),
+                limit_policy: None,
+                allowed_models: None,
+            },
+        )
+        .await
+        .unwrap()
+}
+
+async fn model_group(rig: &Rig, owner: Option<OrgId>, name: &str) -> ModelGroupId {
+    let id = ModelGroupId::new(Ulid::new());
+    sqlx::query!(
+        "INSERT INTO model_groups (id, owner_org, name) VALUES ($1, $2, $3)",
+        to_uuid(id.ulid()),
+        owner.map(|o| to_uuid(o.ulid())),
+        name
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    id
+}
+
+async fn grant(rig: &Rig, model_group: ModelGroupId, grantee: Grantee) {
+    rig.grants
+        .create_grant(
+            &rig.root,
+            NewGrant {
+                model_group,
+                grantee,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+/// An access group of `owner` that holds `model`, granted to organization `org`.
+async fn grant_through_group(rig: &Rig, owner: Option<OrgId>, model: ModelGroupId, org: OrgId) {
+    let group = rig
+        .grants
+        .create_access_group(&rig.root, owner, Ulid::new().to_string(), None, None)
+        .await
+        .unwrap();
+    let members = MemberSet {
+        model_groups: Some(vec![model]),
+        ..MemberSet::default()
+    };
+    rig.grants
+        .set_members(&rig.root, group, 1, members)
+        .await
+        .unwrap();
+    sqlx::query!(
+        "INSERT INTO grants (id, access_group_id, org_id, created_by_user_id)
+         SELECT gen_random_uuid(), $1, $2, id FROM users WHERE email = 'root@example.test'",
+        to_uuid(group.ulid()),
+        to_uuid(org.ulid())
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+}
+
+/// Saves the alias `fast` of team A for the model group `name`; whether it was taken.
+async fn alias_is_saved(rig: &Rig, name: &str) -> bool {
+    let patch = TeamPatch {
+        model_aliases: Some(BTreeMap::from([("fast".to_owned(), name.to_owned())])),
+        ..TeamPatch::default()
+    };
+    let version = team_version(rig, rig.team_a).await;
+    match rig
+        .admin
+        .update_team(&rig.root, rig.team_a, version, patch)
+        .await
+    {
+        Ok(_) => true,
+        Err(TenancyError::Validation(why)) => {
+            assert!(why.starts_with("model_aliases.fast: names no model group"));
+            false
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_team_alias_names_a_global_model_only_when_it_was_granted() {
+    let rig = rig("tenancy_admin_alias_granted").await;
+    let global = model_group(&rig, None, "gpt").await;
+    assert!(!alias_is_saved(&rig, "gpt").await, "granted to nobody");
+    let sibling = another_team(&rig, rig.org_a, "team-c").await;
+    grant(&rig, global, Grantee::Team(sibling)).await;
+    grant(&rig, global, Grantee::Org(rig.org_b)).await;
+    assert!(!alias_is_saved(&rig, "gpt").await, "granted to others only");
+    grant(&rig, global, Grantee::Org(rig.org_a)).await;
+    assert!(alias_is_saved(&rig, "gpt").await);
+
+    let team = model_group(&rig, None, "for-the-team").await;
+    grant(&rig, team, Grantee::Team(rig.team_a)).await;
+    assert!(alias_is_saved(&rig, "for-the-team").await);
+    let project = model_group(&rig, None, "for-the-project").await;
+    grant(&rig, project, Grantee::Project(rig.project_a)).await;
+    assert!(alias_is_saved(&rig, "for-the-project").await);
+
+    model_group(&rig, Some(rig.org_a), "own").await;
+    assert!(alias_is_saved(&rig, "own").await, "needs no grant");
+    model_group(&rig, Some(rig.org_b), "foreign").await;
+    assert!(!alias_is_saved(&rig, "foreign").await);
+}
+
+#[tokio::test]
+async fn a_team_alias_names_a_model_that_an_access_group_gives() {
+    let rig = rig("tenancy_admin_alias_group").await;
+    let given = model_group(&rig, None, "given").await;
+    grant_through_group(&rig, None, given, rig.org_a).await;
+    assert!(alias_is_saved(&rig, "given").await);
+    // An organization's own access group gives no global model: that is the platform's to grant.
+    let held = model_group(&rig, None, "held").await;
+    grant_through_group(&rig, Some(rig.org_a), held, rig.org_a).await;
+    assert!(!alias_is_saved(&rig, "held").await);
+}
+
+/// The refusal of a name another row has: a conflict, and not one of versions.
+fn taken(answer: Result<u64, TenancyError>) {
+    match answer {
+        Err(refused @ TenancyError::Conflict(_)) => {
+            assert!(!refused.to_string().contains("version"), "{refused}");
+            assert_eq!(failure(refused), AdminFailure::Conflict);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_rename_to_a_name_that_is_taken_is_a_conflict() {
+    let rig = rig("tenancy_admin_taken_name").await;
+    let patch = OrgPatch {
+        name: Some("org-a".into()),
+        ..OrgPatch::default()
+    };
+    taken(rig.admin.update_org(&rig.root, rig.org_b, 1, patch).await);
+    let team = another_team(&rig, rig.org_a, "team-c").await;
+    taken(
+        rig.admin
+            .update_team(&rig.root, team, 1, renamed("team-a"))
+            .await,
+    );
+    let mut groups = Vec::new();
+    let mut templates = Vec::new();
+    for name in ["first", "second"] {
+        groups.push(
+            rig.grants
+                .create_access_group(&rig.root, None, name.into(), None, None)
+                .await
+                .unwrap(),
+        );
+        templates.push(
+            rig.templates
+                .create_template(&rig.root, None, name.into(), LimitPolicy::default(), None)
+                .await
+                .unwrap(),
+        );
+    }
+    taken(
+        rig.grants
+            .update_access_group(&rig.root, groups[1], 1, Some("first".into()), None)
+            .await,
+    );
+    taken(
+        rig.templates
+            .update_template(&rig.root, templates[1], 1, Some("first".into()), None)
+            .await,
+    );
 }
 
 #[tokio::test]

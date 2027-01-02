@@ -583,7 +583,7 @@ fn grantee(
 /// organization's group that organization's own ones. A global model group an organization put into
 /// its own group is given by the platform's grant alone, so it ends with that grant. A model group
 /// that reaches a grantee twice is there once.
-async fn fetch_grants(
+pub(crate) async fn fetch_grants(
     conn: &mut PgConnection,
     org_ids: &[Uuid],
 ) -> Result<BTreeMap<OrgId, Vec<GrantRow>>, SnapshotError> {
