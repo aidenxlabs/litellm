@@ -81,6 +81,16 @@ fn a_stream_body_over_the_bound_is_counted_through_the_queue_sink() {
 }
 
 #[test]
+fn bodies_without_room_are_counted_through_the_queue_sink() {
+    let metrics = Arc::new(CountingMetrics::default());
+    let (sink, _rx) =
+        RequestLogQueue::channel(2, metrics.clone(), Arc::new(RollupAccumulator::new()));
+    sink.bodies_dropped();
+    assert_eq!(metrics.bodies_dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(metrics.over_bound.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn a_record_offered_after_the_writer_is_gone_is_counted_as_a_shutdown_drop() {
     let metrics = Arc::new(CountingMetrics::default());
     let rollups = Arc::new(RollupAccumulator::new());
@@ -103,6 +113,7 @@ fn the_service_metrics_receive_the_counters_the_log_reports() {
     metrics.written(5);
     metrics.queue_depth(7);
     metrics.stream_body_over_bound();
+    metrics.bodies_dropped();
     assert_eq!(registry.request_log_dropped_total(), 5);
     let text = registry.render();
     assert!(
@@ -111,6 +122,10 @@ fn the_service_metrics_receive_the_counters_the_log_reports() {
     );
     assert!(
         text.contains("litellm_request_log_stream_body_over_bound_total 1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("litellm_request_log_bodies_dropped_total 1"),
         "{text}"
     );
 }

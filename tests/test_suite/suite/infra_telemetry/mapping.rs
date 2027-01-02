@@ -1246,6 +1246,7 @@ async fn driven_design_registry_names() -> BTreeSet<String> {
     registry.failure(LoopName::ALL[0]);
     registry.request_log_dropped("queue_full", 1);
     registry.request_log_stream_body_over_bound();
+    registry.request_log_bodies_dropped();
     registry.smart_route("complexity", "rule");
     exposed_names(&registry.scrape().await)
         .into_iter()

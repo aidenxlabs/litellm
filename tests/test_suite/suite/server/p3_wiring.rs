@@ -1185,6 +1185,75 @@ async fn sigterm_drains_a_call_in_flight_and_settles_it() {
     );
 }
 
+/// Redacting a body of a megabyte takes a second or more, and goes on after the call was answered
+/// and drained: the instance does not stop before the record of that call is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_writes_the_record_whose_body_is_still_being_redacted() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let mut live = Live::open(
+        "server_p3_sigterm_log",
+        Setup {
+            tune: |config| {
+                set(config, "request_log.policy_refresh", text("1s"));
+            },
+            ..Setup::default()
+        },
+    )
+    .await;
+    sqlx::query!(
+        "INSERT INTO settings (namespace, value) VALUES ('request-logging', $1)",
+        serde_json::json!({"body_mode": "all", "max_body_bytes": 1024 * 1024})
+    )
+    .execute(live.pool())
+    .await
+    .unwrap();
+    let asked = |content: String| {
+        let body = serde_json::json!({
+            "model": "chat-main",
+            "messages": [{"role": "user", "content": content}],
+            "max_tokens": 16,
+        });
+        post_request(CHAT, Some(&live.key), &[], &body.to_string())
+    };
+    let small = asked("hi".to_owned());
+    let (port, pool) = (live.server.port(), live.pool().clone());
+    litellm_test_suite::wait::until(
+        "the gateway to keep bodies",
+        Duration::from_secs(30),
+        || async {
+            let reply = send(port, &small).await;
+            assert_eq!(reply.status, 200, "{}", reply.body);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM request_log_bodies"#)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                > 0
+        },
+    )
+    .await;
+    let long = asked("the quick brown fox jumps over it ".repeat(30_000));
+    let reply = send(port, &long).await;
+    live.server.sigterm().unwrap();
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let status = live
+        .server
+        .wait_exit(Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(status.code(), Some(0), "{}", live.server.output_text());
+    let request = reply.header("x-request-id").unwrap().to_owned();
+    let written = sqlx::query!(
+        r#"SELECT (SELECT count(*) FROM request_logs WHERE request_id = $1) AS "records!",
+                  (SELECT count(*) FROM request_log_bodies WHERE request_id = $1) AS "bodies!""#,
+        request
+    )
+    .fetch_one(live.pool())
+    .await
+    .unwrap();
+    assert_eq!((written.records, written.bodies), (1, 1), "{request}");
+}
+
 /// A non-streaming call is not cancelled when its client leaves, so one that is still waiting for
 /// the upstream when the grace period ends cannot be settled by this instance: it is reported and
 /// left to the lease recovery of the ledger, and shutdown still completes.

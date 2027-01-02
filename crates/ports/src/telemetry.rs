@@ -469,6 +469,10 @@ pub trait ServiceMetrics: Send + Sync {
     /// (`litellm_request_log_stream_body_over_bound_total`).
     fn request_log_stream_body_over_bound(&self) {}
 
+    /// A request whose bodies were not kept because too many others waited for their redaction
+    /// (`litellm_request_log_bodies_dropped_total`).
+    fn request_log_bodies_dropped(&self) {}
+
     /// A booked subcall finished (`litellm_subcall_total{origin,outcome}`); both labels come from
     /// closed sets, never from tenant text.
     fn subcall(&self, _origin: UsageOrigin, _outcome: SubCallOutcome) {}

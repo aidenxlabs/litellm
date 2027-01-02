@@ -1088,6 +1088,56 @@ async fn a_record_with_bodies_is_made_off_the_async_threads() {
     }
 }
 
+/// Keeps the records and counts the bodies that found no room.
+#[derive(Default)]
+struct Burst {
+    records: Recorder,
+    dropped: std::sync::atomic::AtomicU64,
+}
+
+impl RequestLogSink for Burst {
+    fn try_record(&self, record: RequestLogRecord, body: Option<BodyPayload>) {
+        self.records.try_record(record, body);
+    }
+
+    fn bodies_dropped(&self) {
+        self.dropped
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Bodies that wait for their redaction are held in memory, 64 MiB of them at most. A record past
+/// that is made without its body: it is never lost, never waits, and is counted. What settles the
+/// log waits for every one of them.
+#[tokio::test]
+async fn a_burst_of_long_bodies_keeps_every_record_and_holds_a_bounded_number_of_bodies() {
+    const BURST: usize = 70;
+    let sink = Arc::new(Burst::default());
+    let mut policy = keeping(litellm_domain::admin::settings::BodyMode::All);
+    policy.max_body_bytes = 1024;
+    let hook = hook_with_policy(sink.clone(), policy);
+    let body = bytes::Bytes::from(words(1024 * 1024));
+    for _ in 0..BURST {
+        let ctx = begin(&hook);
+        ctx.set_principal(&principal());
+        ctx.set_early_request(body.clone());
+        ctx.set_guardrails_free();
+        ctx.end_response(end(200, Some(id()), false));
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(60), hook.settled())
+        .await
+        .expect("the log settles");
+    let records = sink.records.0.lock().expect("records");
+    assert_eq!(records.len(), BURST);
+    for (record, payload) in records.iter() {
+        assert_eq!(record.body_stored, payload.is_some());
+        assert_eq!(record.outcome, Outcome::Success);
+    }
+    let kept = records.iter().filter(|(_, body)| body.is_some()).count();
+    assert_eq!(kept, 64, "one MiB each");
+    assert_eq!(sink.dropped.load(std::sync::atomic::Ordering::SeqCst), 6);
+}
+
 #[test]
 fn a_refusal_before_the_plugin_stage_keeps_its_body_by_the_policy_of_the_team() {
     use litellm_domain::admin::settings::BodyMode;

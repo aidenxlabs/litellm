@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT count(*) FROM request_logs WHERE request_id = $1) AS \"records!\",\n                  (SELECT count(*) FROM request_log_bodies WHERE request_id = $1) AS \"bodies!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "records!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "bodies!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "f18e813a46bf5b3cb0ebcb413adedfd958e0429309b4d0d58c31646197ead526"
+}

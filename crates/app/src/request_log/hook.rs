@@ -29,6 +29,7 @@ use litellm_ports::clock::Clock;
 use litellm_ports::clock::RandomDraw;
 use litellm_ports::request_log::{BodyPayload, RequestLogPolicySource, RequestLogSink};
 use litellm_util::redaction::{REDACTED, SecretRedactor};
+use tokio::sync::Semaphore;
 
 use crate::auth::Principal;
 
@@ -36,6 +37,10 @@ use crate::auth::Principal;
 /// service account file or the longest user part of a URL the built-in rules look for, so a secret
 /// that runs across the cut is seen whole.
 const REDACTION_MARGIN: usize = 64 * 1024;
+
+/// The KiB of bodies that may be held until they are redacted. Redaction is slower than a burst of
+/// requests: one that ends while there is no room for its bodies is recorded without them.
+const HELD_BODIES_KIB: u32 = 64 * 1024;
 
 /// Facts about a response that only the gateway's own handlers set (a typed response extension,
 /// never read from headers: a passthrough upstream controls its response headers).
@@ -117,7 +122,7 @@ struct Facts {
     request_body: Option<Bytes>,
     response_body: Option<Bytes>,
     upstream_request: Option<Bytes>,
-    /// The request asked for redaction (`litellm.logging.redact = true`): no body of it is kept.
+    /// No body of the request is kept (see [`RequestLogContext::set_redact_bodies`]).
     redact_bodies: bool,
     mcp_server: Option<McpServerId>,
     tool: Option<String>,
@@ -154,7 +159,8 @@ struct PrincipalFacts {
     service_account: Option<litellm_domain::ids::ServiceAccountId>,
 }
 
-/// What every context shares: where records go, the policy, the sampling state and the clocks.
+/// What every context shares: where records go, the policy, the sampling state, the clocks and the
+/// room for bodies that are redacted.
 pub struct RequestLogHook {
     sink: Arc<dyn RequestLogSink>,
     policies: Arc<dyn RequestLogPolicySource>,
@@ -163,6 +169,11 @@ pub struct RequestLogHook {
     draw: Arc<dyn RandomDraw>,
     clock: Arc<dyn Clock>,
     instance_id: uuid::Uuid,
+    /// One permit for each KiB of [`HELD_BODIES_KIB`].
+    room: Arc<Semaphore>,
+    /// One permit for each redaction that may run at a time: half of the processors, so the
+    /// requests being served keep the others.
+    redactions: Arc<Semaphore>,
 }
 
 impl RequestLogHook {
@@ -183,7 +194,19 @@ impl RequestLogHook {
             draw,
             clock,
             instance_id,
+            room: Arc::new(Semaphore::new(HELD_BODIES_KIB as usize)),
+            redactions: Arc::new(Semaphore::new(
+                std::thread::available_parallelism()
+                    .map_or(1, |processors| processors.get().div_ceil(2)),
+            )),
         })
+    }
+
+    /// Waits until every record whose bodies are being redacted has gone to the sink. For the stop
+    /// of the gateway: a request that ends meanwhile may find no room for its bodies.
+    pub async fn settled(&self) {
+        // The semaphore is never closed, so this ends when all of it is free.
+        drop(self.room.acquire_many(HELD_BODIES_KIB).await);
     }
 
     /// Opens the context of a request that arrived now.
@@ -316,17 +339,49 @@ impl RequestLogContext {
     }
 
     /// Makes the record. Redacting a body takes longer than an async thread may be held, so the
-    /// record of a request whose bodies are kept is made on a thread of the blocking pool.
+    /// record of a request whose bodies are kept is made on a thread of the blocking pool, a few at
+    /// a time. What waits for its turn holds its bodies, so without room for more (see
+    /// [`HELD_BODIES_KIB`]) the record is made at once and without them.
     fn make_record(self: &Arc<Self>, end: ResponseEnd) {
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) if self.wants_bodies() => {
-                let ctx = Arc::clone(self);
-                runtime.spawn_blocking(move || ctx.finish(end));
-            }
+        let runtime = match tokio::runtime::Handle::try_current() {
+            Ok(runtime) if self.wants_bodies() => runtime,
             Ok(_) | Err(_) => {
                 self.finish(end);
+                return;
             }
-        }
+        };
+        let Ok(room) = Arc::clone(&self.hook.room).try_acquire_many_owned(self.held_kib()) else {
+            self.hook.sink.bodies_dropped();
+            self.set_redact_bodies();
+            self.finish(end);
+            return;
+        };
+        let ctx = Arc::clone(self);
+        runtime.spawn(async move {
+            // The semaphore is never closed, so a turn always comes.
+            let turn = Arc::clone(&ctx.hook.redactions).acquire_owned().await;
+            tokio::task::spawn_blocking(move || {
+                ctx.finish(end);
+                drop((turn, room));
+            });
+        });
+    }
+
+    /// The KiB of the bodies this request holds: one at least, and never more than there is room for.
+    fn held_kib(&self) -> u32 {
+        let bytes: usize = self.with(|f| {
+            [
+                &f.early_request_body,
+                &f.request_body,
+                &f.response_body,
+                &f.upstream_request,
+            ]
+            .into_iter()
+            .flatten()
+            .map(Bytes::len)
+            .sum()
+        });
+        u32::try_from(bytes / 1024).map_or(HELD_BODIES_KIB, |kib| kib.clamp(1, HELD_BODIES_KIB))
     }
 
     /// The id this request goes by, on its answer and in the ledger.
@@ -533,7 +588,8 @@ impl RequestLogContext {
     }
 
     /// The request asked for redaction (`litellm.logging.redact = true`, A.3.13.8, which only
-    /// tightens): the record keeps no body of it, whatever the retention policy allows.
+    /// tightens), or there is no room to redact its bodies: the record keeps no body of it, whatever
+    /// the retention policy allows.
     pub fn set_redact_bodies(&self) {
         self.with(|f| f.redact_bodies = true);
     }

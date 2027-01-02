@@ -59,6 +59,9 @@ pub trait RequestLogMetrics: Send + Sync {
 
     /// A streamed response body was not kept because it outgrew the policy's bound.
     fn stream_body_over_bound(&self) {}
+
+    /// The bodies of a request were not kept because too many others wait for their redaction.
+    fn bodies_dropped(&self) {}
 }
 
 /// The request path's side of the log: never waits, never fails the request.
@@ -67,6 +70,9 @@ pub trait RequestLogSink: Send + Sync {
 
     /// A streamed response body was not kept because it outgrew the policy's bound.
     fn stream_body_over_bound(&self) {}
+
+    /// The bodies of a request were not kept because too many others wait for their redaction.
+    fn bodies_dropped(&self) {}
 }
 
 /// The effective policy of a team: the platform's, tightened by its organization's and its own.

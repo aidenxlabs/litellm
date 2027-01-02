@@ -66,6 +66,10 @@ impl RequestLogSink for QueueSink {
     fn stream_body_over_bound(&self) {
         self.metrics.stream_body_over_bound();
     }
+
+    fn bodies_dropped(&self) {
+        self.metrics.bodies_dropped();
+    }
 }
 
 pub struct QueueReceiver {
@@ -109,5 +113,9 @@ impl RequestLogMetrics for ServiceLogMetrics {
 
     fn stream_body_over_bound(&self) {
         self.0.request_log_stream_body_over_bound();
+    }
+
+    fn bodies_dropped(&self) {
+        self.0.request_log_bodies_dropped();
     }
 }

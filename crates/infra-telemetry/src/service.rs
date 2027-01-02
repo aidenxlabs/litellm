@@ -212,6 +212,7 @@ pub(crate) struct ServiceFamilies {
     request_log_dropped: CounterVec,
     request_log_written: Counter,
     request_log_stream_body_over_bound: Counter,
+    request_log_bodies_dropped: Counter,
     subcalls: CounterVec,
     policy_resolutions: CounterVec,
     smart_routes: CounterVec,
@@ -362,6 +363,11 @@ impl ServiceFamilies {
                 registry,
                 "litellm_request_log_stream_body_over_bound_total",
                 "Streamed response bodies not kept by the request log because they outgrew the body bound.",
+            )?,
+            request_log_bodies_dropped: plain_counter(
+                registry,
+                "litellm_request_log_bodies_dropped_total",
+                "Requests logged without their bodies because too many others waited for their redaction.",
             )?,
             subcalls: counter(
                 registry,
@@ -624,6 +630,10 @@ impl ServiceMetrics for MetricsRegistry {
 
     fn request_log_stream_body_over_bound(&self) {
         self.service.request_log_stream_body_over_bound.inc();
+    }
+
+    fn request_log_bodies_dropped(&self) {
+        self.service.request_log_bodies_dropped.inc();
     }
 
     fn subcall(&self, origin: UsageOrigin, outcome: SubCallOutcome) {

@@ -112,9 +112,9 @@ impl DetectorSettingsHandle {
 }
 
 /// When a detector looks: once its period has passed since its last look, by the settings stored
-/// at that moment. A look that failed is made again at the next wake. The last look is kept in
-/// memory: a newly elected leader looks at once, and the dedup window keeps that from alerting
-/// twice.
+/// at that moment. A look for hanging requests that failed is made again at the next wake; the other
+/// two log a window they could not read and go on. The last look is kept in memory: a newly elected
+/// leader looks at once, and the dedup window keeps that from alerting twice.
 pub struct DetectorPace {
     repo: Arc<dyn AlertAdminExtraRepo>,
     settings: DetectorSettingsHandle,

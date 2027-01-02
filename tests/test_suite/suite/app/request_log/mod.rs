@@ -20,6 +20,7 @@ pub(super) struct CountingMetrics {
     pub shutdown: AtomicU64,
     pub written: AtomicU64,
     pub over_bound: AtomicU64,
+    pub bodies_dropped: AtomicU64,
     pub depths: Mutex<Vec<usize>>,
 }
 
@@ -43,6 +44,10 @@ impl RequestLogMetrics for CountingMetrics {
 
     fn stream_body_over_bound(&self) {
         self.over_bound.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn bodies_dropped(&self) {
+        self.bodies_dropped.fetch_add(1, Ordering::SeqCst);
     }
 }
 

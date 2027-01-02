@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO settings (namespace, value) VALUES ('request-logging', $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "21ba9926681d1504f42ef8032e93fdcd5a6b979b5ed6426c16f2b0c3b70bc77c"
+}

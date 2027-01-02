@@ -4342,9 +4342,16 @@ async fn request_log_hook(
         ops,
         Arc::clone(metrics) as Arc<dyn LoopMetrics>,
     );
+    let redactor = match litellm_util::redaction::SecretRedactor::for_bodies(
+        litellm_util::redaction::DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH,
+    ) {
+        Ok(redactor) => redactor,
+        Err(error) => {
+            tracing::error!(event = "request_log_redactor_failed", %error);
+            return None;
+        }
+    };
     let Tasks { stop, set } = tasks;
-    set.spawn(writer.run(receiver, section.writer(), stop.clone()));
-    tracing::info!(event = "request_log_writer_started");
     let policy = PolicyCache::new();
     let policy_repo = PgRequestLogPolicyRepo::new(pools);
     if let Err(error) = policy.refresh(&policy_repo).await {
@@ -4355,16 +4362,7 @@ async fn request_log_hook(
             .clone()
             .run(policy_repo, section.policy_refresh, stop.clone()),
     );
-    let redactor = match litellm_util::redaction::SecretRedactor::for_bodies(
-        litellm_util::redaction::DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH,
-    ) {
-        Ok(redactor) => redactor,
-        Err(error) => {
-            tracing::error!(event = "request_log_redactor_failed", %error);
-            return None;
-        }
-    };
-    Some(RequestLogHook::new(
+    let hook = RequestLogHook::new(
         Arc::new(sink),
         Arc::new(policy),
         redactor,
@@ -4375,7 +4373,32 @@ async fn request_log_hook(
         Arc::new(OsRandom),
         Arc::new(SystemClock),
         litellm_infra_postgres::ids::to_uuid(instance.ulid()),
-    ))
+    );
+    let writer_stop = CancellationToken::new();
+    set.spawn(writer.run(receiver, section.writer(), writer_stop.clone()));
+    tracing::info!(event = "request_log_writer_started");
+    set.spawn(stop_writer_after_records(
+        Arc::clone(&hook),
+        section.shutdown_grace,
+        stop.clone(),
+        writer_stop,
+    ));
+    Some(hook)
+}
+
+/// Stops the writer of the request log once `stop` is cancelled and the records whose bodies are
+/// still being redacted have reached its queue, `grace` later at most.
+async fn stop_writer_after_records(
+    hook: Arc<litellm_app::request_log::RequestLogHook>,
+    grace: Duration,
+    stop: CancellationToken,
+    writer_stop: CancellationToken,
+) {
+    stop.cancelled().await;
+    if tokio::time::timeout(grace, hook.settled()).await.is_err() {
+        tracing::warn!(event = "request_log_records_unfinished_at_stop");
+    }
+    writer_stop.cancel();
 }
 
 /// The management routes of the request log and the analytics (design §8.26.5): behind the same
