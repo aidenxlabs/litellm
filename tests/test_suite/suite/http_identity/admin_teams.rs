@@ -7,7 +7,8 @@ use litellm_domain::authz::Role;
 use litellm_domain::ids::{OrgId, TeamId};
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_ports::tenancy::{NewMembership, NewOrg, NewTeam};
-use serde_json::Value;
+use serde_json::{Value, json};
+use ulid::Ulid;
 
 use super::admin_identity::{AdminRig, Browser, code};
 use super::{PASSWORD, body_json};
@@ -299,6 +300,62 @@ async fn a_join_that_loses_the_race_to_a_concurrent_join_answers_conflict() {
         StatusCode::CREATED,
         "a retry finds the committed membership"
     );
+}
+
+#[tokio::test]
+async fn a_member_is_added_only_by_who_may_and_a_refusal_tells_nothing_of_the_team() {
+    let rig = AdminRig::new("teams_add_member_refused").await;
+    let base = &rig.base;
+    let sibling = NewTeam {
+        org: base.org,
+        name: "sibling".into(),
+        limit_policy: None,
+        allowed_models: None,
+    };
+    let sibling = base.tenancy.create_team(&base.root, sibling).await.unwrap();
+    let mut refused = vec![
+        rig.browser_with("billing@example.test", Some(Role::BillingAdmin), false)
+            .await,
+    ];
+    for (email, team, role) in [
+        ("member@example.test", base.team, Role::Member),
+        ("lead@example.test", sibling, Role::TeamAdmin),
+    ] {
+        let membership = NewMembership {
+            user: base.user_with_password(email, PASSWORD).await,
+            org: base.org,
+            team: Some(team),
+            project: None,
+            role,
+        };
+        base.tenancy
+            .add_membership(&base.root, membership, None)
+            .await
+            .unwrap();
+        refused.push(rig.login(email, PASSWORD).await);
+    }
+    let user = base.user_with_password("new@example.test", PASSWORD).await;
+    let add = async |who: &Browser, team: TeamId| {
+        let resp = who
+            .write(Method::POST, &format!("/admin/v1/teams/{team}/members"))
+            .json(&json!({"user_id": user.to_string(), "role": "member"}))
+            .send(&rig.app)
+            .await;
+        (resp.status(), body_json(resp).await)
+    };
+    let missing = TeamId::new(Ulid::new());
+    for who in &refused {
+        let (status, body) = add(who, base.team).await;
+        assert_eq!((status, code(&body)), (StatusCode::FORBIDDEN, "forbidden"));
+        assert_eq!(add(who, missing).await, (status, body));
+    }
+    let root = rig
+        .browser_with("pa@example.test", Some(Role::PlatformAdmin), false)
+        .await;
+    assert_eq!(add(&root, missing).await.0, StatusCode::NOT_FOUND);
+    let boss = rig.browser_with("oa@example.test", None, true).await;
+    // The first who is not refused adds the membership: none was written before.
+    assert_eq!(add(&boss, base.team).await.0, StatusCode::CREATED);
 }
 
 #[tokio::test]

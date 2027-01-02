@@ -972,12 +972,11 @@ async fn team_routes_serve_the_legacy_rows() {
         json!({"user_id": user.to_string(), "role": "member"}),
     )
     .await;
-    // The route reads the team first to learn its organization, and a plain member cannot read a
-    // team (design D3: what the caller cannot see is `NotFound`); either way nothing is added.
+    // A write is authorized before the team is looked for (design D3).
     step(
         "team member add by a plain member",
         s,
-        &[StatusCode::FORBIDDEN, StatusCode::NOT_FOUND],
+        &[StatusCode::FORBIDDEN],
     );
     let (s, added) = call(
         &rig,

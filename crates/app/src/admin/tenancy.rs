@@ -682,6 +682,20 @@ where
             .await
     }
 
+    /// The organization of `team`, for an actor that may write its memberships. Anyone else is
+    /// `Forbidden`, whether the team exists or not.
+    pub async fn team_org_for_members(
+        &self,
+        actor: &Actor,
+        team: TeamId,
+    ) -> Result<OrgId, TenancyError> {
+        self.tenancy
+            .authorized_target(actor, AdminResource::Memberships, LimitTarget::Team(team))
+            .await?
+            .org
+            .ok_or(TenancyError::Forbidden)
+    }
+
     /// Adds users to a team in one request, all or nothing, under the caller's `Idempotency-Key`:
     /// every member is held to the same checks as a single addition (the role within the caller's
     /// ceiling, the caller outranking what the user already holds there), and one refused member
@@ -1186,6 +1200,7 @@ flows! {
         fn list_members(&self, actor: &Actor, org: Option<OrgId>, team: Option<TeamId>, after: Option<MembershipId>, limit: u32) -> Result<Vec<MemberRow>, TenancyError>;
         fn list_joinable_teams(&self, actor: &Actor, after: Option<(String, TeamId)>, limit: u32) -> Result<Vec<TeamRow>, TenancyError>;
         fn join_team(&self, actor: &Actor, team: TeamId) -> Result<MembershipId, TenancyError>;
+        fn team_org_for_members(&self, actor: &Actor, team: TeamId) -> Result<OrgId, TenancyError>;
         fn add_team_members_bulk(&self, actor: &Actor, team: TeamId, members: Vec<(UserId, Role)>, idem_key: &str, request: &serde_json::Value) -> Result<serde_json::Value, AdminFailure>;
         fn update_org(&self, actor: &Actor, id: OrgId, expected_version: u64, patch: OrgPatch) -> Result<u64, TenancyError>;
         fn update_team(&self, actor: &Actor, id: TeamId, expected_version: u64, patch: TeamPatch) -> Result<u64, TenancyError>;

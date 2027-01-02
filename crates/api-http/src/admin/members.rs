@@ -182,11 +182,9 @@ async fn add_team<Au: AdminAuthority, T: TenancyFlows>(
     // The organization of the team comes from its row, never from the request.
     let org = st
         .service
-        .get_team(&caller.actor, team)
+        .team_org_for_members(&caller.actor, team)
         .await
-        .map_err(tenancy_error)?
-        .row
-        .org;
+        .map_err(tenancy_error)?;
     let membership = NewMembership {
         user: parsed::<UserId>(&body.user_id, "user_id")?,
         org,
