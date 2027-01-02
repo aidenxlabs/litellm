@@ -1336,6 +1336,45 @@ mod network_session_tokens {
         );
         assert!(validate_auth_settings(&json!({"admin_only_routes": ["/v1/chat/*"]})).is_ok());
     }
+
+    #[test]
+    fn a_single_address_in_an_allowlist_is_the_network_of_that_address() {
+        use litellm_domain::identity::provider::ConfigError;
+        use litellm_domain::identity::validate_auth_settings;
+
+        for field in ["ip_allowlist", "login_ip_allowlist"] {
+            let written = json!({ field: ["198.51.100.7", "2001:db8::7", "10.0.0.0/8"] });
+            let settings = validate_auth_settings(&written).unwrap();
+            assert_eq!(
+                serde_json::to_value(&settings).unwrap()[field],
+                json!(["198.51.100.7/32", "2001:db8::7/128", "10.0.0.0/8"])
+            );
+            assert!(settings.login_permitted(ip("198.51.100.7")));
+            assert!(settings.login_permitted(ip("2001:db8::7")));
+            assert!(!settings.login_permitted(ip("198.51.100.8")));
+
+            for malformed in ["not-an-address", "300.1.1.0/24", "10.0.0.0/33"] {
+                assert_eq!(
+                    validate_auth_settings(&json!({ field: ["198.51.100.7", malformed] }))
+                        .unwrap_err(),
+                    ConfigError::Malformed {
+                        path: format!("{field}[1]")
+                    },
+                    "{malformed}"
+                );
+            }
+            for mapped in ["::ffff:198.51.100.0/120", "::ffff:198.51.100.7"] {
+                assert_eq!(
+                    validate_auth_settings(&json!({ field: [mapped] })).unwrap_err(),
+                    ConfigError::Invalid {
+                        field,
+                        reason: "unmatchable_network"
+                    },
+                    "{mapped}"
+                );
+            }
+        }
+    }
 }
 
 mod providers_mapping_login {

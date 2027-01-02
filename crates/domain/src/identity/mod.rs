@@ -13,8 +13,8 @@ pub mod webhook;
 
 use std::net::IpAddr;
 
-use ipnet::IpNet;
-use serde::{Deserialize, Serialize};
+use ipnet::{AddrParseError, IpNet};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use self::{
@@ -40,12 +40,36 @@ fn within(ok: bool, field: &'static str) -> Result<(), PolicyError> {
     }
 }
 
+/// An allowlist entry as it is written: a network, or one address, which is the network of that
+/// address alone (`/32`, `/128`).
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct AllowlistEntry(IpNet);
+
+impl TryFrom<String> for AllowlistEntry {
+    type Error = AddrParseError;
+
+    fn try_from(written: String) -> Result<AllowlistEntry, AddrParseError> {
+        match written.parse::<IpAddr>() {
+            Ok(address) => Ok(AllowlistEntry(IpNet::from(address))),
+            Err(_) => written.parse().map(AllowlistEntry),
+        }
+    }
+}
+
+fn allowlist<'de, D: Deserializer<'de>>(written: D) -> Result<Option<Vec<IpNet>>, D::Error> {
+    let entries = Option::<Vec<AllowlistEntry>>::deserialize(written)?;
+    Ok(entries.map(|list| list.into_iter().map(|AllowlistEntry(net)| net).collect()))
+}
+
 /// The authentication part of `platform_settings` (§8.21.3, §8.21.9, §8.21.10); the column default
 /// `{}` is the default policy with no allowlist.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthSettings {
+    #[serde(deserialize_with = "allowlist")]
     pub ip_allowlist: Option<Vec<IpNet>>,
+    #[serde(deserialize_with = "allowlist")]
     pub login_ip_allowlist: Option<Vec<IpNet>>,
     pub password_policy: PasswordPolicy,
     pub login_throttle: ThrottleParams,
