@@ -186,10 +186,10 @@ async fn callable<Au: AdminAuthority, S: SearchToolFlows>(
 
 async fn providers<Au: AdminAuthority, S: SearchToolFlows>(
     State(st): State<Group<Au, S>>,
-    _caller: AdminCaller,
+    caller: AdminCaller,
 ) -> Result<Response, AdminError> {
     Ok(ok(&shape(&SearchToolProvidersReply {
-        items: st.service.providers(),
+        items: st.service.providers(&caller.actor)?,
     })))
 }
 

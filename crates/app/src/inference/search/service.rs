@@ -136,10 +136,13 @@ fn org_scope(org: OrgId) -> AgentScope {
     }
 }
 
+/// The organizations and the teams whose search tools a caller reads.
+type ToolReach = (BTreeSet<OrgId>, BTreeSet<TeamId>);
+
 /// The organizations and teams of `actor`'s visible scope of search tools (`visible_scope`, the
 /// rules `authorize` applies); `None` is every tool (a platform reader). `list`, `list_callable`,
-/// `can_read` and `grants` all read it, so they cannot disagree.
-fn tool_reach(actor: &Actor) -> Option<(BTreeSet<OrgId>, BTreeSet<TeamId>)> {
+/// `providers`, `can_read` and `grants` all read it, so they cannot disagree.
+fn tool_reach(actor: &Actor) -> Option<ToolReach> {
     match visible_scope(&actor.subject, AdminResource::SearchTools) {
         VisibleScope::Platform => None,
         VisibleScope::Orgs(orgs) => Some((orgs, BTreeSet::new())),
@@ -148,6 +151,16 @@ fn tool_reach(actor: &Actor) -> Option<(BTreeSet<OrgId>, BTreeSet<TeamId>)> {
         VisibleScope::Projects(_) | VisibleScope::Own { .. } | VisibleScope::Nothing => {
             Some((BTreeSet::new(), BTreeSet::new()))
         }
+    }
+}
+
+/// `tool_reach` of a caller that reads the search tools of some scope; any other is `Forbidden`.
+fn reader_reach(actor: &Actor) -> Result<Option<ToolReach>, SearchToolError> {
+    match tool_reach(actor) {
+        Some((orgs, teams)) if orgs.is_empty() && teams.is_empty() => {
+            Err(SearchToolError::Forbidden)
+        }
+        reach => Ok(reach),
     }
 }
 
@@ -177,8 +190,10 @@ impl<R: SearchToolRepo, G: IdGen> SearchToolService<R, G> {
         audit_entry(actor, EventId::new(self.ids.ulid()))
     }
 
-    pub fn providers(&self) -> Vec<String> {
-        self.providers.iter().cloned().collect()
+    /// The providers a tool may name, for whoever reads the search tools of some scope.
+    pub fn providers(&self, actor: &Actor) -> Result<Vec<String>, SearchToolError> {
+        reader_reach(actor)?;
+        Ok(self.providers.iter().cloned().collect())
     }
 
     fn check_settings(
@@ -343,13 +358,10 @@ impl<R: SearchToolRepo, G: IdGen> SearchToolService<R, G> {
         &self,
         actor: &Actor,
     ) -> Result<Vec<CallableSearchTool>, SearchToolError> {
-        let Some((orgs, teams)) = tool_reach(actor) else {
+        let Some((orgs, teams)) = reader_reach(actor)? else {
             let all = self.repo.list_all().await?;
             return Ok(all.into_iter().map(CallableSearchTool::of).collect());
         };
-        if orgs.is_empty() && teams.is_empty() {
-            return Err(SearchToolError::Forbidden);
-        }
         let mut visible = BTreeMap::new();
         for org in orgs {
             for tool in self.repo.list_visible(org_scope(org)).await? {
@@ -480,7 +492,7 @@ impl<R: SearchToolRepo, G: IdGen> SearchToolService<R, G> {
 /// What the HTTP edge of the search tool management API calls, behind one trait so that a route
 /// group holds one service type.
 pub trait SearchToolFlows: Send + Sync + 'static {
-    fn providers(&self) -> Vec<String>;
+    fn providers(&self, actor: &Actor) -> Result<Vec<String>, SearchToolError>;
 
     fn create(
         &self,
@@ -542,8 +554,8 @@ pub trait SearchToolFlows: Send + Sync + 'static {
 }
 
 impl<R: SearchToolRepo + 'static, G: IdGen + 'static> SearchToolFlows for SearchToolService<R, G> {
-    fn providers(&self) -> Vec<String> {
-        SearchToolService::providers(self)
+    fn providers(&self, actor: &Actor) -> Result<Vec<String>, SearchToolError> {
+        SearchToolService::providers(self, actor)
     }
 
     fn create(

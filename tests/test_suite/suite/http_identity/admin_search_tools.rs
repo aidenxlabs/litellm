@@ -15,7 +15,7 @@ use litellm_app::inference::search::{
     ProbeCheck, ProbeError, ProbeReport, SearchToolError, SearchToolProbes, SearchToolService,
 };
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
-use litellm_domain::ids::{OrgId, SearchToolId, UserId};
+use litellm_domain::ids::{OrgId, ProjectId, SearchToolId, TeamId, UserId};
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
 use litellm_infra_postgres::search_tools::PgSearchToolRepo;
@@ -318,6 +318,43 @@ async fn refusals_are_mapped_and_the_provider_list_names_the_served_providers() 
             .await;
         assert_eq!(foreign_credential.status(), StatusCode::BAD_REQUEST);
         assert_eq!(code_of(foreign_credential).await, "credential_not_usable");
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_provider_list_is_for_whoever_reads_search_tools_somewhere() {
+    bounded(async {
+        let env = env("search_http_provider_readers").await;
+        let as_role = |role, scope| router(env.ids.user, RoleGrant { role, scope }, &env.pools);
+        let team = RoleScope::Team(TeamId::new(env.ids.team));
+        let member = as_role(Role::Member, team);
+        let platform_viewer = as_role(Role::PlatformViewer, RoleScope::Platform);
+        for reader in [&env.platform, &platform_viewer, &env.admin, &member] {
+            let listed = Req::get("/admin/v1/search-tools/providers")
+                .send(reader)
+                .await;
+            assert_eq!(listed.status(), StatusCode::OK);
+            assert_eq!(
+                body_json(listed).await,
+                json!({"items": ["brave", "perplexity"]})
+            );
+        }
+        let viewer = as_role(Role::Viewer, team);
+        let project_admin = as_role(
+            Role::ProjectAdmin,
+            RoleScope::Project(ProjectId::new(Ulid::new())),
+        );
+        for stranger in [&viewer, &project_admin] {
+            for path in ["providers", "callable"] {
+                let refused = Req::get(&format!("/admin/v1/search-tools/{path}"))
+                    .send(stranger)
+                    .await;
+                assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+                assert_eq!(code_of(refused).await, "forbidden", "{path}");
+            }
+        }
         env.close().await;
     })
     .await;
