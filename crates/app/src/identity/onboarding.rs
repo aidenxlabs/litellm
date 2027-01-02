@@ -59,6 +59,8 @@ pub const INVITATION_TTL: SignedDuration = SignedDuration::from_hours(7 * 24);
 const TOKEN_AAD: &[u8] = b"litellm-onboarding-v1";
 const NONCE_LEN: usize = 12;
 const MAX_TOKEN_CHARS: usize = 1024;
+/// The query parameter of an invitation link that holds its token.
+const INVITE_PARAM: &str = "invite";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OnboardingError {
@@ -196,6 +198,21 @@ fn seal(key: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>, OnboardingError> {
     Ok([nonce.as_slice(), &sealed].concat())
 }
 
+/// The link token in `given`, if it is shaped like one: the token an invitation link carries, or
+/// `given` itself. The address is only read as text; it is never visited and its host is not
+/// judged, the token alone decides.
+fn link_token(given: &SecretValue) -> Option<SecretValue> {
+    let token = Url::parse(given.expose())
+        .ok()
+        .and_then(|url| {
+            url.query_pairs()
+                .find(|(key, _)| key == INVITE_PARAM)
+                .map(|(_, token)| SecretValue::new(token))
+        })
+        .unwrap_or_else(|| given.clone());
+    well_formed(&token).then_some(token)
+}
+
 fn open(key: &[u8; 32], sealed: &[u8]) -> Option<Vec<u8>> {
     let (nonce, body) = sealed.split_at_checked(NONCE_LEN)?;
     Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key))
@@ -276,7 +293,7 @@ where
         };
         let link = match sign_in {
             Some(url) => url,
-            None => self.page_url("invite", &token)?,
+            None => self.page_url(INVITE_PARAM, &token)?,
         };
         let invitation = self
             .invitations
@@ -412,9 +429,10 @@ where
     /// caller is a console session whose single sign-on provider asserted the invited address as
     /// verified (`sso_verified_email`, never set for a password session); the invitation must be
     /// pending with a live organization and team, and its issuer must still be allowed to grant
-    /// the role. The result is the membership only: no user is created, no password or session
-    /// epoch changes, no other membership is touched. Every refusal about the token, the address
-    /// or the issuer is the same `InvalidToken`, so nothing says which invitations exist.
+    /// the role. `link` is the whole invitation link or the token in it. The result is the
+    /// membership only: no user is created, no password or session epoch changes, no other
+    /// membership is touched. Every refusal about the token, the address or the issuer is the same
+    /// `InvalidToken`, so nothing says which invitations exist.
     pub async fn accept_existing(
         &self,
         actor: &Actor,
@@ -424,12 +442,10 @@ where
         let Caller::Session { user } = actor.subject.caller else {
             return Err(AcceptExistingError::Forbidden);
         };
-        if !well_formed(link) {
-            return Err(AcceptExistingError::InvalidToken);
-        }
+        let token = link_token(link).ok_or(AcceptExistingError::InvalidToken)?;
         let row = self
             .invitations
-            .get_by_token(&token_hash(link).0)
+            .get_by_token(&token_hash(&token).0)
             .await
             .map_err(accept_unavailable)?
             .ok_or(AcceptExistingError::InvalidToken)?;
@@ -518,7 +534,7 @@ where
         let new_hash = token_hash(&token).0;
         let link = match sign_in {
             Some(url) => url,
-            None => self.page_url("invite", &token)?,
+            None => self.page_url(INVITE_PARAM, &token)?,
         };
         let previous = self
             .invitations

@@ -2702,6 +2702,60 @@ async fn accept_existing_refuses_a_malformed_link_a_departed_issuer_and_a_delete
 }
 
 #[tokio::test]
+async fn an_existing_account_accepts_with_the_whole_link_or_with_its_token() {
+    bounded(async {
+        let rig = Rig::new("onb_accept_link").await;
+        for (email, whole) in [("whole@example.test", true), ("bare@example.test", false)] {
+            let (created, token) = rig.member_invite(email).await;
+            let given = if whole {
+                rig.delivery.link_to(email)
+            } else {
+                token
+            };
+            let user = rig.fx.h.user(email, None).await;
+            let session = rig.issue_session(user, Some(email)).await;
+            assert_eq!(
+                rig.onboarding
+                    .accept_existing(&account(user), &session, &given)
+                    .await,
+                Ok(()),
+                "{email}"
+            );
+            assert!(rig.accepted(created.invitation).await, "{email}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_address_without_the_token_of_an_invitation_is_no_link() {
+    bounded(async {
+        let rig = Rig::new("onb_accept_no_link").await;
+        let email = "no-link@example.test";
+        let (created, token) = rig.member_invite(email).await;
+        let user = rig.fx.h.user(email, None).await;
+        let session = rig.issue_session(user, Some(email)).await;
+        let token = token.expose();
+        for given in [
+            "https://elsewhere.example.test/".to_owned(),
+            "https://elsewhere.example.test/?invite=something".to_owned(),
+            format!("{BASE}/ui/onboarding"),
+            format!("{BASE}/ui/onboarding?token={token}"),
+            format!("{BASE}/ui/onboarding/{token}"),
+        ] {
+            assert_eq!(
+                rig.onboarding
+                    .accept_existing(&account(user), &session, &SecretValue::new(given))
+                    .await,
+                Err(AcceptExistingError::InvalidToken)
+            );
+        }
+        assert!(!rig.accepted(created.invitation).await);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn tenancy_outage_refuses_invitations_and_acceptances() {
     bounded(async {
         let rig = Rig::new("onb_tenancy_down").await;
