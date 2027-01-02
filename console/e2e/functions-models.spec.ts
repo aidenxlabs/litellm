@@ -1702,8 +1702,17 @@ const MEMBERS_FN = 'access_group_assignment';
 async function heldBack(admin: APIRequestContext, name: string): Promise<{ group: string; provider: StandIn }> {
   const provider = await standIn(chatAnswer());
   const group = await makeGroup(admin, name);
+  const credential = await done(admin, 'POST', CREDENTIALS, {
+    body: { owner_org_id: null, name, kind: 'api_key', payload: { api_key: randomUUID() } },
+  });
   await done(admin, 'POST', DEPLOYMENTS, {
-    body: { group_id: group, provider: 'openai', upstream_model: 'gpt-4o', endpoint: { kind: 'url', base_url: `${provider.url}/v1` } },
+    body: {
+      group_id: group,
+      provider: 'openai',
+      upstream_model: 'gpt-4o',
+      endpoint: { kind: 'url', base_url: `${provider.url}/v1` },
+      credential_id: credential.id,
+    },
   });
   return { group, provider };
 }
@@ -1766,7 +1775,8 @@ proves(MEMBERS, 'what_is_put_into_a_group_is_there_for_whom_the_group_is_granted
   await settled();
   await expect.poll(tool).toBe(404);
   await chatIs(secret, 'members-model', 404, 'model_not_found');
-  expect(await timesAsked(model.provider)).toBe(0);
+  // Once: while the group had the model.
+  expect(await timesAsked(model.provider)).toBe(1);
 });
 
 proves(MEMBERS, 'a_group_takes_nothing_of_another_organization_and_no_late_write', async (page) => {

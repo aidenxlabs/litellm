@@ -158,6 +158,9 @@ const asksFor = (tool: string, said: string): Answer => ({
 
 const FAILS: Answer = { status: 500, json: { error: { message: 'the provider fell over', type: 'server_error', code: null } } };
 
+/** How often a provider that fails is asked for one request: once, and twice more by a policy nobody changed (design §8.3). */
+const TRIES = 3;
+
 /** Lets a deployment of `group` that failed be asked again at once. */
 async function forgives(admin: APIRequestContext, group: string): Promise<void> {
   const path = `/admin/v1/model-groups/${group}/routing-policy`;
@@ -465,7 +468,7 @@ proves(MULTI_TURN, 'an_answer_that_fails_is_told_and_the_next_one_comes', async 
   expect(failed?.['outcome']).toBe('upstream_error');
   expect(failed).toMatchObject({ upstream_status: 500 });
   await expect(pane.getByRole('alert')).toContainText(String(failed?.['error_code']));
-  await paysForFailures(key.id, 1);
+  await paysForFailures(key.id, TRIES);
 
   await model.provider.answers(streamed('now I am'));
   await say(pane, 'and now?');
@@ -3298,10 +3301,12 @@ proves(MATRIX, 'a_request_that_goes_wrong_is_told_and_no_answer_is_paid_for', as
   // Neither the kind of model that has no embeddings nor a chat without messages reached a provider.
   expect(await other.provider.asked()).toEqual([]);
   const asked = await failing.provider.asked();
-  expect(asked.map(messagesOf)).toEqual([messages, messages]);
+  // One request of the test and one of the page.
+  const requests = 2;
+  expect(asked.map(messagesOf)).toEqual(Array.from({ length: requests * TRIES }, () => messages));
   // The log is written a while after the answer.
   const holding = { key_id: uuid(key.id), requested_model: failing.name, outcome: 'upstream_error' };
-  await expect.poll(async () => (await rows('request_logs', holding)).length, { timeout: 30_000 }).toBe(asked.length);
+  await expect.poll(async () => (await rows('request_logs', holding)).length, { timeout: 30_000 }).toBe(requests);
   const [failed] = await rows('request_logs', holding);
   expect(failed?.['route_family']).toBe('chat');
   expect(failed).toMatchObject({ upstream_status: 500 });

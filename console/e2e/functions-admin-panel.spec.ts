@@ -951,6 +951,7 @@ proves(LOGGING, 'what_is_kept_of_a_request_is_what_is_set', async (page) => {
     const halved = await logOf(await call(secret, '/v1/chat/completions', { model: broken.name, messages: [{ role: 'user', content: through }] }));
     const half = await done(admin, 'GET', bodyPath(halved));
     expect(half.truncated).toBe(true);
+    expect(half.request).toContain('x'.repeat(28));
     expect(half.request).not.toContain('ticket-');
     await keptNoBody(admin, await logOf(await good()));
 
@@ -2116,6 +2117,7 @@ proves(ALLOWLIST, 'a_list_of_no_addresses_or_a_late_one_or_one_of_somebody_else_
     await expect(listBox(form, 'ip_allowlist')).toHaveAccessibleDescription(/IP addresses or CIDR ranges/);
     const single = await save(form, AUTH);
     expect(single.body.error?.message).toBeUndefined();
+    expect((await done(admin, 'GET', AUTH)).settings).toEqual({ ...STANDARD, ip_allowlist: ['127.0.0.1/32'] });
     await setsAuth(admin);
 
     // It is late before it is anything else, though it would shut its writer out as well.

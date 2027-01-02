@@ -1515,11 +1515,10 @@ proves(REFERRERS, 'a_team_takes_a_template_and_is_named_as_one_that_uses_it', as
   expect(told.truncated).toBe(false);
   const section = await sectionAt(page, 'budgets', 'referrers_update_together');
   await choose(section, 'Limit template', id);
-  const [teams, ...others] = await section.getByRole('table').all();
-  if (teams === undefined) throw new Error('nothing is told of the teams');
-  await expect(teams.getByText('bt-referring', { exact: true }).first()).toBeVisible();
-  expect(others).toHaveLength(2);
-  for (const none of others) await expect(none.getByRole('row')).toHaveText([text('table.empty')]);
+  await expect(section.getByRole('table')).toHaveCount(3);
+  const users = (kind: string) => section.getByRole('table', { name: kind, exact: true });
+  await expect(users('Teams').getByRole('cell', { name: 'bt-referring', exact: true })).toBeVisible();
+  for (const none of ['Keys', 'End users']) await expect(users(none).getByRole('row')).toHaveText([text('table.empty')]);
 
   // What the template is changed to holds for the team at once, and it stays as long as the team goes by it.
   await done(as, 'PATCH', `${TEMPLATES}/${id}`, { version: 1, body: { policy: { rate: { rpm: 1 } } } });
