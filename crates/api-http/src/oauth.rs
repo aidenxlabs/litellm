@@ -7,7 +7,9 @@
 //! A browser step needs a gateway login session; an unsafe one also needs the CSRF header or
 //! form field to equal the CSRF cookie. The one exception is the upstream redirect to
 //! `/callback` of an aggregate flow, which is cross-site and so is bound to the `SameSite=Lax`
-//! flow handle and the user the flow stores. Pages are small server rendered HTML with no script, a
+//! flow handle and the user the flow stores. The redirect back of an authorization only a session
+//! may continue (a user's own, a bridged one) is sent once through a page of this origin, which the
+//! `SameSite=Strict` session cookie follows. Pages are small server rendered HTML with no script, a
 //! `default-src 'none'` policy and every dynamic value escaped.
 
 use std::net::IpAddr;
@@ -25,14 +27,15 @@ use http::{HeaderValue, StatusCode};
 use litellm_app::auth::AuthError;
 use litellm_app::identity::sessions::SessionFlows;
 use litellm_app::oauth::authorize::{
-    AuthorizeFailure, AuthorizeRequest, AuthorizeStep, ResourceAuth, UpstreamResult,
+    AuthorizeFailure, AuthorizeRequest, AuthorizeStep, OwnOutcome, ResourceAuth, SessionFlow,
+    UpstreamResult,
 };
 use litellm_app::oauth::bridge::{BridgedTokens, is_bridge_code, is_bridge_refresh};
 use litellm_app::oauth::byok::ByokRequest;
 use litellm_app::oauth::exchange::{ClientAuth, JWT_BEARER, TOKEN_EXCHANGE, basic_credentials};
 use litellm_app::oauth::grants::IssuedTokens;
 use litellm_app::oauth::token::CodeExchange;
-use litellm_app::oauth::{OAuthError, OAuthFlows};
+use litellm_app::oauth::{OAuthConfig, OAuthError, OAuthFlows};
 use litellm_app::ops::edge::{IpGate, IpVerdict};
 use litellm_app::platform::acting_user;
 use litellm_domain::ids::{McpServerId, TeamId, UserId};
@@ -48,6 +51,10 @@ use crate::session::{CookieConfig, PublicEdge, public_context, read_cookies};
 use crate::session::{form_pairs, only};
 
 const FLOW_COOKIE: &str = "litellm_oauth_flow";
+/// Marks a callback that already passed through the page of this origin, so it passes only once.
+const RESUMED_PARAM: &str = "resumed";
+/// The query parameter that tells the console how a user's own authorization ended.
+const OWN_OUTCOME_PARAM: &str = "mcp_oauth";
 const BODY_LIMIT: usize = 64 * 1024;
 /// The path of the BYOK page flow, which is an authorization server of its own.
 const BYOK_BASE: &str = "v1/mcp/oauth";
@@ -1149,8 +1156,18 @@ async fn callback<S: OAuthFlows, A: SessionFlows>(
             Err(error) => return error_page(&error),
         }
     }
-    // A browser that holds a connection flow handle is in the aggregate flow; any other callback
-    // continues the bridged authorization that parked this state, which needs the session.
+    // Who parked the state decides, not the cookies: a browser may still hold the handle of a
+    // connection flow it left.
+    let flow = match st.service.session_flow(state).await {
+        Ok(flow) => flow,
+        Err(error) => return error_page(&error),
+    };
+    if let Some(flow) = flow {
+        return match session {
+            Some(user) => session_callback(st.service.as_ref(), flow, user, result).await,
+            None => resume_callback(st.service.config(), &pairs),
+        };
+    }
     match (flow_handle(&parts), session) {
         (Some(handle), session) => {
             match st.service.upstream_callback(&handle, session, result).await {
@@ -1158,12 +1175,70 @@ async fn callback<S: OAuthFlows, A: SessionFlows>(
                 Err(error) => error_page(&error),
             }
         }
-        (None, Some(user)) => match st.service.bridge_callback(user, result).await {
+        (None, Some(_)) => error_page(&OAuthError::access_denied(
+            "the authorization flow has ended",
+        )),
+        (None, None) => error_page(&OAuthError::access_denied("sign in again")),
+    }
+}
+
+/// Continues an authorization that only the session of its user may continue.
+async fn session_callback<S: OAuthFlows>(
+    service: &S,
+    flow: SessionFlow,
+    user: UserId,
+    result: UpstreamResult<'_>,
+) -> Response {
+    match flow {
+        SessionFlow::Own => match service.own_callback(user, result).await {
+            Ok(outcome) => own_outcome(service.config(), outcome),
+            Err(error) => error_page(&error),
+        },
+        SessionFlow::Bridged => match service.bridge_callback(user, result).await {
             Ok(to) => redirect(&to),
             Err(error) => error_page(&error),
         },
-        (None, None) => error_page(&OAuthError::access_denied("sign in again")),
     }
+}
+
+/// The same callback once more, from a page of this origin: the upstream's redirect is cross-site
+/// and comes without the `SameSite=Strict` session cookie, a navigation this page starts is not.
+/// Nothing was read or spent. One that comes back without a session has none.
+fn resume_callback(config: &OAuthConfig, pairs: &[(String, String)]) -> Response {
+    if only(pairs, RESUMED_PARAM).is_some() {
+        return error_page(&OAuthError::access_denied("sign in again"));
+    }
+    let answer: String = ["state", "code", "iss", "error"]
+        .into_iter()
+        .filter_map(|name| only(pairs, name).map(|value| format!("{name}={}&", urlencode(value))))
+        .collect();
+    let to = format!("{}?{answer}{RESUMED_PARAM}=1", config.callback_url());
+    let Ok(refresh) = HeaderValue::from_str(&format!("0; url={to}")) else {
+        return error_page(&OAuthError::server_error());
+    };
+    let mut response = page(
+        StatusCode::OK,
+        "Authorization received",
+        &format!("<p><a href=\"{}\">Continue</a></p>", escape(&to)),
+    );
+    response.headers_mut().insert(REFRESH, refresh);
+    response
+}
+
+/// The way back after a user's own authorization: the console's page of the user's servers, told
+/// how it ended, or a built-in page where there is no console.
+fn own_outcome(config: &OAuthConfig, outcome: OwnOutcome) -> Response {
+    if let Some(mut to) = config.console_connect_url() {
+        to.query_pairs_mut()
+            .append_pair(OWN_OUTCOME_PARAM, outcome.name());
+        return redirect(to.as_str());
+    }
+    let said = match outcome {
+        OwnOutcome::Connected => "<p>The server is connected.</p>",
+        OwnOutcome::Denied => "<p>The authorization was refused.</p>",
+        OwnOutcome::Failed => "<p>The authorization failed.</p>",
+    };
+    page(StatusCode::OK, "Authorization received", said)
 }
 
 /// The way back to the connection page after an upstream callback. A redirect would keep the
@@ -1783,7 +1858,7 @@ async fn byok_token<S: OAuthFlows, A: SessionFlows>(
 
 /// The routes of a deployment without an authorization server (no `public_base_url` or no signing
 /// key): every one answers 503, so a client learns that it is not configured rather than that the
-/// route does not exist.
+/// route does not exist. The management route among them says so in the management API's own words.
 pub fn unconfigured_router() -> Router {
     async fn unavailable() -> Response {
         no_store(StatusCode::SERVICE_UNAVAILABLE.into_response())
@@ -1818,4 +1893,5 @@ pub fn unconfigured_router() -> Router {
     .fold(Router::new(), |router, path| {
         router.route(path, axum::routing::any(unavailable))
     })
+    .merge(crate::admin::mcp_me::unconfigured_authorize_router())
 }

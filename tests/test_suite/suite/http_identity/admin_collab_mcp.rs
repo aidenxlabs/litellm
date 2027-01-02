@@ -3,8 +3,9 @@
 //! organization data key sealing every value) and the rows no route writes (a user variable a
 //! server declares, an OAuth credential a browser authorization would store).
 //!
-//! The upstream OAuth side of a user credential is not exercised here, so the token source is the
-//! one that always asks the user to authorize again; no sample reads a token.
+//! The upstream OAuth side of a user credential is not exercised here: an authorization starts at
+//! the scripted upstream, and the token source is the one that always asks the user to authorize
+//! again; no sample reads a token.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,8 +19,10 @@ use litellm_app::UlidGen;
 use litellm_app::config::SnapshotHandle;
 use litellm_app::mcp::credentials::{CredentialConfig, SetupLinks, UserCredentialService};
 use litellm_app::mcp::me::CredentialAdminService;
+use litellm_app::oauth::adapters::OwnAuthorization;
 use litellm_app::oauth::grants::OAuthClientAdmin;
 use litellm_domain::ids::{McpServerId, OAuthGrantId, UserId};
+use litellm_infra_postgres::audit::PgAuditSink;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::mcp_catalog::PgMcpCatalogRepo;
 use litellm_infra_postgres::mcp_credentials::{PgUpstreamCredentials, PgUserVariables};
@@ -106,11 +109,15 @@ pub(super) fn routes<Au: AdminAuthority>(
         PgGrants::new(&base.pools),
         Arc::new(UlidGen),
     ));
-    mcp_me::router(auth.clone(), credential_admin, edge.clone()).merge(oauth_clients::router(
-        auth,
-        oauth_clients,
-        edge,
-    ))
+    let (flows, _) = crate::http_mcp::oauth::authorization_server();
+    let own = Arc::new(OwnAuthorization {
+        credentials: Arc::clone(&credential_admin),
+        flows,
+        audit: Arc::new(PgAuditSink::new(&base.pools)),
+    });
+    mcp_me::router(auth.clone(), credential_admin, edge.clone())
+        .merge(mcp_me::authorize_router(auth.clone(), own, edge.clone()))
+        .merge(oauth_clients::router(auth, oauth_clients, edge))
 }
 
 /// The id a variable holds, as the type the seed needs it as.

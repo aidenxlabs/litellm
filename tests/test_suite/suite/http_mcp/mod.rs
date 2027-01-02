@@ -42,7 +42,7 @@ mod admin_me;
 pub(crate) mod admin_servers;
 mod downstream;
 mod legacy;
-mod oauth;
+pub(crate) mod oauth;
 mod rest;
 mod servers;
 pub(crate) mod sessions;

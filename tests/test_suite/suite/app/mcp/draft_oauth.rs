@@ -346,7 +346,7 @@ type Service =
 
 /// The audit port at the boundary of the relay: the rows it is asked to write.
 #[derive(Clone, Default)]
-struct RecordingAudit(Arc<Mutex<Vec<litellm_ports::audit::AuditEntry>>>);
+pub(crate) struct RecordingAudit(pub(crate) Arc<Mutex<Vec<litellm_ports::audit::AuditEntry>>>);
 
 impl litellm_ports::audit::AuditSink for RecordingAudit {
     fn record(

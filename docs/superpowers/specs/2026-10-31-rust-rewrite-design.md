@@ -2933,7 +2933,7 @@ adr_008 的 10 项 P7 后续测试（真实 Redis 单点与集群重跑 S1–S8�
 **聚合授权流程**（旧 `gateway_dcr_flow.py`）：
 
 1. `/authorize` 要求 S256 PKCE 与网关 UI 登录会话（§8.21），未登录重定向到登录并带 `return_to`。
-2. 创建连接流程记录 `lgw:mcp:oauth:flow:{handle}`（Redis，600s，加密），浏览器只持有 handle cookie（HttpOnly、SameSite=Lax、Secure）。**[协调方按推荐裁定 2026-12-07：ruling 147] 安全复审 C3-3、D-C3b**：上游授权服务器重定向回 `/callback` 是跨站导航，`SameSite=Strict` 的会话 cookie 不随行；聚合流程的回调因此只凭 Lax 的 flow handle 找到流程，按流程记录里存的用户执行，回调若带了会话则必须是同一用户（他人会话拒绝）；回调以同站页面（`Refresh` 到 `/authorize/flow`）结束而不是重定向，使连接页拿到 Strict 的会话与 CSRF cookie；`POST /authorize/complete` 仍重新校验会话与 CSRF。draft 与 bridged 回调仍要求会话（失败关闭）。连接页面列出该用户可见且需要按用户授权的 server，用户逐个完成上游授权（每个上游授权的 state 同样是 Redis 中的记录，`state` 参数只是 32 字节随机 handle），结果写 `mcp_user_credentials`。
+2. 创建连接流程记录 `lgw:mcp:oauth:flow:{handle}`（Redis，600s，加密），浏览器只持有 handle cookie（HttpOnly、SameSite=Lax、Secure）。**[协调方按推荐裁定 2026-12-07：ruling 147] 安全复审 C3-3、D-C3b**：上游授权服务器重定向回 `/callback` 是跨站导航，`SameSite=Strict` 的会话 cookie 不随行；聚合流程的回调因此只凭 Lax 的 flow handle 找到流程，按流程记录里存的用户执行，回调若带了会话则必须是同一用户（他人会话拒绝）；回调以同站页面（`Refresh` 到 `/authorize/flow`）结束而不是重定向，使连接页拿到 Strict 的会话与 CSRF cookie；`POST /authorize/complete` 仍重新校验会话与 CSRF。draft 与 bridged 回调仍要求会话（失败关闭）。**[用户裁定 2027-01-02：D24]** 用户也可以不经客户端、为自己单独授权一个 server（`POST /admin/v1/me/mcp-servers/{id}/oauth-credential/authorize`，§8.10.15）：记录 `{user, server, created_at}` 密封后以上游 `state` 的摘要为键存放（Redis，600s，单次使用），只有发起人的会话能继续，他人的尝试被拒且不消耗记录。`/callback` 按 `state` 是谁停放的分流，不看浏览器还留着哪个流程 cookie；本人发起与 bridged 的回调没带会话时，先答一张同站页面（`Refresh` 到带 `resumed=1` 的同一回调，不读取也不消耗任何记录），再次到达仍没有会话才拒绝（403）。会话 cookie 仍是 `SameSite=Strict`。本人发起的授权以 `mcp_oauth=connected|denied|failed` 回到控制台 `connect` 页（配置的控制台优先，其次网关自己提供的 `/ui/connect`，都没有则是内置页面），地址只来自配置。连接页面列出该用户可见且需要按用户授权的 server，用户逐个完成上游授权（每个上游授权的 state 同样是 Redis 中的记录，`state` 参数只是 32 字节随机 handle），结果写 `mcp_user_credentials`。
 3. `POST /authorize/complete` 签发授权码：Redis `lgw:mcp:oauth:code:{hash}`，单次使用（`GETDEL`），有效期 120s（手动复制模式 300s），绑定 client_id、redirect_uri、PKCE challenge、user、team 选择、资源（聚合或单 server）。
 4. `/token` 校验 PKCE（verifier 43-128 字符）后签发：access token（1 小时）+ refresh token（14 天）。
 
@@ -3037,7 +3037,7 @@ adr_008 的 10 项 P7 后续测试（真实 Redis 单点与集群重跑 S1–S8�
 - **pin/unpin**：`POST/DELETE /admin/v1/mcp-servers/{id}/pin`，pin 读取上游当前目录（使用 server 级凭证；按用户凭证的 server 需要管理员本人的凭证，否则返回 409 `pin_requires_credential`）。
 - **公开目录**：`/registry.json`（MCP registry 规范格式，引导配置 `mcp.public_registry.enabled`，默认关闭）只列 `public_listing=true` 且 `network_exposure=public` 的全局 server，条目中的远程 URL 指向网关 `/{name}/mcp`，并包含内置的网关聚合入口；`/public/mcp_hub` 返回同一数据的 hub 视图（UI 使用）。二者无需认证，按 IP 限流。`make_public` 对应 `PATCH public_listing`。
 - **发现目录**：旧 `mcp_registry.json`（精选的第三方 MCP server 清单，含分类）作为编译期内嵌资源，`GET /admin/v1/mcp-catalog/discover?query=&category=` 返回筛选结果与分类列表；内容随版本发布更新。
-- **按用户状态**：`/admin/v1/me/mcp-credentials`（列出本人在各 server 的 BYOK/OAuth 凭证状态，不返回明文）、`PUT/DELETE /admin/v1/me/mcp-servers/{id}/credential`（BYOK）、`DELETE .../oauth-credential`、`GET .../oauth-credential/status`、`GET/PUT/DELETE .../variables`、`GET /admin/v1/me/mcp-variables/status`（各 server 缺失变量）。管理员撤销他人凭证用 `DELETE /admin/v1/mcp-servers/{id}/user-credentials/{user_id}`；`GET /admin/v1/mcp-servers/{id}/user-credentials` 列出已存凭证的用户（仅元数据）。所有凭证写入后精确驱逐缓存并撤销对应 Redis token 缓存。
+- **按用户状态**：`/admin/v1/me/mcp-credentials`（列出本人在各 server 的 BYOK/OAuth 凭证状态，不返回明文）、`PUT/DELETE /admin/v1/me/mcp-servers/{id}/credential`（BYOK）、`POST .../oauth-credential/authorize`（本人去上游授权，答复 `authorization_url`；看不到的 server 404、不按用户授权的 409 `not_oauth`、上游不能开始 502 `upstream_oauth_failed`、网关不是授权服务器 503 `oauth_unavailable`；成功写一行审计 `mcp_user_credential_authorize`，target `mcp_user_credential`/`<user>:<server>`）、`DELETE .../oauth-credential`、`GET .../oauth-credential/status`、`GET/PUT/DELETE .../variables`、`GET /admin/v1/me/mcp-variables/status`（各 server 缺失变量）。管理员撤销他人凭证用 `DELETE /admin/v1/mcp-servers/{id}/user-credentials/{user_id}`；`GET /admin/v1/mcp-servers/{id}/user-credentials` 列出已存凭证的用户（仅元数据）。所有凭证写入后精确驱逐缓存并撤销对应 Redis token 缓存。
 - **其他**：`GET /admin/v1/mcp-tools`（主体可见的全部工具，含来源 server）、`GET /admin/v1/mcp-access-groups`、`GET /admin/v1/network/client-ip`（返回网关解析出的客户端 IP 与是否命中 `internal_cidrs`）。
 
 **实现期回写（P7 装配，E-ASM-9、A1、A2、B1、C1）** **[设计方决定]**：
@@ -3147,7 +3147,7 @@ MCP 的表（`mcp_servers`、`mcp_server_health`、`mcp_stdio_specs`、`mcp_open
 | `mcp-catalog/discover`、`mcp-catalog/openapi` | 只读内置目录 | `platform_viewer`/`org_admin` 及以上 |
 | `mcp-tools` | 只读：主体可见工具（工具策略经 §8.11.5 的 `tools/{id}/policy` 维护） | 任意认证主体 |
 | `mcp-servers/{id}/user-credentials` | 列出（元数据）、撤销指定用户 | `mcp_user_credential:revoke_any` |
-| `me/mcp-credentials`、`me/mcp-servers/{id}/credential`、`.../oauth-credential`（`status`、DELETE）、`.../variables`、`me/mcp-variables/status` | 本人凭证与变量 | `mcp_user_credential:manage_self` |
+| `me/mcp-credentials`、`me/mcp-servers/{id}/credential`、`.../oauth-credential`（`authorize`、`status`、DELETE）、`.../variables`、`me/mcp-variables/status` | 本人凭证与变量 | `mcp_user_credential:manage_self` |
 | `network/client-ip` | 只读 | 任意认证主体 |
 | `sandbox-instances` | 只读列表、强制回收 | `platform_admin` |
 
@@ -7281,7 +7281,7 @@ Lens 远程适配是否实现见附录 A.4"Lens 远程适配"一行（已决定�
 | `/chat/integrations` | Claude Code、Codex、VS Code、CLI 的接入说明，以及一键生成专用 key | `POST keys`（名称前缀 `integration:`）；`GET /ui/v1/config`（取 base URL） | — | 静态内容加 `/key/generate` |
 | `/chat/logs` | 我的请求日志 | `request-logs?user_id=me`、`request-logs/{id}` | — | `/spend/logs/ui` |
 | `/chat/credentials` | 我的个人 provider 连接（个人 BYOK/OAuth 连接） | `me/provider-connections`（list/start/poll/delete） | —（核心，旧服务端无授权判定） | `/credentials/user_connections`、`userConnectionStartCall/PollCall` |
-| `/connect` | MCP 接入流程：选择 server，逐个完成 OAuth 或填写个人凭证，生成客户端连接配置（控制台本地生成，无服务端路由，见本节写回） | `me/mcp-credentials`、`me/mcp-servers/{id}/{credential,oauth-credential,variables}`、`me/mcp-variables/status`（§8.10.23）；上游授权经 §8.10.12 的 `/authorize/flow` | — | `/authorize/flow`、`/v1/mcp/server/{x}/oauth-user-credential(/status)` |
+| `/connect` | MCP 接入流程：选择 server，逐个完成 OAuth 或填写个人凭证，生成客户端连接配置（控制台本地生成，无服务端路由，见本节写回） | `me/mcp-credentials`、`me/mcp-servers/{id}/{credential,oauth-credential,variables}`、`me/mcp-variables/status`（§8.10.23）；上游授权由 `me/mcp-servers/{id}/oauth-credential/authorize` 发起，客户端接入时经 §8.10.12 的 `/authorize/flow` | — | `/authorize/flow`、`/v1/mcp/server/{x}/oauth-user-credential(/status)` |
 | `/model_hub` | 公开模型目录（平台开启后无需登录）：模型、agent、MCP server、skill 的卡片与说明 | §8.23.17 的 `/public/model_hub(/info)`、`/public/v1/model_hub*`、`/public/{agent,mcp,skill}_hub` | — | `/public/model_hub(/info)`、`/public/agent_hub`、`/public/mcp_hub`、`/public/skill_hub` |
 | `/model_hub_table` | 公开目录的表格视图 | 同上 | — | 同上 |
 | `/moyai` | Moyai（BerriAI 外部产品）一次性连接码换 virtual key | 不适用（附录 A.4、§16.1）；实现时为 §8.23.24 的 `connected-apps`；[用户裁定 2026-12-06：ruling 96] console 的该页是静态不适用提示：只显示固定文案，不调用任何 API（原先调用不存在的 `/admin/v1/moyai/connect-code`、`/admin/v1/telemetry`，已删除），导航仍隐藏（`/ui/v1/config` 的 `features.telemetry`、`features.moyai` 恒为 false）；`pages.json` 的功能键为 `not_applicable_notice`，`api` 为空；用例 `moyai::not_applicable_notice`、`telemetry::not_applicable_notice` 断言页面渲染提示且除外壳自身的 `/ui/v1/config`、`/admin/v1/me` 外不发出任何请求 | — | `/moyai/connect/start` |

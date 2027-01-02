@@ -8,6 +8,9 @@
 //! completes, which issues a single use authorization code bound to the client, the exact redirect
 //! URI, the PKCE challenge, the user, the team and the resource. Nothing is redirected to a URI the
 //! client did not register: an unknown client or redirect URI is an error page, never a redirect.
+//!
+//! A user also authorizes one server with no client waiting (the console's own page): that record
+//! is parked under the upstream `state` and only a session of its user may continue it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -43,6 +46,7 @@ const MAX_PENDING_UPSTREAM: usize = 32;
 const CHALLENGE_LEN: usize = 43;
 pub(crate) const CODE_AAD_PREFIX: &str = "lgw-oauth-code-v1|";
 const FLOW_AAD_PREFIX: &str = "lgw-oauth-flow-v1|";
+const OWN_AAD_PREFIX: &str = "lgw-oauth-own-v1|";
 /// The `route_kind` of a flow for the proxy API, which has no MCP route (ruling 262).
 const PROXY_API_ROUTE: &str = "proxy_api";
 
@@ -269,6 +273,15 @@ struct FlowRecord {
     connected: BTreeSet<String>,
     /// Upstream `state` handle to the server it was started for.
     pending: BTreeMap<String, String>,
+}
+
+/// The authorization of one server a user started for themselves. Sealed in `FlowStore` under the
+/// digest of the upstream `state`; read once.
+#[derive(Serialize, Deserialize)]
+struct OwnFlow {
+    user: String,
+    server: String,
+    created_at: i64,
 }
 
 /// What an authorization code stands for. Sealed in `FlowStore`; read once.
@@ -871,11 +884,8 @@ where
                 "too many upstream authorizations are open",
             ));
         }
-        let redirect =
-            Url::parse(&self.cfg.callback_url()).map_err(|_| OAuthError::server_error())?;
-        let url =
-            self.upstream
-                .start(user, server, &redirect)
+        let (url, state) =
+            self.start_upstream(user, server)
                 .await
                 .map_err(|error| match error {
                     UpstreamAuthError::Unknown => {
@@ -886,14 +896,145 @@ where
                     }
                     UpstreamAuthError::Unavailable => OAuthError::unavailable(),
                 })?;
+        record.pending.insert(state, server.to_string());
+        self.park(handle, &record, remaining).await?;
+        Ok(url)
+    }
+
+    /// The upstream's authorization page for `user` and the `state` it will answer with.
+    async fn start_upstream(
+        &self,
+        user: UserId,
+        server: McpServerId,
+    ) -> Result<(Url, String), UpstreamAuthError> {
+        let redirect =
+            Url::parse(&self.cfg.callback_url()).map_err(|_| UpstreamAuthError::Failed)?;
+        let url = self.upstream.start(user, server, &redirect).await?;
         let state = url
             .query_pairs()
             .find(|(name, _)| name == "state")
             .map(|(_, value)| value.into_owned())
-            .ok_or_else(OAuthError::server_error)?;
-        record.pending.insert(state, server.to_string());
-        self.park(handle, &record, remaining).await?;
+            .ok_or(UpstreamAuthError::Failed)?;
+        Ok((url, state))
+    }
+
+    fn own_key(state: &str) -> String {
+        format!("own-{}", sha256_hex(state))
+    }
+
+    /// Starts the authorization of `server` for `user` alone. The caller has judged that the user
+    /// may authorize it; what comes back is the upstream's page.
+    pub async fn own_start(
+        &self,
+        user: UserId,
+        server: McpServerId,
+    ) -> Result<Url, UpstreamAuthError> {
+        let (url, state) = self.start_upstream(user, server).await?;
+        let key = Self::own_key(&state);
+        let record = OwnFlow {
+            user: user.to_string(),
+            server: server.to_string(),
+            created_at: self.clock.now().as_second(),
+        };
+        let plain = serde_json::to_vec(&record).map_err(|_| UpstreamAuthError::Failed)?;
+        let sealed = self
+            .sealer
+            .seal(format!("{OWN_AAD_PREFIX}{key}").as_bytes(), &plain)
+            .map_err(|_| UpstreamAuthError::Unavailable)?;
+        self.flows
+            .put(FlowKind::OAuthFlow, &key, &sealed, self.cfg.flow_ttl)
+            .await
+            .map_err(|e| UpstreamAuthError::from_cause(&e))?;
+        tracing::info!(event = "mcp_user_authorization_started", %server, %user);
         Ok(url)
+    }
+
+    /// Whether `state` belongs to an authorization a user started for themselves.
+    pub async fn is_own(&self, state: &str) -> Result<bool, OAuthError> {
+        self.flows
+            .peek(FlowKind::OAuthFlow, &Self::own_key(state))
+            .await
+            .map(|parked| parked.is_some())
+            .map_err(|e| OAuthError::from_cause(&e))
+    }
+
+    /// The server of a sealed [`OwnFlow`], if it is `user`'s and has not outlived its time.
+    fn read_own(&self, key: &str, sealed: &[u8], user: UserId) -> Result<McpServerId, OAuthError> {
+        let ended = || OAuthError::access_denied("the authorization flow has ended");
+        let plain = self
+            .sealer
+            .open(format!("{OWN_AAD_PREFIX}{key}").as_bytes(), sealed)?
+            .ok_or_else(ended)?;
+        let record: OwnFlow = serde_json::from_slice(&plain).map_err(|_| ended())?;
+        let age = self
+            .clock
+            .now()
+            .as_second()
+            .saturating_sub(record.created_at);
+        let lives = i64::try_from(self.cfg.flow_ttl.as_secs()).unwrap_or(0);
+        if record.user != user.to_string() || age >= lives {
+            return Err(ended());
+        }
+        record
+            .server
+            .parse()
+            .map_err(|_| OAuthError::server_error())
+    }
+
+    /// Takes the authorization parked under `state`. Only its user burns it: another user's
+    /// attempt is refused and leaves it. The taken value is read again, so what is consumed is what
+    /// was checked.
+    async fn take_own(&self, state: &str, user: UserId) -> Result<McpServerId, OAuthError> {
+        let key = Self::own_key(state);
+        let ended = || OAuthError::access_denied("the authorization flow has ended");
+        let sealed = self
+            .flows
+            .peek(FlowKind::OAuthFlow, &key)
+            .await
+            .map_err(|e| OAuthError::from_cause(&e))?
+            .ok_or_else(ended)?;
+        self.read_own(&key, &sealed, user)?;
+        let taken = self
+            .flows
+            .take(FlowKind::OAuthFlow, &key)
+            .await
+            .map_err(|e| OAuthError::from_cause(&e))?
+            .ok_or_else(ended)?;
+        self.read_own(&key, &taken, user)
+    }
+
+    /// The upstream redirect back to `/callback` of an authorization `user` started for
+    /// themselves: the credential is stored, or the page the user returns to says why not.
+    pub async fn own_callback(
+        &self,
+        user: UserId,
+        result: UpstreamResult<'_>,
+    ) -> Result<OwnOutcome, OAuthError> {
+        let (UpstreamResult::Code { state, .. } | UpstreamResult::Denied { state }) = result;
+        let server = self.take_own(state, user).await?;
+        let UpstreamResult::Code {
+            code,
+            state,
+            issuer,
+        } = result
+        else {
+            tracing::info!(event = "mcp_user_authorization_denied", %server, %user);
+            return Ok(OwnOutcome::Denied);
+        };
+        match self
+            .upstream
+            .complete(user, server, code, state, issuer)
+            .await
+        {
+            Ok(()) => {
+                tracing::info!(event = "mcp_user_authorization_completed", %server, %user);
+                Ok(OwnOutcome::Connected)
+            }
+            Err(error) => {
+                tracing::warn!(event = "mcp_user_authorization_failed", %server, %user, %error);
+                Ok(OwnOutcome::Failed)
+            }
+        }
     }
 
     /// The upstream redirect back to `/callback`: `state` must be a handle this flow started and
@@ -1012,6 +1153,33 @@ pub enum UpstreamResult<'a> {
     Denied {
         state: &'a str,
     },
+}
+
+/// An upstream authorization only a session of its user may continue, by who parked its `state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFlow {
+    /// A user authorized one server for themselves.
+    Own,
+    /// A client authorizes a bridged server through the gateway.
+    Bridged,
+}
+
+/// How an authorization a user started for themselves ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnOutcome {
+    Connected,
+    Denied,
+    Failed,
+}
+
+impl OwnOutcome {
+    pub fn name(self) -> &'static str {
+        match self {
+            OwnOutcome::Connected => "connected",
+            OwnOutcome::Denied => "denied",
+            OwnOutcome::Failed => "failed",
+        }
+    }
 }
 
 /// The resources the authorization server serves, read from the configuration snapshot: the

@@ -266,6 +266,15 @@ where
         Ok(url)
     }
 
+    /// Whether `state` belongs to a bridged authorization.
+    pub async fn is_bridged(&self, state: &str) -> Result<bool, OAuthError> {
+        self.flows
+            .peek(FlowKind::OAuthFlow, &Self::flow_key(state))
+            .await
+            .map(|parked| parked.is_some())
+            .map_err(|e| OAuthError::from_cause(&e))
+    }
+
     /// The upstream redirect back to `/callback` of a bridged authorization: the redirect back to
     /// the client, carrying a bridge code or the error. The record is consumed first, so a replay,
     /// a state of another user's flow and a forged callback find nothing to continue.

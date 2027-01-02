@@ -1,6 +1,7 @@
 //! The application side of the gateway's upstream OAuth ports (design §8.10.9, §8.10.12): the
 //! actor of a signed in user, `ByokServers` over the credential administration and
-//! `UpstreamAuthorizer` over the credential administration and the upstream OAuth exchange.
+//! `UpstreamAuthorizer` over the credential administration and the upstream OAuth exchange, and
+//! the authorization a user starts for one server of their own.
 //!
 //! The exchange itself (the authorization code client, the sealed client credentials) is
 //! infrastructure and stays behind [`UpstreamUserOAuth`]; everything that decides which servers a
@@ -11,16 +12,19 @@ use std::future::Future;
 use std::sync::Arc;
 
 use litellm_domain::authz::{Caller, Subject};
-use litellm_domain::ids::{McpServerId, UserId};
+use litellm_domain::ids::{EventId, McpServerId, UserId};
 use litellm_domain::mcp::session::RouteScope;
+use litellm_ports::audit::{AuditEntry, AuditSink};
 use litellm_ports::mcp::{CredentialUser, CredentialUsers, UserOAuthError, UserRoles};
 use litellm_ports::tenancy::Actor;
 use litellm_util::secret::SecretValue;
+use ulid::Ulid;
 use url::Url;
 
-use super::OAuthError;
 use super::authorize::{BridgedGrant, ConnectServer, UpstreamAuthError, UpstreamAuthorizer};
 use super::byok::{ByokServers, ByokTarget};
+use super::{OAuthError, OAuthFlows};
+use crate::admin::tenancy::audit_entry;
 use crate::mcp::draft_oauth::UserActor;
 use crate::mcp::me::{CredentialAdminError, CredentialAdminFlows};
 
@@ -102,6 +106,53 @@ where
             .store_key(&actor, server, key)
             .await
             .map_err(|error| credential_failure(&error))
+    }
+}
+
+/// Why a user's authorization of their own server did not start.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OwnAuthorizationError {
+    #[error(transparent)]
+    Credential(#[from] CredentialAdminError),
+    #[error(transparent)]
+    Upstream(#[from] UpstreamAuthError),
+}
+
+/// The authorization of one server by a user who asks for it on the management API, with no client
+/// waiting for a code: the user's right to it first, then the upstream's page for that user alone.
+pub struct OwnAuthorization<C, O> {
+    pub credentials: Arc<C>,
+    pub flows: Arc<O>,
+    pub audit: Arc<dyn AuditSink>,
+}
+
+impl<C: CredentialAdminFlows, O: OAuthFlows> OwnAuthorization<C, O> {
+    /// Where to send the browser of the actor's user. A start that succeeded is one audit row
+    /// (user ruling 2026-12-04), a refused one none; the upstream's `state` is parked by then, so
+    /// a row that cannot be written is logged and the user still goes on.
+    pub async fn start(
+        &self,
+        actor: &Actor,
+        server: McpServerId,
+    ) -> Result<Url, OwnAuthorizationError> {
+        let user = self.credentials.authorization_user(actor, server).await?;
+        let url = self.flows.own_start(user.id, server).await?;
+        let base = audit_entry(actor, EventId::new(Ulid::new()));
+        let row = AuditEntry {
+            id: base.id,
+            actor_kind: base.actor_kind,
+            actor_id: base.actor_id,
+            jwt_subject: base.jwt_subject,
+            action: "mcp_user_credential_authorize",
+            target_kind: "mcp_user_credential",
+            target_id: format!("{}:{server}", user.id),
+            org: Some(user.org),
+            details: serde_json::json!({}),
+        };
+        if self.audit.record(row).await.is_err() {
+            tracing::error!(event = "mcp_user_authorization_audit_failed", %server, user = %user.id);
+        }
+        Ok(url)
     }
 }
 

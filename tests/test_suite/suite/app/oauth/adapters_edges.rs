@@ -131,6 +131,14 @@ impl CredentialAdminFlows for Servers {
         unused()
     }
 
+    fn authorization_user(
+        &self,
+        _actor: &Actor,
+        _server: McpServerId,
+    ) -> impl Future<Output = Result<CredentialUser, CredentialAdminError>> + Send {
+        unused()
+    }
+
     fn variables(
         &self,
         _actor: &Actor,

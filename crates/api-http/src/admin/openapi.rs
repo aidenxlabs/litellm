@@ -643,6 +643,7 @@ pub struct GrantBody {
         super::mcp_toolsets::McpToolsetView,
         super::mcp_toolsets::ReplaceBody,
         super::mcp_me::KeyBody,
+        super::mcp_me::McpAuthorizationStart,
         super::mcp_me::McpAuthorizationStatus,
         super::mcp_me::McpCatalogEntryView,
         super::mcp_me::McpCatalogList,
@@ -4736,6 +4737,15 @@ const TABLE_ROUTES: &[TableRoute] = &[
         "remove_authorization",
         Request::None,
         Reply::NoContent,
+        NO_HEADERS,
+    ),
+    (
+        "POST",
+        "/admin/v1/me/mcp-servers/{id}/oauth-credential/authorize",
+        "mcp-me",
+        "authorize",
+        Request::None,
+        Reply::Ok("McpAuthorizationStart"),
         NO_HEADERS,
     ),
     (

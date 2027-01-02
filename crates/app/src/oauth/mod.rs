@@ -115,9 +115,24 @@ impl OAuthConfig {
     /// Where the connection page of the console is, when a console is configured: its base with
     /// the fixed path `authorize/flow`. Never built from a request.
     pub fn console_flow_url(&self) -> Option<Url> {
+        self.console_page("authorize/flow")
+    }
+
+    /// Where a user sees the servers of their own: the `connect` page of the configured console,
+    /// else of the one the gateway serves; `None` without a console. Never built from a request.
+    pub fn console_connect_url(&self) -> Option<Url> {
+        self.console_page("connect").or_else(|| {
+            self.console_served
+                .then(|| self.url("ui/connect"))
+                .and_then(|raw| Url::parse(&raw).ok())
+        })
+    }
+
+    /// The page `page` of the configured console.
+    fn console_page(&self, page: &str) -> Option<Url> {
         let console = self.console_url.as_ref()?;
         let mut target = console.clone();
-        let path = format!("{}/authorize/flow", console.path().trim_end_matches('/'));
+        let path = format!("{}/{page}", console.path().trim_end_matches('/'));
         target.set_path(&path);
         Some(target)
     }
@@ -238,8 +253,9 @@ use litellm_ports::media::{DocumentFetcher, FetchScope};
 use litellm_ports::tenancy::Actor;
 
 use self::authorize::{
-    AuthorizeFailure, AuthorizeRequest, AuthorizeService, AuthorizeStep, FlowView, ResourceAuth,
-    ResourceDirectory, UpstreamAuthorizer, UpstreamResult, UserTeams,
+    AuthorizeFailure, AuthorizeRequest, AuthorizeService, AuthorizeStep, FlowView, OwnOutcome,
+    ResourceAuth, ResourceDirectory, SessionFlow, UpstreamAuthError, UpstreamAuthorizer,
+    UpstreamResult, UserTeams,
 };
 
 /// The answer to a grant type this deployment does not serve: no identity provider is configured.
@@ -336,6 +352,28 @@ pub trait OAuthFlows: Send + Sync + 'static {
         session: Option<UserId>,
         result: UpstreamResult<'_>,
     ) -> impl Future<Output = Result<(), OAuthError>> + Send;
+
+    /// Who parked the upstream `state`, when only a session of its user may continue it. `None`
+    /// for a state of a connection flow, which its own cookie binds, and for one nobody parked.
+    fn session_flow(
+        &self,
+        state: &str,
+    ) -> impl Future<Output = Result<Option<SessionFlow>, OAuthError>> + Send;
+
+    /// The upstream's authorization page of `server` for `user`, who may authorize it and asks for
+    /// it with no client waiting.
+    fn own_start(
+        &self,
+        user: UserId,
+        server: McpServerId,
+    ) -> impl Future<Output = Result<Url, UpstreamAuthError>> + Send;
+
+    /// The upstream redirect back to `/callback` of an authorization `own_start` began.
+    fn own_callback(
+        &self,
+        user: UserId,
+        result: UpstreamResult<'_>,
+    ) -> impl Future<Output = Result<OwnOutcome, OAuthError>> + Send;
 
     fn complete(
         &self,
@@ -751,6 +789,33 @@ where
         result: UpstreamResult<'_>,
     ) -> impl Future<Output = Result<(), OAuthError>> + Send {
         self.authorize.upstream_callback(handle, session, result)
+    }
+
+    async fn session_flow(&self, state: &str) -> Result<Option<SessionFlow>, OAuthError> {
+        if self.authorize.is_own(state).await? {
+            return Ok(Some(SessionFlow::Own));
+        }
+        Ok(self
+            .bridge
+            .is_bridged(state)
+            .await?
+            .then_some(SessionFlow::Bridged))
+    }
+
+    fn own_start(
+        &self,
+        user: UserId,
+        server: McpServerId,
+    ) -> impl Future<Output = Result<Url, UpstreamAuthError>> + Send {
+        self.authorize.own_start(user, server)
+    }
+
+    fn own_callback(
+        &self,
+        user: UserId,
+        result: UpstreamResult<'_>,
+    ) -> impl Future<Output = Result<OwnOutcome, OAuthError>> + Send {
+        self.authorize.own_callback(user, result)
     }
 
     fn complete(

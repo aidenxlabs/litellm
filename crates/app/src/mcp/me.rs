@@ -167,6 +167,14 @@ pub trait CredentialAdminFlows: Send + Sync + 'static {
         server: McpServerId,
     ) -> impl Future<Output = Result<Option<CredentialInfo>, CredentialAdminError>> + Send;
 
+    /// The user who may authorize `server` with an authorization code, with the organization the
+    /// credential is then stored under; refused as the status of that authorization is.
+    fn authorization_user(
+        &self,
+        actor: &Actor,
+        server: McpServerId,
+    ) -> impl Future<Output = Result<CredentialUser, CredentialAdminError>> + Send;
+
     fn variables(
         &self,
         actor: &Actor,
@@ -330,6 +338,21 @@ where
             .into_iter()
             .find(|row| row.id == id)
             .ok_or(CredentialAdminError::NotFound)
+    }
+
+    /// The caller and the server they see under `id`, which authorizes its users with an
+    /// authorization code.
+    async fn own_oauth_server(
+        &self,
+        actor: &Actor,
+        id: McpServerId,
+    ) -> Result<(CredentialUser, McpServerRow), CredentialAdminError> {
+        let user = self.own_user(actor).await?;
+        let row = self.own_server(actor, &user, id).await?;
+        if auth_label(&row.def.auth) != "oauth" {
+            return Err(CredentialAdminError::NotOauth);
+        }
+        Ok((user, row))
     }
 
     async fn own_servers(
@@ -712,11 +735,7 @@ where
         actor: &Actor,
         server: McpServerId,
     ) -> Result<(), CredentialAdminError> {
-        let user = self.own_user(actor).await?;
-        let row = self.own_server(actor, &user, server).await?;
-        if auth_label(&row.def.auth) != "oauth" {
-            return Err(CredentialAdminError::NotOauth);
-        }
+        let (user, row) = self.own_oauth_server(actor, server).await?;
         let scoped = Self::user_for(&user, &row);
         self.credentials
             .revoke(&scoped, server, &|| self.audit(actor))
@@ -730,13 +749,18 @@ where
         actor: &Actor,
         server: McpServerId,
     ) -> Result<Option<CredentialInfo>, CredentialAdminError> {
-        let user = self.own_user(actor).await?;
-        let row = self.own_server(actor, &user, server).await?;
-        if auth_label(&row.def.auth) != "oauth" {
-            return Err(CredentialAdminError::NotOauth);
-        }
+        let (user, _) = self.own_oauth_server(actor, server).await?;
         self.own_info(&user, server, UserCredentialKind::OAuth)
             .await
+    }
+
+    async fn authorization_user(
+        &self,
+        actor: &Actor,
+        server: McpServerId,
+    ) -> Result<CredentialUser, CredentialAdminError> {
+        let (user, row) = self.own_oauth_server(actor, server).await?;
+        Ok(Self::user_for(&user, &row))
     }
 
     async fn variables(

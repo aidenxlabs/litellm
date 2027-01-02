@@ -24,13 +24,15 @@ use litellm_app::OsSecretRng;
 use litellm_app::admin::Actor;
 use litellm_app::auth::{AuthError, RequestContext};
 use litellm_app::identity::sessions::{SessionError, SessionFlows};
-use litellm_app::oauth::authorize::{ResourceAuth, ResourceDirectory, TeamChoice};
+use litellm_app::oauth::authorize::{
+    ResourceAuth, ResourceDirectory, TeamChoice, UpstreamAuthError,
+};
 use litellm_app::oauth::byok::{ByokServers, ByokTarget};
 use litellm_app::oauth::exchange::{
     AssertionRefusal, AssertionVerifier, ExchangeApp, ExchangeService, IdentityExchange, Principal,
     PrincipalDirectory, VerifiedAssertion,
 };
-use litellm_app::oauth::{OAuthConfig, OAuthError, OAuthServer, UpstreamSigningKeys};
+use litellm_app::oauth::{OAuthConfig, OAuthError, OAuthFlows, OAuthServer, UpstreamSigningKeys};
 use litellm_app::ops::edge::{IpCounter, IpGate, IpThrottle, IpVerdict};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{McpServerId, OrgId, TeamId, UserId};
@@ -250,6 +252,14 @@ fn bare_server(
         Arc::new(UpstreamDocs),
         rig.keys.jwks().clone(),
     )
+}
+
+/// The authorization server over its in-memory stores, and the script of the upstream behind it,
+/// for the management routes that start an authorization.
+pub(crate) fn authorization_server() -> (Arc<impl OAuthFlows>, Upstream) {
+    let rig = rig();
+    let service = server(&rig, config(BASE), None, Vec::new());
+    (service, rig.upstream)
 }
 
 fn server(
@@ -1386,6 +1396,153 @@ fn query(url: &Url, name: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
+/// The callback a page of this origin navigates on to, as the path and query the browser asks for;
+/// the page is not kept, runs nothing and offers the same address as a link.
+fn resumed(page: &Reply) -> String {
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(page.headers.get(CACHE_CONTROL).unwrap(), "no-store");
+    let refresh = page.headers.get("refresh").unwrap().to_str().unwrap();
+    let to = refresh.strip_prefix("0; url=").unwrap();
+    let html = String::from_utf8_lossy(&page.raw).into_owned();
+    assert!(html.contains(&to.replace('&', "&amp;")), "{html}");
+    let to = Url::parse(to).unwrap();
+    assert_eq!(to.origin(), Url::parse(BASE).unwrap().origin());
+    assert_eq!(to.path(), "/callback");
+    format!("{}?{}", to.path(), to.query().unwrap())
+}
+
+/// A user signs in to servers of their own with no client waiting (D24): the upstream's redirect
+/// brings no session, so it passes once through a page of this origin; then only the user who
+/// started may finish, once, whatever connection flow the browser still holds a handle of.
+#[tokio::test]
+async fn a_user_signs_in_to_a_server_of_their_own_and_nobody_else_finishes_it() {
+    let user = UserId::new(Ulid::new());
+    let rig = rig();
+    let cfg = OAuthConfig::clone(&config(BASE)).with_console_served(true);
+    let service = server(&rig, Arc::new(cfg), None, Vec::new());
+    let sessions = TwoUsers {
+        first: user,
+        other: UserId::new(Ulid::new()),
+    };
+    let (app, rig) = app_around(Arc::clone(&service), rig, 100, &[], sessions);
+    let completed = || rig.upstream.completed.lock().unwrap().clone();
+    let servers: [McpServerId; 4] = std::array::from_fn(|_| McpServerId::new(Ulid::new()));
+    let mut states = Vec::new();
+    for server in servers {
+        let page = service.own_start(user, server).await.unwrap();
+        states.push(query(&page, "state").unwrap());
+    }
+    let ended_at = |reply: &Reply| {
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+        let to = location(reply);
+        assert_eq!(to.path(), "/ui/connect");
+        query(&to, "mcp_oauth").unwrap()
+    };
+
+    // Without a session: the same callback again from a page of this origin, once, and nothing is
+    // spent or stored by it.
+    let code = "a code&with=marks";
+    let callback = format!(
+        "/callback?code=a%20code%26with%3Dmarks&state={}&iss=https%3A%2F%2Fidp.example.test",
+        states[0]
+    );
+    let again = resumed(&get(&app, &callback).await);
+    let asked = Url::parse(BASE).unwrap().join(&again).unwrap();
+    assert_eq!(query(&asked, "code").as_deref(), Some(code));
+    assert_eq!(query(&asked, "state").as_ref(), Some(&states[0]));
+    assert_eq!(
+        query(&asked, "iss").as_deref(),
+        Some("https://idp.example.test")
+    );
+    let nobody = get(&app, &again).await;
+    assert_eq!(nobody.status, StatusCode::FORBIDDEN);
+    assert!(nobody.headers.get("refresh").is_none(), "it asks only once");
+
+    // Another signed in user finds nothing to finish, and leaves it to the one who started.
+    let other = [("cookie", "litellm_session=s2")];
+    let refused = call(&app, "GET", &again, PEER, &other, None).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(completed().is_empty());
+    let back = call(&app, "GET", &again, PEER, &[SESSION], None).await;
+    assert_eq!(ended_at(&back), "connected");
+    assert_eq!(completed(), [servers[0]]);
+
+    // The state is spent.
+    let replay = call(&app, "GET", &again, PEER, &[SESSION], None).await;
+    assert_eq!(replay.status, StatusCode::FORBIDDEN);
+    assert_eq!(completed(), [servers[0]]);
+
+    // The handle of a connection flow the browser left does not take the callback over.
+    let both = [(
+        "cookie",
+        "litellm_session=s1; litellm_oauth_flow=left-behind",
+    )];
+    let callback = format!("/callback?code=c&state={}", states[1]);
+    let back = call(&app, "GET", &callback, PEER, &both, None).await;
+    assert_eq!(ended_at(&back), "connected");
+    assert_eq!(completed(), [servers[0], servers[1]]);
+
+    // Refused at the upstream, or failed there: the user is told, and nothing is stored.
+    let callback = format!("/callback?error=access_denied&state={}", states[2]);
+    let again = resumed(&get(&app, &callback).await);
+    let back = call(&app, "GET", &again, PEER, &[SESSION], None).await;
+    assert_eq!(ended_at(&back), "denied");
+    *rig.upstream.refuse_flow.lock().unwrap() = Some(UpstreamAuthError::Failed);
+    let callback = format!("/callback?code=c&state={}", states[3]);
+    let back = call(&app, "GET", &callback, PEER, &[SESSION], None).await;
+    assert_eq!(ended_at(&back), "failed");
+    assert_eq!(completed(), [servers[0], servers[1]]);
+}
+
+/// An authorization a user started lives as long as a connection flow, and a gateway without a
+/// console ends it on a page of its own.
+#[tokio::test]
+async fn a_users_own_authorization_ends_with_its_time_and_without_a_console_on_a_built_in_page() {
+    let user = UserId::new(Ulid::new());
+    let rig = rig();
+    let service = server(&rig, config(BASE), None, Vec::new());
+    let (app, rig) = app_around(Arc::clone(&service), rig, 100, &[], LoggedIn(user));
+    let start = async || {
+        let server = McpServerId::new(Ulid::new());
+        let page = service.own_start(user, server).await.unwrap();
+        let state = query(&page, "state").unwrap();
+        (server, format!("/callback?code=c&state={state}"))
+    };
+
+    let (server, callback) = start().await;
+    let done = call(&app, "GET", &callback, PEER, &[SESSION], None).await;
+    assert_eq!(done.status, StatusCode::OK);
+    let html = String::from_utf8_lossy(&done.raw).into_owned();
+    assert!(html.contains("The server is connected."), "{html}");
+    assert_eq!(*rig.upstream.completed.lock().unwrap(), [server]);
+
+    let (_, callback) = start().await;
+    rig.clock.advance(rig.cfg.flow_ttl);
+    let late = call(&app, "GET", &callback, PEER, &[SESSION], None).await;
+    assert_eq!(late.status, StatusCode::FORBIDDEN);
+    assert_eq!(*rig.upstream.completed.lock().unwrap(), [server]);
+}
+
+/// The page a user's own authorization returns to comes from the configuration alone: the
+/// configured console, else the one the gateway serves, else none.
+#[test]
+fn a_users_own_authorization_returns_to_the_console_of_the_configuration() {
+    let at = |console: Option<&str>, served: bool| {
+        OAuthConfig::clone(&config(BASE))
+            .with_console(console.map(|url| Url::parse(url).unwrap()))
+            .with_console_served(served)
+            .console_connect_url()
+            .map(String::from)
+    };
+    let own = format!("{}/ui/connect", BASE.trim_end_matches('/'));
+    let elsewhere = Some("https://console.example.test/ui/");
+    let configured = Some("https://console.example.test/ui/connect".to_owned());
+    assert_eq!(at(None, false), None);
+    assert_eq!(at(None, true), Some(own));
+    assert_eq!(at(elsewhere, false), configured);
+    assert_eq!(at(elsewhere, true), configured);
+}
+
 #[tokio::test]
 async fn bridged_server_authorizes_through_its_own_routes_and_answers_with_envelopes() {
     let user = UserId::new(Ulid::new());
@@ -1422,13 +1579,17 @@ async fn bridged_server_authorizes_through_its_own_routes_and_answers_with_envel
     // The upstream's answer reaches the gateway callback, which hands a bridge code to the client.
     let callback =
         format!("/callback?code=upstream-code&state={state}&iss=https%3A%2F%2Fidp.example.test");
-    let stranger = get(&app, &callback).await;
+    // The redirect is cross-site and comes without the `SameSite=Strict` session cookie: a page of
+    // this origin asks for the same callback again, and that one needs the session.
+    let first = get(&app, &callback).await;
+    let again = resumed(&first);
+    let stranger = get(&app, &again).await;
     assert_eq!(
         stranger.status,
         StatusCode::FORBIDDEN,
         "no session, no continuation"
     );
-    let back = call(&app, "GET", &callback, PEER, &[SESSION], None).await;
+    let back = call(&app, "GET", &again, PEER, &[SESSION], None).await;
     assert_eq!(back.status, StatusCode::SEE_OTHER);
     let back = location(&back);
     assert_eq!(back.host_str(), Some("127.0.0.1"));

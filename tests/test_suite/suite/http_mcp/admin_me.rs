@@ -24,6 +24,8 @@ use litellm_app::mcp::embedded_catalog::EmbeddedCatalogs;
 use litellm_app::mcp::me::CredentialAdminService;
 use litellm_app::mcp::public_registry::{PublicCatalogSwitch, PublicRegistryService};
 use litellm_app::mcp::settings::SettingsService;
+use litellm_app::oauth::adapters::OwnAuthorization;
+use litellm_app::oauth::authorize::UpstreamAuthError;
 use litellm_domain::authz::{Role, RoleGrant, RoleScope};
 use litellm_domain::ids::{GrantId, McpServerId, OrgId, TeamId, UserId};
 use litellm_domain::mcp::auth::{DcrMode, DiscoveryMode, StaticScheme, UpstreamAuth};
@@ -57,6 +59,8 @@ use ulid::Ulid;
 use url::Url;
 
 use super::admin::MasterOnly;
+use crate::app::mcp::draft_oauth::RecordingAudit;
+use crate::app::oauth::support::Upstream;
 
 type CredKey = (UserId, McpServerId, &'static str);
 
@@ -630,6 +634,8 @@ impl GrantAdminRepo for Grants {
 
 struct Rig {
     me: Router,
+    upstream: Upstream,
+    audit: RecordingAudit,
     granted: McpServerId,
     ungranted: McpServerId,
     creds: Creds,
@@ -734,21 +740,28 @@ fn rig() -> Rig {
         },
     ));
     let (proxies, edge) = edge(&[]);
-    let me = mcp_me::router(
-        MasterOnly(proxies),
-        Arc::new(CredentialAdminService::new(
-            service,
-            creds.clone(),
-            users,
-            roles,
-            servers,
-            grants,
-            UlidGen,
-        )),
-        edge,
-    );
+    let credentials = Arc::new(CredentialAdminService::new(
+        service,
+        creds.clone(),
+        users,
+        roles,
+        servers,
+        grants,
+        UlidGen,
+    ));
+    let (flows, upstream) = super::oauth::authorization_server();
+    let audit = RecordingAudit::default();
+    let own = Arc::new(OwnAuthorization {
+        credentials: Arc::clone(&credentials),
+        flows,
+        audit: Arc::new(audit.clone()),
+    });
+    let me = mcp_me::router(MasterOnly(proxies.clone()), credentials, edge.clone())
+        .merge(mcp_me::authorize_router(MasterOnly(proxies), own, edge));
     Rig {
         me,
+        upstream,
+        audit,
         granted,
         ungranted,
         creds,
@@ -3108,6 +3121,84 @@ async fn oauth_credential_delete_removes_only_the_callers_token_and_leaves_an_au
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], "not_oauth");
     assert!(r.creds.holds(r.alice, r.byok, UserCredentialKind::ApiKey));
+}
+
+/// Starting the authorization of a server (D24): the user is sent to the upstream for a server
+/// they see that signs its users in, each start is one audit row under the user's organization, and
+/// a refused one asks the upstream nothing and leaves no row.
+#[tokio::test]
+async fn a_user_is_sent_to_sign_in_only_at_a_server_they_see_that_signs_its_users_in() {
+    let r = rig();
+    let path = |server| format!("/admin/v1/me/mcp-servers/{server}/oauth-credential/authorize");
+    let started = || r.upstream.started.lock().unwrap().clone();
+    let absent = McpServerId::new(Ulid::new());
+    for (server, status, code) in [
+        (r.byok, StatusCode::CONFLICT, "not_oauth"),
+        (r.ungranted, StatusCode::NOT_FOUND, "not_found"),
+        (r.pending, StatusCode::NOT_FOUND, "not_found"),
+        (absent, StatusCode::NOT_FOUND, "not_found"),
+    ] {
+        let (got, body) = r.as_user(r.alice, "POST", &path(server), None).await;
+        assert_eq!(got, status, "{body}");
+        assert_eq!(body["error"]["code"], code);
+    }
+    let (status, _) = r.as_admin("platform", "POST", &path(r.oauth)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(started().is_empty());
+
+    for (fault, status, code) in [
+        (
+            UpstreamAuthError::Failed,
+            StatusCode::BAD_GATEWAY,
+            "upstream_oauth_failed",
+        ),
+        (
+            UpstreamAuthError::Unavailable,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+        ),
+    ] {
+        *r.upstream.refuse_flow.lock().unwrap() = Some(fault);
+        let (got, body) = r.as_user(r.alice, "POST", &path(r.oauth), None).await;
+        assert_eq!(got, status, "{body}");
+        assert_eq!(body["error"]["code"], code);
+    }
+    *r.upstream.refuse_flow.lock().unwrap() = None;
+    assert!(r.audit.0.lock().unwrap().is_empty());
+
+    let (status, body) = r.as_user(r.alice, "POST", &path(r.oauth), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let [(server, state)] = started().try_into().unwrap();
+    assert_eq!(server, r.oauth);
+    assert_eq!(
+        body["authorization_url"],
+        format!("https://idp.example.test/authorize?state={state}")
+    );
+    let rows = r.audit.0.lock().unwrap();
+    let [row] = rows.as_slice() else {
+        panic!("one start is one row: {rows:?}");
+    };
+    assert_eq!(row.action, "mcp_user_credential_authorize");
+    assert_eq!(row.target_kind, "mcp_user_credential");
+    assert_eq!(row.target_id, format!("{}:{}", r.alice, r.oauth));
+    assert_eq!(row.org, Some(r.org_a));
+    assert!(!r.creds.holds(r.alice, r.oauth, UserCredentialKind::OAuth));
+}
+
+/// A gateway that is no authorization server says so to the user who wants to sign in.
+#[tokio::test]
+async fn a_gateway_that_is_no_authorization_server_says_what_is_missing() {
+    let app = litellm_api_http::oauth::unconfigured_router();
+    let path = format!(
+        "/admin/v1/me/mcp-servers/{}/oauth-credential/authorize",
+        McpServerId::new(Ulid::new())
+    );
+    let (status, body) = send(&app, "POST", &path, "platform", None, &[], None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["code"], "oauth_unavailable");
+    let said = body["error"]["message"].as_str().unwrap();
+    assert!(said.contains("server.public_base_url"), "{said}");
+    assert!(said.contains("oauth.signing_keys"), "{said}");
 }
 
 #[tokio::test]

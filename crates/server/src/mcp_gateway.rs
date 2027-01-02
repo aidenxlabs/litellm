@@ -141,7 +141,7 @@ use crate::mcp_adapters::{
 };
 use crate::mcp_wiring::redis_config;
 use crate::startup::{Exit, SCHEDULER, StartupError, Tasks, fail};
-use litellm_app::oauth::adapters::{CredentialByok, UpstreamConnect, UserActors};
+use litellm_app::oauth::adapters::{CredentialByok, OwnAuthorization, UpstreamConnect, UserActors};
 
 /// The admission service the inference pipeline and the MCP tool calls share.
 pub(crate) type PgAdmission = AdmissionService<
@@ -1526,7 +1526,7 @@ where
         upstream,
     }));
     let byok = CredentialByok {
-        credentials: admin,
+        credentials: Arc::clone(&admin),
         actors: UserActors(PgMcpDirectory::new(pools)),
     };
     let subkeys: Arc<dyn SubkeySource> = identity.subkeys();
@@ -1593,12 +1593,22 @@ where
     };
     let introspect = Arc::clone(&gates.routes);
     let edge = identity.edge();
+    let own = Arc::new(OwnAuthorization {
+        credentials: admin,
+        flows: Arc::clone(&server),
+        audit: Arc::new(PgAuditSink::new(pools)),
+    });
     Ok(litellm_api_http::oauth::router(
         Arc::clone(&server),
         identity.sessions(),
         gates,
         edge.clone(),
     )
+    .merge(litellm_api_http::admin::mcp_me::authorize_router(
+        identity.admin_auth(),
+        own,
+        edge.clone(),
+    ))
     .merge(litellm_api_http::oauth::introspect_router(
         server,
         identity.admin_auth(),

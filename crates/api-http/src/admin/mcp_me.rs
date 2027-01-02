@@ -11,13 +11,16 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{Path, RawQuery, Request, State};
 use axum::response::Response;
-use axum::routing::{delete, get, put};
+use axum::routing::{delete, get, post, put};
 use http::StatusCode;
 use litellm_app::mcp::embedded_catalog::{CatalogReadError, EmbeddedCatalogFlows};
 use litellm_app::mcp::me::{
     CredentialAdminError, CredentialAdminFlows, CredentialInfo, UserCredentialKind,
     UserCredentialRow,
 };
+use litellm_app::oauth::OAuthFlows;
+use litellm_app::oauth::adapters::{OwnAuthorization, OwnAuthorizationError};
+use litellm_app::oauth::authorize::UpstreamAuthError;
 use litellm_domain::ids::{McpServerId, TeamId, UserId};
 use litellm_util::secret::SecretValue;
 use serde::{Deserialize, Serialize};
@@ -28,6 +31,42 @@ use super::extract::{AdminAuthority, AdminCaller, Group, Page, json_body};
 use super::paging::{decode_cursor, encode_cursor, paged};
 use super::{no_content, ok, page_reply, path_id, query_param, shape};
 use crate::session::{form_pairs, only};
+
+const AUTHORIZE_PATH: &str = "/admin/v1/me/mcp-servers/{id}/oauth-credential/authorize";
+
+/// Where a user starts the authorization of a server of their own: the gateway has to be an
+/// authorization server for the upstream to answer to, so it is mounted with that one's routes.
+pub fn authorize_router<Au, C, O>(
+    auth: Au,
+    service: Arc<OwnAuthorization<C, O>>,
+    edge: crate::session::PublicEdge,
+) -> Router
+where
+    Au: AdminAuthority,
+    C: CredentialAdminFlows,
+    O: OAuthFlows,
+{
+    Router::new()
+        .route(AUTHORIZE_PATH, post(authorize::<Au, C, O>))
+        .with_state(Group {
+            auth,
+            service,
+            edge,
+        })
+}
+
+/// The same route where the gateway is no authorization server.
+pub(crate) fn unconfigured_authorize_router() -> Router {
+    async fn unavailable() -> AdminError {
+        AdminError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "oauth_unavailable",
+            "the gateway is no authorization server: server.public_base_url and \
+             oauth.signing_keys have to be set",
+        )
+    }
+    Router::new().route(AUTHORIZE_PATH, post(unavailable))
+}
 
 pub fn router<Au, S>(auth: Au, service: Arc<S>, edge: crate::session::PublicEdge) -> Router
 where
@@ -122,6 +161,26 @@ impl From<CredentialAdminError> for AdminError {
     }
 }
 
+impl From<OwnAuthorizationError> for AdminError {
+    fn from(error: OwnAuthorizationError) -> AdminError {
+        match error {
+            OwnAuthorizationError::Credential(error) => error.into(),
+            OwnAuthorizationError::Upstream(UpstreamAuthError::Unknown) => AdminError::not_found(),
+            OwnAuthorizationError::Upstream(
+                UpstreamAuthError::Failed | UpstreamAuthError::Revoked,
+            ) => AdminError::new(
+                StatusCode::BAD_GATEWAY,
+                "upstream_oauth_failed",
+                "the authorization could not start; the server may have no client registered with \
+                 its authorization server",
+            ),
+            OwnAuthorizationError::Upstream(UpstreamAuthError::Unavailable) => {
+                AdminError::unavailable()
+            }
+        }
+    }
+}
+
 impl From<CatalogReadError> for AdminError {
     fn from(error: CatalogReadError) -> AdminError {
         match error {
@@ -188,6 +247,12 @@ pub struct McpVisibleServerList {
 pub struct McpAuthorizationStatus {
     pub authorized: bool,
     pub credential: Option<McpCredentialInfoView>,
+}
+
+/// Where the browser goes for the user to authorize a server.
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct McpAuthorizationStart {
+    pub authorization_url: String,
 }
 
 /// A user variable of a server: whether it is secret and whether the user has set it; never the
@@ -381,6 +446,17 @@ async fn authorization_status<Au: AdminAuthority, S: CredentialAdminFlows>(
     Ok(ok(&shape(&McpAuthorizationStatus {
         authorized: info.is_some(),
         credential: info.as_ref().map(info_view),
+    })))
+}
+
+async fn authorize<Au: AdminAuthority, C: CredentialAdminFlows, O: OAuthFlows>(
+    State(st): State<Group<Au, OwnAuthorization<C, O>>>,
+    caller: AdminCaller,
+    Path(id): Path<String>,
+) -> Result<Response, AdminError> {
+    let url = st.service.start(&caller.actor, path_id(&id)?).await?;
+    Ok(ok(&shape(&McpAuthorizationStart {
+        authorization_url: url.to_string(),
     })))
 }
 
