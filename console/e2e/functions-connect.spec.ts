@@ -921,7 +921,7 @@ async function furnish(admin: APIRequestContext, at: string): Promise<void> {
     const agent = await done(admin, 'POST', '/admin/v1/agents', {
       body: { name, backend_kind: 'a2a', backend_url: url, card, card_version: '0.3', enabled, price: { cost_per_query: '0' } },
     });
-    if (open) await done(admin, 'POST', `/admin/v1/agents/${agent.id}/make-public`, { version: agent.version });
+    if (open) await done(admin, 'PUT', `/admin/v1/agents/${agent.id}/visibility`, { version: agent.version, body: { visibility: 'public' } });
   }
 
   const under = at.replaceAll('-', '_');

@@ -791,7 +791,7 @@
   "pages.agents.agent_card_discovery": "发现智能体卡片",
   "pages.agents.identity_providers": "身份提供商",
   "pages.agents.kill_switch": "紧急停用开关",
-  "pages.agents.make_public": "公开智能体",
+  "pages.agents.make_public": "公开或收回智能体",
   "pages.agents.agent_keys": "智能体密钥",
   "pages.agents.agent_spend": "智能体费用",
   "pages.memory.list_edit_delete_by_user_and_team": "记忆条目",

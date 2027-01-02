@@ -791,7 +791,7 @@
   "pages.agents.agent_card_discovery": "Discover an agent card",
   "pages.agents.identity_providers": "Identity providers",
   "pages.agents.kill_switch": "Kill switch",
-  "pages.agents.make_public": "Publish an agent",
+  "pages.agents.make_public": "Publish or withdraw an agent",
   "pages.agents.agent_keys": "Agent keys",
   "pages.agents.agent_spend": "Agent spend",
   "pages.memory.list_edit_delete_by_user_and_team": "Stored memories",

@@ -31,12 +31,12 @@ export const platformSpecs: Readonly<Record<string, PageSpec>> = {
       needs: 'agents:write',
       fields: [id],
     }),
-    make_public: form('make_public', {
-      method: 'POST',
-      path: `${AGENTS}/{id}/make-public`,
+    make_public: form('set_visibility', {
+      method: 'PUT',
+      path: `${AGENTS}/{id}/visibility`,
       etagFrom: `${AGENTS}/{id}`,
       needs: 'agents:make_public',
-      fields: [id],
+      fields: [id, choice('visibility', VISIBILITY, true)],
     }),
     agent_keys: [
       list('/admin/v1/keys?agent_id={id}', {

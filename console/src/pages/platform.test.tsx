@@ -66,7 +66,7 @@ describe('platform', () => {
     expect(within(section).getByRole('combobox', { name: say('objects.agent') })).toHaveValue('');
   });
 
-  it('pages_platform::an_agent_is_published_at_the_version_that_is_there', async () => {
+  it('pages_platform::an_agent_is_published_and_withdrawn_at_the_version_that_is_there', async () => {
     let agent = '';
     await openAs('admin', 'agents', async () => {
       const name = `published-${crypto.randomUUID()}`;
@@ -78,11 +78,14 @@ describe('platform', () => {
     fireEvent.change(within(section).getByLabelText(say('objects.agent')), { target: { value: agent } });
     // The gateway takes no document with it, so none is asked for.
     expect(within(section).queryByLabelText(say('fields.body'))).toBeNull();
-    await userEvent.click(within(section).getByRole('button', { name: say('actions.make_public') }));
-    await waitFor(async () =>
-      expect((await request<{ visibility: string }>('GET', `/admin/v1/agents/${agent}`)).data.visibility).toBe('public'),
-    );
-    expect(within(section).queryByRole('alert')).toBeNull();
+    for (const visibility of ['public', 'private']) {
+      await userEvent.selectOptions(within(section).getByLabelText(say('fields.visibility')), visibility);
+      await userEvent.click(within(section).getByRole('button', { name: say('actions.set_visibility') }));
+      await waitFor(async () =>
+        expect((await request<{ visibility: string }>('GET', `/admin/v1/agents/${agent}`)).data.visibility).toBe(visibility),
+      );
+      expect(within(section).queryByRole('alert')).toBeNull();
+    }
     const stop = await sectionOf('agents', 'kill_switch');
     expect(within(stop).queryByLabelText(say('fields.body'))).toBeNull();
   });

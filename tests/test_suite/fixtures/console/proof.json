@@ -2063,7 +2063,7 @@
         "app::agents::service::make_public_requires_platform_admin_and_a_global_agent",
         "http_identity::public_model_hub::agent_hub_lists_only_enabled_global_public_agents_with_the_gateway_endpoint"
       ],
-      "limits": "Read by a browser that nobody is signed in with, while the public catalog is on. Nothing takes back that an agent is public, so that it goes from the catalog is proven by turning it off and by deleting it.",
+      "limits": "Read by a browser that nobody is signed in with, while the public catalog is on. That it goes from the catalog is proven by taking it back, by turning it off and by deleting it.",
       "defect": [
         "D55"
       ]
@@ -2473,7 +2473,7 @@
     "/admin/v1/agents/{id}": [],
     "/admin/v1/agents/{id}/keys": [],
     "/admin/v1/agents/{id}/kill-switch": [],
-    "/admin/v1/agents/{id}/make-public": [],
+    "/admin/v1/agents/{id}/visibility": [],
     "/admin/v1/alert-channels": [],
     "/admin/v1/alert-channels/{id}": [],
     "/admin/v1/alert-channels/{id}/test": [],

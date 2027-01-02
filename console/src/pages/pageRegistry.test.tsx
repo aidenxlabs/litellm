@@ -207,6 +207,7 @@ describe('page registry', () => {
     },
     'mcp-servers.server_crud_import_discover_openapi': MCP_SERVER,
     'mcp-servers.submissions_and_toolsets': MCP_SERVER,
+    'agents.make_public': { visibility: ['public private'] },
     // The spend of an agent has one grouping.
     'agents.agent_spend': { granularity: ['day month'] },
     'skills.hosted_skills': { visibility: ['public private'] },

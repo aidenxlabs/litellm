@@ -966,16 +966,17 @@ const catalogOf = async (its: Page, path: string): Promise<Locator> =>
 
 const PUBLISH = 'agents/make_public';
 
-/** Publishes agent `id` on the page; the form, and what the gateway said. */
-async function publishes(page: Page, id: string): Promise<Written & { form: Locator }> {
-  const form = formOf(await opened(page, PUBLISH), 'make_public');
+/** Says on the page who sees agent `id`; the form, and what the gateway said. */
+async function shows(page: Page, id: string, visibility: 'public' | 'private'): Promise<Written & { form: Locator }> {
+  const form = formOf(await opened(page, PUBLISH), 'set_visibility');
   await form.getByLabel(AGENT, { exact: true }).fill(id);
-  return { form, ...(await wrote(page, `${AGENTS}/${id}/make-public`, () => press(form, 'make_public'))) };
+  await fieldOf(form, 'visibility').selectOption(visibility);
+  return { form, ...(await wrote(page, `${AGENTS}/${id}/visibility`, () => press(form, 'set_visibility'))) };
 }
 
 proves(PUBLISH, 'a_published_agent_is_found_by_a_stranger_while_it_is_on', async (page) => {
   // A stranger who asked too often waits for the next minute, once or twice.
-  test.setTimeout(300_000);
+  test.setTimeout(420_000);
   const admin = await sessionOf(people().admin);
   const back = await standIn(answerOf('pleased to meet you'));
   const { secret } = await newKey(admin, 'ag-known');
@@ -988,12 +989,15 @@ proves(PUBLISH, 'a_published_agent_is_found_by_a_stranger_while_it_is_on', async
     const held = await agentRow(agent.id);
 
     await signIn(page, people().admin);
-    const { status, body } = await publishes(page, agent.id);
-    expect([status, body.visibility]).toEqual([200, 'public']);
+    const becomes = async (visibility: 'public' | 'private') => {
+      const { sent, status, body } = await shows(page, agent.id, visibility);
+      expect([sent, status, body.visibility]).toEqual([{ visibility }, 200, visibility]);
+    };
+    await becomes('public');
     const open = await agentRow(agent.id);
     expect(steady(open)).toEqual({ ...steady(held), visibility: 'public', public: true });
     expect(open['version']).toBe(Number(held['version']) + 1);
-    expect(await rows('audit_log', { action: 'agent.make_public', target_id: agent.id })).toHaveLength(1);
+    expect(await rows('audit_log', { action: 'agent.set_visibility', target_id: agent.id })).toHaveLength(1);
 
     await expect.poll(async () => (await listed())?.['name'], { timeout: 80_000 }).toBe(agent.name);
     const entry = await listed();
@@ -1012,7 +1016,10 @@ proves(PUBLISH, 'a_published_agent_is_found_by_a_stranger_while_it_is_on', async
     await expect.poll(listed, { timeout: 80_000 }).toBeUndefined();
     await rewrite(admin, agent, { enabled: true });
     await expect.poll(async () => (await listed())?.['name'], { timeout: 80_000 }).toBe(agent.name);
-    // There is no way to take back that it is public: it goes from the catalog with the agent.
+    await becomes('private');
+    await expect.poll(listed, { timeout: 80_000 }).toBeUndefined();
+    await becomes('public');
+    await expect.poll(async () => (await listed())?.['name'], { timeout: 80_000 }).toBe(agent.name);
     await done(admin, 'DELETE', `${AGENTS}/${agent.id}`);
     await expect.poll(listed, { timeout: 80_000 }).toBeUndefined();
     await stranger(page, async (its) => {
@@ -1037,20 +1044,22 @@ proves(PUBLISH, 'only_the_platform_publishes_and_only_what_is_its_own', async (p
   const ours = await done(admin, 'POST', AGENTS, { body: agentBody('ag-unpublished', AWAY) });
   await grantTo(admin, ours.id);
   await unchanged('agents', {}, async () => {
-    const { form, status, body } = await publishes(page, theirs.id);
+    const { form, status, body } = await shows(page, theirs.id, 'public');
     expect([status, body.error.code]).toEqual([409, 'not_global']);
     await saysWhy(form);
-    const path = `${AGENTS}/${ours.id}/make-public`;
+    const visibilityOf = (id: string) => `${AGENTS}/${id}/visibility`;
+    const path = visibilityOf(ours.id);
     const { version } = ours;
-    await refused(admin, 'POST', path, 428, 'precondition_required');
-    await refused(admin, 'POST', path, 409, 'version_conflict', { version: Number(version) + 1 });
-    await refused(admin, 'POST', `${AGENTS}/${NOBODY}/make-public`, 404, 'not_found', { version: 1 });
+    const asked = { visibility: 'public' };
+    await refused(admin, 'PUT', path, 428, 'precondition_required', { body: asked });
+    await refused(admin, 'PUT', path, 409, 'version_conflict', { version: Number(version) + 1, body: asked });
+    await refused(admin, 'PUT', visibilityOf(NOBODY), 404, 'not_found', { version: 1, body: asked });
     for (const reader of ['platform_viewer', 'org_admin'] as const) {
-      await refused(await sessionOf(who[reader]), 'POST', path, 403, 'forbidden', { version });
+      await refused(await sessionOf(who[reader]), 'PUT', path, 403, 'forbidden', { version, body: asked });
     }
     // Whoever may not even read it is told that there is none.
     for (const reader of ['team_admin', 'member', 'billing_admin'] as const) {
-      await refused(await sessionOf(who[reader]), 'POST', path, 404, 'not_found', { version });
+      await refused(await sessionOf(who[reader]), 'PUT', path, 404, 'not_found', { version, body: asked });
     }
   });
   for (const reader of ['platform_viewer', 'org_admin', 'team_admin', 'member'] as const) {
