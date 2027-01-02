@@ -1,5 +1,5 @@
 //! `/admin/v1/agents` (design §8.23.7; plan Task 28): the agent registry, its kill switch,
-//! `make-public`, discovery and grants. Reads show no secret: header values are masked and a
+//! visibility, discovery and grants. Reads show no secret: header values are masked and a
 //! credential is only reported as set. An update sends the mask back to keep a stored value and
 //! `credential_id` (absent keeps, `null` clears, an id sets) to change a credential.
 
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{Path, Request, State};
 use axum::response::Response;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use http::StatusCode;
 use litellm_app::admin::failure::{AdminFailure, FieldError};
 use litellm_app::agents::{
@@ -23,7 +23,7 @@ use litellm_domain::platform::agent::kill_switch::KillSwitchConfig;
 use litellm_domain::platform::agent::price::{AgentPrice, PriceGap, rate};
 use litellm_domain::platform::agent::record::{
     Agent, AgentDefinition, AgentMcpTool, AgentSpec, CardVersion, ExecutionMode,
-    MODEL_GROUP_BACKEND, ModelGroupRef,
+    MODEL_GROUP_BACKEND, ModelGroupRef, Publicity,
 };
 
 use serde::{Deserialize, Deserializer};
@@ -57,8 +57,8 @@ where
             post(kill_switch::<Au, S>),
         )
         .route(
-            "/admin/v1/agents/{id}/make-public",
-            post(make_public::<Au, S>),
+            "/admin/v1/agents/{id}/visibility",
+            put(set_visibility::<Au, S>),
         )
         .route(
             "/admin/v1/agents/{id}/grants",
@@ -513,15 +513,31 @@ async fn remove<Au: AdminAuthority, S: AgentFlows>(
     Ok(no_content())
 }
 
-async fn make_public<Au: AdminAuthority, S: AgentFlows>(
+/// The body of a visibility change: `public` or `private`.
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AgentVisibilityBody {
+    visibility: String,
+}
+
+async fn set_visibility<Au: AdminAuthority, S: AgentFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
     Path(id): Path<String>,
     if_match: IfMatch,
+    req: Request,
 ) -> Result<Response, AdminError> {
     let id: AgentId = path_id(&id)?;
     let version = if_match.require()?;
-    st.service.make_public(&caller.actor, id, version).await?;
+    let (parts, body) = req.into_parts();
+    let body: AgentVisibilityBody = json_body(&parts.headers, body).await?;
+    let visibility: Publicity = body
+        .visibility
+        .parse()
+        .map_err(|_| AdminError::bad_request("`visibility` is `public` or `private`"))?;
+    st.service
+        .set_visibility(&caller.actor, id, version, visibility)
+        .await?;
     let agent = st.service.get(&caller.actor, id).await?;
     Ok(ok(&agent_json(&agent)))
 }

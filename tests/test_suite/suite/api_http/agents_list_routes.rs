@@ -133,7 +133,13 @@ impl AgentFlows for Stub {
     async fn delete(&self, _: &Actor, _: AgentId) -> Result<(), AgentError> {
         Err(AgentError::Unavailable)
     }
-    async fn make_public(&self, _: &Actor, _: AgentId, _: u64) -> Result<u64, AgentError> {
+    async fn set_visibility(
+        &self,
+        _: &Actor,
+        _: AgentId,
+        _: u64,
+        _: Publicity,
+    ) -> Result<u64, AgentError> {
         Err(AgentError::Unavailable)
     }
     async fn fire_kill_switch(&self, _: &Actor, _: AgentId) -> Result<Option<Fired>, AgentError> {

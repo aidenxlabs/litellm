@@ -274,7 +274,8 @@ pub enum Action {
     ManageOwnMcpCredential,
     /// Dry-run of a resource before it is applied (`policy:test`, §8.23.2): org_admin and above.
     Test(AdminResource),
-    /// Publishes a global resource (an agent's `make-public`, §8.23.7): platform_admin only.
+    /// Publishes a global resource or withdraws it (an agent's `visibility`, §8.23.7):
+    /// platform_admin only.
     MakePublic(AdminResource),
     /// Imports billing records (`billing:import`): platform_admin only (design §8.11.8).
     ImportBilling,

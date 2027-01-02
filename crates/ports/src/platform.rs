@@ -9,7 +9,7 @@ use litellm_domain::ids::{
     AgentId, ApiKeyId, CredentialId, EventId, GrantId, MemoryId, OrgId, ProjectId, RequestId,
     SandboxProfileId, SandboxToolId, SearchToolId, TeamId, UserId, WorkflowRunId,
 };
-use litellm_domain::platform::agent::record::{Agent, AgentSpec};
+use litellm_domain::platform::agent::record::{Agent, AgentSpec, Publicity};
 use litellm_domain::platform::traces::{
     AgentTraceSummary, SpanSummary, TraceCursor, TraceScope, TraceSummary, Window,
 };
@@ -121,12 +121,14 @@ pub trait AgentRepo: Send + Sync {
         spec: &AgentSpec,
     ) -> impl Future<Output = Result<u64, AgentRepoError>> + Send;
 
-    /// Publishes a global agent: its visibility becomes `public`.
-    fn make_public(
+    /// Puts a global agent in the public catalog or takes it out, at `expected_version`, and
+    /// returns the new version.
+    fn set_visibility(
         &self,
         audit: &AuditEntry,
         id: AgentId,
         expected_version: u64,
+        visibility: Publicity,
     ) -> impl Future<Output = Result<u64, AgentRepoError>> + Send;
 
     /// Soft-deletes `id`; its grants and access group memberships are removed with it.

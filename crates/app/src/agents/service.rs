@@ -1,5 +1,5 @@
 //! The agent registry's use cases (design §8.23.7): create, read, update and delete with the
-//! authorization built from the stored rows, grants, the kill switch, `make-public`, discovery,
+//! authorization built from the stored rows, grants, the kill switch, visibility, discovery,
 //! and the data-plane listing with health check and semantic search.
 //!
 //! A row the caller cannot read is `NotFound`, exactly like one that does not exist, so an id
@@ -772,11 +772,14 @@ where
         Ok(self.repo.delete(&self.audit(actor), id).await?)
     }
 
-    pub async fn make_public(
+    /// Puts the agent in the public catalog or takes it out, and returns the new version. Only the
+    /// platform administrator may, and only for a global agent.
+    pub async fn set_visibility(
         &self,
         actor: &Actor,
         id: AgentId,
         expected_version: u64,
+        visibility: Publicity,
     ) -> Result<u64, AgentError> {
         let agent = self.load(actor, id).await?;
         if agent.spec.owner_org.is_some() {
@@ -787,7 +790,7 @@ where
         }
         Ok(self
             .repo
-            .make_public(&self.audit(actor), id, expected_version)
+            .set_visibility(&self.audit(actor), id, expected_version, visibility)
             .await?)
     }
 

@@ -796,7 +796,7 @@ fn table_routes_name_their_request_body_and_their_reply() {
         "an export run is accepted with 202"
     );
     assert!(
-        doc["paths"]["/admin/v1/agents/{id}/make-public"]["post"]["requestBody"].is_null(),
+        doc["paths"]["/admin/v1/agents/{id}/kill-switch"]["post"]["requestBody"].is_null(),
         "a call without a body documents none"
     );
     let page = &doc["components"]["schemas"]["AgentViewPage"];
@@ -829,7 +829,7 @@ fn table_routes_document_the_headers_their_handlers_read_and_write() {
     // A version-checked update must carry If-Match; a create may carry an idempotency key.
     for (method, path) in [
         ("put", "/admin/v1/agents/{id}"),
-        ("post", "/admin/v1/agents/{id}/make-public"),
+        ("put", "/admin/v1/agents/{id}/visibility"),
         ("patch", "/admin/v1/policies/{id}"),
         ("patch", "/admin/v1/integrations/{id}"),
         ("patch", "/admin/v1/guardrails/{id}"),

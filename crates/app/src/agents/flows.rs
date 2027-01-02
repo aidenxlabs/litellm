@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use litellm_domain::ids::{AgentId, GrantId};
-use litellm_domain::platform::agent::record::{Agent, AgentSpec};
+use litellm_domain::platform::agent::record::{Agent, AgentSpec, Publicity};
 use litellm_ports::clock::IdGen;
 use litellm_ports::config::Grantee;
 use litellm_ports::platform::{AgentGrant, AgentOutbound, AgentRepo, Created, SearchModelSource};
@@ -57,11 +57,12 @@ pub trait AgentFlows: Send + Sync + 'static {
         id: AgentId,
     ) -> impl Future<Output = Result<(), AgentError>> + Send;
 
-    fn make_public(
+    fn set_visibility(
         &self,
         actor: &Actor,
         id: AgentId,
         expected_version: u64,
+        visibility: Publicity,
     ) -> impl Future<Output = Result<u64, AgentError>> + Send;
 
     fn fire_kill_switch(
@@ -161,13 +162,14 @@ where
         AgentService::delete(self, actor, id)
     }
 
-    fn make_public(
+    fn set_visibility(
         &self,
         actor: &Actor,
         id: AgentId,
         expected_version: u64,
+        visibility: Publicity,
     ) -> impl Future<Output = Result<u64, AgentError>> + Send {
-        AgentService::make_public(self, actor, id, expected_version)
+        AgentService::set_visibility(self, actor, id, expected_version, visibility)
     }
 
     fn fire_kill_switch(

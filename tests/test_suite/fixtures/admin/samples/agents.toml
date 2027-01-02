@@ -105,11 +105,11 @@ audit = { action = "agent.create", target_kind = "agent", actor_kind = "user", a
 capture = { global_agent = "id", global_agent_version = "version" }
 
 [[step]]
-method = "POST"
-path = "/admin/v1/agents/${global_agent}/make-public"
+method = "PUT"
+path = "/admin/v1/agents/${global_agent}/visibility"
 caller = "platform"
 if_match = "${global_agent_version}"
-body = {}
+body = { visibility = "public" }
 status = 200
 audit_rows = 1
-audit = { action = "agent.make_public", target_kind = "agent", target_id = "${global_agent}", actor_kind = "user", actor_id = "${platform_user}" }
+audit = { action = "agent.set_visibility", target_kind = "agent", target_id = "${global_agent}", actor_kind = "user", actor_id = "${platform_user}" }

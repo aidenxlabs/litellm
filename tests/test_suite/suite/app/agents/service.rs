@@ -889,26 +889,95 @@ async fn make_public_requires_platform_admin_and_a_global_agent() {
             .unwrap();
 
         assert!(is_not_found(
-            env.svc.make_public(&env.org_admin, global.id, 1).await
+            env.svc
+                .set_visibility(&env.org_admin, global.id, 1, Publicity::Public)
+                .await
         ));
+        for visibility in [Publicity::Public, Publicity::Private] {
+            for actor in [&env.platform, &env.org_admin] {
+                assert_eq!(
+                    env.svc
+                        .set_visibility(actor, private.id, 1, visibility)
+                        .await,
+                    Err(AgentError::NotGlobal)
+                );
+            }
+        }
         assert_eq!(
-            env.svc.make_public(&env.platform, private.id, 1).await,
-            Err(AgentError::NotGlobal)
-        );
-        assert_eq!(
-            env.svc.make_public(&env.org_admin, private.id, 1).await,
-            Err(AgentError::NotGlobal)
-        );
-        assert_eq!(
-            env.svc.make_public(&env.platform, global.id, 7).await,
+            env.svc
+                .set_visibility(&env.platform, global.id, 7, Publicity::Public)
+                .await,
             Err(AgentError::VersionConflict)
         );
         assert_eq!(
-            env.svc.make_public(&env.platform, global.id, 1).await,
+            env.svc
+                .set_visibility(&env.platform, global.id, 1, Publicity::Public)
+                .await,
             Ok(2)
         );
         let after = env.svc.get(&env.platform, global.id).await.unwrap();
         assert_eq!(after.visibility, Publicity::Public);
+        env.rig.close().await;
+    })
+    .await;
+}
+
+async fn public_names(env: &Env) -> Vec<String> {
+    env.svc
+        .public_listing()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|agent| agent.spec.name)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_public_agent_is_taken_out_of_the_catalog_again() {
+    bounded(async {
+        let env = env("agent_visibility").await;
+        let agent = env
+            .svc
+            .create(&env.platform, spec(None, "hub"))
+            .await
+            .unwrap();
+        let published = env
+            .svc
+            .set_visibility(&env.platform, agent.id, agent.version, Publicity::Public)
+            .await
+            .unwrap();
+        assert_eq!(public_names(&env).await, vec!["hub".to_owned()]);
+
+        assert_eq!(
+            env.svc
+                .set_visibility(&env.platform, agent.id, agent.version, Publicity::Private)
+                .await,
+            Err(AgentError::VersionConflict)
+        );
+        assert_eq!(public_names(&env).await, vec!["hub".to_owned()]);
+
+        assert_eq!(
+            env.svc
+                .set_visibility(&env.platform, agent.id, published, Publicity::Private)
+                .await,
+            Ok(published + 1)
+        );
+        assert!(public_names(&env).await.is_empty());
+        let after = env.svc.get(&env.platform, agent.id).await.unwrap();
+        assert_eq!(after.visibility, Publicity::Private);
+
+        let audited: Vec<Option<String>> = sqlx::query_scalar!(
+            "SELECT details->>'visibility' FROM audit_log
+              WHERE target_id = $1 AND action = 'agent.set_visibility' ORDER BY at",
+            agent.id.to_string()
+        )
+        .fetch_all(&env.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            audited,
+            vec![Some("public".to_owned()), Some("private".to_owned())]
+        );
         env.rig.close().await;
     })
     .await;
@@ -932,7 +1001,7 @@ async fn org_private_agent_never_appears_in_public_listings() {
             .await
             .unwrap();
         env.svc
-            .make_public(&env.platform, public.id, 1)
+            .set_visibility(&env.platform, public.id, 1, Publicity::Public)
             .await
             .unwrap();
         let listed: Vec<String> = env

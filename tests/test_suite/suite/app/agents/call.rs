@@ -34,7 +34,7 @@ use litellm_domain::limits::{Budget, BudgetPeriod};
 use litellm_domain::money::{Money, UnitPrice};
 use litellm_domain::platform::agent::price::AgentPrice;
 use litellm_domain::platform::agent::record::{
-    Agent, AgentMcpTool, AgentSpec, CardVersion, ModelGroupRef,
+    Agent, AgentMcpTool, AgentSpec, CardVersion, ModelGroupRef, Publicity,
 };
 use litellm_domain::resource::TargetRef;
 use litellm_domain::usage::UsageSource;
@@ -576,7 +576,13 @@ impl AgentRepo for Down {
     ) -> Result<u64, AgentRepoError> {
         Err(down())
     }
-    async fn make_public(&self, _: &AuditEntry, _: AgentId, _: u64) -> Result<u64, AgentRepoError> {
+    async fn set_visibility(
+        &self,
+        _: &AuditEntry,
+        _: AgentId,
+        _: u64,
+        _: Publicity,
+    ) -> Result<u64, AgentRepoError> {
         Err(down())
     }
     async fn delete(&self, _: &AuditEntry, _: AgentId) -> Result<(), AgentRepoError> {

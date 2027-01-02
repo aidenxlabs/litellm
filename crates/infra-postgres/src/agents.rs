@@ -650,20 +650,22 @@ impl<S: AgentSealer> AgentRepo for PgAgentRepo<S> {
         u64::try_from(version).map_err(db)
     }
 
-    async fn make_public(
+    async fn set_visibility(
         &self,
         entry: &AuditEntry,
         id: AgentId,
         expected_version: u64,
+        visibility: Publicity,
     ) -> Result<u64, AgentRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row = sqlx::query_scalar!(
-            "UPDATE agents SET visibility = 'public', public = true, version = version + 1,
+            "UPDATE agents SET visibility = $3, public = ($3 = 'public'), version = version + 1,
                     updated_at = now()
               WHERE id = $1 AND version = $2 AND deleted_at IS NULL AND owner_org IS NULL
           RETURNING version",
             to_uuid(id.ulid()),
-            version_i64(expected_version)?
+            version_i64(expected_version)?,
+            visibility.as_str()
         )
         .fetch_optional(&mut *tx)
         .await
@@ -675,11 +677,11 @@ impl<S: AgentSealer> AgentRepo for PgAgentRepo<S> {
         audit(
             &mut tx,
             entry,
-            "agent.make_public",
+            "agent.set_visibility",
             id,
             None,
             None,
-            &json!({}),
+            &json!({"visibility": visibility.as_str()}),
         )
         .await?;
         tx.commit().await.map_err(db)?;

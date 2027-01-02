@@ -16,5 +16,5 @@ rows = [
   ["PATCH", "/v1/agents/{agent_id}", "route", "PUT /admin/v1/agents/{id}"],
   ["PUT", "/v1/agents/{agent_id}", "route", "PUT /admin/v1/agents/{id}"],
   ["POST", "/v1/agents/{agent_id}/kill_switch", "route", "POST /admin/v1/agents/{id}/kill-switch"],
-  ["POST", "/v1/agents/{agent_id}/make_public", "route", "POST /admin/v1/agents/{id}/make-public"],
+  ["POST", "/v1/agents/{agent_id}/make_public", "route", "PUT /admin/v1/agents/{id}/visibility"],
 ]

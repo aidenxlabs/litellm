@@ -64,6 +64,8 @@ struct Stub {
     /// The specs the create route handed over, in order.
     created: Mutex<Vec<AgentSpec>>,
     replay: Mutex<bool>,
+    /// What the visibility route handed over last; a read shows it.
+    visibility: Mutex<Publicity>,
 }
 
 fn agent() -> Agent {
@@ -120,6 +122,7 @@ impl Stub {
             keys: Mutex::new(Vec::new()),
             created: Mutex::new(Vec::new()),
             replay: Mutex::new(false),
+            visibility: Mutex::new(Publicity::Private),
         })
     }
 
@@ -173,7 +176,14 @@ impl AgentFlows for Shared {
 
     async fn get(&self, _: &Actor, _: AgentId) -> Result<Agent, AgentError> {
         self.0.forced()?;
-        Ok(self.0.agent.clone())
+        Ok(Agent {
+            visibility: *self
+                .0
+                .visibility
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            ..self.0.agent.clone()
+        })
     }
 
     async fn list(&self, _: &Actor) -> Result<Vec<Agent>, AgentError> {
@@ -205,8 +215,19 @@ impl AgentFlows for Shared {
         self.0.forced()
     }
 
-    async fn make_public(&self, _: &Actor, _: AgentId, v: u64) -> Result<u64, AgentError> {
+    async fn set_visibility(
+        &self,
+        _: &Actor,
+        _: AgentId,
+        v: u64,
+        visibility: Publicity,
+    ) -> Result<u64, AgentError> {
         self.0.forced()?;
+        *self
+            .0
+            .visibility
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = visibility;
         Ok(v + 1)
     }
 
@@ -586,19 +607,58 @@ async fn create_passes_the_idempotency_key_and_a_digest_that_ignores_secret_valu
     .await;
 }
 
+/// `PUT /admin/v1/agents/{id}/visibility` is the one route that publishes an agent and the one
+/// that withdraws it.
+#[tokio::test]
+async fn visibility_is_public_or_private_and_there_is_no_other_route() {
+    bounded(async {
+        let stub = Stub::new();
+        let app = app(&stub);
+        let uri = path(&stub, "/visibility");
+        for visibility in ["public", "private"] {
+            let reply = Req::new(Method::PUT, &uri)
+                .header("if-match", "\"3\"")
+                .json(&json!({"visibility": visibility}))
+                .send(&app)
+                .await;
+            assert_eq!(reply.status(), StatusCode::OK, "{visibility}");
+            assert_eq!(body_json(reply).await["visibility"], visibility);
+        }
+        for body in [
+            json!({"visibility": "hidden"}),
+            json!({"visibility": "public", "surprise": 1}),
+            json!({}),
+        ] {
+            let refused = Req::new(Method::PUT, &uri)
+                .header("if-match", "\"3\"")
+                .json(&body)
+                .send(&app)
+                .await;
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{body}");
+        }
+        let former = Req::post(&path(&stub, "/make-public"))
+            .header("if-match", "\"3\"")
+            .send(&app)
+            .await;
+        assert_eq!(former.status(), StatusCode::NOT_FOUND);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn make_public_needs_if_match_delete_answers_no_content_and_refusals_keep_their_codes() {
     bounded(async {
         let stub = Stub::new();
         let app = app(&stub);
 
-        let uri = path(&stub, "/make-public");
-        let missing = Req::post(&uri).send(&app).await;
+        let uri = path(&stub, "/visibility");
+        let publish = || Req::new(Method::PUT, &uri).json(&json!({"visibility": "public"}));
+        let missing = publish().send(&app).await;
         assert_eq!(missing.status(), StatusCode::PRECONDITION_REQUIRED);
-        let published = Req::post(&uri).header("if-match", "\"3\"").send(&app).await;
+        let published = publish().header("if-match", "\"3\"").send(&app).await;
         assert_eq!(published.status(), StatusCode::OK);
         *stub.forced.lock().unwrap_or_else(PoisonError::into_inner) = Some(AgentError::NotGlobal);
-        let refused = Req::post(&uri).header("if-match", "\"3\"").send(&app).await;
+        let refused = publish().header("if-match", "\"3\"").send(&app).await;
         assert_eq!(refused.status(), StatusCode::CONFLICT);
         assert_eq!(body_json(refused).await["error"]["code"], "not_global");
 
