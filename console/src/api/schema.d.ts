@@ -3566,6 +3566,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/v1/me/mcp-servers/{id}/oauth-credential/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** mcp-me: authorize */
+        post: operations["post_admin_v1_me_mcp_servers_id_oauth_credential_authorize"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/v1/me/mcp-servers/{id}/oauth-credential/status": {
         parameters: {
             query?: never;
@@ -9021,6 +9038,10 @@ export interface components {
             guardrails: string[];
             matched_via: string;
             policy: string;
+        };
+        /** @description Where the browser goes for the user to authorize a server. */
+        McpAuthorizationStart: {
+            authorization_url: string;
         };
         /** @description Whether the user has authorized an OAuth server, and the credential's metadata. */
         McpAuthorizationStatus: {
@@ -21873,6 +21894,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_admin_v1_me_mcp_servers_id_oauth_credential_authorize: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpAuthorizationStart"];
+                };
             };
             /** @description Error */
             default: {

@@ -300,6 +300,7 @@ pub const OPS: &[Op] = &[
     Op { id: "delete_admin_v1_me_mcp_servers_id_credential", method: "DELETE", path: "/admin/v1/me/mcp-servers/{id}/credential" },
     Op { id: "put_admin_v1_me_mcp_servers_id_credential", method: "PUT", path: "/admin/v1/me/mcp-servers/{id}/credential" },
     Op { id: "delete_admin_v1_me_mcp_servers_id_oauth_credential", method: "DELETE", path: "/admin/v1/me/mcp-servers/{id}/oauth-credential" },
+    Op { id: "post_admin_v1_me_mcp_servers_id_oauth_credential_authorize", method: "POST", path: "/admin/v1/me/mcp-servers/{id}/oauth-credential/authorize" },
     Op { id: "get_admin_v1_me_mcp_servers_id_oauth_credential_status", method: "GET", path: "/admin/v1/me/mcp-servers/{id}/oauth-credential/status" },
     Op { id: "delete_admin_v1_me_mcp_servers_id_variables", method: "DELETE", path: "/admin/v1/me/mcp-servers/{id}/variables" },
     Op { id: "get_admin_v1_me_mcp_servers_id_variables", method: "GET", path: "/admin/v1/me/mcp-servers/{id}/variables" },

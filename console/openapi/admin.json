@@ -13103,6 +13103,47 @@
         }
       }
     },
+    "/admin/v1/me/mcp-servers/{id}/oauth-credential/authorize": {
+      "post": {
+        "tags": [
+          "mcp-me"
+        ],
+        "summary": "mcp-me: authorize",
+        "operationId": "post_admin_v1_me_mcp_servers_id_oauth_credential_authorize",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpAuthorizationStart"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/v1/me/mcp-servers/{id}/oauth-credential/status": {
       "get": {
         "tags": [
@@ -34681,6 +34722,18 @@
             "type": "string"
           },
           "policy": {
+            "type": "string"
+          }
+        }
+      },
+      "McpAuthorizationStart": {
+        "type": "object",
+        "description": "Where the browser goes for the user to authorize a server.",
+        "required": [
+          "authorization_url"
+        ],
+        "properties": {
+          "authorization_url": {
             "type": "string"
           }
         }

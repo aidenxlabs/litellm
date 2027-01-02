@@ -2782,6 +2782,11 @@ pub struct MatchingPolicyView {
     pub matched_via: ::std::string::String,
     pub policy: ::std::string::String,
 }
+#[doc = "Where the browser goes for the user to authorize a server."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct McpAuthorizationStart {
+    pub authorization_url: ::std::string::String,
+}
 #[doc = "Whether the user has authorized an OAuth server, and the credential's metadata."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct McpAuthorizationStatus {
