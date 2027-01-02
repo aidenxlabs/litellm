@@ -549,7 +549,8 @@ impl PromptRepo for PgPromptRepo {
         .map(|org| OrgId::new(from_uuid(org)))
         .collect();
         sqlx::query!(
-            "UPDATE prompts SET deleted_at = now(), updated_at = now(), version = version + 1
+            "UPDATE prompts SET deleted_at = now(), updated_at = now(), version = version + 1,
+                    credential_id = NULL
               WHERE id = $1",
             to_uuid(prompt.ulid())
         )

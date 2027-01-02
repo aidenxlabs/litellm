@@ -651,6 +651,58 @@ async fn a_prompt_with_an_external_source_is_deleted_but_never_rewritten() {
     .await;
 }
 
+/// A deleted prompt holds on to nothing: the credential its source was read with can go after it.
+#[tokio::test]
+async fn a_deleted_prompt_lets_go_of_its_credential() {
+    bounded(async {
+        let env = env("prompt_http_credential_freed").await;
+        let created = Req::post("/admin/v1/prompts")
+            .json(&json!({
+                "name": "remote",
+                "source_kind": "gitlab",
+                "source_config": {"project": "group/proj", "path": "prompts/a.prompt"},
+                "tracked_refs": ["main"],
+            }))
+            .send(&env.platform)
+            .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let id = body_json(created).await["prompt"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let credential = to_uuid(Ulid::new());
+        sqlx::query!(
+            "INSERT INTO credentials (id, owner_org, name, credential_kind, ciphertext, wrapped_dek, kek_id)
+             VALUES ($1, NULL, 'gitlab', 'api_key', $2, $3, 'test-kek')",
+            credential,
+            &b"sealed"[..],
+            &b"wrapped"[..],
+        )
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        let held = sqlx::query!(
+            "UPDATE prompts SET credential_id = $2 WHERE id = $1",
+            to_uuid(id.parse::<Ulid>().unwrap()),
+            credential
+        )
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        assert_eq!(held.rows_affected(), 1);
+
+        let uri = format!("/admin/v1/prompts/{id}");
+        let removed = Req::new(Method::DELETE, &uri).send(&env.platform).await;
+        assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+        let freed = sqlx::query!("DELETE FROM credentials WHERE id = $1", credential)
+            .execute(&env.pool)
+            .await;
+        assert!(freed.is_ok(), "{freed:?}");
+        env.close().await;
+    })
+    .await;
+}
+
 /// The configuration revision of the fixture organization, which every change of what its requests
 /// may use increases.
 async fn revision(env: &Env) -> i64 {

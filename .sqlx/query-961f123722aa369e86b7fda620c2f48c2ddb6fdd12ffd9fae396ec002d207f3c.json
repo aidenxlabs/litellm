@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE prompts SET deleted_at = now(), updated_at = now(), version = version + 1,\n                    credential_id = NULL\n              WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "961f123722aa369e86b7fda620c2f48c2ddb6fdd12ffd9fae396ec002d207f3c"
+}
