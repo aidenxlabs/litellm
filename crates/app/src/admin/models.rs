@@ -394,6 +394,12 @@ where
         ) {
             return Err(AdminFailure::Forbidden);
         }
+        if draft.kind == ModelGroupKind::SmartRouter {
+            return Err(field(
+                "kind",
+                "smart router groups are managed through router profiles",
+            ));
+        }
         let group = GroupRecord {
             id: ModelGroupId::new(self.ids.ulid()),
             owner_org: draft.owner_org,
@@ -495,14 +501,7 @@ where
         existing: Option<ModelGroupId>,
     ) -> Result<(), AdminFailure> {
         let mut fields = Fields::default();
-        if group.kind == ModelGroupKind::SmartRouter {
-            fields.fail(
-                "kind",
-                "smart router groups are managed through router profiles",
-            );
-        } else {
-            fields.check("name", validate_group_name(group.kind, &group.name));
-        }
+        fields.check("name", validate_group_name(group.kind, &group.name));
         if group.name.trim().is_empty() {
             fields.fail("name", "the name is empty");
         }

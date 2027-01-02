@@ -1,21 +1,25 @@
 //! Management reads and writes of the router profiles (design §8.24.1, §8.11.4): every write
 //! records its audit row and bumps the owner scope's configuration revision in the transaction
-//! that changes the profile.
+//! that changes the profile. A new profile comes with the model group requests name to go through
+//! it, in the same transaction.
 
 use std::collections::BTreeMap;
 
 use litellm_domain::admission::models::ModelGroupKind;
-use litellm_domain::ids::{OrgId, RouterProfileId};
+use litellm_domain::ids::{ModelGroupId, OrgId, RouterProfileId};
 use litellm_domain::smart_routing::profile::{RouterKind, RouterProfileConfig};
+use litellm_ports::admin::{GroupRecord, ModelRepoError};
 use litellm_ports::config::ConfigScope;
 use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::router_profiles::{
-    ProfileDraft, ProfileRow, ProfileVisibility, RouterProfileAdminRepo, RouterProfileStoreError,
+    CreatedProfile, ProfileDraft, ProfileRow, ProfileVisibility, RouterProfileAdminRepo,
+    RouterProfileStoreError,
 };
 use litellm_ports::tenancy::AuditEntry;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::admin_models::{insert_group, name_taken};
 use crate::idempotency::{CreateSlot, claim_create, finish_create};
 use crate::ids::{from_uuid, to_uuid};
 use crate::pools::PgPools;
@@ -52,6 +56,17 @@ fn write_error(error: sqlx::Error) -> RouterProfileStoreError {
             RouterProfileStoreError::Duplicate
         }
         _ => db(error),
+    }
+}
+
+fn group_error(error: ModelRepoError) -> RouterProfileStoreError {
+    match error {
+        ModelRepoError::NameTaken => RouterProfileStoreError::Duplicate,
+        ModelRepoError::Corrupt(detail) => RouterProfileStoreError::Corrupt(detail),
+        other @ (ModelRepoError::NotFound
+        | ModelRepoError::VersionConflict
+        | ModelRepoError::Invalid
+        | ModelRepoError::Persistence(_)) => db(other),
     }
 }
 
@@ -120,7 +135,64 @@ async fn audit_and_bump(
     Ok(())
 }
 
+/// Stores the row of a new profile and returns its version.
+async fn insert_profile(
+    conn: &mut PgConnection,
+    id: RouterProfileId,
+    draft: &ProfileDraft,
+) -> Result<u64, RouterProfileStoreError> {
+    let version = sqlx::query_scalar!(
+        r#"INSERT INTO router_profiles (id, owner_org, name, kind, config, default_target, tags)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING version AS "version!""#,
+        to_uuid(id.ulid()),
+        draft.org.map(|o| to_uuid(o.ulid())),
+        draft.name,
+        draft.kind().name(),
+        stored(draft)?,
+        draft.default_target,
+        &draft.tags,
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(write_error)?;
+    u64::try_from(version).map_err(|_| corrupt("version"))
+}
+
+/// Stores the model group of a new profile. A group of the owner that already answers to its name,
+/// by an alias too, is `Duplicate`.
+async fn insert_router_group(
+    conn: &mut PgConnection,
+    audit: &AuditEntry,
+    group: &GroupRecord,
+) -> Result<(), RouterProfileStoreError> {
+    let names = std::slice::from_ref(&group.name);
+    if name_taken(&mut *conn, group.owner_org, names, None)
+        .await
+        .map_err(group_error)?
+    {
+        return Err(RouterProfileStoreError::Duplicate);
+    }
+    insert_group(conn, audit, group).await.map_err(group_error)
+}
+
 impl PgRouterProfileAdminRepo {
+    /// What the create of `id` made, read again: the profile and the first group that pointed at
+    /// it, deleted since or not.
+    async fn made(&self, id: RouterProfileId) -> Result<CreatedProfile, RouterProfileStoreError> {
+        let profile = self.get(id).await?;
+        let group = sqlx::query_scalar!(
+            "SELECT id FROM model_groups WHERE router_profile_id = $1 \
+             ORDER BY created_at, id LIMIT 1",
+            to_uuid(id.ulid()),
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?
+        .map(|group| ModelGroupId::new(from_uuid(group)));
+        Ok(CreatedProfile { profile, group })
+    }
+
     /// Why a write of `id` in owner scope `scope` changed nothing: `Conflict` when the profile is
     /// there at another version, `NotFound` otherwise.
     async fn miss(
@@ -228,9 +300,10 @@ impl RouterProfileAdminRepo for PgRouterProfileAdminRepo {
         audit: &AuditEntry,
         id: RouterProfileId,
         draft: &ProfileDraft,
+        group_audit: &AuditEntry,
+        group: &GroupRecord,
         idem: &IdempotencyKey,
-    ) -> Result<Guarded<ProfileRow>, RouterProfileStoreError> {
-        let config = stored(draft)?;
+    ) -> Result<Guarded<CreatedProfile>, RouterProfileStoreError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         match claim_create(&mut tx, Some(idem)).await.map_err(db)? {
             CreateSlot::Fresh => {}
@@ -242,24 +315,11 @@ impl RouterProfileAdminRepo for PgRouterProfileAdminRepo {
                 // The replay changes nothing: end the claim's transaction before the read takes a
                 // connection of its own (a held connection plus a second acquire exhausts a small pool).
                 tx.rollback().await.map_err(db)?;
-                return self.get(first).await.map(Guarded::Replay);
+                return self.made(first).await.map(Guarded::Replay);
             }
         }
-        let version = sqlx::query_scalar!(
-            r#"INSERT INTO router_profiles (id, owner_org, name, kind, config, default_target, tags)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)
-               RETURNING version AS "version!""#,
-            to_uuid(id.ulid()),
-            draft.org.map(|o| to_uuid(o.ulid())),
-            draft.name,
-            draft.kind().name(),
-            config,
-            draft.default_target,
-            &draft.tags,
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(write_error)?;
+        let version = insert_profile(&mut tx, id, draft).await?;
+        insert_router_group(&mut tx, group_audit, group).await?;
         audit_and_bump(
             &mut tx,
             audit,
@@ -273,10 +333,13 @@ impl RouterProfileAdminRepo for PgRouterProfileAdminRepo {
             .await
             .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(Guarded::New(ProfileRow {
-            id,
-            version: u64::try_from(version).map_err(|_| corrupt("version"))?,
-            draft: draft.clone(),
+        Ok(Guarded::New(CreatedProfile {
+            profile: ProfileRow {
+                id,
+                version,
+                draft: draft.clone(),
+            },
+            group: Some(group.id),
         }))
     }
 

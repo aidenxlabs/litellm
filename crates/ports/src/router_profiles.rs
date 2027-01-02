@@ -3,9 +3,10 @@
 use std::future::Future;
 
 use litellm_domain::admission::models::ModelGroupKind;
-use litellm_domain::ids::{OrgId, RouterProfileId};
+use litellm_domain::ids::{ModelGroupId, OrgId, RouterProfileId};
 use litellm_domain::smart_routing::profile::{RouterKind, RouterProfileConfig};
 
+use crate::admin::GroupRecord;
 use crate::idempotency::{Guarded, IdempotencyKey};
 use crate::tenancy::AuditEntry;
 
@@ -15,8 +16,8 @@ pub enum RouterProfileStoreError {
     Db(String),
     #[error("stored router profile data is unreadable: {0}")]
     Corrupt(String),
-    /// The owner already has a profile of this name.
-    #[error("the owner already has a profile of this name")]
+    /// The owner already has a profile of this name, or a model group that answers to it.
+    #[error("the owner already has a profile or a model group of this name")]
     Duplicate,
     #[error("the profile changed since it was read")]
     Conflict,
@@ -50,6 +51,14 @@ pub struct ProfileRow {
     pub id: RouterProfileId,
     pub version: u64,
     pub draft: ProfileDraft,
+}
+
+/// What a create made: the profile, and the model group a request names to go through it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreatedProfile {
+    pub profile: ProfileRow,
+    /// `None` only for the replay of a create that made no group.
+    pub group: Option<ModelGroupId>,
 }
 
 /// Which profiles a read may return: every one, or only those of these organizations (a
@@ -86,16 +95,19 @@ pub trait RouterProfileAdminRepo: Send + Sync {
         owner: Option<OrgId>,
     ) -> impl Future<Output = Result<Vec<(String, ModelGroupKind)>, RouterProfileStoreError>> + Send;
 
-    /// Creates the profile under the caller's idempotency key: the claim, the row, the capability
-    /// counters of `claims` and the completed record are one transaction; a retry of the same
-    /// request reads the first row again.
+    /// Creates the profile and `group`, the smart router group that points at it, under the
+    /// caller's idempotency key: the claim, both rows with their audit rows and the completed
+    /// record are one transaction; a retry of the same request reads the first rows again. A name
+    /// another group of the owner answers to is `Duplicate` and leaves nothing behind.
     fn create(
         &self,
         audit: &AuditEntry,
         id: RouterProfileId,
         draft: &ProfileDraft,
+        group_audit: &AuditEntry,
+        group: &GroupRecord,
         idem: &IdempotencyKey,
-    ) -> impl Future<Output = Result<Guarded<ProfileRow>, RouterProfileStoreError>> + Send;
+    ) -> impl Future<Output = Result<Guarded<CreatedProfile>, RouterProfileStoreError>> + Send;
 
     /// Replaces the profile while it is at `expected_version`; the owner and the kind never
     /// change.

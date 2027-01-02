@@ -22,7 +22,7 @@ use litellm_ports::config::{ConfigScope, DeploymentRow};
 use litellm_ports::tenancy::AuditEntry;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use url::Url;
 use uuid::Uuid;
 
@@ -145,6 +145,69 @@ fn group_record(c: GroupColumns) -> Result<GroupRecord, ModelRepoError> {
         public: c.public,
         version: unsigned(c.version)?,
     })
+}
+
+/// Whether a live group of `owner` other than `except` answers to one of `names`, by its name or
+/// an alias.
+pub(crate) async fn name_taken(
+    executor: impl PgExecutor<'_>,
+    owner: Option<OrgId>,
+    names: &[String],
+    except: Option<ModelGroupId>,
+) -> Result<bool, ModelRepoError> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM model_groups
+              WHERE deleted_at IS NULL AND owner_org IS NOT DISTINCT FROM $1
+                AND ($3::uuid IS NULL OR id <> $3)
+                AND (name = ANY($2) OR aliases && $2)) AS "taken!""#,
+        org_uuid(owner),
+        names,
+        except.map(|e| to_uuid(e.ulid()))
+    )
+    .fetch_one(executor)
+    .await
+    .map_err(db)
+}
+
+/// Stores `group` with its audit row and the revision of its scope, in the caller's transaction.
+pub(crate) async fn insert_group(
+    conn: &mut PgConnection,
+    audit: &AuditEntry,
+    group: &GroupRecord,
+) -> Result<(), ModelRepoError> {
+    sqlx::query!(
+        "INSERT INTO model_groups (id, owner_org, name, aliases, admission, kind, \
+         router_profile_id, routing_policy, cache_policy, wildcard, public) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        to_uuid(group.id.ulid()),
+        org_uuid(group.owner_org),
+        group.name,
+        &group.aliases,
+        encode("admission", &group.admission)?,
+        group.kind.name(),
+        group.router_profile_id.map(|p| to_uuid(p.ulid())),
+        encode("routing_policy", &group.routing)?,
+        encode("cache_policy", &group.cache)?,
+        group
+            .wildcard
+            .as_ref()
+            .map(|w| encode("wildcard", w))
+            .transpose()?,
+        group.public
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(write_error)?;
+    finish(
+        conn,
+        audit,
+        group.owner_org,
+        "model_group.create",
+        "model_group",
+        group.id.to_string(),
+    )
+    .await
 }
 
 /// Bumps the revision of the group's scope and writes its audit row.
@@ -287,19 +350,7 @@ impl ModelAdminRepo for PgModelAdminRepo {
         names: &[String],
         except: Option<ModelGroupId>,
     ) -> Result<bool, ModelRepoError> {
-        sqlx::query_scalar!(
-            r#"SELECT EXISTS (
-                 SELECT 1 FROM model_groups
-                  WHERE deleted_at IS NULL AND owner_org IS NOT DISTINCT FROM $1
-                    AND ($3::uuid IS NULL OR id <> $3)
-                    AND (name = ANY($2) OR aliases && $2)) AS "taken!""#,
-            org_uuid(owner),
-            names,
-            except.map(|e| to_uuid(e.ulid()))
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(db)
+        name_taken(&self.pool, owner, names, except).await
     }
 
     async fn fallback_referrers(
@@ -349,38 +400,7 @@ impl ModelAdminRepo for PgModelAdminRepo {
         group: &GroupRecord,
     ) -> Result<(), ModelRepoError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        sqlx::query!(
-            "INSERT INTO model_groups (id, owner_org, name, aliases, admission, kind, \
-             router_profile_id, routing_policy, cache_policy, wildcard, public) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-            to_uuid(group.id.ulid()),
-            org_uuid(group.owner_org),
-            group.name,
-            &group.aliases,
-            encode("admission", &group.admission)?,
-            group.kind.name(),
-            group.router_profile_id.map(|p| to_uuid(p.ulid())),
-            encode("routing_policy", &group.routing)?,
-            encode("cache_policy", &group.cache)?,
-            group
-                .wildcard
-                .as_ref()
-                .map(|w| encode("wildcard", w))
-                .transpose()?,
-            group.public
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(write_error)?;
-        finish(
-            &mut tx,
-            audit,
-            group.owner_org,
-            "model_group.create",
-            "model_group",
-            group.id.to_string(),
-        )
-        .await?;
+        insert_group(&mut tx, audit, group).await?;
         tx.commit().await.map_err(db)
     }
 

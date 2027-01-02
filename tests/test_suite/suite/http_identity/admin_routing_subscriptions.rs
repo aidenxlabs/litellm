@@ -26,7 +26,7 @@ use litellm_domain::identity::mapping::RoleSync;
 use litellm_domain::identity::provider::{
     JwtClaimMap, JwtConfig, ProviderConfig, ProviderKind, ProviderMode, Unregistered,
 };
-use litellm_domain::ids::{OrgId, RouterProfileId, TeamId, UserId};
+use litellm_domain::ids::{ModelGroupId, OrgId, RouterProfileId, TeamId, UserId};
 use litellm_infra_postgres::adaptive::PgAdaptiveStore;
 use litellm_infra_postgres::admin_router_profiles::PgRouterProfileAdminRepo;
 use litellm_infra_postgres::agent_identities::PgAgentIdentityRepo;
@@ -40,6 +40,7 @@ use litellm_ports::tenancy::{Actor, NewMembership, NewOrg, NewTeam};
 use serde_json::{Value, json};
 use ulid::Ulid;
 use url::Url;
+use uuid::Uuid;
 
 use super::admin_identity::{AdminRig, Browser, code};
 use super::{Base, PASSWORD, body_json, body_json_or_null, header};
@@ -251,6 +252,7 @@ fn semantic(org: Option<OrgId>, name: &str, embedding: &str, default_target: &st
 }
 
 const PROFILES: &str = "/admin/v1/router-profiles";
+const MODEL_GROUPS: &str = "/admin/v1/model-groups";
 const ACCOUNTS: &str = "/admin/v1/subscription-accounts";
 
 #[tokio::test]
@@ -485,6 +487,132 @@ async fn a_document_the_kind_does_not_define_is_refused_and_validate_writes_noth
     assert_eq!(status, StatusCode::OK);
 }
 
+/// A live model group as the configuration is loaded: its owner, name, kind and profile.
+async fn live_group(rig: &AdminRig, id: &str) -> (Option<Uuid>, String, String, Option<Uuid>) {
+    let id: ModelGroupId = id.parse().unwrap();
+    let row = sqlx::query!(
+        "SELECT owner_org, name, kind, router_profile_id FROM model_groups
+         WHERE id = $1 AND deleted_at IS NULL",
+        to_uuid(id.ulid())
+    )
+    .fetch_one(&rig.base.pool)
+    .await
+    .unwrap();
+    (row.owner_org, row.name, row.kind, row.router_profile_id)
+}
+
+async fn group_count(rig: &AdminRig) -> i64 {
+    sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM model_groups"#)
+        .fetch_one(&rig.base.pool)
+        .await
+        .unwrap()
+}
+
+/// A request reaches a profile only through a model group, so a create makes the group of the same
+/// name with it, and a retry of the create names the same group.
+#[tokio::test]
+async fn a_new_profile_comes_with_the_model_group_of_its_name() {
+    let rig = AdminRig::new("rp_router_group").await;
+    let (admin, _) = platform(&rig).await;
+    let oa = org_admin(&rig).await;
+    let org = rig.base.org;
+    for name in ["embed", "default"] {
+        group(&rig, Some(org), name).await;
+        group(&rig, None, name).await;
+    }
+    for (key, who, owner) in [("r1", &oa, Some(org)), ("r2", &admin, None)] {
+        let body = semantic(owner, "auto", "embed", "default");
+        let (status, made) = post(&rig, who, PROFILES, key, &body).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        let profile: RouterProfileId = made["id"].as_str().unwrap().parse().unwrap();
+        let router = made["model_group_id"].as_str().unwrap();
+        assert_eq!(
+            live_group(&rig, router).await,
+            (
+                owner.map(|o| to_uuid(o.ulid())),
+                "auto".to_owned(),
+                "smart_router".to_owned(),
+                Some(to_uuid(profile.ulid())),
+            )
+        );
+        assert_eq!(audit_count(&rig, "model_group.create", router).await, 1);
+
+        let (status, replay) = post(&rig, who, PROFILES, key, &body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(replay["id"], made["id"]);
+        assert_eq!(replay["model_group_id"], router);
+    }
+}
+
+/// The name of a profile is the name of a model, so one that a model group of the owner answers to
+/// is taken. The refused create leaves nothing behind, its idempotency key included.
+#[tokio::test]
+async fn a_profile_named_like_a_model_of_its_owner_is_refused_and_leaves_nothing() {
+    let rig = AdminRig::new("rp_router_name").await;
+    platform(&rig).await;
+    let oa = org_admin(&rig).await;
+    let org = rig.base.org;
+    group(&rig, Some(org), "embed").await;
+    group(&rig, Some(org), "default").await;
+    group(&rig, None, "of-the-platform").await;
+    sqlx::query!("UPDATE model_groups SET aliases = '{other-name}' WHERE name = 'default'")
+        .execute(&rig.base.pool)
+        .await
+        .unwrap();
+    let before = (profile_count(&rig).await, group_count(&rig).await);
+    for name in ["embed", "other-name"] {
+        let body = semantic(Some(org), name, "embed", "default");
+        let (status, refused) = post(&rig, &oa, PROFILES, "n1", &body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name}: {refused}");
+        assert_eq!(code(&refused), "conflict", "{name}");
+    }
+    // A name with `*` is the pattern of a wildcard group: no request names it.
+    let pattern = semantic(Some(org), "auto-*", "embed", "default");
+    let (status, refused) = post(&rig, &oa, PROFILES, "n1", &pattern).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(field_paths(&refused), ["name"]);
+    assert_eq!(
+        (profile_count(&rig).await, group_count(&rig).await),
+        before
+    );
+    // The names of another owner are free.
+    let body = semantic(Some(org), "of-the-platform", "embed", "default");
+    let (status, made) = post(&rig, &oa, PROFILES, "n1", &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+}
+
+/// The group of a profile is edited like any other model group; only its profile makes one.
+#[tokio::test]
+async fn the_model_group_of_a_profile_takes_aliases_and_is_not_made_by_hand() {
+    let rig = AdminRig::new("rp_router_edit").await;
+    platform(&rig).await;
+    let oa = org_admin(&rig).await;
+    let org = rig.base.org;
+    group(&rig, Some(org), "embed").await;
+    group(&rig, Some(org), "default").await;
+    let body = semantic(Some(org), "auto", "embed", "default");
+    let (status, made) = post(&rig, &oa, PROFILES, "e1", &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let uri = format!("{MODEL_GROUPS}/{}", made["model_group_id"].as_str().unwrap());
+    let (status, renamed) = patch(
+        &rig,
+        &oa,
+        &uri,
+        Some("\"1\""),
+        &json!({"name": "smart", "aliases": ["auto"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(
+        (&renamed["name"], &renamed["aliases"], &renamed["kind"]),
+        (&json!("smart"), &json!(["auto"]), &json!("smart_router"))
+    );
+    let by_hand = json!({"owner_org_id": org.to_string(), "name": "mine", "kind": "smart_router"});
+    let (status, refused) = post(&rig, &oa, MODEL_GROUPS, "e2", &by_hand).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(field_paths(&refused), ["kind"]);
+}
+
 #[tokio::test]
 async fn updates_need_the_current_version_and_a_profile_in_use_is_not_deleted() {
     let rig = AdminRig::new("rp_lifecycle").await;
@@ -547,25 +675,13 @@ async fn updates_need_the_current_version_and_a_profile_in_use_is_not_deleted() 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(field_paths(&cleared), ["default_target"]);
 
-    // A live model group that uses the profile keeps it.
-    let profile: RouterProfileId = id.parse().unwrap();
-    sqlx::query!(
-        "INSERT INTO model_groups (id, owner_org, name, kind, router_profile_id)
-         VALUES ($1, $2, 'smart', 'smart_router', $3)",
-        to_uuid(Ulid::new()),
-        to_uuid(org.ulid()),
-        to_uuid(profile.ulid()),
-    )
-    .execute(&rig.base.pool)
-    .await
-    .unwrap();
+    // The live model group that goes through the profile keeps it.
     let (status, used) = delete(&rig, &oa, &uri).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(code(&used), "cascade_conflict");
-    sqlx::query!("UPDATE model_groups SET deleted_at = now() WHERE name = 'smart'")
-        .execute(&rig.base.pool)
-        .await
-        .unwrap();
+    let router = made["model_group_id"].as_str().unwrap();
+    let (status, _) = delete(&rig, &oa, &format!("{MODEL_GROUPS}/{router}")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = delete(&rig, &oa, &uri).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(audit_count(&rig, "router_profile.delete", &id).await, 1);
@@ -1287,6 +1403,9 @@ async fn a_profile_with_every_capability_is_created_changed_and_deleted() {
             patch(&rig, &oa, &uri, Some(version), &json!({"config": config})).await;
         assert_eq!(status, StatusCode::OK, "{version}: {changed}");
     }
+    let router = plain["model_group_id"].as_str().unwrap();
+    let (status, _) = delete(&rig, &oa, &format!("{MODEL_GROUPS}/{router}")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = delete(&rig, &oa, &uri).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _, _) = get(&rig, &oa, &uri).await;

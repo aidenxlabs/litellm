@@ -6860,7 +6860,7 @@ Lens 远程适配是否实现见附录 A.4"Lens 远程适配"一行（已决定�
 **新设计**
 - **路由器是一种 ModelGroup**：`model_groups.kind` 取 `standard` 或 `smart_router`。`kind=smart_router` 的组不含 deployment，引用一个 `router_profiles` 行。
   - `router_profiles`：`id`、`owner_org`、`kind`（`semantic` / `complexity` / `adaptive` / `quality`）、`config` JSONB（结构在 domain 中校验，规则逐条移植自各 `config.py`）、`default_target`、`tags`、`version`。
-  - 客户端请求的模型名解析为该组（§6.3 的解析顺序不变）。
+  - 客户端请求的模型名解析为该组（§6.3 的解析顺序不变）。该组由创建 profile 时一并建出，与 profile 同名、同归属者，见下文 router-profiles 管理面。
 - 执行位置（修订 §8.3 流程，在 ① 之前增加 ⓪）：
   - ⓪-a：解析出组。若为 `smart_router`，校验调用者对路由器组本身有授权。
   - ⓪-b：执行 strategy，得到**目标组名**，并按调用者的解析规则得到 `target_model_group_id`。
@@ -7172,6 +7172,7 @@ Lens 远程适配是否实现见附录 A.4"Lens 远程适配"一行（已决定�
 - 路由：`GET/POST /admin/v1/router-profiles`、`GET/PATCH/DELETE /{id}`、`POST /validate`（无 `{id}`，按请求体里的 `org_id` 与 `kind` 校验，不写库）。授权：写与 validate 为 `Write(RouterProfiles)` 于归属组织（全局 profile 只有 platform_admin，组织 profile 只有该组织的 org_admin，org_admin 对全局行写入得 403、读得 404）；读为 `Read(RouterProfiles)`（platform_admin、platform_viewer、org_admin），列表只含可见作用域。
 - 写入前由 `domain::smart_routing::profile` 解析并校验 `config`（未知成员一律拒绝，错放位置的键报 `unknown_field`），默认目标规则按 kind 的既有规则；校验失败为 422，`fields[]` 的 `path` 是配置内路径、`reason` 是规则名。tier、embedding、classifier 与默认目标引用的 model group 必须对归属者可用：全局 profile 只能指向全局组；组织 profile 可指向本组织私有组，以及授予整个组织（grants 的 `org_id`）的全局组，授予单个 team 或 project 的全局组不算；引用 `smart_router` 组为 `nested_router`。
 - `kind` 与归属者不可改；PATCH 的 `config` 是整份文档的替换，每次更新 `version` 加一并 bump 归属者的配置 revision（语义路由的 embedding 随 version 重建）。DELETE 在仍有未删除 model group 引用该 profile 时为 409 `cascade_conflict`（`model_groups`）。
+- `POST` 在同一事务里建出与 profile 同名、同归属者、`kind = smart_router` 的 model group（其余为新组的默认值，不公开、没有授权），回复在 profile 的字段之外带 `model_group_id`；重放回答同一个组。名字已是归属者另一个未删除 model group 的名字或别名时为 409 `conflict`，名字含 `*` 时为 422 `name`，都不留下任何行（包括幂等记录）。该组之后与其他组一样改名、加别名、授权和删除，`POST /admin/v1/model-groups` 仍不接受 `smart_router`；profile 改名不改组名；删除时先删组再删 profile。早先单独建出的 profile 由 `scripts/upgrades/2027-01-02-router-groups.sql` 补建。
 - `AutoRouter` 门控（用户裁定 2026-12-02，取推荐项）：`FeatureId::AutoRouter` 已存在，router-profile 的创建与更新经 `Gate::check_write(AutoRouter, ..)`（与 branding 同一模式）。受门控的能力由 `ComplexityCfg::licensed_capabilities()` 从有效配置推出：`heuristic_v2`（classifier_type 为 heuristic_v2、heuristic_first 或 hybrid 的 `local_heuristic = heuristic_v2`、或设置了 `heuristic_v2_success_threshold`）、`capability`（classifier_type 或 `capability_classifier_config`）、`llm_v2`（classifier_type 或 `llm_v2_config`）、`customization`（自定义维度、关键词、非默认的 dimension_weights、tier_boundaries、token_thresholds、tier_labels、tier_definitions、分类提示与示例、reasoning_override_min_score）。该函数是门控与运行时唯一应调用的判定；未授权时新增能力得 403 `license_required`（`feature_id = auto_router`），默认配置与收窄通过。其他 kind 不使用受门控能力。feature/smart-routing 在运行时选择分类器时须调用同一函数，不得另列字段。顺延：`test-routing`、`benchmarks`、`shadow-evals`、`adaptive-state`、`session`、`availability` 依赖 Task 45 与 46 的执行器与 rollup，等待 feature/smart-routing 合并后再做（依赖记录）。
   - **[协调方按推荐裁定 2026-12-07：ruling 175a] 上句门控保持不变**：router profile 的创建与更新仍经 `Gate::check_write(AutoRouter, ..)`，未授权时新增受门控能力 403 `license_required`，默认配置与收窄通过；同一写事务另按 §8.17.9 移动 `auto_router:<capability>` 计数（只记账）。
 

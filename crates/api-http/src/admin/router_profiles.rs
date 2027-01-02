@@ -13,7 +13,7 @@ use http::HeaderValue;
 use http::header::ETAG;
 use litellm_app::router::smart::admin::{
     ClassifierPromptQuery, Created, ProfilePatch, ProfileRow, ProfileSpec, RouterProfileFlows,
-    RoutingTestFlows, RoutingTestQuery, classifier_prompt, issues_json, profile_json,
+    RoutingTestFlows, RoutingTestQuery, classifier_prompt, created_json, issues_json, profile_json,
 };
 use litellm_domain::ids::{OrgId, TeamId};
 use litellm_domain::smart_routing::profile::{ClassificationRubric, ComplexityTier, RouterKind};
@@ -73,6 +73,16 @@ pub struct RouterProfileView {
     pub default_target: Option<String>,
     pub tags: Vec<String>,
     pub version: u64,
+}
+
+/// A profile as its create answers it.
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct RouterProfileCreated {
+    #[serde(flatten)]
+    pub profile: RouterProfileView,
+    /// The model group made with the profile, under the profile's name: a request names it as its
+    /// `model` to go through the profile. Null in the replay of a create that made none.
+    pub model_group_id: Option<String>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -327,7 +337,7 @@ async fn read<Au: AdminAuthority, S: RouterProfileFlows>(
     Ok(with_etag(ok(&profile_json(&row)), row.version))
 }
 
-#[utoipa::path(post, path = "/admin/v1/router-profiles", tag = "router-profiles", operation_id = "router_profiles_create", request_body = RouterProfileCreateBody, params(("Idempotency-Key" = String, Header)), responses((status = 201, body = RouterProfileView), (status = 200, description = "A replay of an earlier create", body = RouterProfileView), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 409, body = crate::admin::openapi::ErrorEnvelope), (status = 422, body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(post, path = "/admin/v1/router-profiles", tag = "router-profiles", operation_id = "router_profiles_create", request_body = RouterProfileCreateBody, params(("Idempotency-Key" = String, Header)), responses((status = 201, description = "The profile and its model group of the same name", body = RouterProfileCreated), (status = 200, description = "A replay of an earlier create", body = RouterProfileCreated), (status = 403, body = crate::admin::openapi::ErrorEnvelope), (status = 409, description = "the owner already has a profile or a model group of this name", body = crate::admin::openapi::ErrorEnvelope), (status = 422, body = crate::admin::openapi::ErrorEnvelope)))]
 async fn create<Au: AdminAuthority, S: RouterProfileFlows>(
     State(st): State<Group<Au, S>>,
     caller: AdminCaller,
@@ -342,8 +352,11 @@ async fn create<Au: AdminAuthority, S: RouterProfileFlows>(
         .create(&caller.actor, &idem, body.spec()?)
         .await?
     {
-        Created::New(row) => Ok(with_etag(created(&profile_json(&row)), row.version)),
-        Created::Replay(row) => Ok(with_etag(ok(&profile_json(&row)), row.version)),
+        Created::New(made) => Ok(with_etag(
+            created(&created_json(&made)),
+            made.profile.version,
+        )),
+        Created::Replay(made) => Ok(with_etag(ok(&created_json(&made)), made.profile.version)),
     }
 }
 

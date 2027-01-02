@@ -12,9 +12,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use litellm_domain::admin::{VisibleScope, visible_scope};
-use litellm_domain::admission::models::{ModelGroupKind, Resolution};
+use litellm_domain::admission::models::{ModelGroupKind, Resolution, validate_group_name};
+use litellm_domain::admission::priority::GroupAdmission;
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
-use litellm_domain::ids::{EventId, OrgId, RequestId, RouterProfileId, TeamId};
+use litellm_domain::cache::CachePolicy;
+use litellm_domain::ids::{EventId, ModelGroupId, OrgId, RequestId, RouterProfileId, TeamId};
+use litellm_domain::router::policy::RoutingPolicy;
 use litellm_domain::smart_routing::ConfigIssue;
 use litellm_domain::smart_routing::complexity::rubric::{self, PromptPreview};
 use litellm_domain::smart_routing::profile::{
@@ -22,10 +25,11 @@ use litellm_domain::smart_routing::profile::{
     RouterKind, RouterProfileConfig, ValidateCtx, validate,
 };
 use litellm_domain::smart_routing::tiers::TierDefinitions;
+use litellm_ports::admin::GroupRecord;
 use litellm_ports::clock::IdGen;
 use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::provider::Protocol;
-pub use litellm_ports::router_profiles::ProfileRow;
+pub use litellm_ports::router_profiles::{CreatedProfile, ProfileRow};
 use litellm_ports::router_profiles::{
     ProfileDraft, ProfileVisibility, RouterProfileAdminRepo, RouterProfileStoreError,
 };
@@ -70,9 +74,9 @@ pub struct ProfilePatch {
 /// What a create answered.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Created {
-    New(Box<ProfileRow>),
+    New(Box<CreatedProfile>),
     /// The same request already ran: what it created, read again.
-    Replay(Box<ProfileRow>),
+    Replay(Box<CreatedProfile>),
 }
 
 /// A profile as the API shows it.
@@ -92,6 +96,13 @@ pub fn profile_json(row: &ProfileRow) -> Value {
         "tags": d.tags,
         "version": row.version,
     })
+}
+
+/// What a create made as the API shows it: the profile and the id of its model group.
+pub fn created_json(made: &CreatedProfile) -> Value {
+    let mut shown = profile_json(&made.profile);
+    shown["model_group_id"] = json!(made.group);
+    shown
 }
 
 /// The broken rules as the API shows them.
@@ -194,6 +205,33 @@ fn check_labels(name: &str, tags: &[String]) -> Result<(), AdminFailure> {
         }
     }
     Ok(())
+}
+
+/// The labels of a new profile. Its name is also the name of its model group, so it is one a
+/// request can name.
+fn check_new(spec: &ProfileSpec) -> Result<(), AdminFailure> {
+    check_labels(&spec.name, &spec.tags)?;
+    validate_group_name(ModelGroupKind::SmartRouter, &spec.name)
+        .map_err(|error| field("name", &error.to_string()))
+}
+
+/// The model group of the new profile `profile`: the profile's name and owner, and the settings
+/// every new group starts with.
+fn router_group(id: ModelGroupId, profile: RouterProfileId, draft: &ProfileDraft) -> GroupRecord {
+    GroupRecord {
+        id,
+        owner_org: draft.org,
+        name: draft.name.clone(),
+        aliases: Vec::new(),
+        kind: ModelGroupKind::SmartRouter,
+        router_profile_id: Some(profile),
+        admission: GroupAdmission::default(),
+        routing: RoutingPolicy::default(),
+        cache: CachePolicy::default(),
+        wildcard: None,
+        public: false,
+        version: 1,
+    }
 }
 
 /// The kind of every model group a profile may point at, by name.
@@ -375,7 +413,7 @@ where
     }
 
     /// Creates the profile `spec` describes (its `org` is the owner) under the caller's
-    /// idempotency key.
+    /// idempotency key, and with it the model group of the same name that requests go through.
     pub async fn create(
         &self,
         actor: &Actor,
@@ -389,7 +427,7 @@ where
         ) {
             return Err(AdminFailure::Forbidden);
         }
-        check_labels(&spec.name, &spec.tags)?;
+        check_new(&spec)?;
         let digest = digest_of(&spec);
         let config = self
             .checked(
@@ -413,14 +451,16 @@ where
         };
         let id = RouterProfileId::new(self.ids.ulid());
         let audit = audit_entry(actor, EventId::new(self.ids.ulid()));
+        let group = router_group(ModelGroupId::new(self.ids.ulid()), id, &draft);
+        let group_audit = audit_entry(actor, EventId::new(self.ids.ulid()));
         match self
             .repo
-            .create(&audit, id, &draft, &record)
+            .create(&audit, id, &draft, &group_audit, &group, &record)
             .await
             .map_err(store_failure)?
         {
-            Guarded::New(row) => Ok(Created::New(Box::new(row))),
-            Guarded::Replay(row) => Ok(Created::Replay(Box::new(row))),
+            Guarded::New(made) => Ok(Created::New(Box::new(made))),
+            Guarded::Replay(made) => Ok(Created::Replay(Box::new(made))),
             Guarded::Mismatch => Err(AdminFailure::IdempotencyMismatch),
         }
     }

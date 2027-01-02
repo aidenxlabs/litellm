@@ -11,10 +11,12 @@ use litellm_domain::ids::{
     ApiKeyId, ModelGroupId, OrgId, RouterProfileId, ShadowEvalJobId, TeamId, UserId,
 };
 use litellm_domain::smart_routing::profile::{RouterKind, RouterProfileConfig};
+use litellm_ports::admin::GroupRecord;
 use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::jobs::LeaderLease;
 use litellm_ports::router_profiles::{
-    ProfileDraft, ProfileRow, ProfileVisibility, RouterProfileAdminRepo, RouterProfileStoreError,
+    CreatedProfile, ProfileDraft, ProfileRow, ProfileVisibility, RouterProfileAdminRepo,
+    RouterProfileStoreError,
 };
 use litellm_ports::shadow_evals::{
     ActiveLeg, LegFunnel, NewAttempt, ShadowEvalRunRepo, ShadowEvalStoreError, Target, TargetKind,
@@ -198,8 +200,10 @@ impl RouterProfileAdminRepo for Profiles {
         _: &AuditEntry,
         id: RouterProfileId,
         draft: &ProfileDraft,
+        _: &AuditEntry,
+        group: &GroupRecord,
         _: &IdempotencyKey,
-    ) -> Result<Guarded<ProfileRow>, RouterProfileStoreError> {
+    ) -> Result<Guarded<CreatedProfile>, RouterProfileStoreError> {
         self.check("create")?;
         if self.state().mismatch {
             return Ok(Guarded::Mismatch);
@@ -210,7 +214,10 @@ impl RouterProfileAdminRepo for Profiles {
             draft: draft.clone(),
         };
         self.state().rows.push(row.clone());
-        Ok(Guarded::New(row))
+        Ok(Guarded::New(CreatedProfile {
+            profile: row,
+            group: Some(group.id),
+        }))
     }
 
     async fn update(

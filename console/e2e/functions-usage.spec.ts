@@ -22,7 +22,6 @@ import {
   people,
   proves,
   refused,
-  routerGroup,
   row,
   rows,
   send,
@@ -1774,9 +1773,8 @@ const grant = (admin: APIRequestContext, id: string): Promise<Reply['body']> =>
 async function makeRouter(admin: APIRequestContext, name: string, target: string): Promise<{ profile: string; group: string }> {
   const tiers = { SIMPLE: target, MEDIUM: target, COMPLEX: target, REASONING: target };
   const profile = await done(admin, 'POST', PROFILES, { body: { name, kind: 'complexity', config: { tiers } } });
-  const group = await routerGroup(name, profile.id);
-  await grant(admin, group.id);
-  return { profile: profile.id, group: group.id };
+  await grant(admin, profile.model_group_id);
+  return { profile: profile.id, group: profile.model_group_id };
 }
 
 proves(BENCHMARKS, 'the_turns_of_a_router_are_narrowed_to_a_key_a_user_and_days', async (page) => {

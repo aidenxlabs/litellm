@@ -1344,6 +1344,7 @@ proves(SMART, 'a_configuration_is_judged_before_and_when_it_is_saved', async (pa
   await edit.getByRole('button', { name: text('kit.loadLatest'), exact: true }).click();
   await expect(field(edit, 'Name')).toHaveValue('judged-theirs');
 
+  await done(admin, 'DELETE', `/admin/v1/model-groups/${taken.model_group_id}`);
   await openFresh(page, MODELS, SMART_FN);
   await acted(profiles, 'delete', taken.id);
   expect((await row('router_profiles', { id: uuid(taken.id) }))['deleted_at']).not.toBeNull();
