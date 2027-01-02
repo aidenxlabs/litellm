@@ -14,6 +14,7 @@ use futures_util::future::BoxFuture;
 use litellm_app::admission::AdmissionFailure;
 use litellm_app::error::AppError;
 use litellm_app::platform::error::PlatformError;
+use litellm_app::router::RouterError;
 use litellm_app::router::smart::hook::{
     SmartCtx, SmartError, SmartRouting, SmartRuntime, SmartStrategy, StrategyDecision,
 };
@@ -31,6 +32,9 @@ use litellm_test_suite::tenant::GroupPolicy;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
+use super::pipeline::{
+    capped_chat, hard, stub_backup, switch_on_during_the_admission, switched_off,
+};
 use super::rig::{OPENAI_STUB, Rig, STUB, STUB_EMBED, base_of, chat, closed_base};
 use super::success::{PRICED_MODEL, expected_cost};
 use crate::app::admission::e2e::{Setup, policy};
@@ -300,6 +304,91 @@ fn routed_to(candidates: &[&str], target: &str) -> FixedTarget {
         target: target.to_owned(),
         params: TierParams::default(),
     }
+}
+
+/// A group the router chose is like one asked for by name: with every deployment of it switched off,
+/// its own fallback answers, on a reservation of its own.
+#[tokio::test]
+async fn a_chosen_group_without_a_deployment_is_answered_by_its_fallback() {
+    bounded(async {
+        let mut rig = Rig::open("inf_smart_off_served", hard("10.00")).await;
+        let backup = stub_backup(&rig).await;
+        switched_off(&rig, Some(backup)).await;
+        priced_by(&rig, "on", STUB).await;
+        rig.smart_router_group("auto").await;
+        rig.publish().await;
+        for candidates in [&["on", "primary"][..], &["primary"]] {
+            rig.smart.set(runtime(routed_to(candidates, "primary")));
+            for body in [capped_chat("auto"), chat("auto")] {
+                let served = rig.call(body, &[]).await;
+                assert!(served.is_ok(), "{candidates:?}: {:?}", served.err());
+                assert_eq!(served.unwrap().headers.model_group, "backup");
+                let paid = rig.plans.lock().unwrap().last().cloned().unwrap();
+                assert_eq!(paid.served_group, backup);
+                assert!(paid.ops[0].bound.amount > Money::ZERO);
+            }
+        }
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 4);
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_chosen_group_without_a_deployment_or_a_fallback_is_503() {
+    bounded(async {
+        let mut rig = Rig::open("inf_smart_off_alone", hard("10.00")).await;
+        switched_off(&rig, None).await;
+        priced_by(&rig, "on", STUB).await;
+        rig.smart_router_group("auto").await;
+        rig.publish().await;
+        for candidates in [&["on", "primary"][..], &["primary"]] {
+            rig.smart.set(runtime(routed_to(candidates, "primary")));
+            for body in [capped_chat("auto"), chat("auto")] {
+                let refused = rig.call(body, &[]).await;
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(AppError::Routing(RouterError::Unavailable(unavailable)))
+                            if unavailable.status == 503
+                    ),
+                    "{candidates:?}: {refused:?}"
+                );
+            }
+        }
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 0);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// The router is admitted on the bound of the candidates that were on. The chosen group had none of
+/// its own in it, so a deployment of it that is switched on meanwhile is paid for by its own ticket.
+#[tokio::test]
+async fn a_deployment_of_the_chosen_group_switched_on_during_the_admission_has_its_own_ticket() {
+    bounded(async {
+        let mut rig = Rig::open("inf_smart_switched_on", hard("10.00")).await;
+        let (primary, deployment) = switched_off(&rig, None).await;
+        priced_by(&rig, "on", STUB).await;
+        rig.smart_router_group("auto").await;
+        rig.publish().await;
+        rig.smart
+            .set(runtime(routed_to(&["on", "primary"], "primary")));
+        rig.admit_delay.store(3_000, Ordering::SeqCst);
+        let (served, ()) = tokio::join!(
+            rig.call(capped_chat("auto"), &[]),
+            switch_on_during_the_admission(&rig, primary, deployment)
+        );
+        assert_eq!(served.unwrap().headers.model_group, "primary");
+        let plans = rig.plans.lock().unwrap().clone();
+        assert_eq!(plans.len(), 2, "the router's ticket is given up");
+        assert_eq!(plans[1].deployment, Some(deployment));
+        assert!(plans[1].ops[0].bound.amount > Money::ZERO);
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rig.stack.in_state("settled").await, 1);
+        rig.close().await;
+    })
+    .await;
 }
 
 /// A group of the dearer stub is a candidate the router never picks here: the router is still

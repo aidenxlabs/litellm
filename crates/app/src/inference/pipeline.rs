@@ -182,6 +182,12 @@ pub(super) struct Frozen<E: CallEndpoint> {
     pub(super) extras: Option<Arc<ResponseExtras>>,
 }
 
+/// Why a call to a group without an enabled deployment has no bound of its own.
+const WITHOUT_DEPLOYMENT: Unboundable = Unboundable {
+    unit: "requests",
+    reason: NO_DEPLOYMENT,
+};
+
 /// Whether a call may be tried once only: a call the gateway makes for another request, or an
 /// endpoint whose calls start something that cannot be repeated.
 fn tried_once<E: CallEndpoint>(internal: Option<InternalCall>) -> bool {
@@ -1348,10 +1354,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 bound,
                 unboundable: None,
             },
-            None => unbounded(Unboundable {
-                unit: "requests",
-                reason: NO_DEPLOYMENT,
-            }),
+            None => unbounded(WITHOUT_DEPLOYMENT),
         }
     }
 
@@ -2153,11 +2156,11 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             .spawn(async move { shadow.stage(turn).await });
     }
 
-    /// The output cap the admission bound of the call is taken at: the group's own cap, and for a
-    /// router group the largest cap over its candidates, and of a group without a deployment the
-    /// cap of its fallbacks (`fallback_output_cap`). A candidate that refuses the request is
-    /// skipped, because the router may not choose it; a capacity the catalog does not know stays
-    /// unknown for that candidate, so the bound is never lower than the candidate's.
+    /// The output cap the admission bound of the call is taken at: the group's own cap
+    /// (`group_output_cap`), and for a router group the largest cap over its candidates. A candidate
+    /// that refuses the request is skipped, because the router may not choose it; a capacity the
+    /// catalog does not know stays unknown for that candidate, so the bound is never lower than the
+    /// candidate's.
     fn output_cap_over(
         &self,
         snapshot: &Snapshot,
@@ -2167,16 +2170,17 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         (rows, smart): (&[DeploymentRow], Option<&SmartState>),
         fallbacks: Option<&[ModelGroupId]>,
     ) -> Result<u64, AppError> {
-        let admission = &self.svc.admission;
         let Some(state) = smart else {
             let capacity = context_capacity(snapshot, rows, captured);
             check_requested_output(max_tokens, capacity)?;
-            return match admission.max_output(principal, group, max_tokens, capacity) {
-                Err(AdmissionFailure::Unboundable(_)) if rows.is_empty() => {
-                    self.fallback_output_cap(snapshot, principal, (group, captured), fallbacks)
-                }
-                cap => Ok(cap?),
-            };
+            return self.group_output_cap(
+                snapshot,
+                principal,
+                (group, captured),
+                (rows, capacity),
+                max_tokens,
+                fallbacks,
+            );
         };
         let mut largest: Option<u64> = None;
         let mut refusal = None;
@@ -2190,24 +2194,53 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         for candidate in &state.candidates {
             let own = group_deployments(snapshot, principal, *candidate);
             let capacity = context_capacity(snapshot, &own, None);
+            let cap_at = |asked: Option<u64>| {
+                self.group_output_cap(
+                    snapshot,
+                    principal,
+                    (*candidate, None),
+                    (&own, capacity),
+                    asked,
+                    fallbacks,
+                )
+            };
             let raised = allowance.and_then(|allowed| {
                 let asked = max_tokens.map_or(allowed, |caller| caller.max(allowed));
-                admission
-                    .max_output(principal, *candidate, Some(asked), capacity)
-                    .ok()
+                cap_at(Some(asked)).ok()
             });
-            match admission
-                .max_output(principal, *candidate, max_tokens, capacity)
-                .map(|cap| cap.max(raised.unwrap_or(0)))
-            {
+            match cap_at(max_tokens).map(|cap| cap.max(raised.unwrap_or(0))) {
                 Ok(cap) => largest = Some(largest.map_or(cap, |best| best.max(cap))),
                 Err(error) => refusal = refusal.or(Some(error)),
             }
         }
         match (largest, refusal) {
             (Some(cap), _) => Ok(cap),
-            (None, Some(error)) => Err(error.into()),
+            (None, Some(error)) => Err(error),
             (None, None) => Err(smart_refusal(SmartFailure::TargetForbidden, group)),
+        }
+    }
+
+    /// The output cap of a call to `group`: the admission's, at the capacity of its deployments
+    /// `rows`, and of a group that has neither a deployment nor a default of its own the cap of its
+    /// fallbacks (`fallback_output_cap`).
+    fn group_output_cap(
+        &self,
+        snapshot: &Snapshot,
+        principal: &Principal,
+        (group, captured): (ModelGroupId, Option<&str>),
+        (rows, capacity): (&[DeploymentRow], Option<u64>),
+        max_tokens: Option<u64>,
+        fallbacks: Option<&[ModelGroupId]>,
+    ) -> Result<u64, AppError> {
+        match self
+            .svc
+            .admission
+            .max_output(principal, group, max_tokens, capacity)
+        {
+            Err(AdmissionFailure::Unboundable(_)) if rows.is_empty() => {
+                self.fallback_output_cap(snapshot, principal, (group, captured), fallbacks)
+            }
+            cap => Ok(cap?),
         }
     }
 
@@ -2355,17 +2388,21 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             }
             f.input.uncached = rewritten_input;
         }
+        let rows = group_deployments(&f.snapshot, &f.principal, requested.group);
         let max_output = if E::GENERATES {
-            let rows = group_deployments(&f.snapshot, &f.principal, requested.group);
-            let cap = svc.admission.max_output(
+            let captured = requested.captured.as_deref();
+            let cap = self.group_output_cap(
+                &f.snapshot,
                 &f.principal,
-                requested.group,
+                (requested.group, captured),
+                (&rows, context_capacity(&f.snapshot, &rows, captured)),
                 // A tier's own cap may raise the client's, never lower it (ruling 97).
                 match (outcome.params.max_tokens.map(u64::from), state.max_tokens) {
                     (Some(tier), Some(client)) => Some(tier.max(client)),
                     (tier, client) => tier.or(client),
                 },
-                context_capacity(&f.snapshot, &rows, requested.captured.as_deref()),
+                (f.controls.disable_fallbacks != Some(true) && !f.single_attempt())
+                    .then_some(fallbacks.generic.as_slice()),
             )?;
             if cap > f.max_output {
                 tracing::error!(
@@ -2389,6 +2426,11 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         f.req = req;
         f.body = value;
         f.max_output = max_output;
+        if rows.is_empty() {
+            // The router's ticket is bounded by the deployments its groups had: it does not pay for
+            // one of this group that is enabled since.
+            f.unboundable = Some(WITHOUT_DEPLOYMENT);
+        }
         f.requested = requested;
         f.fallbacks = fallbacks;
         for control in controls_used {

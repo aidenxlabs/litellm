@@ -388,7 +388,10 @@ async fn set_state(rig: &Rig, deployment: DeploymentId, state: &str) {
 
 /// A group `primary` whose only deployment is switched off, in front of `backup` when there is
 /// one.
-async fn switched_off(rig: &Rig, backup: Option<ModelGroupId>) -> (ModelGroupId, DeploymentId) {
+pub(super) async fn switched_off(
+    rig: &Rig,
+    backup: Option<ModelGroupId>,
+) -> (ModelGroupId, DeploymentId) {
     let primary = rig
         .group(
             "primary",
@@ -403,7 +406,7 @@ async fn switched_off(rig: &Rig, backup: Option<ModelGroupId>) -> (ModelGroupId,
     (primary, deployment)
 }
 
-async fn stub_backup(rig: &Rig) -> ModelGroupId {
+pub(super) async fn stub_backup(rig: &Rig) -> ModelGroupId {
     let backup = rig
         .group("backup", ModelGroupKind::Exact, quick(|_| {}))
         .await;
@@ -413,7 +416,7 @@ async fn stub_backup(rig: &Rig) -> ModelGroupId {
 }
 
 /// A team whose hard budget is `limit`.
-fn hard(limit: &str) -> Setup {
+pub(super) fn hard(limit: &str) -> Setup {
     Setup {
         team_policy: Some(policy(Some(monthly(limit)), None)),
         ..Setup::default()
@@ -532,6 +535,27 @@ async fn a_group_without_a_deployment_or_a_fallback_is_503() {
     .await;
 }
 
+/// Switches `deployment`, the only one of `group`, on while the first admission of a call waits
+/// (`Rig::admit_delay`), and returns once the gateway serves it.
+pub(super) async fn switch_on_during_the_admission(
+    rig: &Rig,
+    group: ModelGroupId,
+    deployment: DeploymentId,
+) {
+    let principal = rig.principal().await;
+    while rig.plans.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    rig.admit_delay.store(0, Ordering::SeqCst);
+    set_state(rig, deployment, "enabled").await;
+    let mut tx = rig.pg().begin().await.unwrap();
+    bump(&mut tx, &ConfigScope::Global).await.unwrap();
+    tx.commit().await.unwrap();
+    while group_deployments(&rig.stack.running.handle.load(), &principal, group).is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// The first ticket of such a call reserves nothing. A deployment that is switched on between its
 /// admission and the routing is paid for by a ticket of its own.
 #[tokio::test]
@@ -540,24 +564,11 @@ async fn a_deployment_switched_on_during_the_admission_is_admitted_on_its_own_bo
         let mut rig = Rig::open("inf_off_switched_on", hard("10.00")).await;
         let (primary, deployment) = switched_off(&rig, None).await;
         rig.publish().await;
-        let principal = rig.principal().await;
         rig.admit_delay.store(3_000, Ordering::SeqCst);
-        let switch_on = async {
-            while rig.plans.lock().unwrap().is_empty() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            rig.admit_delay.store(0, Ordering::SeqCst);
-            set_state(&rig, deployment, "enabled").await;
-            let mut tx = rig.pg().begin().await.unwrap();
-            bump(&mut tx, &ConfigScope::Global).await.unwrap();
-            tx.commit().await.unwrap();
-            while group_deployments(&rig.stack.running.handle.load(), &principal, primary)
-                .is_empty()
-            {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        let (served, ()) = tokio::join!(rig.call(capped_chat("primary"), &[]), switch_on);
+        let (served, ()) = tokio::join!(
+            rig.call(capped_chat("primary"), &[]),
+            switch_on_during_the_admission(&rig, primary, deployment)
+        );
         assert_eq!(served.unwrap().headers.model_group, "primary");
         let plans = rig.plans.lock().unwrap().clone();
         assert_eq!(plans.len(), 2, "the first ticket is given up");
@@ -734,7 +745,7 @@ async fn model_not_found_404() {
 
 /// A chat request with an output cap: a model no catalog knows has no output capacity either, so
 /// without one the output bound fails (`missing_input`) before the price is looked up.
-fn capped_chat(model: &str) -> Value {
+pub(super) fn capped_chat(model: &str) -> Value {
     let mut body = chat(model);
     body["max_tokens"] = json!(5);
     body
