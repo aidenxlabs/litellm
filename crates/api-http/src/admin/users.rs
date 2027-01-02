@@ -335,13 +335,17 @@ async fn unblock_user<Au: AdminAuthority, U: UserFlows, E: EndUserFlows>(
     Ok(ok(&shape(&UserUnblockReply { changed })))
 }
 
-/// A failed bulk request: the status of the item's refusal, with `details.index` naming the item.
+/// A failed bulk request: the status and reason of the item's refusal. The message counts the items
+/// from 1, `details.index` from 0.
 fn bulk_error(failure: BulkFailure) -> AdminError {
     let index = failure.index;
     let error = tenancy_error(failure.error);
-    let (status, code) = (error.status(), error.code());
-    AdminError::new(status, code, "a bulk item was refused; nothing was written")
-        .with_details(json!({"index": index}))
+    let reason = format!(
+        "item {}: {}; nothing was written",
+        index + 1,
+        error.message()
+    );
+    AdminError::new(error.status(), error.code(), &reason).with_details(json!({"index": index}))
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]

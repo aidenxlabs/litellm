@@ -455,6 +455,32 @@ async fn bulk_members(
     (resp.status(), body_json(resp).await)
 }
 
+#[tokio::test]
+async fn a_bulk_user_create_names_the_item_that_is_refused_and_why() {
+    let rig = AdminRig::new("tenancy_http_bulk_users_why").await;
+    let root = platform(&rig).await;
+    let (status, body) = send(
+        &rig,
+        &root,
+        Method::POST,
+        "/admin/v1/users/bulk-create",
+        None,
+        json!({"items": [{"email": "one@example.test"}, {"email": "two"}]}),
+    )
+    .await;
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid_request")
+    );
+    let message = body["error"]["message"].as_str().unwrap();
+    for part in ["item 2", "email must contain", "nothing was written"] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert_eq!(body["error"]["details"]["index"], 1);
+    let (_, listed) = fetch(&rig, &root, "/admin/v1/users?q=one@example").await;
+    assert!(listed["items"].as_array().unwrap().is_empty());
+}
+
 async fn team_memberships(rig: &AdminRig, user: UserId, team: TeamId) -> i64 {
     sqlx::query_scalar!(
         r#"SELECT count(*) AS "n!" FROM memberships WHERE user_id = $1 AND team_id = $2"#,
