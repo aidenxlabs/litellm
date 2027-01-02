@@ -9,9 +9,12 @@ use litellm_domain::ids::EventId;
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::jobs::{JobError, JobName, LeaderLease};
 use litellm_ports::partitions::{Granularity, PartitionMaintenanceRepo, PartitionedTable};
-use litellm_ports::request_log::RequestLogMaintenance;
+use litellm_ports::request_log::{
+    RequestLogMaintenance, RequestLogPolicyRepo, RequestLogPolicySource,
+};
 use litellm_ports::tenancy::{AuditActorKind, AuditEntry};
 
+use super::policy::PolicyCache;
 use crate::jobs::{Job, Schedule};
 
 const PARTITIONS: JobName = JobName("request_log_partitions");
@@ -146,15 +149,61 @@ impl<P: PartitionMaintenanceRepo, C: Clock> Job for RequestLogRetentionJob<P, C>
     }
 }
 
-/// Deletes the detail rows of organizations whose retention is shorter than the platform's, and
-/// the bodies of teams with a shorter body retention, in batches.
-pub struct RequestLogShortRetention<M, C> {
+/// Deletes, in batches, the detail rows of organizations whose retention is shorter than the
+/// platform's, and the bodies that are older than their team may keep them.
+pub struct RequestLogShortRetention<M, R, C> {
     pub repo: M,
+    pub policies: R,
     pub clock: C,
     pub retention: RequestLogRetention,
 }
 
-impl<M: RequestLogMaintenance, C: Clock> Job for RequestLogShortRetention<M, C> {
+impl<M: RequestLogMaintenance, R: RequestLogPolicyRepo, C: Clock>
+    RequestLogShortRetention<M, R, C>
+{
+    /// A team keeps its bodies for the shortest of the `request-logging` settings of the platform,
+    /// its organization and the team, its own `body_retention_days` and the configured ceiling.
+    /// Settings that cannot be read fail the run before a body is deleted.
+    async fn delete_bodies(&self, lease: &LeaderLease, now: Timestamp) -> Result<(), JobError> {
+        let policies = PolicyCache::new();
+        policies
+            .refresh(&self.policies)
+            .await
+            .map_err(|error| JobError::Job(error.to_string()))?;
+        for owner in self.repo.body_owners().await? {
+            let days = policies
+                .resolve(owner.org, owner.team)
+                .body_retention_days
+                .min(owner.days.unwrap_or(u32::MAX))
+                .min(self.retention.bodies_days);
+            let cutoff = days_before(now, days)?;
+            let mut total = 0u64;
+            for _ in 0..MAX_BATCHES_PER_RUN {
+                let n = self
+                    .repo
+                    .delete_team_bodies(lease, owner.team, cutoff, DELETE_BATCH_ROWS)
+                    .await?;
+                total += n;
+                if n < u64::from(DELETE_BATCH_ROWS) {
+                    break;
+                }
+            }
+            if total > 0 {
+                tracing::info!(
+                    event = "request_log_body_retention",
+                    team = %owner.team,
+                    days,
+                    deleted = total
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<M: RequestLogMaintenance, R: RequestLogPolicyRepo, C: Clock> Job
+    for RequestLogShortRetention<M, R, C>
+{
     fn name(&self) -> JobName {
         SHORT_RETENTION
     }
@@ -190,19 +239,7 @@ impl<M: RequestLogMaintenance, C: Clock> Job for RequestLogShortRetention<M, C> 
                 tracing::info!(event = "request_log_org_retention", org = %org, deleted = total);
             }
         }
-        for (team, days) in self.repo.team_body_retention().await? {
-            let cutoff = days_before(now, days.min(self.retention.bodies_days))?;
-            for _ in 0..MAX_BATCHES_PER_RUN {
-                let n = self
-                    .repo
-                    .delete_team_bodies(lease, team, cutoff, DELETE_BATCH_ROWS)
-                    .await?;
-                if n < u64::from(DELETE_BATCH_ROWS) {
-                    break;
-                }
-            }
-        }
-        Ok(())
+        self.delete_bodies(lease, now).await
     }
 }
 

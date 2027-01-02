@@ -715,6 +715,15 @@ pub struct ErasureStep {
     pub bodies: u64,
 }
 
+/// A team that has stored bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BodyOwner {
+    pub team: TeamId,
+    pub org: OrgId,
+    /// `teams.body_retention_days`, where it is set.
+    pub days: Option<u32>,
+}
+
 /// The deletes of the request log jobs. Every write is one transaction that starts with the
 /// lease's fence, so a deposed leader cannot delete anything.
 pub trait RequestLogMaintenance: Send + Sync {
@@ -734,10 +743,8 @@ pub trait RequestLogMaintenance: Send + Sync {
         batch: u32,
     ) -> impl Future<Output = Result<u64, JobError>> + Send;
 
-    /// Teams whose body retention is set (`teams.body_retention_days`), with their days.
-    fn team_body_retention(
-        &self,
-    ) -> impl Future<Output = Result<Vec<(TeamId, u32)>, JobError>> + Send;
+    /// Every team with a stored body, deleted teams included.
+    fn body_owners(&self) -> impl Future<Output = Result<Vec<BodyOwner>, JobError>> + Send;
 
     /// Deletes up to `batch` stored bodies of `team` that started before `cutoff`, leaving the
     /// detail rows (`body_stored` becomes false); returns how many.

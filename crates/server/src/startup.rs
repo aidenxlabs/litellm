@@ -4273,7 +4273,7 @@ async fn request_log_services(
         RequestLogErasure, RequestLogPartitions, RequestLogRetention, RequestLogRetentionJob,
         RequestLogShortRetention,
     };
-    use litellm_infra_postgres::request_log::PgRequestLogMaintenance;
+    use litellm_infra_postgres::request_log::{PgRequestLogMaintenance, PgRequestLogPolicyRepo};
     let section = &cfg.request_log;
     if !section.enabled {
         tracing::info!(event = "request_log_disabled");
@@ -4296,6 +4296,7 @@ async fn request_log_services(
     }));
     jobs.register(Box::new(RequestLogShortRetention {
         repo: PgRequestLogMaintenance::new(pools),
+        policies: PgRequestLogPolicyRepo::new(pools),
         clock: SystemClock,
         retention,
     }));

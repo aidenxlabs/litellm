@@ -5,7 +5,9 @@
 use jiff::Timestamp;
 use litellm_domain::ids::{OrgId, TeamId};
 use litellm_ports::jobs::{JobError, LeaderLease};
-use litellm_ports::request_log::{ErasureStep, ErasureSubject, ErasureWork, RequestLogMaintenance};
+use litellm_ports::request_log::{
+    BodyOwner, ErasureStep, ErasureSubject, ErasureWork, RequestLogMaintenance,
+};
 use litellm_ports::tenancy::AuditEntry;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -94,21 +96,22 @@ impl RequestLogMaintenance for PgRequestLogMaintenance {
         Ok(count(deleted))
     }
 
-    async fn team_body_retention(&self) -> Result<Vec<(TeamId, u32)>, JobError> {
+    async fn body_owners(&self) -> Result<Vec<BodyOwner>, JobError> {
         let rows = sqlx::query!(
-            r#"SELECT id, body_retention_days AS "days!" FROM teams
-                WHERE deleted_at IS NULL AND body_retention_days IS NOT NULL"#
+            "SELECT t.id, t.org_id, t.body_retention_days FROM teams t
+              WHERE EXISTS (SELECT 1 FROM request_log_bodies b WHERE b.team_id = t.id)"
         )
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
         Ok(rows
             .into_iter()
-            .map(|r| {
-                (
-                    TeamId::new(from_uuid(r.id)),
-                    u32::try_from(r.days).unwrap_or(0),
-                )
+            .map(|r| BodyOwner {
+                team: TeamId::new(from_uuid(r.id)),
+                org: OrgId::new(from_uuid(r.org_id)),
+                days: r
+                    .body_retention_days
+                    .map(|days| u32::try_from(days).unwrap_or(0)),
             })
             .collect())
     }

@@ -17,9 +17,10 @@ use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::jobs::PgJobLock;
 use litellm_infra_postgres::partitions::PgPartitionMaintenance;
 use litellm_infra_postgres::pools::{PgPools, PoolsConfig};
-use litellm_infra_postgres::request_log::PgRequestLogMaintenance;
+use litellm_infra_postgres::request_log::{PgRequestLogMaintenance, PgRequestLogPolicyRepo};
 use litellm_ports::clock::Clock;
-use litellm_ports::jobs::{JobLock, LeaderLease};
+use litellm_ports::jobs::{JobError, JobLock, LeaderLease};
+use litellm_ports::request_log::{BodyOwner, PolicyRows, RequestLogError, RequestLogPolicyRepo};
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
 use litellm_util::secret::SecretValue;
 use sqlx::PgPool;
@@ -333,11 +334,7 @@ async fn org_short_retention_deletes_in_batches_without_touching_other_orgs() {
         log_row(&r.pool, Some(normal), None, 3, true).await;
     }
     let fresh = log_row(&r.pool, Some(short), None, 0, false).await;
-    let job = RequestLogShortRetention {
-        repo: PgRequestLogMaintenance::new(&r.pools),
-        clock: Now,
-        retention: RequestLogRetention::default(),
-    };
+    let job = short_retention(&r, RequestLogRetention::default());
     let lease = lease(&r, &job).await;
     job.run_once(&lease).await.unwrap();
     assert_eq!(
@@ -393,11 +390,7 @@ async fn team_body_retention_deletes_bodies_only() {
     }
     log_row_for(&r.pool, Some(o), None, 0, Some(short)).await;
     log_row_for(&r.pool, Some(o), None, 3, Some(other)).await;
-    let job = RequestLogShortRetention {
-        repo: PgRequestLogMaintenance::new(&r.pools),
-        clock: Now,
-        retention: RequestLogRetention::default(),
-    };
+    let job = short_retention(&r, RequestLogRetention::default());
     let lease = lease(&r, &job).await;
     job.run_once(&lease).await.unwrap();
     assert_eq!(
@@ -413,6 +406,139 @@ async fn team_body_retention_deletes_bodies_only() {
         bodies, 2,
         "the fresh body of the short team and the other team's old body are kept"
     );
+}
+
+/// The job as the server runs it, with `retention` as the configured one.
+fn short_retention(
+    r: &Rig,
+    retention: RequestLogRetention,
+) -> RequestLogShortRetention<PgRequestLogMaintenance, PgRequestLogPolicyRepo, Now> {
+    RequestLogShortRetention {
+        repo: PgRequestLogMaintenance::new(&r.pools),
+        policies: PgRequestLogPolicyRepo::new(&r.pools),
+        clock: Now,
+        retention,
+    }
+}
+
+/// Stores a `request-logging` row that keeps bodies for `days`, of the platform without an owner.
+async fn keep_bodies_for(
+    pool: &PgPool,
+    org: Option<OrgId>,
+    team: Option<TeamId>,
+    days: serde_json::Value,
+) {
+    sqlx::query!(
+        "INSERT INTO settings (namespace, owner_org, owner_team, value) \
+         VALUES ('request-logging', $1, $2, $3)",
+        org.map(|o| to_uuid(o.ulid())),
+        team.map(|t| to_uuid(t.ulid())),
+        serde_json::json!({ "body_mode": "all", "body_retention_days": days })
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// One logged request with a body of `team` for each of these ages, in days.
+const AGES: [i64; 5] = [1, 3, 5, 8, 12];
+
+async fn bodies_of_all_ages(pool: &PgPool, org: OrgId, team: TeamId) {
+    for age in AGES {
+        log_row_for(pool, Some(org), None, age, Some(team)).await;
+    }
+}
+
+/// The ages, in days, of the bodies `team` still has, the youngest first.
+async fn ages_left(pool: &PgPool, team: TeamId) -> Vec<i64> {
+    sqlx::query_scalar!(
+        r#"SELECT floor(extract(epoch FROM now() - b.started_at) / 86400)::bigint AS "age!"
+             FROM request_log_bodies b
+             JOIN request_logs r ON r.started_at = b.started_at AND r.request_id = b.request_id
+            WHERE b.team_id = $1 AND r.body_stored ORDER BY 1"#,
+        to_uuid(team.ulid())
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Design §8.26.4: an organization and a team can only shorten what the platform keeps.
+#[tokio::test]
+async fn bodies_are_deleted_by_the_shortest_of_the_settings_above_them() {
+    let r = rig("rl_jobs_body_days").await;
+    let open = org(&r.pool, "open", None).await;
+    let strict = org(&r.pool, "strict", None).await;
+    keep_bodies_for(&r.pool, None, None, 10.into()).await;
+    keep_bodies_for(&r.pool, Some(strict), None, 6.into()).await;
+    let plain = team(&r.pool, open, "plain", None).await;
+    let shorter = team(&r.pool, open, "shorter", None).await;
+    keep_bodies_for(&r.pool, Some(open), Some(shorter), 4.into()).await;
+    let column = team(&r.pool, open, "column", Some(2)).await;
+    let gone = team(&r.pool, open, "gone", None).await;
+    let under_strict = team(&r.pool, strict, "under-strict", None).await;
+    let looser = team(&r.pool, strict, "looser", None).await;
+    keep_bodies_for(&r.pool, Some(strict), Some(looser), 9.into()).await;
+    for team in [plain, shorter, column, gone] {
+        bodies_of_all_ages(&r.pool, open, team).await;
+    }
+    for team in [under_strict, looser] {
+        bodies_of_all_ages(&r.pool, strict, team).await;
+    }
+    sqlx::query!(
+        "UPDATE teams SET deleted_at = now() WHERE id = $1",
+        to_uuid(gone.ulid())
+    )
+    .execute(&r.pool)
+    .await
+    .unwrap();
+    let job = short_retention(&r, RequestLogRetention::default());
+    let lease = lease(&r, &job).await;
+    job.run_once(&lease).await.unwrap();
+    for (team, left) in [
+        (plain, vec![1, 3, 5, 8]),
+        (shorter, vec![1, 3]),
+        (column, vec![1]),
+        (gone, vec![1, 3, 5, 8]),
+        (under_strict, vec![1, 3, 5]),
+        (looser, vec![1, 3, 5]),
+    ] {
+        assert_eq!(ages_left(&r.pool, team).await, left);
+    }
+    assert_eq!(count(&r.pool, open).await, 20, "no request log row is gone");
+    assert_eq!(count(&r.pool, strict).await, 10);
+}
+
+#[tokio::test]
+async fn without_a_setting_bodies_are_kept_for_seven_days_and_never_beyond_the_ceiling() {
+    let r = rig("rl_jobs_body_default").await;
+    let o = org(&r.pool, "default", None).await;
+    let plain = team(&r.pool, o, "plain", None).await;
+    bodies_of_all_ages(&r.pool, o, plain).await;
+    let job = short_retention(&r, RequestLogRetention::default());
+    let held = lease(&r, &job).await;
+    job.run_once(&held).await.unwrap();
+    assert_eq!(ages_left(&r.pool, plain).await, [1, 3, 5]);
+    let ceiling = RequestLogRetention {
+        bodies_days: 2,
+        ..RequestLogRetention::default()
+    };
+    short_retention(&r, ceiling).run_once(&held).await.unwrap();
+    assert_eq!(ages_left(&r.pool, plain).await, [1]);
+}
+
+#[tokio::test]
+async fn settings_that_cannot_be_read_delete_no_body() {
+    let r = rig("rl_jobs_body_unreadable").await;
+    let o = org(&r.pool, "unreadable", None).await;
+    let plain = team(&r.pool, o, "plain", Some(2)).await;
+    bodies_of_all_ages(&r.pool, o, plain).await;
+    keep_bodies_for(&r.pool, None, None, "soon".into()).await;
+    let job = short_retention(&r, RequestLogRetention::default());
+    let lease = lease(&r, &job).await;
+    let error = job.run_once(&lease).await.unwrap_err();
+    assert!(matches!(error, JobError::Job(_)), "{error:?}");
+    assert_eq!(ages_left(&r.pool, plain).await, AGES);
 }
 
 #[tokio::test]
@@ -539,11 +665,7 @@ async fn erasure_nulls_identifiers_deletes_bodies_resumes_and_never_touches_anot
 #[tokio::test]
 async fn jobs_are_fenced_by_leader_epoch() {
     let r = rig("rl_jobs_fence").await;
-    let job = RequestLogShortRetention {
-        repo: PgRequestLogMaintenance::new(&r.pools),
-        clock: Now,
-        retention: RequestLogRetention::default(),
-    };
+    let job = short_retention(&r, RequestLogRetention::default());
     let stale = lease(&r, &job).await;
     // A newer election bumps the epoch; the stale lease must not delete anything.
     r.lock.release(&stale).await.unwrap();
@@ -686,6 +808,15 @@ fn batches(counter: &std::sync::atomic::AtomicU32) -> u32 {
     counter.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// No `request-logging` row is stored.
+struct NoSettings;
+
+impl RequestLogPolicyRepo for NoSettings {
+    async fn load(&self) -> Result<PolicyRows, RequestLogError> {
+        Ok(PolicyRows::default())
+    }
+}
+
 impl litellm_ports::request_log::RequestLogMaintenance for EndlessBacklog {
     async fn short_retention_orgs(
         &self,
@@ -704,10 +835,12 @@ impl litellm_ports::request_log::RequestLogMaintenance for EndlessBacklog {
         Ok(self.full(&self.org_batches, batch))
     }
 
-    async fn team_body_retention(
-        &self,
-    ) -> Result<Vec<(litellm_domain::ids::TeamId, u32)>, litellm_ports::jobs::JobError> {
-        Ok(vec![(litellm_domain::ids::TeamId::new(Ulid::new()), 1)])
+    async fn body_owners(&self) -> Result<Vec<BodyOwner>, JobError> {
+        Ok(vec![BodyOwner {
+            team: TeamId::new(Ulid::new()),
+            org: OrgId::new(Ulid::new()),
+            days: None,
+        }])
     }
 
     async fn delete_team_bodies(
@@ -769,6 +902,7 @@ async fn one_short_retention_run_deletes_at_most_the_batch_bound_per_org_and_tea
  {
     let job = RequestLogShortRetention {
         repo: EndlessBacklog::default(),
+        policies: NoSettings,
         clock: Now,
         retention: RequestLogRetention::default(),
     };

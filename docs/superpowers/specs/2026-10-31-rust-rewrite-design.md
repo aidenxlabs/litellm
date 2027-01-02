@@ -3628,7 +3628,7 @@ Codex 的典型用法是客户端 `store=false` 并自己携带包含 `encrypted
 | 分区预创建 | 每日 | `spend_events` 提前创建未来 3 个月分区；`event_log`、`event_payloads`、`request_logs`、`request_log_bodies` 提前创建未来 7 天的日分区；`request_rollups`、`tool_call_rollups`、`guardrail_rollups`、`guardrail_results`、`deployment_health_checks` 提前创建未来 3 个月的月分区；各表另建 DEFAULT 分区兜底，DEFAULT 分区中出现数据即告警 |
 | 分区清理 | 每日 | 按保留期 DETACH + DROP `spend_events` 过期分区（未决 operation 与 async_pending 引用的分区跳过）；可选 `spend_events_max_bytes` 大小上限，超出时按月删除最旧分区，粒度为分区 |
 | 日志分区清理 | 每日 | `request_logs`（默认 30 天）、`request_log_bodies`（平台上限）、日志 rollup（默认 400 天）、健康检查（默认 90 天）按保留期 DETACH + DROP（§8.26） |
-| 组织级短保留 | 每小时 | 保留期短于平台默认值的组织按 `(org_id, started_at)` 分批删除请求日志；正文按 team 的 `body_retention_days` 删除（§8.26.4） |
+| 组织级短保留 | 每小时 | 保留期短于平台默认值的组织按 `(org_id, started_at)` 分批删除请求日志；正文按平台、组织、team 三层中最短的 `body_retention_days` 删除（§8.26.4） |
 | 请求日志擦除 | 按需 | `request-logs/erasure` 的分批执行（§8.26.5） |
 | billing 恢复 | 每分钟 | 处理过期租约的 operation（§8.7），多实例 `SKIP LOCKED`。**实现期回写（P2，计划 D8）**：不经 JobScheduler 选主，是每个 data-plane/all 实例的本地循环（见本节末段与 §8.7），以 `SKIP LOCKED` 与 generation CAS 保证互斥 |
 | outbox 排序器 `outbox_sequencer` | 持续，**选主** | 把 `event_outbox` 搬入有序的 `event_log` 并分配稠密 seq（§8.19.3）；leader 切换期间事件只在 outbox 堆积，不丢失 |
