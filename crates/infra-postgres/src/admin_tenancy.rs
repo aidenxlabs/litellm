@@ -129,6 +129,7 @@ impl TenancyAdminRepo for PgTenancyAdminRepo {
                       blocked_end_users = COALESCE($9::text[], blocked_end_users),
                       agent_access_default_deny = COALESCE($10, agent_access_default_deny),
                       vector_store_deny_by_default = COALESCE($11, vector_store_deny_by_default),
+                      public_skills_index = COALESCE($12, public_skills_index),
                       version = version + 1, updated_at = now()
                 WHERE id = $1 AND version = $2 AND deleted_at IS NULL
             RETURNING version AS "version!""#,
@@ -142,7 +143,8 @@ impl TenancyAdminRepo for PgTenancyAdminRepo {
             policy,
             patch.blocked_end_users.as_deref(),
             patch.agent_access_default_deny,
-            patch.vector_store_deny_by_default
+            patch.vector_store_deny_by_default,
+            patch.public_skills_index
         )
         .fetch_optional(&mut *tx)
         .await
@@ -578,7 +580,7 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
     async fn get_org(&self, id: OrgId) -> Result<OrgRow, TenancyError> {
         let r = sqlx::query!(
             r#"SELECT name, version, allowed_models, end_user_auto_create, end_user_cap, blocked_end_users,
-                      agent_access_default_deny, vector_store_deny_by_default
+                      agent_access_default_deny, vector_store_deny_by_default, public_skills_index
                  FROM organizations WHERE id = $1 AND deleted_at IS NULL"#,
             to_uuid(id.ulid())
         )
@@ -596,6 +598,7 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
             blocked_end_users: r.blocked_end_users,
             agent_access_default_deny: r.agent_access_default_deny,
             vector_store_deny_by_default: r.vector_store_deny_by_default,
+            public_skills_index: r.public_skills_index,
         })
     }
 
@@ -750,7 +753,7 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
         };
         let rows = sqlx::query!(
             "SELECT id, name, version, allowed_models, end_user_auto_create, end_user_cap, blocked_end_users,
-                    agent_access_default_deny, vector_store_deny_by_default
+                    agent_access_default_deny, vector_store_deny_by_default, public_skills_index
                FROM organizations
               WHERE ($1 OR id = ANY($2) OR id IN (SELECT org_id FROM teams WHERE id = ANY($3)))
                 AND deleted_at IS NULL AND ($4::uuid IS NULL OR id > $4)
@@ -776,6 +779,7 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
                     blocked_end_users: r.blocked_end_users,
                     agent_access_default_deny: r.agent_access_default_deny,
                     vector_store_deny_by_default: r.vector_store_deny_by_default,
+                    public_skills_index: r.public_skills_index,
                 })
             })
             .collect()

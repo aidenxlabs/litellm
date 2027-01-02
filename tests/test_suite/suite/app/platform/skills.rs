@@ -16,6 +16,7 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::{self, BoxStream};
 use litellm_app::UlidGen;
+use litellm_app::admin::tenancy::{Tenancy, TenancyAdmin};
 use litellm_app::auth::Principal;
 use litellm_app::identity::api_auth::ApiAuthentication;
 use litellm_app::platform::skills::{
@@ -24,18 +25,22 @@ use litellm_app::platform::skills::{
 use litellm_app::router::smart::Embedder;
 use litellm_app::secrets::TeamSealer;
 use litellm_app::subcall::{EmbedReply, SubCallError, SubCallParent};
-use litellm_domain::authz::{Role, RoleGrant, RoleScope};
+use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{OrgId, SkillId, TeamId, UserId};
 use litellm_infra_documents::ZipInspector;
+use litellm_infra_postgres::admin_tenancy::PgTenancyAdminRepo;
 use litellm_infra_postgres::agents::PgSearchModels;
 use litellm_infra_postgres::blobs::PgBlobStore;
 use litellm_infra_postgres::ids::to_uuid;
+use litellm_infra_postgres::pools::PgPools;
 use litellm_infra_postgres::skills::PgSkillRepo;
 use litellm_infra_postgres::team_deks::PgTeamDekRepo;
+use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_secrets::KeyRing;
 use litellm_ports::blob::BlobError;
 use litellm_ports::documents::ZipError;
 use litellm_ports::secrets::KekId;
+use litellm_ports::tenancy::{Actor, OrgPatch};
 use litellm_util::secret::SecretValue;
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -655,6 +660,34 @@ async fn publish(env: &Env, id: SkillId) {
     .unwrap();
 }
 
+/// Sets whether `org` shows its public skills, as a platform administrator does.
+pub(crate) async fn show_public_skills(pools: &PgPools, org: OrgId, on: bool) {
+    let admin = TenancyAdmin::new(
+        Tenancy::new(PgTenancyRepo::new(pools), UlidGen),
+        PgTenancyAdminRepo::new(pools),
+    );
+    let user = UserId::new(Ulid::new());
+    let platform = Actor {
+        subject: Subject {
+            caller: Caller::Session { user },
+            grants: vec![RoleGrant {
+                role: Role::PlatformAdmin,
+                scope: RoleScope::Platform,
+            }],
+        },
+        audit_id: user.to_string(),
+    };
+    let version = admin.get_org(&platform, org).await.unwrap().version;
+    let patch = OrgPatch {
+        public_skills_index: Some(on),
+        ..OrgPatch::default()
+    };
+    admin
+        .update_org(&platform, org, version, patch)
+        .await
+        .unwrap();
+}
+
 async fn org_name(env: &Env) -> String {
     sqlx::query_scalar!(
         "SELECT name FROM organizations WHERE id = $1",
@@ -669,13 +702,7 @@ async fn org_name(env: &Env) -> String {
 async fn private_skill_never_appears_in_the_public_index() {
     bounded(async {
         let env = env("skill_index_private").await;
-        sqlx::query!(
-            "UPDATE organizations SET public_skills_index = true WHERE id = $1",
-            to_uuid(env.owner.org.ulid())
-        )
-        .execute(&env.pool)
-        .await
-        .unwrap();
+        show_public_skills(env.rig.pools(), env.owner.org, true).await;
         let name = org_name(&env).await;
         create(&env, &env.owner, "private").await;
         assert!(env.svc.public_index(Some(&name)).await.unwrap().is_empty());
@@ -694,19 +721,15 @@ async fn org_without_public_skills_index_is_not_listed_even_if_skill_is_public()
         let name = org_name(&env).await;
         assert!(env.svc.public_index(Some(&name)).await.unwrap().is_empty());
         assert!(env.svc.public_index(None).await.unwrap().is_empty());
-        sqlx::query!(
-            "UPDATE organizations SET public_skills_index = true WHERE id = $1",
-            to_uuid(env.owner.org.ulid())
-        )
-        .execute(&env.pool)
-        .await
-        .unwrap();
+        show_public_skills(env.rig.pools(), env.owner.org, true).await;
         let listed = env.svc.public_index(Some(&name)).await.unwrap();
         assert_eq!(ids(listed), vec![skill.id]);
         assert!(
             env.svc.public_index(None).await.unwrap().is_empty(),
             "without an organization only global skills are listed"
         );
+        show_public_skills(env.rig.pools(), env.owner.org, false).await;
+        assert!(env.svc.public_index(Some(&name)).await.unwrap().is_empty());
         env.rig.close().await;
     })
     .await;
@@ -739,13 +762,7 @@ async fn archive_download_requires_the_skill_to_be_listed() {
             Err(SkillError::NotFound),
             "organization does not publish"
         );
-        sqlx::query!(
-            "UPDATE organizations SET public_skills_index = true WHERE id = $1",
-            to_uuid(env.owner.org.ulid())
-        )
-        .execute(&env.pool)
-        .await
-        .unwrap();
+        show_public_skills(env.rig.pools(), env.owner.org, true).await;
         assert_eq!(read(skill.id).await.unwrap(), archive_with_skill_md());
         assert_eq!(
             read(SkillId::new(Ulid::new())).await,
@@ -847,13 +864,7 @@ async fn only_a_platform_admin_can_publish_a_skill() {
     bounded(async {
         let env = env("skill_publish").await;
         let skill = create(&env, &env.owner, "shared").await;
-        sqlx::query!(
-            "UPDATE organizations SET public_skills_index = true WHERE id = $1",
-            to_uuid(env.owner.org.ulid())
-        )
-        .execute(&env.pool)
-        .await
-        .unwrap();
+        show_public_skills(env.rig.pools(), env.owner.org, true).await;
         let name = org_name(&env).await;
         let org_admin = admin(&env, Role::OrgAdmin, RoleScope::Org(env.owner.org));
         let team_admin = admin(&env, Role::TeamAdmin, RoleScope::Team(env.owner.team));
@@ -910,13 +921,7 @@ async fn a_public_archive_is_cut_off_with_an_error_past_its_recorded_size() {
         let env = env("skill_outbound_cap").await;
         let skill = create(&env, &env.owner, "shared").await;
         publish(&env, skill.id).await;
-        sqlx::query!(
-            "UPDATE organizations SET public_skills_index = true WHERE id = $1",
-            to_uuid(env.owner.org.ulid())
-        )
-        .execute(&env.pool)
-        .await
-        .unwrap();
+        show_public_skills(env.rig.pools(), env.owner.org, true).await;
         sqlx::query!(
             "UPDATE skills SET archive_size = 10 WHERE id = $1",
             to_uuid(skill.id.ulid())
@@ -983,13 +988,7 @@ async fn a_skill_name_that_is_blank_or_holds_a_control_character_is_an_invalid_f
 /// Lists `skill` in its organization's public index.
 async fn list_publicly(env: &Env, skill: SkillId) {
     publish(env, skill).await;
-    sqlx::query!(
-        "UPDATE organizations SET public_skills_index = true WHERE id = $1",
-        to_uuid(env.owner.org.ulid())
-    )
-    .execute(&env.pool)
-    .await
-    .unwrap();
+    show_public_skills(env.rig.pools(), env.owner.org, true).await;
 }
 
 #[tokio::test]

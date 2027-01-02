@@ -5,7 +5,7 @@ mod decisions;
 mod marketplace;
 mod memory;
 mod plugin_admin;
-mod skills;
+pub(crate) mod skills;
 pub(crate) mod skills_injection;
 mod traces;
 mod ui_plugins;

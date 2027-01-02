@@ -518,6 +518,8 @@ pub struct OrgPatch {
     /// With this on, a caller whose key, team and user all leave vector stores unrestricted
     /// reaches none (design §8.18.7.4, ruling 157).
     pub vector_store_deny_by_default: Option<bool>,
+    /// With this on, the organization's own public skills are in the public skills index.
+    pub public_skills_index: Option<bool>,
 }
 
 /// Fields of a team an administrator may change; `priority_class` is `Some(None)` to clear it.
@@ -702,6 +704,7 @@ pub struct OrgRow {
     pub blocked_end_users: Vec<String>,
     pub agent_access_default_deny: bool,
     pub vector_store_deny_by_default: bool,
+    pub public_skills_index: bool,
 }
 
 /// A team in full, as `GET /teams/{id}` shows it.

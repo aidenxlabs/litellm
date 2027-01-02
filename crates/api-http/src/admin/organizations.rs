@@ -65,6 +65,7 @@ fn org_json(row: &OrgRow) -> Value {
         blocked_end_users: row.blocked_end_users.clone(),
         agent_access_default_deny: row.agent_access_default_deny,
         vector_store_deny_by_default: row.vector_store_deny_by_default,
+        public_skills_index: row.public_skills_index,
     })
 }
 
@@ -143,6 +144,7 @@ pub(crate) struct PatchBody {
     blocked_end_users: Option<Vec<String>>,
     agent_access_default_deny: Option<bool>,
     vector_store_deny_by_default: Option<bool>,
+    public_skills_index: Option<bool>,
 }
 
 async fn update<Au: AdminAuthority, T: TenancyFlows>(
@@ -164,6 +166,7 @@ async fn update<Au: AdminAuthority, T: TenancyFlows>(
         blocked_end_users: body.blocked_end_users,
         agent_access_default_deny: body.agent_access_default_deny,
         vector_store_deny_by_default: body.vector_store_deny_by_default,
+        public_skills_index: body.public_skills_index,
     };
     let new_version = st
         .service
@@ -229,6 +232,8 @@ pub struct OrgView {
     /// A caller whose key, team and user leave vector stores unrestricted reaches none (ruling
     /// 157).
     pub vector_store_deny_by_default: bool,
+    /// The organization's own public skills are in the public skills index.
+    pub public_skills_index: bool,
 }
 
 /// What deleting an organization revoked or disabled.

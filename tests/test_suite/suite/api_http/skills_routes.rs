@@ -23,9 +23,11 @@ use litellm_app::platform::skills::{SkillDeps, SkillEdge, SkillService};
 use litellm_app::router::smart::Embedder;
 use litellm_app::secrets::TeamSealer;
 use litellm_app::subcall::{EmbedReply, SubCallError, SubCallParent};
+use litellm_domain::ids::OrgId;
 use litellm_infra_documents::ZipInspector;
 use litellm_infra_postgres::agents::PgSearchModels;
 use litellm_infra_postgres::blobs::PgBlobStore;
+use litellm_infra_postgres::ids::from_uuid;
 use litellm_infra_postgres::skills::PgSkillRepo;
 use litellm_infra_postgres::team_deks::PgTeamDekRepo;
 use litellm_infra_secrets::KeyRing;
@@ -38,6 +40,7 @@ use serde_json::json;
 use super::inference::{Site, json_of, request};
 use super::send;
 use crate::app::admission::e2e::Setup;
+use crate::app::platform::skills::show_public_skills;
 use crate::infra_documents::zip::plain_zip;
 use crate::support::bounded;
 
@@ -391,12 +394,13 @@ async fn the_public_index_lists_what_is_published_and_serves_only_listed_archive
         )
         .await;
         let id = json_of(&body)["id"].as_str().unwrap().to_owned();
-        let org: String = sqlx::query_scalar!(
-            "SELECT o.name FROM organizations o JOIN skills s ON s.owner_org = o.id LIMIT 1"
+        let owner = sqlx::query!(
+            "SELECT o.id, o.name FROM organizations o JOIN skills s ON s.owner_org = o.id LIMIT 1"
         )
         .fetch_one(site.rig.pg())
         .await
         .unwrap();
+        let org = owner.name;
         let index = format!("/.well-known/skills/index.json?org={org}");
         let zip = format!("/.well-known/skills/{id}.zip");
 
@@ -412,13 +416,8 @@ async fn the_public_index_lists_what_is_published_and_serves_only_listed_archive
             StatusCode::NOT_FOUND,
             "the organization does not publish an index"
         );
-        sqlx::query!(
-            "UPDATE organizations SET public_skills_index = true WHERE name = $1",
-            org
-        )
-        .execute(site.rig.pg())
-        .await
-        .unwrap();
+        let org_id = OrgId::new(from_uuid(owner.id));
+        show_public_skills(site.rig.pools(), org_id, true).await;
 
         let (status, headers, body) =
             send(&public, request("GET", &index, None, Body::empty())).await;

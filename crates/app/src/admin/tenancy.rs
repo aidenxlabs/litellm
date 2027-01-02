@@ -792,14 +792,16 @@ where
             validate_blocked_end_users(blocked)?;
         }
         // The name is the one profile field an organization administrator edits (design §8.11.2);
-        // the model allowlist and the end-user switches and limits stay platform settings.
+        // the model allowlist, the end-user switches and limits and the public skills index stay
+        // platform settings.
         let profile_only = patch.allowed_models.is_none()
             && patch.end_user_auto_create.is_none()
             && patch.end_user_cap.is_none()
             && patch.end_user_default_policy.is_none()
             && patch.blocked_end_users.is_none()
             && patch.agent_access_default_deny.is_none()
-            && patch.vector_store_deny_by_default.is_none();
+            && patch.vector_store_deny_by_default.is_none()
+            && patch.public_skills_index.is_none();
         let action = if profile_only {
             Action::UpdateOrgProfile
         } else {

@@ -151,6 +151,33 @@ async fn platform_creates_orgs_and_org_admin_updates_only_the_name_of_its_own() 
 }
 
 #[tokio::test]
+async fn only_the_platform_shows_the_public_skills_of_an_organization() {
+    let rig = AdminRig::new("tenancy_http_public_skills").await;
+    let root = platform(&rig).await;
+    let boss = rig.browser_with("oa@example.test", None, true).await;
+    let uri = format!("/admin/v1/organizations/{}", rig.base.org);
+    let (_, read) = fetch(&rig, &boss, &uri).await;
+    assert_eq!(read["public_skills_index"], false);
+    let version = read["version"].as_u64();
+    for body in [
+        json!({"public_skills_index": true}),
+        json!({"name": "renamed", "public_skills_index": true}),
+    ] {
+        let (status, _) = send(&rig, &boss, Method::PATCH, &uri, version, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    for on in [true, false] {
+        let (_, read) = fetch(&rig, &root, &uri).await;
+        let body = json!({"public_skills_index": on});
+        let version = read["version"].as_u64();
+        let (status, _) = send(&rig, &root, Method::PATCH, &uri, version, body).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, read) = fetch(&rig, &boss, &uri).await;
+        assert_eq!(read["public_skills_index"], on);
+    }
+}
+
+#[tokio::test]
 async fn teams_crud_block_and_cascade_conflict_lists_the_blocker() {
     let rig = AdminRig::new("tenancy_http_teams").await;
     let boss = rig.browser_with("oa@example.test", None, true).await;

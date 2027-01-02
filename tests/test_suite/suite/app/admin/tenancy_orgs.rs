@@ -1232,6 +1232,39 @@ async fn vector_store_deny_by_default_is_a_platform_setting_an_org_admin_cannot_
 }
 
 #[tokio::test]
+async fn public_skills_index_is_a_platform_setting_an_org_admin_cannot_change() {
+    let rig = rig("tenancy_admin_public_skills").await;
+    let shown = |name: Option<&str>| OrgPatch {
+        name: name.map(str::to_owned),
+        public_skills_index: Some(true),
+        ..OrgPatch::default()
+    };
+    let lead = org_admin(UserId::new(Ulid::new()), rig.org_a);
+    for name in [None, Some("renamed")] {
+        assert_eq!(
+            rig.admin.update_org(&lead, rig.org_a, 1, shown(name)).await,
+            Err(TenancyError::Forbidden)
+        );
+    }
+    let row = rig.admin.get_org(&rig.root, rig.org_a).await.unwrap();
+    assert!(!row.public_skills_index, "off by default");
+    assert_eq!(row.name, "org-a");
+    rig.admin
+        .update_org(&rig.root, rig.org_a, 1, shown(None))
+        .await
+        .unwrap();
+    let row = rig.admin.get_org(&rig.root, rig.org_a).await.unwrap();
+    assert!(row.public_skills_index);
+    let listed = rig.admin.list_orgs(&rig.root, None, 10).await.unwrap();
+    let on: Vec<OrgId> = listed
+        .into_iter()
+        .filter(|org| org.public_skills_index)
+        .map(|org| org.id)
+        .collect();
+    assert_eq!(on, [rig.org_a]);
+}
+
+#[tokio::test]
 async fn team_allowed_vector_stores_round_trips_and_refuses_too_many() {
     let rig = rig("tenancy_admin_allowed_vector_stores").await;
     let store = || {
