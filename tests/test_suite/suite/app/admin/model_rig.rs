@@ -34,7 +34,7 @@ use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_secrets::KeyRing;
 use litellm_ports::admin::ProviderDirectory;
 use litellm_ports::config::{ConfigSnapshotData, SnapshotSource};
-use litellm_ports::provider::{CallerCredential, CredentialOffer, ProviderId};
+use litellm_ports::provider::{CallerCredential, CredentialOffer, ProviderId, ProviderRegistry};
 use litellm_ports::secrets::{KekId, KekStore};
 use litellm_ports::tenancy::{Actor, NewOrg, NewTeam};
 use litellm_test_suite::pg::{TestDb, test_pool_sizes};
@@ -253,7 +253,10 @@ impl Rig {
                     _ => priced,
                 },
             ),
-            Arc::new(ReachabilityProbe::new(outbound)),
+            Arc::new(ReachabilityProbe::new(
+                outbound,
+                Arc::new(ProviderRegistry::new([]).unwrap()),
+            )),
         );
         PgKekStore::new(&pools)
             .initialize(&KekId(KEK.to_owned()))

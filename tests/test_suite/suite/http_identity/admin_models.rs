@@ -3,7 +3,7 @@
 //! authentication chain and use cases.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -21,7 +21,7 @@ use litellm_app::admin::routing::RoutingAdmin;
 use litellm_app::admin::settings::SettingsAdmin;
 use litellm_app::admin::tenancy::Tenancy;
 use litellm_app::secrets::{CredentialService, PlaintextCache};
-use litellm_domain::authz::{Caller, Role, Subject};
+use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::cost::catalog::parse_document;
 use litellm_domain::credential::CredentialKind;
 use litellm_domain::ids::UserId;
@@ -34,7 +34,7 @@ use litellm_infra_postgres::tenancy::PgTenancyRepo;
 use litellm_infra_secrets::KeyRing;
 use litellm_ports::admin::{CatalogModels, ProviderDirectory};
 use litellm_ports::provider::{
-    CallerCredential, CredentialOffer, ProviderId, ProviderRegion, Retirement,
+    CallerCredential, CredentialOffer, ProviderId, ProviderRegion, ProviderRegistry, Retirement,
 };
 use litellm_ports::secrets::{KekId, KekStore};
 use litellm_ports::tenancy::{Actor, NewOrg};
@@ -134,15 +134,17 @@ fn key_ring() -> KeyRing {
 
 /// The routes of the model resources over the services of `base`.
 pub(super) fn routes<Au: AdminAuthority>(base: &Base, auth: Au, edge: PublicEdge) -> Router {
-    routes_over(base, auth, edge, Arc::new(Directory))
+    let no_adapters = ProviderRegistry::new([]).unwrap();
+    routes_over(base, auth, edge, Arc::new(Directory), no_adapters)
 }
 
-/// [`routes`] with the providers of `directory`.
+/// [`routes`] with the providers of `directory`, whose keys are tried through `adapters`.
 fn routes_over<Au: AdminAuthority>(
     base: &Base,
     auth: Au,
     edge: PublicEdge,
     directory: Arc<dyn ProviderDirectory>,
+    adapters: ProviderRegistry,
 ) -> Router {
     let tenancy = || Tenancy::new(PgTenancyRepo::new(&base.pools), UlidGen);
     let outbound = Arc::new(HttpAgentOutbound::new(
@@ -164,7 +166,7 @@ fn routes_over<Au: AdminAuthority>(
                         && (provider, model) == ("openai", VIDEO_MODEL)
                 },
             ),
-            Arc::new(ReachabilityProbe::new(outbound)),
+            Arc::new(ReachabilityProbe::new(outbound, Arc::new(adapters))),
         )
         .with_info(Arc::new(
             |_owner: Option<litellm_domain::ids::OrgId>, provider: &str, model: &str| {
@@ -1341,8 +1343,9 @@ impl ProviderDirectory for Declared {
     }
 }
 
+/// Somebody signed in with these grants.
 #[derive(Clone)]
-struct SignedIn;
+struct SignedIn(Vec<RoleGrant>);
 
 impl AdminAuthority for SignedIn {
     async fn authenticate(&self, _: &http::request::Parts) -> Result<AdminCaller, AdminError> {
@@ -1352,7 +1355,7 @@ impl AdminAuthority for SignedIn {
                     caller: Caller::Session {
                         user: UserId::new(Ulid::new()),
                     },
-                    grants: Vec::new(),
+                    grants: self.0.clone(),
                 },
                 audit_id: "test".to_owned(),
             },
@@ -1361,11 +1364,127 @@ impl AdminAuthority for SignedIn {
     }
 }
 
+/// What the platform's administrator is answered when a draft is tested on the server's adapters.
+async fn tested(base: &Base, draft: &Value) -> (StatusCode, Value) {
+    let app = routes_over(
+        base,
+        SignedIn(vec![RoleGrant {
+            role: Role::PlatformAdmin,
+            scope: RoleScope::Platform,
+        }]),
+        edge(&[], false, None),
+        Arc::new(Directory),
+        crate::infra_providers::p5_assembly::server_registry(),
+    );
+    let reply = super::Req::post("/admin/v1/deployments:test-connection")
+        .json(draft)
+        .send(&app)
+        .await;
+    (reply.status(), body_json(reply).await)
+}
+
+/// The address of an upstream that lists a model to whoever sends `key`, or to everybody, and the
+/// credentials it is asked with.
+async fn vendor(key: Option<&'static str>) -> (String, Arc<Mutex<Vec<Option<String>>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let app = Router::new().fallback(move |headers: http::HeaderMap| {
+        let sent = headers
+            .get(http::header::AUTHORIZATION)
+            .map(|value| value.to_str().unwrap().to_owned());
+        let taken = key.is_none_or(|key| sent == Some(format!("Bearer {key}")));
+        seen.lock().unwrap().push(sent);
+        async move {
+            if taken {
+                let listed = json!({"object": "list", "data": [{"id": "gpt-test"}]});
+                (StatusCode::OK, axum::Json(listed))
+            } else {
+                let refusal = json!({"error": {"message": "no such key"}});
+                (StatusCode::UNAUTHORIZED, axum::Json(refusal))
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, asked)
+}
+
+/// The key of a draft is tried where that bills nothing, the provider's model listing. A listing
+/// open to everybody and a provider without one tell nothing of the key, and are not taken for a
+/// yes.
+#[tokio::test]
+async fn the_key_of_a_draft_is_tried_on_the_model_listing_of_its_provider() {
+    let base = Base::new("models_http_draft_key").await;
+    let right = Some("sk-right");
+    for (provider, known, typed, said, tried) in [
+        ("openai", right, right, "accepted", vec!["sk-right", "not-an-issued-key"]),
+        ("openai", right, Some("sk-wrong"), "refused", vec!["sk-wrong"]),
+        ("openai", None, Some("sk-any"), "not_checked", vec!["sk-any", "not-an-issued-key"]),
+        ("openai", right, None, "not_checked", vec![]),
+        ("vertex_ai", right, right, "not_checked", vec![]),
+    ] {
+        let (address, asked) = vendor(known).await;
+        let mut draft =
+            json!({"provider": provider, "endpoint": {"kind": "url", "base_url": address}});
+        if let Some(typed) = typed {
+            draft["credential_secret"] = json!(typed);
+        }
+        let (status, reply) = tested(&base, &draft).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["credential"], said, "{provider} {typed:?}");
+        assert_eq!(reply["reachable"], true);
+        // The address itself is asked without a key.
+        let tried = tried.into_iter().map(|key| Some(format!("Bearer {key}")));
+        let due: Vec<Option<String>> = std::iter::once(None).chain(tried).collect();
+        assert_eq!(*asked.lock().unwrap(), due, "{provider} {typed:?}");
+    }
+    let kept = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM credentials"#)
+        .fetch_one(&base.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0, "the key of a draft is not stored");
+}
+
+/// A failed check says which field to change. The gateway itself is not at fault, so it is neither
+/// a 5xx nor `persistence_unavailable`.
+#[tokio::test]
+async fn an_address_that_does_not_answer_is_named() {
+    let base = Base::new("models_http_silent").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = listener.local_addr().unwrap();
+    let freed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = freed.local_addr().unwrap();
+    drop(freed);
+    for (address, reason) in [
+        (closed, "the address cannot be reached"),
+        (silent, "the address did not answer in time"),
+    ] {
+        let endpoint = json!({"kind": "url", "base_url": format!("http://{address}/v1")});
+        let (status, reply) =
+            tested(&base, &json!({"provider": "openai", "endpoint": endpoint})).await;
+        assert_eq!(
+            (status, code(&reply)),
+            (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed")
+        );
+        assert_eq!(
+            reply["error"]["details"]["fields"],
+            json!([{"path": "endpoint", "reason": reason}])
+        );
+    }
+}
+
 /// A form has the addresses to choose from and what to warn of without asking anywhere else.
 #[tokio::test]
 async fn meta_providers_say_where_each_one_is_and_whether_it_ends() {
     let base = Base::new("models_http_regions").await;
-    let app = routes_over(&base, SignedIn, edge(&[], false, None), Arc::new(Declared));
+    let app = routes_over(
+        &base,
+        SignedIn(Vec::new()),
+        edge(&[], false, None),
+        Arc::new(Declared),
+        ProviderRegistry::new([]).unwrap(),
+    );
     let reply = super::Req::get("/admin/v1/meta/providers").send(&app).await;
     assert_eq!(reply.status(), StatusCode::OK);
     let provider = |id: &str, regions: Value, retirement: Value| {

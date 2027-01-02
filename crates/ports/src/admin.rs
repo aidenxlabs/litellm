@@ -298,6 +298,26 @@ impl<F: Fn(Option<OrgId>, &str, &str, EndpointFamily) -> bool + Send + Sync> Mod
     }
 }
 
+/// What a connection check learned of the key it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyVerdict {
+    /// The provider listed its models to the key, and not to one it never issued.
+    Accepted,
+    Refused,
+    /// No key was given, or the provider has no free question that tells a good key from a bad one.
+    NotChecked,
+}
+
+impl KeyVerdict {
+    pub fn name(self) -> &'static str {
+        match self {
+            KeyVerdict::Accepted => "accepted",
+            KeyVerdict::Refused => "refused",
+            KeyVerdict::NotChecked => "not_checked",
+        }
+    }
+}
+
 /// The result of one connection check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeSummary {
@@ -305,6 +325,7 @@ pub struct ProbeSummary {
     pub reachable: bool,
     pub status: Option<u16>,
     pub latency_ms: u64,
+    pub credential: KeyVerdict,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -321,13 +342,13 @@ pub enum ProbeError {
 }
 
 /// Checks that a deployment can be reached. `draft_credential` is the secret of a deployment that
-/// is not saved yet; a saved deployment's own credential is resolved by the implementation.
+/// is not saved yet, which is tried as well; the credential of a saved one is never sent.
 pub trait DeploymentProbe: Send + Sync {
-    fn probe(
-        &self,
-        deployment: &DeploymentRow,
-        draft_credential: Option<&SecretValue>,
-    ) -> BoxFuture<'_, Result<ProbeSummary, ProbeError>>;
+    fn probe<'a>(
+        &'a self,
+        deployment: &'a DeploymentRow,
+        draft_credential: Option<&'a SecretValue>,
+    ) -> BoxFuture<'a, Result<ProbeSummary, ProbeError>>;
 }
 
 /// One provider the gateway serves, with the names that stand for it.

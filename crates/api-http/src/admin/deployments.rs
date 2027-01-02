@@ -1,6 +1,7 @@
 //! `/admin/v1/deployments` (design §8.11.4; plan P10 Task 17): deployments of a model group, their
 //! enable and disable, and the connection check of a saved or an unsaved definition. The check
-//! sends no credential, follows no redirect and goes through the outbound policy.
+//! follows no redirect, goes through the outbound policy and sends no credential but the one an
+//! unsaved definition brings.
 
 use std::sync::Arc;
 
@@ -368,6 +369,7 @@ fn summary_json(summary: &litellm_app::admin::models::ProbeSummary) -> Value {
         reachable: summary.reachable,
         status: shape(&summary.status),
         latency_ms: shape(&summary.latency_ms),
+        credential: summary.credential.name().to_owned(),
     })
 }
 
@@ -395,6 +397,7 @@ pub(crate) struct DraftBody {
     provider: String,
     #[schema(value_type = Object)]
     endpoint: Value,
+    /// Tried once on the provider's model listing, which bills nothing; it is not kept.
     #[schema(format = Password)]
     credential_secret: Option<String>,
 }
@@ -449,7 +452,7 @@ pub struct DeploymentView {
     pub version: u64,
 }
 
-/// The result of a connection check; no credential is sent.
+/// The result of a connection check. The address itself is asked without a credential.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct ProbeSummaryView {
     pub reachable: bool,
@@ -457,4 +460,8 @@ pub struct ProbeSummaryView {
     pub status: Value,
     #[schema(value_type = Option<u64>)]
     pub latency_ms: Value,
+    /// What the provider says of the `credential_secret` of an unsaved definition: `accepted`,
+    /// `refused`, or `not_checked` without one and for a provider whose model listing does not
+    /// tell.
+    pub credential: String,
 }

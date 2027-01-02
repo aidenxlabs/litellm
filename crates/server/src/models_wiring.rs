@@ -91,7 +91,7 @@ pub(crate) fn routes(parts: ModelsParts<'_>) -> Result<Router, StartupError> {
         UlidGen,
         Arc::clone(&directory) as _,
         prices,
-        Arc::new(ReachabilityProbe::new(outbound)),
+        Arc::new(ReachabilityProbe::new(outbound, Arc::clone(registry))),
     )
     .with_info(Arc::new(catalog_info(snapshot.clone())))
     .with_catalog(Arc::new(SnapshotPrices::new(snapshot.clone())));

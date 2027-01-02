@@ -25,6 +25,7 @@ use litellm_domain::ids::{
     CredentialId, DeploymentId, EventId, ModelGroupId, OrgId, SubscriptionAccountId,
 };
 use litellm_domain::integrations::binding::origin_matches;
+use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::lar1::validate_type as validate_lar1_type;
 use litellm_domain::router::policy::{
     Endpoint, check_extra_endpoints, check_failed_job_billing, check_transcription_models,
@@ -32,8 +33,8 @@ use litellm_domain::router::policy::{
 };
 use litellm_domain::usage::detail::EndpointFamily;
 use litellm_ports::admin::{
-    CatalogModels, DeploymentProbe, ListScope, ModelAdminRepo, ModelInfoSource, ModelPrices,
-    ModelRepoError, ProbeError, ProviderDirectory,
+    CatalogModels, DeploymentProbe, KeyVerdict, ListScope, ModelAdminRepo, ModelInfoSource,
+    ModelPrices, ModelRepoError, ProbeError, ProviderDirectory,
 };
 pub use litellm_ports::admin::{GroupRecord, ModelInfo, ProbeSummary, ProviderEntry};
 use litellm_ports::clock::IdGen;
@@ -43,7 +44,10 @@ pub use litellm_ports::provider::{
     CallerCredential, CredentialOffer, DeploymentField, Need, ParamInput, ProviderRegion,
     Retirement,
 };
-use litellm_ports::provider::{DeploymentView, ProviderId, ProviderPorts, ProviderRegistry};
+use litellm_ports::provider::{
+    DeploymentView, ModelListingProvider, Provider, ProviderId, ProviderPorts, ProviderRegistry,
+    ResolvedCredentials,
+};
 use litellm_ports::tenancy::{Actor, TenancyRepo};
 use litellm_util::secret::SecretValue;
 use rust_decimal::Decimal;
@@ -881,7 +885,8 @@ where
                 ProbeError::NoAddress => {
                     field("endpoint", "the deployment has no address to check")
                 }
-                ProbeError::Unreachable | ProbeError::Timeout => AdminFailure::Persistence,
+                ProbeError::Unreachable => field("endpoint", "the address cannot be reached"),
+                ProbeError::Timeout => field("endpoint", "the address did not answer in time"),
             })
     }
 
@@ -1503,29 +1508,98 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The head of the answer read; the check only needs the status.
 const PROBE_BODY_BYTES: usize = 1024;
 
-/// Checks that the base address of a deployment answers. It sends no credential and no model
-/// call: the address is administrator-supplied, so nothing of the gateway's goes to it, and a
-/// redirect is an answer, never followed. An organization's deployment is checked under the
-/// public-only outbound policy, a global one may reach the networks the platform allows.
+/// A key no provider issued: a listing that takes it is open to everybody.
+const UNISSUED_KEY: &str = "not-an-issued-key";
+
+/// Checks that the base address of a deployment answers. That request carries no credential: the
+/// address is administrator-supplied, so nothing of the gateway's goes to it, and a redirect is an
+/// answer, never followed. The key of a definition that is not saved is then tried on the
+/// provider's model listing, which bills nothing. An organization's deployment is checked under
+/// the public-only outbound policy, a global one may reach the networks the platform allows.
 pub struct ReachabilityProbe<O> {
     outbound: Arc<O>,
+    providers: Arc<ProviderRegistry>,
 }
 
 impl<O: AgentOutbound> ReachabilityProbe<O> {
-    pub fn new(outbound: Arc<O>) -> ReachabilityProbe<O> {
-        ReachabilityProbe { outbound }
+    pub fn new(outbound: Arc<O>, providers: Arc<ProviderRegistry>) -> ReachabilityProbe<O> {
+        ReachabilityProbe {
+            outbound,
+            providers,
+        }
+    }
+
+    /// Whether the provider of `deployment` takes `key`, as far as its model listing tells.
+    async fn try_key(
+        &self,
+        deployment: &DeploymentRow,
+        base_url: &Url,
+        key: &SecretValue,
+    ) -> KeyVerdict {
+        let Some(ports) = self
+            .providers
+            .get(&ProviderId(deployment.provider.clone()))
+        else {
+            return KeyVerdict::NotChecked;
+        };
+        let Some(lister) = &ports.models else {
+            return KeyVerdict::NotChecked;
+        };
+        let view = DeploymentView {
+            row: deployment,
+            captured_model: None,
+            base_url,
+            client_base: false,
+            provider_params: &deployment.params.provider,
+            flags: None,
+        };
+        let asked = judge_key(ports.provider(), lister.as_ref(), &view, key);
+        tokio::time::timeout(PROBE_TIMEOUT, asked)
+            .await
+            .unwrap_or(KeyVerdict::NotChecked)
+    }
+}
+
+/// Lists the models with `key` and, once that succeeds, with a key the provider never issued: a
+/// listing open to everybody says nothing of `key`.
+async fn judge_key(
+    provider: &dyn Provider,
+    lister: &dyn ModelListingProvider,
+    view: &DeploymentView<'_>,
+    key: &SecretValue,
+) -> KeyVerdict {
+    // An adapter that sends no key has none to try.
+    let credentials = match provider.credentials_for(key) {
+        None | Some(ResolvedCredentials::None) => return KeyVerdict::NotChecked,
+        Some(credentials) => credentials,
+    };
+    if let Err(error) = lister.list_models(view, &credentials).await {
+        return if error.class == UpstreamErrorClass::Auth {
+            KeyVerdict::Refused
+        } else {
+            KeyVerdict::NotChecked
+        };
+    }
+    let open = match provider.credentials_for(&SecretValue::new(UNISSUED_KEY)) {
+        Some(unissued) => lister.list_models(view, &unissued).await.is_ok(),
+        None => false,
+    };
+    if open {
+        KeyVerdict::NotChecked
+    } else {
+        KeyVerdict::Accepted
     }
 }
 
 impl<O: AgentOutbound + 'static> DeploymentProbe for ReachabilityProbe<O> {
-    fn probe(
-        &self,
-        deployment: &DeploymentRow,
-        _draft_credential: Option<&SecretValue>,
-    ) -> BoxFuture<'_, Result<ProbeSummary, ProbeError>> {
+    fn probe<'a>(
+        &'a self,
+        deployment: &'a DeploymentRow,
+        draft_credential: Option<&'a SecretValue>,
+    ) -> BoxFuture<'a, Result<ProbeSummary, ProbeError>> {
         // The check sends an HTTP request, which a cache does not answer.
         let url = match &deployment.endpoint {
-            Endpoint::Url { base_url } => (!is_cache_address(base_url)).then(|| base_url.clone()),
+            Endpoint::Url { base_url } => (!is_cache_address(base_url)).then_some(base_url),
             Endpoint::K8sService(_) => None,
         };
         let network = if deployment.owner_org.is_some() {
@@ -1537,7 +1611,7 @@ impl<O: AgentOutbound + 'static> DeploymentProbe for ReachabilityProbe<O> {
             let url = url.ok_or(ProbeError::NoAddress)?;
             let call = OutboundCall {
                 method: http::Method::GET,
-                url,
+                url: url.clone(),
                 headers: Vec::new(),
                 body: None,
                 timeout: PROBE_TIMEOUT,
@@ -1554,10 +1628,16 @@ impl<O: AgentOutbound + 'static> DeploymentProbe for ReachabilityProbe<O> {
                     OutboundFailure::Unreachable => ProbeError::Unreachable,
                     OutboundFailure::Timeout => ProbeError::Timeout,
                 })?;
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let credential = match draft_credential {
+                Some(key) => self.try_key(deployment, url, key).await,
+                None => KeyVerdict::NotChecked,
+            };
             Ok(ProbeSummary {
                 reachable: true,
                 status: Some(reply.status),
-                latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                latency_ms,
+                credential,
             })
         })
     }

@@ -846,7 +846,7 @@ proves(PROBE, 'a_stored_and_a_drafted_address_are_asked_once_and_nothing_is_kept
       expect(await pressed(draft, 'test_draft')).toMatchObject({ reachable: true, status: 401 });
       expect(await shownIn(draft)).toMatchObject({ Reachable: text('kit.yes'), Status: '401' });
       const asked = await drafted.asked();
-      expect(asked.map(({ method }) => method)).toEqual(['GET']);
+      expect(asked.map(({ method }) => method)).toEqual(['GET', 'GET']);
       await keepsQuiet(page, secret);
       // The secret is asked for to be tried.
       await lacking('D40', /the typed secret is tried/, async () =>

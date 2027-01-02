@@ -29,6 +29,7 @@ use litellm_ports::health::HealthStore;
 use litellm_ports::health_log::{
     CheckSource, DeploymentProbe, HealthCheckEntry, HealthCheckLog, ManualCheckError,
 };
+use litellm_ports::provider::ProviderRegistry;
 use litellm_util::redaction::{DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH, SecretRedactor};
 use serde_json::json;
 
@@ -142,10 +143,13 @@ pub(in crate::http_identity) fn health_routes<Au: AdminAuthority>(
         reads: PgHealthChecks::new(&base.pools),
         probe: ReachabilityManualProbe {
             deployments: PgModelAdminRepo::new(&base.pools),
-            reach: ReachabilityProbe::new(Arc::new(HttpAgentOutbound::new(
-                Arc::new(HttpClients::new(HttpConfig::default()).unwrap()),
-                vec!["127.0.0.0/8".parse().unwrap()],
-            ))),
+            reach: ReachabilityProbe::new(
+                Arc::new(HttpAgentOutbound::new(
+                    Arc::new(HttpClients::new(HttpConfig::default()).unwrap()),
+                    vec!["127.0.0.0/8".parse().unwrap()],
+                )),
+                Arc::new(ProviderRegistry::new([]).unwrap()),
+            ),
             log: PgHealthChecks::new(&base.pools),
             audits: PgAuditSink::new(&base.pools),
         },
