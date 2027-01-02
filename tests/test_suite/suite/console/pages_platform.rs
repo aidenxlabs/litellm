@@ -22,7 +22,7 @@ async fn platform_pages_vitest_suite_passes_against_a_real_gateway() {
         ],
         &[
             "pages_platform::playground_uses_a_short_lived_key_and_never_the_session_cookie",
-            "pages_platform::an_agent_is_published_at_the_version_that_is_there",
+            "pages_platform::an_agent_is_published_and_withdrawn_at_the_version_that_is_there",
             "pages_platform::who_may_change_a_search_tool_may_test_it",
             "pages_platform::a_field_of_a_model_says_when_there_is_none",
             "pages_platform::the_spend_of_an_agent_asks_for_the_agent",
