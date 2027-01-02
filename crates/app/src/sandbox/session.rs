@@ -29,7 +29,7 @@ use litellm_ports::jobs::{JobError, JobName, LeaderLease};
 use litellm_ports::keys::{KeyKind, KeyOrigin, KeyOwner, KeyWrite, NewKey};
 use litellm_ports::platform::{
     AgentScope, HarnessRepoError, HarnessSessionRepo, HarnessSessionStats, NewHarnessSession,
-    SandboxProfileRepo, SessionTag, StoredHarnessSession,
+    ParentGrants, SandboxProfileRepo, SessionTag, StoredHarnessSession,
 };
 use litellm_ports::sandbox::{HarnessCreate, HarnessRunner, RunnerError};
 use litellm_ports::telemetry::{GaugeSample, ScrapeSource};
@@ -267,6 +267,16 @@ impl SessionCaller {
     }
 }
 
+/// Whether the parent key, its project and its team let a session run `harness`.
+fn permits(grants: &ParentGrants, harness: Harness) -> bool {
+    harness_permitted(
+        &grants.key_harnesses,
+        &grants.project_harnesses,
+        &grants.team_harnesses,
+        harness,
+    )
+}
+
 fn scope_of(principal: &SessionCaller) -> AgentScope {
     AgentScope {
         org: principal.org,
@@ -400,7 +410,7 @@ where
         if grants.session_key {
             return Err(SessionError::Forbidden);
         }
-        if !harness_permitted(&grants.key_harnesses, &grants.team_harnesses, harness) {
+        if !permits(&grants, harness) {
             return Err(SessionError::Forbidden);
         }
         let models = session_models(&grants.key_models, &request.models)?;
@@ -638,7 +648,7 @@ where
         self.visible_session(principal, id).await
     }
 
-    /// The harnesses the caller's key and team allow it to start.
+    /// The harnesses the caller's key, project and team allow it to start.
     pub async fn harnesses(&self, principal: &SessionCaller) -> Result<Vec<Harness>, SessionError> {
         let parent = principal.key.ok_or(SessionError::Forbidden)?;
         let grants = self
@@ -652,9 +662,7 @@ where
         Ok(Harness::ALL
             .iter()
             .copied()
-            .filter(|harness| {
-                harness_permitted(&grants.key_harnesses, &grants.team_harnesses, *harness)
-            })
+            .filter(|harness| permits(&grants, *harness))
             .collect())
     }
 

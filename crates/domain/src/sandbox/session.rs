@@ -133,12 +133,14 @@ pub fn session_models(
     }
 }
 
-/// Whether the key and its team both allow `harness`; an empty list does not restrict.
+/// Whether the key, its project and its team all allow `harness`; an empty list does not restrict.
 pub fn harness_permitted(
     key: &[String],
+    project: &[String],
     team: &[String],
     harness: crate::sandbox::harness::Harness,
 ) -> bool {
-    let listed = |list: &[String]| list.is_empty() || list.iter().any(|h| h == harness.as_str());
-    listed(key) && listed(team)
+    [key, project, team]
+        .iter()
+        .all(|list| list.is_empty() || list.iter().any(|h| h == harness.as_str()))
 }

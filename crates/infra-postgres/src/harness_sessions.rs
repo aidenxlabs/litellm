@@ -445,9 +445,12 @@ impl HarnessSessionRepo for PgHarnessSessionRepo {
         team: TeamId,
     ) -> Result<ParentGrants, HarnessRepoError> {
         let key = sqlx::query!(
-            r#"SELECT allowed_models, allowed_harnesses, (kind = 'sandbox_session') AS "session_key!"
-                 FROM api_keys
-                WHERE id = $1 AND deleted_at IS NULL"#,
+            r#"SELECT k.allowed_models, k.allowed_harnesses,
+                      COALESCE(p.allowed_harnesses, '{}') AS "project_harnesses!",
+                      (k.kind = 'sandbox_session') AS "session_key!"
+                 FROM api_keys k
+                 LEFT JOIN projects p ON p.id = k.project_id
+                WHERE k.id = $1 AND k.deleted_at IS NULL"#,
             to_uuid(parent.ulid())
         )
         .fetch_optional(&self.pool)
@@ -465,6 +468,7 @@ impl HarnessSessionRepo for PgHarnessSessionRepo {
         Ok(ParentGrants {
             key_models: key.allowed_models,
             key_harnesses: key.allowed_harnesses,
+            project_harnesses: key.project_harnesses,
             team_harnesses,
             session_key: key.session_key,
         })

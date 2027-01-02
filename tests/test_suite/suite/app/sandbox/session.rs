@@ -772,6 +772,70 @@ async fn a_harness_the_profile_or_key_does_not_allow_is_forbidden() {
     .await;
 }
 
+/// Puts the caller's key into a new project that allows `harnesses`.
+async fn key_in_project(env: &Env, harnesses: &[&str]) {
+    let project = to_uuid(Ulid::new());
+    let harnesses: Vec<String> = harnesses.iter().map(|name| (*name).to_owned()).collect();
+    sqlx::query!(
+        "INSERT INTO projects (id, org_id, team_id, name, allowed_harnesses) \
+         VALUES ($1, $2, $3, 'sessions', $4)",
+        project,
+        to_uuid(env.ids.org),
+        to_uuid(env.ids.team),
+        &harnesses
+    )
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE api_keys SET project_id = $2 WHERE id = $1",
+        to_uuid(env.ids.key),
+        project
+    )
+    .execute(&env.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_project_allows_only_the_harnesses_it_names() {
+    bounded(async {
+        let env = env("harness_project_list", session_config()).await;
+        key_in_project(&env, &["tool_loop"]).await;
+        let outside_project = env
+            .svc
+            .create(&env.caller, env.request(Harness::ClaudeCode, &[]))
+            .await
+            .unwrap_err();
+        assert_eq!(outside_project, SessionError::Forbidden);
+        assert_eq!(
+            env.svc.harnesses(&env.caller).await.unwrap(),
+            [Harness::ToolLoop]
+        );
+        env.svc
+            .create(&env.caller, env.request(Harness::ToolLoop, &[]))
+            .await
+            .unwrap();
+        env.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_project_that_names_none_allows_all() {
+    bounded(async {
+        let env = env("harness_project_free", session_config()).await;
+        key_in_project(&env, &[]).await;
+        assert_eq!(env.svc.harnesses(&env.caller).await.unwrap(), Harness::ALL);
+        env.svc
+            .create(&env.caller, env.request(Harness::ClaudeCode, &[]))
+            .await
+            .unwrap();
+        env.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_profile_the_org_was_not_granted_does_not_exist_for_it() {
     bounded(async {

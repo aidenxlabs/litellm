@@ -1913,6 +1913,8 @@ pub struct StoredHarnessSession {
 pub struct ParentGrants {
     pub key_models: Vec<String>,
     pub key_harnesses: Vec<String>,
+    /// Empty for a key that belongs to no project.
+    pub project_harnesses: Vec<String>,
     pub team_harnesses: Vec<String>,
     /// The parent key is itself a session key, which may not start sessions.
     pub session_key: bool,
