@@ -6,7 +6,7 @@
 -- with a code other than 0. The schema and its hash stay as they are. It lists what it restored; a
 -- second run changes no row.
 -- A restored export starts `backfill_days` before today. For earlier days raise that setting of the
--- destination (at most 31) before the new gateway starts.
+-- destination (at most 31) before the gateways are stopped.
 \set ON_ERROR_STOP on
 
 BEGIN;
