@@ -543,6 +543,169 @@ async fn insert_grant(
     GrantId::new(id)
 }
 
+/// An access group holding `models`, granted to `grantee`.
+async fn grant_through_group(
+    pool: &PgPool,
+    owner: Option<OrgId>,
+    models: &[ModelGroupId],
+    grantee: Grantee,
+    creator: Ulid,
+) -> GrantId {
+    let group = Ulid::new();
+    sqlx::query!(
+        "INSERT INTO access_groups (id, owner_org, name) VALUES ($1, $2, $3)",
+        to_uuid(group),
+        owner.map(|o| to_uuid(o.ulid())),
+        group.to_string()
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let members: Vec<_> = models.iter().map(|m| to_uuid(m.ulid())).collect();
+    sqlx::query!(
+        "INSERT INTO access_group_members (id, access_group_id, model_group_id) \
+         SELECT gen_random_uuid(), $1, m FROM unnest($2::uuid[]) AS m",
+        to_uuid(group),
+        &members
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let id = Ulid::new();
+    let (org, team, project) = match grantee {
+        Grantee::Org(o) => (Some(to_uuid(o.ulid())), None, None),
+        Grantee::Team(t) => (None, Some(to_uuid(t.ulid())), None),
+        Grantee::Project(p) => (None, None, Some(to_uuid(p.ulid()))),
+    };
+    sqlx::query!(
+        "INSERT INTO grants (id, access_group_id, org_id, team_id, project_id, created_by_user_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+        to_uuid(id),
+        to_uuid(group),
+        org,
+        team,
+        project,
+        to_uuid(creator)
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    GrantId::new(id)
+}
+
+/// The grants the snapshot carries for `org`, as (model group, grantee), sorted.
+async fn granted(h: &Harness, org: OrgId) -> Vec<(ModelGroupId, Grantee)> {
+    let full = h.source.load_full().await.unwrap();
+    let mut grants: Vec<(ModelGroupId, Grantee)> = full.orgs[&org]
+        .grants
+        .iter()
+        .map(|g| (g.model_group_id, g.grantee))
+        .collect();
+    grants.sort_by_key(|(model, _)| *model);
+    grants
+}
+
+#[tokio::test]
+async fn a_group_gives_its_models_to_whom_it_is_granted() {
+    bounded(async {
+        let h = harness("snapshot_group_models").await;
+        let creator = insert_user(&h.pool).await;
+        let org = insert_org(&h.pool, "a").await;
+        let other = insert_org(&h.pool, "b").await;
+        let team = insert_team(&h.pool, org, "t").await;
+        let project = ProjectId::new(Ulid::new());
+        sqlx::query!(
+            "INSERT INTO projects (id, org_id, team_id, name) VALUES ($1, $2, $3, 'p')",
+            to_uuid(project.ulid()),
+            to_uuid(org.ulid()),
+            to_uuid(team.ulid())
+        )
+        .execute(&h.pool)
+        .await
+        .unwrap();
+        let one = insert_group(&h.pool, None, "one").await;
+        let two = insert_group(&h.pool, None, "two").await;
+        let three = insert_group(&h.pool, None, "three").await;
+        let own = insert_group(&h.pool, Some(org), "own").await;
+        grant_through_group(&h.pool, None, &[one], Grantee::Org(org), creator).await;
+        grant_through_group(&h.pool, None, &[two], Grantee::Team(team), creator).await;
+        grant_through_group(&h.pool, None, &[three], Grantee::Project(project), creator).await;
+        grant_through_group(&h.pool, Some(org), &[own], Grantee::Team(team), creator).await;
+
+        let mut expected = vec![
+            (one, Grantee::Org(org)),
+            (two, Grantee::Team(team)),
+            (three, Grantee::Project(project)),
+            (own, Grantee::Team(team)),
+        ];
+        expected.sort_by_key(|(model, _)| *model);
+        assert_eq!(granted(&h, org).await, expected);
+        assert_eq!(granted(&h, other).await, []);
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_global_model_in_the_group_of_an_organization_ends_with_its_grant() {
+    bounded(async {
+        let h = harness("snapshot_group_revoked_model").await;
+        let creator = insert_user(&h.pool).await;
+        let org = insert_org(&h.pool, "a").await;
+        let team = insert_team(&h.pool, org, "t").await;
+        let global = insert_group(&h.pool, None, "gpt-4o").await;
+        let direct = insert_grant(&h.pool, global, Grantee::Org(org), creator).await;
+        grant_through_group(&h.pool, Some(org), &[global], Grantee::Team(team), creator).await;
+        assert_eq!(granted(&h, org).await, [(global, Grantee::Org(org))]);
+        sqlx::query!("DELETE FROM grants WHERE id = $1", to_uuid(direct.ulid()))
+            .execute(&h.pool)
+            .await
+            .unwrap();
+        assert_eq!(granted(&h, org).await, []);
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_model_granted_twice_is_there_once() {
+    bounded(async {
+        let h = harness("snapshot_group_twice").await;
+        let creator = insert_user(&h.pool).await;
+        let org = insert_org(&h.pool, "a").await;
+        let team = insert_team(&h.pool, org, "t").await;
+        let global = insert_group(&h.pool, None, "gpt-4o").await;
+        insert_grant(&h.pool, global, Grantee::Team(team), creator).await;
+        grant_through_group(&h.pool, None, &[global], Grantee::Team(team), creator).await;
+        grant_through_group(&h.pool, None, &[global], Grantee::Team(team), creator).await;
+        assert_eq!(granted(&h, org).await, [(global, Grantee::Team(team))]);
+        h.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_deleted_model_is_given_by_no_group() {
+    bounded(async {
+        let h = harness("snapshot_group_deleted_model").await;
+        let creator = insert_user(&h.pool).await;
+        let org = insert_org(&h.pool, "a").await;
+        let kept = insert_group(&h.pool, None, "kept").await;
+        let gone = insert_group(&h.pool, None, "gone").await;
+        grant_through_group(&h.pool, None, &[kept, gone], Grantee::Org(org), creator).await;
+        sqlx::query!(
+            "UPDATE model_groups SET deleted_at = now() WHERE id = $1",
+            to_uuid(gone.ulid())
+        )
+        .execute(&h.pool)
+        .await
+        .unwrap();
+        assert_eq!(granted(&h, org).await, [(kept, Grantee::Org(org))]);
+        h.close().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn org_config_carries_projects_tags_and_grants() {
     bounded(async {

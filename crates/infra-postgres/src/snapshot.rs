@@ -578,21 +578,32 @@ fn grantee(
 }
 
 /// Grants keyed by the organization the grantee belongs to (§6.3). Grants of deleted model
-/// groups, teams or projects are not effective and are left out.
+/// groups, teams or projects are not effective and are left out. A grant of an access group is one
+/// grant of each model group it holds and gives: a global group gives its model groups, an
+/// organization's group that organization's own ones. A global model group an organization put into
+/// its own group is given by the platform's grant alone, so it ends with that grant. A model group
+/// that reaches a grantee twice is there once.
 async fn fetch_grants(
     conn: &mut PgConnection,
     org_ids: &[Uuid],
 ) -> Result<BTreeMap<OrgId, Vec<GrantRow>>, SnapshotError> {
     let rows = sqlx::query!(
-        r#"SELECT g.id, mg.id AS model_group_id, g.org_id, g.team_id, g.project_id,
+        r#"SELECT DISTINCT ON (mg.id, g.org_id, g.team_id, g.project_id)
+                  g.id AS "id!", mg.id AS "model_group_id!", g.org_id, g.team_id, g.project_id,
                   COALESCE(g.org_id, t.org_id, p.org_id) AS "grantee_org!"
            FROM grants g
-           JOIN model_groups mg ON mg.id = g.model_group_id AND mg.deleted_at IS NULL
+           LEFT JOIN access_groups ag ON ag.id = g.access_group_id
+           LEFT JOIN access_group_members m
+             ON m.access_group_id = g.access_group_id AND m.model_group_id IS NOT NULL
+           JOIN model_groups mg
+             ON mg.id = COALESCE(g.model_group_id, m.model_group_id) AND mg.deleted_at IS NULL
            LEFT JOIN teams t ON t.id = g.team_id
            LEFT JOIN projects p ON p.id = g.project_id
            WHERE COALESCE(g.org_id, t.org_id, p.org_id) = ANY($1)
+             AND (ag.owner_org IS NULL OR ag.owner_org = COALESCE(g.org_id, t.org_id, p.org_id))
+             AND (g.access_group_id IS NULL OR mg.owner_org IS NOT DISTINCT FROM ag.owner_org)
              AND t.deleted_at IS NULL AND p.deleted_at IS NULL
-           ORDER BY g.id"#,
+           ORDER BY mg.id, g.org_id, g.team_id, g.project_id, g.id"#,
         org_ids
     )
     .fetch_all(conn)
