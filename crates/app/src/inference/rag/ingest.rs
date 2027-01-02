@@ -599,6 +599,7 @@ impl<A: ApiAuthentication + 'static> RagIngest<A> {
                         groups: vec![group],
                         declared_length: declared,
                         team_cap: None,
+                        made_for: Some(options.store.clone()),
                     })
                     .await;
                 settle_upload(stored, &verdict)
@@ -662,6 +663,7 @@ impl<A: ApiAuthentication + 'static> RagIngest<A> {
                 groups: vec![group],
                 declared_length: length,
                 team_cap: None,
+                made_for: Some(options.store.clone()),
             })
             .await;
         stored.map(|file| file.id)

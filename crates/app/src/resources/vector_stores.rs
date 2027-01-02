@@ -680,6 +680,7 @@ impl VectorStores {
             bytes: None,
             expires_at: None,
             parent: None,
+            made_for: None,
             activation: Activation::Now,
         };
         let made = self
@@ -848,6 +849,7 @@ impl VectorStores {
             bytes: None,
             expires_at: None,
             parent: Some(store_row.id.to_string()),
+            made_for: None,
             activation: Activation::Now,
         };
         let request = CreateFileRequest {

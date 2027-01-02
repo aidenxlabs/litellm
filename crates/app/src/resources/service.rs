@@ -7,7 +7,7 @@ use std::sync::Arc;
 use futures_util::future::join_all;
 use jiff::{SignedDuration, Timestamp};
 use litellm_domain::authz::{Action, Decision, Subject, Target, authorize};
-use litellm_domain::ids::{DeploymentId, ModelGroupId, TeamId};
+use litellm_domain::ids::{ApiKeyId, DeploymentId, ModelGroupId, TeamId};
 use litellm_domain::managed::ManagedId;
 use litellm_domain::managed::binding::backoff;
 use litellm_domain::managed::ownership::{
@@ -65,6 +65,9 @@ pub struct CreateSpec {
     pub expires_at: Option<Timestamp>,
     /// The gateway id of the parent resource (a vector store file's vector store).
     pub parent: Option<String>,
+    /// The gateway id of the resource this one is made for and does not belong to (the vector
+    /// store an ingested file goes to).
+    pub made_for: Option<String>,
     pub activation: Activation,
 }
 
@@ -146,7 +149,7 @@ impl ManagedResourceService {
         spec: CreateSpec,
         req: &E::Create,
     ) -> Result<Provisioned<E::View>, AppError> {
-        let (owner, key) = owner_of(principal)?;
+        let (owner, key) = self.owner_and_key(principal, &spec).await?;
         let targets = endpoint.select_targets(self.targets(principal, &spec.groups)?, req);
         if targets.is_empty() {
             return Err(AppError::ModelNotFound);
@@ -228,6 +231,23 @@ impl ManagedResourceService {
             record: self.row(&id).await?,
             view,
         })
+    }
+
+    /// The owner of a new resource and the key its row names: the caller's key or, for a caller
+    /// without one (an administrator in the seat of a store's owner), the key of the resource the
+    /// new one belongs to or is made for. A row's key is one of its own team.
+    async fn owner_and_key(
+        &self,
+        principal: &Principal,
+        spec: &CreateSpec,
+    ) -> Result<(Owner, ApiKeyId), AppError> {
+        let holder = spec.parent.as_deref().or(spec.made_for.as_deref());
+        let (None, Some(holder)) = (principal.key, holder) else {
+            return owner_of(principal);
+        };
+        let held = self.usable(holder, &viewer_of(principal)).await?;
+        let key = (held.row.owner.team == principal.team).then_some(held.row.key);
+        owner_with(principal, key)
     }
 
     /// Writes the `creating` row; within `quota` bytes of the owner's when the kind has a quota.
@@ -1006,12 +1026,16 @@ impl ManagedResourceService {
     }
 }
 
-pub(crate) fn owner_of(
+pub(crate) fn owner_of(principal: &Principal) -> Result<(Owner, ApiKeyId), AppError> {
+    owner_with(principal, principal.key)
+}
+
+fn owner_with(
     principal: &Principal,
-) -> Result<(Owner, litellm_domain::ids::ApiKeyId), AppError> {
+    key: Option<ApiKeyId>,
+) -> Result<(Owner, ApiKeyId), AppError> {
     let owned = principal.user.is_some() != principal.service_account.is_some();
-    let key = principal
-        .key
+    let key = key
         .filter(|_| owned)
         .ok_or_else(|| AppError::InvalidRequest {
             reason: "managed resources need a key with an owner".to_owned(),

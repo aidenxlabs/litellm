@@ -603,6 +603,7 @@ async fn managed_resource_ids_in_body_are_rewritten_both_ways() {
                     bytes: None,
                     expires_at: None,
                     parent: None,
+                    made_for: None,
                     activation: Activation::Now,
                 },
                 &String::new(),

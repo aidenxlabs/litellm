@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use futures_util::future::{BoxFuture, join_all};
 use futures_util::stream::BoxStream;
@@ -671,19 +673,6 @@ async fn document_content_is_never_logged() {
     .await;
 }
 
-/// The seat of the one owner the world has: the real principal the rig made for it. The seat of a
-/// real owner (membership, activity, scope) is tested against the authenticator.
-struct OwnerSeat(Arc<Principal>);
-
-impl litellm_app::auth::OwnerSeats for OwnerSeat {
-    fn owner_seat<'a>(
-        &'a self,
-        _: litellm_app::auth::SeatOwner,
-    ) -> BoxFuture<'a, Result<Arc<Principal>, litellm_app::auth::AuthError>> {
-        Box::pin(std::future::ready(Ok(Arc::clone(&self.0))))
-    }
-}
-
 /// What an owner-side ingest leaves in its audit sink.
 #[derive(Default)]
 struct RecordedAudit(Mutex<Vec<litellm_ports::audit::AuditEntry>>);
@@ -698,6 +687,8 @@ impl litellm_ports::audit::AuditSink for RecordedAudit {
     }
 }
 
+/// The calls an administrator runs in the seat of a store's owner, which the authenticator gives
+/// as it does in production: the owner without a key.
 fn owner_calls(
     w: &Ingesting,
     audit: &Arc<RecordedAudit>,
@@ -712,7 +703,7 @@ fn owner_calls(
                 Arc::clone(&w.ingest),
             ),
         ),
-        Arc::new(OwnerSeat(Arc::clone(&w.owner))),
+        w.v.w.rig.stack.running.authenticator(),
         (
             Arc::clone(audit) as Arc<dyn litellm_ports::audit::AuditSink>,
             Arc::clone(&w.v.w.rig.svc.clock),
@@ -765,6 +756,164 @@ async fn an_org_admin_ingests_into_a_store_as_its_owner_and_the_audit_row_names_
             !rows[0].details.to_string().contains("aGVsbG8"),
             "the document is not in the audit row"
         );
+        w.v.close().await;
+    })
+    .await;
+}
+
+/// The kind and the key of every managed resource made after the store of the world.
+async fn made_since_the_store(w: &Ingesting) -> Vec<(String, uuid::Uuid)> {
+    sqlx::query!(
+        "SELECT kind, key_id FROM managed_resources WHERE team_id = $1 AND id <> $2
+          ORDER BY kind",
+        litellm_infra_postgres::ids::to_uuid(w.owner.team.ulid()),
+        w.store.id
+    )
+    .fetch_all(w.v.w.rig.pg())
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| (row.kind, row.key_id))
+    .collect()
+}
+
+#[tokio::test]
+async fn an_added_document_is_kept_under_the_key_of_its_store_and_paid_by_the_owner() {
+    use litellm_domain::authz::{Role, RoleScope};
+    bounded(async {
+        let mut w = ingesting("ingest_keyless_seat", |_| {}).await;
+        media_group(&mut w.v.w.rig, "ocr", OCR_MODEL, 1).await;
+        *locked(&w.v.w.rig.stub_media.ocr_response) = Some(json!({"pages": [
+            {"index": 0, "markdown": "the only page"}
+        ]}));
+        let audit = Arc::new(RecordedAudit::default());
+        let calls = owner_calls(&w, &audit);
+        let actor = super::actor_with(Role::OrgAdmin, RoleScope::Org(w.owner.org));
+        let document = litellm_app::resources::vector_store_admin::IngestDocument {
+            file: Some(json!({
+                "filename": "scan.pdf",
+                "content": STANDARD.encode(pdf(10)),
+                "content_type": "application/pdf",
+            })),
+            ocr_model: Some("ocr".to_owned()),
+            ..Default::default()
+        };
+        let reply = calls
+            .ingest(&actor, &w.store.id, document, None)
+            .await
+            .unwrap();
+
+        let store_key = litellm_infra_postgres::ids::to_uuid(w.owner.key.unwrap().ulid());
+        assert_eq!(
+            made_since_the_store(&w).await,
+            [
+                ("file".to_owned(), store_key),
+                ("vector_store_file".to_owned(), store_key),
+            ]
+        );
+        let paid = sqlx::query!(
+            "SELECT team_id, user_id, key_id, cost FROM spend_events WHERE request_id = $1",
+            litellm_infra_postgres::ids::to_uuid(reply.id.ulid())
+        )
+        .fetch_all(w.v.w.rig.pg())
+        .await
+        .unwrap();
+        assert_eq!(paid.len(), 1, "the OCR");
+        assert!(paid[0].cost > Decimal::ZERO);
+        assert_eq!(
+            (paid[0].team_id, paid[0].user_id, paid[0].key_id),
+            (
+                litellm_infra_postgres::ids::to_uuid(w.owner.team.ulid()),
+                w.owner
+                    .user
+                    .map(|user| litellm_infra_postgres::ids::to_uuid(user.ulid())),
+                None,
+            ),
+            "the owner pays, and no key of the owner is charged"
+        );
+
+        super::price_searches(&w.v).await;
+        calls
+            .search(&actor, &w.store.id, super::search_req(json!("page")))
+            .await
+            .unwrap();
+        assert_eq!(locked(&w.v.stub.searches).len(), 1, "the store is searched");
+        let actions: Vec<&str> = locked(&audit.0).iter().map(|row| row.action).collect();
+        assert_eq!(actions, ["vector_store.ingested", "vector_store.searched"]);
+        w.v.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_store_whose_key_was_deleted_still_takes_a_document_of_an_administrator() {
+    use litellm_domain::authz::{Role, RoleScope};
+    bounded(async {
+        let w = ingesting("ingest_deleted_key", |_| {}).await;
+        let store_key = litellm_infra_postgres::ids::to_uuid(w.owner.key.unwrap().ulid());
+        sqlx::query!(
+            "UPDATE api_keys SET state = 'revoked', deleted_at = now() WHERE id = $1",
+            store_key
+        )
+        .execute(w.v.w.rig.pg())
+        .await
+        .unwrap();
+        let audit = Arc::new(RecordedAudit::default());
+        let calls = owner_calls(&w, &audit);
+        let actor = super::actor_with(Role::OrgAdmin, RoleScope::Org(w.owner.org));
+        let reply = calls
+            .ingest(&actor, &w.store.id, notes_document(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            made_since_the_store(&w).await,
+            [
+                ("file".to_owned(), store_key),
+                ("vector_store_file".to_owned(), store_key),
+            ]
+        );
+        let files =
+            w.v.vs
+                .list_files(&w.owner, &w.store.id, None, 100)
+                .await
+                .unwrap();
+        assert_eq!(files.data[0].id, reply.file_id);
+        w.v.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_caller_without_a_key_makes_nothing_that_belongs_to_no_resource() {
+    use litellm_app::auth::{OwnerSeats, SeatOwner};
+    bounded(async {
+        let w = ingesting("ingest_no_parent", |_| {}).await;
+        let seat =
+            w.v.w
+                .rig
+                .stack
+                .running
+                .authenticator()
+                .owner_seat(SeatOwner::User {
+                    user: w.owner.user.unwrap(),
+                    team: w.owner.team,
+                })
+                .await
+                .unwrap();
+        assert_eq!(seat.key, None);
+        let refused =
+            w.v.vs
+                .create(&seat, vec![w.v.w.group], create_req("more", &[]))
+                .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(AppError::InvalidRequest { reason })
+                    if reason == "managed resources need a key with an owner"
+            ),
+            "{refused:?}"
+        );
+        assert!(made_since_the_store(&w).await.is_empty());
         w.v.close().await;
     })
     .await;

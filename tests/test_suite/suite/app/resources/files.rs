@@ -1915,6 +1915,7 @@ async fn xai_files_are_listed_from_gateway_rows_and_the_upstream_list_is_never_c
                 groups: vec![group],
                 declared_length: Some(3),
                 team_cap: None,
+                made_for: None,
             })
             .await
             .unwrap();

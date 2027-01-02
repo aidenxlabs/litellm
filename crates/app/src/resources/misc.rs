@@ -3320,6 +3320,7 @@ fn spec(group: ModelGroupId, metadata: Value) -> CreateSpec {
         bytes: None,
         expires_at: None,
         parent: None,
+        made_for: None,
         activation: Activation::Now,
     }
 }

@@ -542,6 +542,9 @@ pub struct ByteUpload {
     /// The length the source announces, when it does.
     pub declared_length: Option<u64>,
     pub team_cap: Option<u64>,
+    /// The resource the file is stored for, when there is one: the file takes its key from it when
+    /// the principal has none.
+    pub made_for: Option<String>,
 }
 
 /// What the two upload entries differ in when they store a part.
@@ -549,6 +552,7 @@ struct StoreOpts<'a> {
     declared: Option<u64>,
     team_cap: Option<u64>,
     provider: Option<&'a str>,
+    made_for: Option<String>,
 }
 
 /// A stored file and the batch lines its tap kept.
@@ -680,6 +684,7 @@ impl FilesService {
                     declared: declared_length(up.headers),
                     team_cap: up.team_cap,
                     provider: up.provider,
+                    made_for: None,
                 },
             )
             .await?;
@@ -748,6 +753,7 @@ impl FilesService {
                     declared: up.declared_length,
                     team_cap: up.team_cap,
                     provider: None,
+                    made_for: up.made_for,
                 },
             )
             .await?;
@@ -821,6 +827,7 @@ impl FilesService {
             bytes: Some(reserved),
             expires_at: plan.expires_at,
             parent: None,
+            made_for: opts.made_for,
             activation: Activation::Now,
         };
         let created = self
