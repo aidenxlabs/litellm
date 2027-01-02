@@ -159,8 +159,8 @@ export function JsonEditor({
   /** What the page has to say of a value that is JSON, and of which part of it. */
   judge?: ((value: unknown) => { path: string; message: string } | undefined) | undefined;
   /** The paths of the values that are secrets, their parts joined by dots: those are drawn as blocks of color, and
-   * so is every value of a text with a mistake, and all that follows it, of which nothing is quoted. The box holds
-   * the text as it is, and what the page says (`wrong`, `judge`) is shown as it is. */
+   * so is every value of a text that is no object, or of one with a mistake, and all that follows it, of which nothing
+   * is quoted. The box holds the text as it is, and what the page says (`wrong`, `judge`) is shown as it is. */
   covers?: Covers | undefined;
   /** The buttons its page has for the text: they stand in the bar of the box, before its own. */
   tools?: ReactNode;

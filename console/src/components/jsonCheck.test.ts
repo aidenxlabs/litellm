@@ -168,6 +168,14 @@ describe('coveredSpans', () => {
     expect(coveredOf('{"a": {"b": "s1", "b": [true, {}]}, "a": null, "c": -2,}')).toEqual(['"s1"', 'true', 'null', '-2', ',}']);
     expect(coveredOf('')).toEqual([]);
   });
+
+  it.each([
+    ['a list', '\n [{"a": "x", "password": "s1", "b": {"c": [true, null]}}, "s2", []]', ['"x"', '"s1"', 'true', 'null', '"s2"']],
+    ['a text', '"s1"', ['"s1"']],
+    ['a number', ' 5 ', ['5']],
+  ])('covers_every_value_of_what_is_no_object: %s', (_, text, secrets) => {
+    expect(coveredOf(text)).toEqual(secrets);
+  });
 });
 
 describe('placeOf', () => {

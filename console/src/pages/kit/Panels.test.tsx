@@ -3015,6 +3015,158 @@ describe('the address of a deployment and its credential', () => {
         expect(form.queryByRole('status')).toBeNull();
       });
 
+      it('row_json::a_mark_goes_with_the_value_it_was_for', async () => {
+        const user = userEvent.setup();
+        const form = await openRow(user);
+        await retype(user, address(form), 'https://{{host}.example.test');
+        await save(user, form);
+        expect(address(form)).toHaveAttribute('aria-invalid', 'true');
+        fireEvent.change(form.getByRole('textbox', { name: 'Region' }), { target: { value: 'eu' } });
+        expect(address(form)).toHaveAttribute('aria-invalid', 'true');
+        await provide(user, form, /^OpenAI/);
+        expect(address(form)).toHaveValue('https://{host}.example.test');
+        expect(address(form)).toHaveAttribute('aria-invalid', 'true');
+        await user.clear(address(form));
+        expect(address(form)).not.toHaveAttribute('aria-invalid', 'true');
+        expect(saved()).toEqual([]);
+      });
+
+      describe('that is read again meanwhile', () => {
+        const PATH = `${DEPLOYMENTS}/${DEPLOYMENT}`;
+        /** An action of the row changes it, and somebody else made `doc` of it before: its details are read again. */
+        async function readAgain(user: User, doc: object = {}) {
+          stored = { ...stored, ...doc, state: 'disabled', version: 4 };
+          answer(PATH, () => {
+            const reply = json(stored);
+            reply.headers.set('etag', `"${String(stored['version'])}"`);
+            return reply;
+          });
+          answer(`${PATH}/disable`, () => json(stored));
+          const times = sentTo('GET', PATH).length;
+          await user.click(screen.getByRole('button', { name: `Actions ${DEPLOYMENT}` }));
+          await user.click(screen.getByRole('menuitem', { name: `Disable ${DEPLOYMENT}` }));
+          // Once for the version that the action is for, and once for the details.
+          await waitFor(() => expect(sentTo('GET', PATH)).toHaveLength(times + 2));
+          await passes();
+        }
+        /** Chooses contoso, which is not answered for yet, and writes `more` as JSON. */
+        async function waiting(user: User, more: object = { weight: 3 }) {
+          const form = await openRow(user);
+          const reply = hold(CONTOSO);
+          await choose(user, form, CONTOSO);
+          await says(form, 'Reading the address of the credential');
+          await see(form, 'JSON');
+          add(form, more);
+          return { form, reply: () => act(async () => reply(json(CONTOSO))) };
+        }
+
+        it.each([
+          ['never', 'JSON'],
+          ['never', 'the form'],
+          ['before the answer', 'JSON'],
+          ['before the answer', 'the form'],
+          ['after the answer', 'JSON'],
+        ])('row_json::a_late_address_is_offered_of_a_row_read_again %s, answered in %s', async (when, where) => {
+          const user = userEvent.setup();
+          const { form, reply } = await waiting(user);
+          if (when === 'before the answer') await readAgain(user, { region: 'eu' });
+          if (where === 'JSON') await reply();
+          if (when === 'after the answer') await readAgain(user, { region: 'eu' });
+          expect(written(form)).toMatchObject({ credential_id: CONTOSO.id, weight: 3 });
+          await see(form, 'Form');
+          if (where === 'the form') await reply();
+          await says(form, differs(CONTOSO));
+          expect(address(form)).toHaveValue(FABRIKAM.base_url);
+          await user.click(accept(form));
+          await says(form, 'From the credential contoso.');
+          await save(user, form);
+          await waitFor(() => expect(saved()).toEqual([{ endpoint: at(CONTOSO.base_url), credential_id: CONTOSO.id, weight: 3 }]));
+          expect(asked.find(({ method }) => method === 'PATCH')?.ifMatch).toBe(when === 'never' ? '"3"' : '"4"');
+        });
+
+        it('row_json::an_address_that_was_offered_still_is_once_the_row_is_read_again', async () => {
+          const user = userEvent.setup();
+          const form = await openRow(user);
+          await choose(user, form, CONTOSO);
+          await says(form, differs(CONTOSO));
+          await see(form, 'JSON');
+          add(form, { weight: 3 });
+          await readAgain(user, { region: 'eu' });
+          await see(form, 'Form');
+          await says(form, differs(CONTOSO));
+        });
+
+        it('row_json::what_was_written_before_is_no_change_once_the_row_is_read_again', async () => {
+          const user = userEvent.setup();
+          const form = await openRow(user);
+          await see(form, 'JSON');
+          add(form, { params: { provider: { x: 'a' } } });
+          await see(form, 'Form');
+          const reply = hold(CONTOSO);
+          await choose(user, form, CONTOSO);
+          await see(form, 'JSON');
+          add(form, { weight: 3 });
+          await readAgain(user);
+          await act(async () => reply(json(CONTOSO)));
+          await see(form, 'Form');
+          await says(form, differs(CONTOSO));
+        });
+
+        it('row_json::no_address_is_offered_of_a_credential_that_the_row_read_again_is_not_with', async () => {
+          const user = userEvent.setup();
+          // The reader takes the choice back, and somebody else makes another one.
+          const { form, reply } = await waiting(user, { credential_id: FABRIKAM.id, weight: 3 });
+          await readAgain(user, { credential_id: BARE.id });
+          await reply();
+          expect(written(form)).toMatchObject({ credential_id: BARE.id, weight: 3 });
+          await see(form, 'Form');
+          await passes();
+          expect(form.queryByRole('status')).toBeNull();
+          expect(address(form)).toHaveValue(FABRIKAM.base_url);
+        });
+
+        it.each([
+          ['its address is the same by now', 'before', { endpoint: at(CONTOSO.base_url) }, CONTOSO.base_url],
+          ['its address is the same by now', 'after', { endpoint: at(CONTOSO.base_url) }, CONTOSO.base_url],
+          ['it is of another provider by now', 'before', { provider: 'bedrock', endpoint: at(bedrock('us-east-1')) }, bedrock('us-east-1')],
+          ['it is of another provider by now', 'after', { provider: 'bedrock', endpoint: at(bedrock('us-east-1')) }, bedrock('us-east-1')],
+        ])('row_json::no_address_is_offered_that_the_row_read_again_has_no_use_for: %s, answered %s it is written', async (_, when, doc, there) => {
+          const user = userEvent.setup();
+          const form = await openRow(user);
+          const reply = hold(CONTOSO);
+          const answered = () => act(async () => reply(json(CONTOSO)));
+          await choose(user, form, CONTOSO);
+          await says(form, 'Reading the address of the credential');
+          if (when === 'before') {
+            await answered();
+            await says(form, differs(CONTOSO));
+          }
+          await see(form, 'JSON');
+          add(form, { weight: 3 });
+          await readAgain(user, doc);
+          if (when === 'after') await answered();
+          await see(form, 'Form');
+          await passes();
+          expect(address(form)).toHaveValue(there);
+          expect(form.queryByRole('status')).toBeNull();
+        });
+
+        it('row_json::no_address_is_offered_for_what_was_sent', async () => {
+          const user = userEvent.setup();
+          const { form, reply } = await waiting(user);
+          answer(PATH, () => json({ ...stored, credential_id: CONTOSO.id, weight: 3 }));
+          await save(user, form);
+          await isSaved(form, 1);
+          await readAgain(user, { credential_id: CONTOSO.id, weight: 3, version: 5 });
+          await reply();
+          add(form, { weight: 4 });
+          await see(form, 'Form');
+          await passes();
+          expect(form.queryByText(differs(CONTOSO))).toBeNull();
+          expect(address(form)).toHaveValue(FABRIKAM.base_url);
+        });
+      });
+
       it('row_json::what_is_no_request_yet_is_not_saved', async () => {
         list(EUROPE);
         stored = {
@@ -4083,6 +4235,49 @@ describe('a credential', () => {
     expect(theAddress(form)).toHaveAttribute('aria-invalid', 'true');
   });
 
+  describe('whose address was marked as no value', () => {
+    async function marked(user: User) {
+      const form = await openForm(user);
+      await choose(user, form, /^Azure AI Foundry/);
+      await way(user, form, 'Azure API key');
+      await user.type(keyOf(form), 'k-1');
+      await call(user, form);
+      await user.type(theAddress(form), 'https://{{host}.example.test');
+      await send(user, form);
+      expect(theAddress(form)).toHaveAttribute('aria-invalid', 'true');
+      return form;
+    }
+
+    it('loses the mark with the address once it is of another provider', async () => {
+      const user = userEvent.setup();
+      const form = await marked(user);
+      fireEvent.change(form.getByRole('combobox', { name: 'Provider' }), { target: { value: 'anthropic' } });
+      expect(theAddress(form)).toHaveValue('');
+      expect(theAddress(form)).not.toHaveAttribute('aria-invalid', 'true');
+      expect(made()).toEqual([]);
+    });
+
+    it('loses the mark with the address where there is no provider for a while', async () => {
+      const user = userEvent.setup();
+      const form = await marked(user);
+      await choose(user, form, /^Anthropic/);
+      expect(theAddress(form)).toHaveValue('');
+      expect(theAddress(form)).not.toHaveAttribute('aria-invalid', 'true');
+    });
+
+    it('keeps the mark while another field is filled in', async () => {
+      const user = userEvent.setup();
+      const form = await marked(user);
+      await call(user, form);
+      // What the credential holds goes with its kind, and the address does not.
+      await way(user, form, 'Azure client secret');
+      expect(theAddress(form)).toHaveValue('https://{host}.example.test');
+      expect(theAddress(form)).toHaveAttribute('aria-invalid', 'true');
+      await user.type(theAddress(form), '/v1');
+      expect(theAddress(form)).not.toHaveAttribute('aria-invalid', 'true');
+    });
+  });
+
   it('shows why the gateway refuses its address', async () => {
     const reason = 'an organization must not target an internal address or localhost';
     const before = runtime.fetch;
@@ -4871,6 +5066,27 @@ describe('a page with a switch of its own body', () => {
       await see('JSON');
       expect(refused()).toBe(0);
     });
+  });
+});
+
+describe('a field that was marked as no value', () => {
+  it('loses the mark where what it is of is another, and keeps it otherwise', async () => {
+    caller.permissions = [...(caller.permissions ?? []), 'billing:adjust'];
+    renderApp('/teams?section=member_budget_adjustment');
+    const form = await opened('Adjust budget');
+    const choose = (name: string, value: string) => fireEvent.change(form.getByRole('combobox', { name }), { target: { value } });
+    choose('Scope type', 'team');
+    fireEvent.change(form.getByRole('combobox', { name: 'Team' }), { target: { value: 'half a name' } });
+    choose('Period', 'day');
+    fireEvent.change(form.getByLabelText('Amount'), { target: { value: '1' } });
+    fireEvent.change(form.getByLabelText('Reason'), { target: { value: 'a' } });
+    fireEvent.submit(screen.getByRole('form', { name: 'Adjust budget' }));
+    await waitFor(() => expect(form.getByRole('combobox', { name: 'Team' })).toHaveAttribute('aria-invalid', 'true'));
+    fireEvent.change(form.getByLabelText('Reason'), { target: { value: 'b' } });
+    expect(form.getByRole('combobox', { name: 'Team' })).toHaveAttribute('aria-invalid', 'true');
+    choose('Scope type', 'project');
+    expect(form.getByRole('combobox', { name: 'Project' })).toHaveValue('');
+    expect(form.getByRole('combobox', { name: 'Project' })).not.toHaveAttribute('aria-invalid', 'true');
   });
 });
 
@@ -5768,6 +5984,53 @@ describe('a form of something new that is JSON too', () => {
     expect(form.queryByRole('button', { name: 'Show secrets' })).toBeNull();
   });
 
+  it('json_view::all_that_stands_in_the_place_of_the_request_is_covered', async () => {
+    const form = await open(CREDENTIAL);
+    await form.findByRole('group', { name: 'Authentication' });
+    await see(form, 'JSON');
+    await userEvent.clear(editor(form));
+    await userEvent.click(editor(form));
+    await userEvent.paste('[{"name": "main", "kind": "aws", "payload": {"secret_access_key": "shh", "role_arn": "arn:1"}}]');
+    expect(written(form)).toHaveLength(1);
+    expect(covered()).toEqual(['"main"', '"aws"', '"shh"', '"arn:1"']);
+    expect(document.querySelector('pre.json')).toHaveTextContent('"secret_access_key": "shh"');
+    await userEvent.click(form.getByRole('button', { name: 'Show secrets' }));
+    expect(covered()).toEqual([]);
+    await userEvent.click(form.getByRole('button', { name: 'Show secrets' }));
+    write(form, '"shh"');
+    expect(covered()).toEqual(['"shh"']);
+    // What is the request is covered as before.
+    write(form, { name: 'main', kind: 'aws', payload: { secret_access_key: 'shh', role_arn: 'arn:1' } });
+    expect(covered()).toEqual(['"shh"']);
+  });
+
+  /** Members that are named as what every object has by itself. */
+  const INHERITED = ['constructor', 'toString', '__proto__'];
+  const NAMED_SO = '"constructor": 1, "toString": "b", "__proto__": {"c": [2]}';
+  const inherited = (doc: unknown) => Object.entries(doc as object).filter(([name]) => INHERITED.includes(name));
+  const ALL_THREE = [['constructor', 1], ['toString', 'b'], ['__proto__', { c: [2] }]];
+
+  it('json_view::a_member_named_as_one_every_object_has_stays', async () => {
+    const form = await open(CREDENTIAL);
+    await form.findByRole('group', { name: 'Authentication' });
+    await put(form, `{"name": "main", ${NAMED_SO}}`);
+    expect(onlyInJson()).toEqual(INHERITED);
+    await userEvent.type(form.getByLabelText('Name'), '-2');
+    expect(onlyInJson()).toEqual(INHERITED);
+    await see(form, 'JSON');
+    expect(written(form)).toMatchObject({ name: 'main-2' });
+    expect(inherited(written(form))).toEqual(ALL_THREE);
+  });
+
+  it('json_view::a_parameter_goes_with_its_provider_whatever_it_is_called', async () => {
+    const form = await open(MODELS);
+    await put(form, { provider: 'bedrock', params: { provider: { region: 'us-east-1', x: 'a', constructor: 'b' } } });
+    fireEvent.change(form.getByRole('combobox', { name: 'Provider' }), { target: { value: 'openai' } });
+    await see(form, 'JSON');
+    expect(written(form)).toMatchObject({ provider: 'openai' });
+    expect((written(form) as { params: unknown }).params).toEqual({ provider: {} });
+  });
+
   describe('of a member', () => {
     const ANN = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
     const MEMBERS = `/admin/v1/teams/${TEAM}/members`;
@@ -6351,6 +6614,32 @@ describe('a form of something new that is JSON too', () => {
       await waitFor(() => expect(other.getByRole('button', { name: 'Replace limit policy' })).toBeEnabled());
     }
     const conflicts = (form: Form) => form.findByText(/^This item changed since you opened it/);
+
+    it('row_json::a_member_named_as_one_every_object_has_stays', async () => {
+      keep(TEAMS, { allowed_tags: ['eu'] });
+      const form = await edit('/teams');
+      await put(form, `{"name": "main", ${NAMED_SO}}`);
+      expect(onlyInJson()).toEqual(INHERITED);
+      await userEvent.type(form.getByLabelText('Name'), '-2');
+      expect(onlyInJson()).toEqual(INHERITED);
+      await see(form, 'JSON');
+      expect(written(form)).toMatchObject({ name: 'main-2' });
+      expect(inherited(written(form))).toEqual(ALL_THREE);
+      await save(form);
+      await waitFor(() => expect(writes()).toHaveLength(1));
+      expect(inherited(writes()[0]?.[0])).toEqual(ALL_THREE);
+    });
+
+    it('row_json::any_member_goes_beside_one_that_is_read_at_another_place', async () => {
+      keep('/admin/v1/tools', { policy: { policy: 'allow', version: 3 } });
+      const form = await edit('/tool-policies', 'Replace policy');
+      await put(form, `{"policy": "deny", ${NAMED_SO}}`);
+      expect(onlyInJson()).toEqual(INHERITED);
+      await save(form, 'Replace policy');
+      await waitFor(() => expect(writes()).toHaveLength(1));
+      expect(writes()[0]?.[0]).toMatchObject({ policy: 'deny' });
+      expect(inherited(writes()[0]?.[0])).toEqual(ALL_THREE);
+    });
 
     it('row_json::a_reread_keeps_what_was_written', async () => {
       const read = { allowed_tags: ['eu'], default_tags: ['eu'], policies: ['p-1'] };

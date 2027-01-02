@@ -236,11 +236,12 @@ export type Covers = (path: string, isObject: boolean) => boolean;
 /** The parts of `text` that are not to be seen, in their order: every value at a path that `covers` knows or
  * below one, and not the names. In a text with a mistake no path can be trusted: a quote
  * too few makes names of values, a bracket too few or too many puts a value below another name. There it is every
- * value before the mistake, wherever it is, and all that is left from the mistake on. */
+ * value before the mistake, wherever it is, and all that is left from the mistake on. Nor does a path say anything where
+ * the whole is no object, such as a list of what should stand there: every value in it is covered. */
 export function coveredSpans(text: string, checked: Checked, covers: Covers): readonly Span[] {
   const spans: Span[] = [];
   const { root, unsure } = checked;
-  const left = root === undefined ? [] : [{ place: root, path: '', within: unsure !== undefined }];
+  const left = root === undefined ? [] : [{ place: root, path: '', within: unsure !== undefined || text.charAt(root.at) !== '{' }];
   for (let next = left.pop(); next !== undefined; next = left.pop()) {
     const { place, path } = next;
     const first = text.charAt(place.at);

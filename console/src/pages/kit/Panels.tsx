@@ -1088,7 +1088,7 @@ function PayloadInput({
 function unused(params: string, provider: Provider, before: { params: string; provider: Provider | undefined }): readonly string[] {
   const names = ({ deployment_fields }: Provider) => deployment_fields.map(({ name }) => name);
   const [taken, former, was] = [names(provider), before.provider === undefined ? [] : names(before.provider), paramsIn(before.params)];
-  return Object.keys(paramsIn(params)).filter((name) => !taken.includes(name) && (former.includes(name) || !(name in was)));
+  return Object.keys(paramsIn(params)).filter((name) => !taken.includes(name) && (former.includes(name) || !Object.hasOwn(was, name)));
 }
 
 /** `values` as they are sent: without the parameters that do not go with the provider. */
@@ -1622,7 +1622,7 @@ function after(
   const next: Record<string, string> = { ...along.values };
   const payload = declared.find(({ type }) => type === 'payload')?.name;
   const lost = lostWith(before.values, next, listedOf(providers), written);
-  const kept: Record<string, unknown> = {};
+  const kept: [name: string, value: unknown][] = [];
   const isChosen = changed.type === 'provider' || changed.type === 'credential_kind';
   const unseen = payload === undefined || !isChosen ? {} : unseenIn(payload, before.values, providers, kinds);
   const beside = withoutFilled(submit, { values: next, kept: { ...before.kept, ...unseen } });
@@ -1630,11 +1630,18 @@ function after(
     const field = bodyFields(submit).find((asked) => asked.name === name);
     if (field !== undefined && lost.includes(field.type)) continue;
     const found = taken(of, next, (shown) => takeBody(submit, { [name]: one }, { shown }));
-    if ('values' in found && name in found.values) next[name] = found.values[name] ?? '';
-    else kept[name] = one;
+    if ('values' in found && Object.hasOwn(found.values, name)) next[name] = found.values[name] ?? '';
+    else kept.push([name, one]);
   }
-  return { ...along, values: next, kept };
+  return { ...along, values: next, kept: Object.fromEntries(kept) };
 }
+
+/** The field that is still marked as no value once `changed` was, out of what the form held `before`: a mark goes with the
+ * value it was for, whatever took that away. */
+const stillMarked =
+  (changed: Field, before: Values, now: Values) =>
+  (marked: string | undefined): string | undefined =>
+    marked === undefined || marked === changed.name || (before[marked] ?? '') !== (now[marked] ?? '') ? undefined : marked;
 
 /** What was `written` as JSON while the provider in `values` is the one it was written for: until the reader chooses
  * another one, its parameters stay as they were written. */
@@ -1848,8 +1855,9 @@ export function WriteForm({
       field={field}
       value={held[field.name] ?? ''}
       onChange={(value) => {
-        setInvalid((mark) => (mark === field.name ? undefined : mark));
-        setEntry((before) => after(asking, before, field, value, { host, written }));
+        const changed = (before: Entry) => after(asking, before, field, value, { host, written });
+        setInvalid(stillMarked(field, entry.values, changed(entry).values));
+        setEntry(changed);
       }}
       invalid={invalid === field.name}
       note={credential.notes[field.name]}
@@ -2479,18 +2487,23 @@ function refilled(form: RowForm, edit: RowEdit, read: Read): RowEdit {
   // A list that a PUT did not write has no entries, whether the read says so or has none.
   const moved = (names: readonly string[]) =>
     names.some((name) => !same(base[name] ?? readOf(form, edit.read.doc, name) ?? null, fresh[name] ?? readOf(form, read.doc, name) ?? null));
+  const changed = Object.keys(changedFrom(edit.before, edit.values));
+  const onto = (values: Values): Values => ({ ...next.before, ...Object.fromEntries(changed.map((name) => [name, values[name] ?? ''])) });
+  const again = { values: onto(edit.values), written: edit.written && onto(edit.written) };
   if (edit.text !== undefined) {
     const doc = docIn(edit.text);
     if (doc === undefined) return edit;
     // To leave something out of a PATCH is to leave it alone.
     const isLost = (name: string) => form.submit.method === 'PUT' && form.keeps?.includes(name) !== true;
     const names = Object.keys({ ...base, ...doc }).filter((name) => (Object.hasOwn(doc, name) ? !same(base[name], doc[name]) : isLost(name)));
-    return moved(names) ? edit : { ...next, text: laidOver(edit.text, base, fresh), host: edit.host };
+    if (moved(names)) return edit;
+    // The address of the credential that was chosen in the form is still asked for. What was said of it already holds
+    // while the address of the row, its provider and its parameters are the same.
+    const { filled: own, carries, offered } = rewritten(form.submit.fields ?? [], edit, again.values);
+    return { ...next, ...again, filled: own, carries, offered, asks: edit.asks, text: laidOver(edit.text, base, fresh), host: edit.host };
   }
-  const changed = Object.keys(changedFrom(edit.before, edit.values));
   if (moved([...changed, ...Object.keys(edit.kept)])) return edit;
-  const onto = (values: Values): Values => ({ ...next.before, ...Object.fromEntries(changed.map((name) => [name, values[name] ?? ''])) });
-  return { ...edit, read, before: next.before, values: onto(edit.values), written: edit.written && onto(edit.written) };
+  return { ...edit, ...again, read, before: next.before };
 }
 
 /** What a row form holds once it was saved: the row as it is `now`, and on top of that what the reader changed in
@@ -2631,7 +2644,7 @@ function RowFormView({
   function change(field: Field, value: string) {
     const { name } = field;
     setSaid(undefined);
-    setInvalid((held) => (held === name ? undefined : held));
+    setInvalid(stillMarked(field, edit.values, after(of, edit, field, value, edit).values));
     setUncleared((held) => held.filter((other) => other !== name));
     setEdit((held) => ({ ...held, ...after(of, held, field, value, held) }));
   }

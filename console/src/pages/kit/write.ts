@@ -751,7 +751,7 @@ const SECRETS: readonly FieldType[] = ['password', 'secret_json', 'secret_text',
 export const isSecret = (field: Field): boolean => field.type !== undefined && SECRETS.includes(field.type);
 
 /** Where the document of a row has the value of the member `name` of its form. */
-const placeOf = (form: RowForm, name: string): string => form.from?.[name] ?? name;
+const placeOf = ({ from = {} }: RowForm, name: string): string => (Object.hasOwn(from, name) ? (from[name] ?? name) : name);
 
 /** What the document `doc` of a row has of the member `name` of its form. */
 export const readOf = (form: RowForm, doc: unknown, name: string): unknown => readAt(doc, placeOf(form, name));

@@ -570,16 +570,16 @@ test('a_secret_stays_covered_in_json', async ({ page }) => {
     page: () => page.evaluate(() => window.getSelection()?.selectAllChildren(document.body)),
     box: () => editorOf(form).selectText(),
   };
-  const lookOf = async (secret: string, select: () => Promise<void>, picture: string) => {
-    await write(form, { ...doc, payload: { api_key: secret } });
+  const lookOf = async (secret: string, select: () => Promise<void>, picture: string, lay: (asked: Doc) => string) => {
+    await editorOf(form).fill(lay({ ...doc, payload: { api_key: secret } }));
     await select();
     return form.locator('.json-scroll').screenshot({ animations: 'disabled', path: test.info().outputPath(`${picture}.png`) });
   };
   /** Whether two secrets look alike. That one of them looks like itself is made sure of first. */
-  const lookAlike = async (select: () => Promise<void>, picture: string) => {
-    const look = await lookOf(key, select, picture);
-    expect(look.equals(await lookOf(key, select, `${picture}-again`)), `${picture}: one secret looks the same twice`).toBe(true);
-    return look.equals(await lookOf(twinOf(key), select, `${picture}-twin`));
+  const lookAlike = async (select: () => Promise<void>, picture: string, lay = laidOut) => {
+    const look = await lookOf(key, select, picture, lay);
+    expect(look.equals(await lookOf(key, select, `${picture}-again`, lay)), `${picture}: one secret looks the same twice`).toBe(true);
+    return look.equals(await lookOf(twinOf(key), select, `${picture}-twin`, lay));
   };
   for (const forcedColors of ['none', 'active'] as const) {
     await page.emulateMedia({ forcedColors });
@@ -594,6 +594,25 @@ test('a_secret_stays_covered_in_json', async ({ page }) => {
     }
   }
   await page.emulateMedia({ forcedColors: 'none' });
+
+  // A list of such requests is none, and no path in it says what is a secret: every value is covered and no name.
+  const inList = (asked: Doc): string => JSON.stringify([asked], null, 2);
+  // The box marks the first line only once nothing was typed for a while, and then from one list to the next: a picture
+  // that is taken before that differs from one that is taken after, whatever the secret.
+  await editorOf(form).fill(inList(doc));
+  await expect(form.locator('.json-scroll .json-line').first()).toHaveAttribute('data-tone', 'warning');
+  for (const shown of [false, true]) {
+    const picture = `credential-${shown ? 'shown' : 'covered'}-in-a-list`;
+    expect(await lookAlike(selections.box, picture, inList), `${picture}: two secrets look alike`).toBe(!shown);
+    await editorOf(form).fill(inList(doc));
+    const says = (await drawn(form)).filter((piece) => !/^[\s{}[\],:]*$/.test(piece.text)).map(({ text: part, covered }) => ({ text: part, covered }));
+    expect(says).toContainEqual({ text: '"payload"', covered: false });
+    expect(says).toContainEqual({ text: quoted, covered: !shown });
+    expect(says).toContainEqual({ text: JSON.stringify(name), covered: !shown });
+    if (!shown) expect(await placesOf(page, key)).toEqual([]);
+    await revealOf(form).click();
+    await expect(revealOf(form)).toHaveAttribute('aria-pressed', String(!shown));
+  }
 
   await write(form, doc);
   await revealOf(form).click();
@@ -1006,19 +1025,19 @@ test('the_json_view_fits_a_phone', async ({ page }) => {
   };
   const viewsOf = (form: Locator) => form.locator('.form-head button');
   const buttonsOf = (form: Locator) => viewsOf(form).or(form.locator('.json-view .json-bar > button'));
+  // A panel covers the whole window, and its section cannot be found by its role while that is so.
+  const panel = page.locator('.side-panel');
 
-  const deployment = await newDeployment(
-    page,
-    await sectionAt('/models-and-endpoints', 'models-and-endpoints', 'group_and_deployment_crud_enable_disable'),
-  );
+  await newDeployment(page, await sectionAt('/models-and-endpoints', 'models-and-endpoints', 'group_and_deployment_crud_enable_disable'));
+  const deployment = formOf(panel, 'actions.create');
   await fitsAPhone(deployment, viewsOf(deployment), 2);
   await show(deployment, 'json');
   await fitsAPhone(deployment, buttonsOf(deployment), 3);
   await pictured(page, 'phone-deployment-json');
 
   // A deployment holds no secret: what stands beside one is looked at in a credential.
-  const credentials = await sectionAt('/models-and-endpoints', 'models-and-endpoints', 'credentials_without_payload_readback');
-  const credential = formOf(await openCreate(credentials), 'actions.create');
+  await openCreate(await sectionAt('/models-and-endpoints', 'models-and-endpoints', 'credentials_without_payload_readback'));
+  const credential = formOf(panel, 'actions.create');
   await credential.getByLabel(text('fields.name'), { exact: true }).fill(unique('phone'));
   await credential.getByRole('radio', { name: text('options.kind.api_key'), exact: true }).check();
   const key = newSecret();
@@ -1042,15 +1061,15 @@ test('the_json_view_fits_a_phone', async ({ page }) => {
   await pictured(page, 'phone-credential-json');
 
   // A row with more than one form: each has its JSON, and the panel is no wider for it.
-  const details = await openRow(await sectionAt('/teams', 'teams', 'crud'), team);
+  await openRow(await sectionAt('/teams', 'teams', 'crud'), team);
   for (const action of ['actions.save', 'actions.replace_limit_policy']) {
-    const form = formOf(details, action);
+    const form = formOf(panel, action);
     await show(form, 'json');
     await fitsAPhone(form, buttonsOf(form), 3);
     await expect(form.locator('p.hint')).not.toHaveCount(0);
     await expect.poll(() => faintAmong(form.locator('p.hint'))).toEqual([]);
   }
-  await fitsAPhone(formOf(details, 'actions.save'), buttonsOf(formOf(details, 'actions.save')), 3);
+  await fitsAPhone(formOf(panel, 'actions.save'), buttonsOf(formOf(panel, 'actions.save')), 3);
   await pictured(page, 'phone-team-json');
 
   // The page that makes a key has its buttons beside its title. It asks before what is written is lost, so it comes last.

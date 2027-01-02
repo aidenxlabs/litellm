@@ -547,6 +547,32 @@ describe('a destination as a form and as JSON', () => {
     expect(form.getByLabelText('endpoint')).toHaveAttribute('aria-invalid', 'false');
   });
 
+  it('forgets what was refused of one kind once another is chosen', async () => {
+    const form = await open();
+    await choose(form, 'Kind', 'generic_api');
+    fill(form, 'Name', 'main');
+    fill(form, 'endpoint', 'https://a.test');
+    reply = () => refused('config.endpoint');
+    await send(form);
+    expect(await form.findByRole('alert')).toHaveTextContent('The gateway refused the field: config.endpoint');
+    fill(form, 'Name', 'other');
+    await choose(form, 'Scope type', 'team');
+    expect(form.getByLabelText('endpoint')).toHaveAttribute('aria-invalid', 'true');
+    await choose(form, 'Kind', 's3_v2');
+    expect(form.getByLabelText('endpoint')).toHaveValue('');
+    expect(form.getByLabelText('endpoint')).toHaveAttribute('aria-invalid', 'false');
+    expect(form.queryByRole('alert')).toBeNull();
+
+    // What is not of its kind is as refused as before.
+    await choose(form, 'Scope type', 'global');
+    fill(form, 'bucket', 'a');
+    reply = () => refused('name');
+    await send(form);
+    expect(await form.findByRole('alert')).toHaveTextContent('The gateway refused the field: name');
+    await choose(form, 'Kind', 'generic_api');
+    expect(form.getByRole('alert')).toHaveTextContent('The gateway refused the field: name');
+  });
+
   it('json_view::what_is_written_while_a_destination_is_on_its_way_stays', async () => {
     const form = await open();
     await see(form, 'JSON');

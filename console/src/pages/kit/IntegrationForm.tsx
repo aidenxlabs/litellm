@@ -405,7 +405,16 @@ export function IntegrationForm({ panel, lead }: { panel: IntegrationFormPanel; 
         <>
           <div>
             <label htmlFor={kindsId}>{t('fields.kind')}</label>
-            <select id={kindsId} value={draft.kind} onChange={(event) => change((held) => withKind(held, event.target.value, kinds))} required>
+            <select
+              id={kindsId}
+              value={draft.kind}
+              onChange={(event) => {
+                // What was refused of the last kind is gone with all that was set up for it.
+                if (properties.some(([property]) => refuses(fieldPath, property))) setFailure(undefined);
+                change((held) => withKind(held, event.target.value, kinds));
+              }}
+              required
+            >
               <option value="">{t('kit.chooseOne')}</option>
               {state.data.map((candidate) => (
                 <option key={candidate.id} value={candidate.id}>
