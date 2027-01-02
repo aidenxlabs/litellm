@@ -212,7 +212,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/admin/v1/agents/{id}/make-public": {
+    "/admin/v1/agents/{id}/visibility": {
         parameters: {
             query?: never;
             header?: never;
@@ -220,9 +220,9 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
-        /** agents: make public */
-        post: operations["post_admin_v1_agents_id_make_public"];
+        /** agents: set visibility */
+        put: operations["put_admin_v1_agents_id_visibility"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2571,6 +2571,40 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["claim"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/keys/{id}/limit-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** keys: put policy */
+        put: operations["put_admin_v1_keys_id_limit_policy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/keys/{id}/limit-template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** keys: put template */
+        put: operations["put_admin_v1_keys_id_limit_template"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4939,6 +4973,41 @@ export interface paths {
         patch: operations["patch_admin_v1_prompts_id"];
         trace?: never;
     };
+    "/admin/v1/prompts/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** prompts: grants */
+        get: operations["get_admin_v1_prompts_id_grants"];
+        put?: never;
+        /** prompts: grant */
+        post: operations["post_admin_v1_prompts_id_grants"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/prompts/{id}/grants/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** prompts: revoke */
+        delete: operations["delete_admin_v1_prompts_id_grants_grant_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/v1/prompts/{id}/versions": {
         parameters: {
             query?: never;
@@ -6164,6 +6233,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/v1/teams/{id}/limit-template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** teams: put template */
+        put: operations["put_admin_v1_teams_id_limit_template"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/v1/teams/{id}/logging-policy": {
         parameters: {
             query?: never;
@@ -6228,6 +6314,23 @@ export interface paths {
         put?: never;
         /** memberships: bulk add team */
         post: operations["post_admin_v1_teams_id_members_bulk"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/teams/{id}/members/{member_id}/limit-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** memberships: put policy */
+        put: operations["put_admin_v1_teams_id_members_member_id_limit_policy"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7175,6 +7278,10 @@ export interface components {
             items: components["schemas"]["AgentView"][];
             next_cursor: string | null;
         };
+        /** @description The body of a visibility change: `public` or `private`. */
+        AgentVisibilityBody: {
+            visibility: string;
+        };
         AlertChannelBody: {
             config?: Record<string, never>;
             credential_id?: string | null;
@@ -7186,7 +7293,11 @@ export interface components {
             config?: Record<string, never> | null;
             credential_id?: string | null;
         };
-        /** @description `delivered` is true when the test message reached the channel; `result` is the outcome code. */
+        /**
+         * @description `delivered` is true when the test message reached the channel; `result` is the outcome code.
+         *     The test of an SMTP channel is one mail to the caller's own address; the master key has none,
+         *     so its test connects and logs in.
+         */
         AlertChannelTestReply: {
             delivered: boolean;
             result: string;
@@ -7893,7 +8004,10 @@ export interface components {
             weight?: number | null;
         };
         DeploymentDraftBody: {
-            /** Format: password */
+            /**
+             * Format: password
+             * @description Tried once on the provider's model listing, which bills nothing; it is not kept.
+             */
             credential_secret?: string | null;
             endpoint: Record<string, never>;
             /** @description Absent: a global definition. */
@@ -8163,7 +8277,7 @@ export interface components {
             id: string;
             kind: string;
         };
-        /** @description The grants of an agent, a sandbox profile or a search tool. */
+        /** @description The grants of an agent, a prompt, a sandbox profile or a search tool. */
         GrantList: {
             items: components["schemas"]["GrantView"][];
         };
@@ -8172,7 +8286,10 @@ export interface components {
             grantee: components["schemas"]["GranteeView"];
             id: string;
         };
-        /** @description A grantee of an agent, a sandbox profile or a search tool: `kind` is `org`, `team` or `project`. */
+        /**
+         * @description A grantee of an agent, a prompt, a sandbox profile or a search tool: `kind` is `org`, `team` or
+         *     `project`.
+         */
         GranteeView: {
             id: string;
             kind: string;
@@ -8532,7 +8649,10 @@ export interface components {
             /** Format: int64 */
             watermark: number;
         };
-        /** @description The result of sending a test event; `phase` names where a failed delivery stopped. */
+        /**
+         * @description The result of sending a test event of a kind the integration takes; `phase` names where a
+         *     failed delivery stopped and is `nothing_sent` when no request went out to the destination.
+         */
         IntegrationTestReply: {
             body: string;
             delivered: boolean;
@@ -8736,11 +8856,14 @@ export interface components {
             /** @description The agents the key may reach; null is unrestricted. */
             allowed_agents?: string[] | null;
             allowed_models: string[];
+            /** @description The passthrough routes the key may call, and those it may not; null is no list. */
+            allowed_passthrough_routes?: string[] | null;
             allowed_tags: string[];
             /** @description The vector stores the key may address; null is unrestricted. */
             allowed_vector_stores?: string[] | null;
             default_tags: string[];
             deleted: boolean;
+            denied_passthrough_routes?: string[] | null;
             /**
              * @description The body parameters every inference request through the key must carry, on top of its
              *     team's.
@@ -8748,6 +8871,15 @@ export interface components {
             enforced_params: string[];
             expires_at?: string | null;
             id: string;
+            /** @description The key's own limits; the keys of one rotation share them. */
+            limit_policy?: Record<string, never> | null;
+            /** @description The limit template the key takes its limits from. */
+            limit_template_id?: string | null;
+            /**
+             * Format: int64
+             * @description The version a write of the limits names in `If-Match`.
+             */
+            limit_version: number;
             name?: string | null;
             origin: string;
             owner_service_account_id?: string | null;
@@ -8780,6 +8912,13 @@ export interface components {
         /** @description The body of a `PUT .../limit-policy`: `{"policy": {...}}`, or `{"policy": null}` to clear. */
         LimitPolicyBody: {
             policy: Record<string, never> | null;
+        };
+        /**
+         * @description The body of a `PUT .../limit-template`: the template that replaces the limits. Limits of its own,
+         *     or none, are set through `PUT .../limit-policy`.
+         */
+        LimitTemplateBody: {
+            limit_template_id: string;
         };
         LimitTemplateCreateBody: {
             name: string;
@@ -9462,9 +9601,13 @@ export interface components {
         MemberRoleBody: {
             role: string;
         };
-        /** @description A membership of an organization (and of a team or project, when it has one). */
+        /**
+         * @description A membership of an organization (and of a team or project, when it has one); `limit_policy` is
+         *     the member's own policy there, if any.
+         */
         MemberView: {
             id: string;
+            limit_policy?: Record<string, never> | null;
             org_id: string;
             project_id?: string | null;
             role: string;
@@ -9679,6 +9822,7 @@ export interface components {
             end_user_cap?: number | null;
             end_user_default_policy?: Record<string, never> | null;
             name?: string | null;
+            public_skills_index?: boolean | null;
             vector_store_deny_by_default?: boolean | null;
         };
         /** @description An organization's override, the settings that result from it and the override's version. */
@@ -9699,6 +9843,8 @@ export interface components {
             end_user_cap: number;
             id: string;
             name: string;
+            /** @description The organization's own public skills are in the public skills index. */
+            public_skills_index: boolean;
             /**
              * @description A caller whose key, team and user leave vector stores unrestricted reaches none (ruling
              *     157).
@@ -10118,8 +10264,14 @@ export interface components {
             /** @description The team whose observations are read; the caller must be able to read its prices. */
             team_id: string;
         };
-        /** @description The result of a connection check; no credential is sent. */
+        /** @description The result of a connection check. The address itself is asked without a credential. */
         ProbeSummaryView: {
+            /**
+             * @description What the provider says of the `credential_secret` of an unsaved definition: `accepted`,
+             *     `refused`, or `not_checked` without one and for a provider whose model listing does not
+             *     tell.
+             */
+            credential: string;
             /** Format: int64 */
             latency_ms?: number | null;
             reachable: boolean;
@@ -10511,6 +10663,14 @@ export interface components {
             /** @description The owning organization; absent for a gateway-wide profile. */
             org_id?: string | null;
             tags?: string[] | null;
+        };
+        /** @description A profile as its create answers it. */
+        RouterProfileCreated: components["schemas"]["RouterProfileView"] & {
+            /**
+             * @description The model group made with the profile, under the profile's name: a request names it as its
+             *     `model` to go through the profile. Null in the replay of a create that made none.
+             */
+            model_group_id?: string | null;
         };
         RouterProfileIssueView: {
             /** @description The rule that was broken. */
@@ -11537,6 +11697,8 @@ export interface components {
             /** @description One of the gateway's own teams (`platform-system`, `org-system`): it takes no members. */
             is_system: boolean;
             joinable: boolean;
+            /** @description The limit template the team takes its limits from; null when it has its own limits or none. */
+            limit_template_id?: string | null;
             /**
              * Format: int64
              * @description The longest lifetime a member's key of the team may have, in seconds; null is no team cap
@@ -12705,7 +12867,7 @@ export interface operations {
             };
         };
     };
-    post_admin_v1_agents_id_make_public: {
+    put_admin_v1_agents_id_visibility: {
         parameters: {
             query?: never;
             header: {
@@ -12717,7 +12879,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentVisibilityBody"];
+            };
+        };
         responses: {
             /** @description Success */
             200: {
@@ -18748,7 +18914,7 @@ export interface operations {
         parameters: {
             query?: {
                 q?: string;
-                /** @description active, expired, rotating, blocked, revoked or deleted; without it, every key that is not deleted */
+                /** @description active, expired, rotating, blocked, revoked, pending_claim or deleted; without it, every key that is not deleted */
                 state?: string;
                 /** @description me */
                 owner?: string;
@@ -19026,6 +19192,84 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_admin_v1_keys_id_limit_policy: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description the version last read, as the number or quoted */
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LimitPolicyBody"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionReply"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_admin_v1_keys_id_limit_template: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description the version last read, as the number or quoted */
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LimitTemplateBody"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionReply"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -25913,6 +26157,105 @@ export interface operations {
             };
         };
     };
+    get_admin_v1_prompts_id_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_admin_v1_prompts_id_grants: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GrantBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_admin_v1_prompts_id_grants_grant_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_admin_v1_prompts_id_versions: {
         parameters: {
             query?: never;
@@ -26337,6 +26680,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description `upstream_request` is the body the last attempt of a model call sent to its deployment, null where the policy does not keep it; passthrough, agent and realtime calls have none */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -26414,15 +26758,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RouterProfileView"];
+                    "application/json": components["schemas"]["RouterProfileCreated"];
                 };
             };
+            /** @description The profile and its model group of the same name */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RouterProfileView"];
+                    "application/json": components["schemas"]["RouterProfileCreated"];
                 };
             };
             403: {
@@ -26433,6 +26778,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description the owner already has a profile or a model group of this name */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -29140,7 +29486,10 @@ export interface operations {
     };
     get_admin_v1_tags: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description only the tags of this organization, within the caller's visible scope */
+                org_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -29587,6 +29936,45 @@ export interface operations {
             };
         };
     };
+    put_admin_v1_teams_id_limit_template: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description the version last read, as the number or quoted */
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LimitTemplateBody"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionReply"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_admin_v1_teams_id_logging_policy: {
         parameters: {
             query?: never;
@@ -29778,6 +30166,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MemberBulkReply"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_admin_v1_teams_id_members_member_id_limit_policy: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description the version last read, as the number or quoted */
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+                member_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LimitPolicyBody"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionReply"];
                 };
             };
             /** @description Error */

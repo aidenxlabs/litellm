@@ -338,6 +338,11 @@ pub struct AgentViewPage {
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub next_cursor: ::std::option::Option<::std::string::String>,
 }
+#[doc = "The body of a visibility change: `public` or `private`."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentVisibilityBody {
+    pub visibility: ::std::string::String,
+}
 #[doc = "`AlertChannelBody`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AlertChannelBody {
@@ -360,7 +365,7 @@ pub struct AlertChannelPatchBody {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub credential_id: ::std::option::Option<::std::string::String>,
 }
-#[doc = "`delivered` is true when the test message reached the channel; `result` is the outcome code."]
+#[doc = "`delivered` is true when the test message reached the channel; `result` is the outcome code.\nThe test of an SMTP channel is one mail to the caller's own address; the master key has none,\nso its test connects and logs in."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AlertChannelTestReply {
     pub delivered: bool,
@@ -1393,6 +1398,7 @@ pub struct DeploymentCreateBody {
 #[doc = "`DeploymentDraftBody`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct DeploymentDraftBody {
+    #[doc = "Tried once on the provider's model listing, which bills nothing; it is not kept."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub credential_secret: ::std::option::Option<crate::Secret>,
     pub endpoint: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -1774,7 +1780,7 @@ pub struct GrantBody {
     pub id: ::std::string::String,
     pub kind: ::std::string::String,
 }
-#[doc = "The grants of an agent, a sandbox profile or a search tool."]
+#[doc = "The grants of an agent, a prompt, a sandbox profile or a search tool."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct GrantList {
     pub items: ::std::vec::Vec<GrantView>,
@@ -1785,7 +1791,7 @@ pub struct GrantView {
     pub grantee: GranteeView,
     pub id: ::std::string::String,
 }
-#[doc = "A grantee of an agent, a sandbox profile or a search tool: `kind` is `org`, `team` or `project`."]
+#[doc = "A grantee of an agent, a prompt, a sandbox profile or a search tool: `kind` is `org`, `team` or\n`project`."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct GranteeView {
     pub id: ::std::string::String,
@@ -2267,7 +2273,7 @@ pub struct IntegrationStatusView {
     pub state: ::std::string::String,
     pub watermark: i64,
 }
-#[doc = "The result of sending a test event; `phase` names where a failed delivery stopped."]
+#[doc = "The result of sending a test event of a kind the integration takes; `phase` names where a\nfailed delivery stopped and is `nothing_sent` when no request went out to the destination."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct IntegrationTestReply {
     pub body: ::std::string::String,
@@ -2565,17 +2571,31 @@ pub struct KeyView {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub allowed_agents: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub allowed_models: ::std::vec::Vec<::std::string::String>,
+    #[doc = "The passthrough routes the key may call, and those it may not; null is no list."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub allowed_passthrough_routes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub allowed_tags: ::std::vec::Vec<::std::string::String>,
     #[doc = "The vector stores the key may address; null is unrestricted."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub allowed_vector_stores: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub default_tags: ::std::vec::Vec<::std::string::String>,
     pub deleted: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub denied_passthrough_routes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[doc = "The body parameters every inference request through the key must carry, on top of its\nteam's."]
     pub enforced_params: ::std::vec::Vec<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub expires_at: ::std::option::Option<::std::string::String>,
     pub id: ::std::string::String,
+    #[doc = "The key's own limits; the keys of one rotation share them."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub limit_policy:
+        ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    #[doc = "The limit template the key takes its limits from."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub limit_template_id: ::std::option::Option<::std::string::String>,
+    #[doc = "The version a write of the limits names in `If-Match`."]
+    pub limit_version: i64,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
     pub origin: ::std::string::String,
@@ -2619,6 +2639,11 @@ pub struct LimitPolicyBody {
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub policy:
         ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+}
+#[doc = "The body of a `PUT .../limit-template`: the template that replaces the limits. Limits of its own,\nor none, are set through `PUT .../limit-policy`."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct LimitTemplateBody {
+    pub limit_template_id: ::std::string::String,
 }
 #[doc = "`LimitTemplateCreateBody`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -3414,10 +3439,13 @@ pub struct MemberRemoveEffects {
 pub struct MemberRoleBody {
     pub role: ::std::string::String,
 }
-#[doc = "A membership of an organization (and of a team or project, when it has one)."]
+#[doc = "A membership of an organization (and of a team or project, when it has one); `limit_policy` is\nthe member's own policy there, if any."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct MemberView {
     pub id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub limit_policy:
+        ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     pub org_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub project_id: ::std::option::Option<::std::string::String>,
@@ -3716,6 +3744,8 @@ pub struct OrgPatchBody {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub public_skills_index: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub vector_store_deny_by_default: ::std::option::Option<bool>,
 }
 #[doc = "An organization's override, the settings that result from it and the override's version."]
@@ -3738,6 +3768,8 @@ pub struct OrgView {
     pub end_user_cap: i32,
     pub id: ::std::string::String,
     pub name: ::std::string::String,
+    #[doc = "The organization's own public skills are in the public skills index."]
+    pub public_skills_index: bool,
     #[doc = "A caller whose key, team and user leave vector stores unrestricted reaches none (ruling\n157)."]
     pub vector_store_deny_by_default: bool,
     pub version: i64,
@@ -4343,9 +4375,11 @@ pub struct PredictCacheBody {
     #[doc = "The team whose observations are read; the caller must be able to read its prices."]
     pub team_id: ::std::string::String,
 }
-#[doc = "The result of a connection check; no credential is sent."]
+#[doc = "The result of a connection check. The address itself is asked without a credential."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct ProbeSummaryView {
+    #[doc = "What the provider says of the `credential_secret` of an unsaved definition: `accepted`,\n`refused`, or `not_checked` without one and for a provider whose model listing does not\ntell."]
+    pub credential: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub latency_ms: ::std::option::Option<i64>,
     pub reachable: bool,
@@ -5008,6 +5042,24 @@ pub struct RouterProfileCreateBody {
     pub org_id: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tags: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+}
+#[doc = "A profile as its create answers it."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct RouterProfileCreated {
+    pub config: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub default_target: ::std::option::Option<::std::string::String>,
+    pub id: ::std::string::String,
+    #[doc = "`semantic`, `complexity`, `adaptive` or `quality`."]
+    pub kind: ::std::string::String,
+    #[doc = "The model group made with the profile, under the profile's name: a request names it as its\n`model` to go through the profile. Null in the replay of a create that made none."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub model_group_id: ::std::option::Option<::std::string::String>,
+    pub name: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub org_id: ::std::option::Option<::std::string::String>,
+    pub tags: ::std::vec::Vec<::std::string::String>,
+    pub version: i64,
 }
 #[doc = "`RouterProfileIssueView`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -6234,6 +6286,9 @@ pub struct TeamDetailView {
     #[doc = "One of the gateway's own teams (`platform-system`, `org-system`): it takes no members."]
     pub is_system: bool,
     pub joinable: bool,
+    #[doc = "The limit template the team takes its limits from; null when it has its own limits or none."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub limit_template_id: ::std::option::Option<::std::string::String>,
     #[doc = "The longest lifetime a member's key of the team may have, in seconds; null is no team cap\n(ruling 262)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub member_key_max_duration_seconds: ::std::option::Option<i64>,

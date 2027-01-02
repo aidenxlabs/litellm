@@ -1007,13 +1007,13 @@
         }
       }
     },
-    "/admin/v1/agents/{id}/make-public": {
-      "post": {
+    "/admin/v1/agents/{id}/visibility": {
+      "put": {
         "tags": [
           "agents"
         ],
-        "summary": "agents: make public",
-        "operationId": "post_admin_v1_agents_id_make_public",
+        "summary": "agents: set visibility",
+        "operationId": "put_admin_v1_agents_id_visibility",
         "parameters": [
           {
             "name": "id",
@@ -1033,6 +1033,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentVisibilityBody"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Success",
@@ -9157,7 +9167,7 @@
           {
             "name": "state",
             "in": "query",
-            "description": "active, expired, rotating, blocked, revoked or deleted; without it, every key that is not deleted",
+            "description": "active, expired, rotating, blocked, revoked, pending_claim or deleted; without it, every key that is not deleted",
             "required": false,
             "schema": {
               "type": "string"
@@ -9560,6 +9570,140 @@
             }
           },
           "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/keys/{id}/limit-policy": {
+      "put": {
+        "tags": [
+          "keys"
+        ],
+        "summary": "keys: put policy",
+        "operationId": "put_admin_v1_keys_id_limit_policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "the version last read, as the number or quoted",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LimitPolicyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionReply"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/keys/{id}/limit-template": {
+      "put": {
+        "tags": [
+          "keys"
+        ],
+        "summary": "keys: put template",
+        "operationId": "put_admin_v1_keys_id_limit_template",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "the version last read, as the number or quoted",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LimitTemplateBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionReply"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
             "content": {
               "application/json": {
                 "schema": {
@@ -18671,6 +18815,147 @@
         }
       }
     },
+    "/admin/v1/prompts/{id}/grants": {
+      "get": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "prompts: grants",
+        "operationId": "get_admin_v1_prompts_id_grants",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "prompts: grant",
+        "operationId": "post_admin_v1_prompts_id_grants",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 255 visible ASCII bytes; a retry with the same key and body replays the first answer",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/prompts/{id}/grants/{grant_id}": {
+      "delete": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "prompts: revoke",
+        "operationId": "delete_admin_v1_prompts_id_grants_grant_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "grant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/v1/prompts/{id}/versions": {
       "get": {
         "tags": [
@@ -19249,6 +19534,7 @@
         ],
         "responses": {
           "200": {
+            "description": "`upstream_request` is the body the last attempt of a model call sent to its deployment, null where the policy does not keep it; passthrough, agent and realtime calls have none",
             "content": {
               "application/json": {
                 "schema": {
@@ -19356,16 +19642,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RouterProfileView"
+                  "$ref": "#/components/schemas/RouterProfileCreated"
                 }
               }
             }
           },
           "201": {
+            "description": "The profile and its model group of the same name",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RouterProfileView"
+                  "$ref": "#/components/schemas/RouterProfileCreated"
                 }
               }
             }
@@ -19380,6 +19667,7 @@
             }
           },
           "409": {
+            "description": "the owner already has a profile or a model group of this name",
             "content": {
               "application/json": {
                 "schema": {
@@ -22961,6 +23249,17 @@
         ],
         "summary": "tags: list",
         "operationId": "get_admin_v1_tags",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "description": "only the tags of this organization, within the caller's visible scope",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Success",
@@ -23624,6 +23923,73 @@
         }
       }
     },
+    "/admin/v1/teams/{id}/limit-template": {
+      "put": {
+        "tags": [
+          "teams"
+        ],
+        "summary": "teams: put template",
+        "operationId": "put_admin_v1_teams_id_limit_template",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "the version last read, as the number or quoted",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LimitTemplateBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionReply"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/v1/teams/{id}/logging-policy": {
       "get": {
         "tags": [
@@ -23897,6 +24263,81 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MemberBulkReply"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/teams/{id}/members/{member_id}/limit-policy": {
+      "put": {
+        "tags": [
+          "memberships"
+        ],
+        "summary": "memberships: put policy",
+        "operationId": "put_admin_v1_teams_id_members_member_id_limit_policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "member_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "the version last read, as the number or quoted",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LimitPolicyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionReply"
                 }
               }
             }
@@ -27472,6 +27913,19 @@
           }
         }
       },
+      "AgentVisibilityBody": {
+        "type": "object",
+        "description": "The body of a visibility change: `public` or `private`.",
+        "required": [
+          "visibility"
+        ],
+        "properties": {
+          "visibility": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "AlertChannelBody": {
         "type": "object",
         "required": [
@@ -27525,7 +27979,7 @@
       },
       "AlertChannelTestReply": {
         "type": "object",
-        "description": "`delivered` is true when the test message reached the channel; `result` is the outcome code.",
+        "description": "`delivered` is true when the test message reached the channel; `result` is the outcome code.\nThe test of an SMTP channel is one mail to the caller's own address; the master key has none,\nso its test connects and logs in.",
         "required": [
           "delivered",
           "result"
@@ -30148,7 +30602,8 @@
               "string",
               "null"
             ],
-            "format": "password"
+            "format": "password",
+            "description": "Tried once on the provider's model listing, which bills nothing; it is not kept."
           },
           "endpoint": {
             "type": "object"
@@ -31272,7 +31727,7 @@
       },
       "GrantList": {
         "type": "object",
-        "description": "The grants of an agent, a sandbox profile or a search tool.",
+        "description": "The grants of an agent, a prompt, a sandbox profile or a search tool.",
         "required": [
           "items"
         ],
@@ -31303,7 +31758,7 @@
       },
       "GranteeView": {
         "type": "object",
-        "description": "A grantee of an agent, a sandbox profile or a search tool: `kind` is `org`, `team` or `project`.",
+        "description": "A grantee of an agent, a prompt, a sandbox profile or a search tool: `kind` is `org`, `team` or\n`project`.",
         "required": [
           "kind",
           "id"
@@ -32748,7 +33203,7 @@
       },
       "IntegrationTestReply": {
         "type": "object",
-        "description": "The result of sending a test event; `phase` names where a failed delivery stopped.",
+        "description": "The result of sending a test event of a kind the integration takes; `phase` names where a\nfailed delivery stopped and is `nothing_sent` when no request went out to the destination.",
         "required": [
           "delivered",
           "elapsed_ms",
@@ -33552,6 +34007,7 @@
           "allowed_tags",
           "default_tags",
           "enforced_params",
+          "limit_version",
           "origin",
           "version",
           "deleted"
@@ -33579,6 +34035,16 @@
               "type": "string"
             }
           },
+          "allowed_passthrough_routes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The passthrough routes the key may call, and those it may not; null is no list."
+          },
           "allowed_tags": {
             "type": "array",
             "items": {
@@ -33604,6 +34070,15 @@
           "deleted": {
             "type": "boolean"
           },
+          "denied_passthrough_routes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "enforced_params": {
             "type": "array",
             "items": {
@@ -33619,6 +34094,26 @@
           },
           "id": {
             "type": "string"
+          },
+          "limit_policy": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The key's own limits; the keys of one rotation share them."
+          },
+          "limit_template_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The limit template the key takes its limits from."
+          },
+          "limit_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The version a write of the limits names in `If-Match`.",
+            "minimum": 0
           },
           "name": {
             "type": [
@@ -33745,6 +34240,19 @@
               "object",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "LimitTemplateBody": {
+        "type": "object",
+        "description": "The body of a `PUT .../limit-template`: the template that replaces the limits. Limits of its own,\nor none, are set through `PUT .../limit-policy`.",
+        "required": [
+          "limit_template_id"
+        ],
+        "properties": {
+          "limit_template_id": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -36233,7 +36741,7 @@
       },
       "MemberView": {
         "type": "object",
-        "description": "A membership of an organization (and of a team or project, when it has one).",
+        "description": "A membership of an organization (and of a team or project, when it has one); `limit_policy` is\nthe member's own policy there, if any.",
         "required": [
           "id",
           "user_id",
@@ -36244,6 +36752,12 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "limit_policy": {
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "org_id": {
             "type": "string"
@@ -37117,6 +37631,12 @@
               "null"
             ]
           },
+          "public_skills_index": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "vector_store_deny_by_default": {
             "type": [
               "boolean",
@@ -37162,7 +37682,8 @@
           "end_user_cap",
           "blocked_end_users",
           "agent_access_default_deny",
-          "vector_store_deny_by_default"
+          "vector_store_deny_by_default",
+          "public_skills_index"
         ],
         "properties": {
           "agent_access_default_deny": {
@@ -37193,6 +37714,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "public_skills_index": {
+            "type": "boolean",
+            "description": "The organization's own public skills are in the public skills index."
           },
           "vector_store_deny_by_default": {
             "type": "boolean",
@@ -38963,11 +39488,16 @@
       },
       "ProbeSummaryView": {
         "type": "object",
-        "description": "The result of a connection check; no credential is sent.",
+        "description": "The result of a connection check. The address itself is asked without a credential.",
         "required": [
-          "reachable"
+          "reachable",
+          "credential"
         ],
         "properties": {
+          "credential": {
+            "type": "string",
+            "description": "What the provider says of the `credential_secret` of an unsaved definition: `accepted`,\n`refused`, or `not_checked` without one and for a provider whose model listing does not\ntell."
+          },
           "latency_ms": {
             "type": [
               "integer",
@@ -40514,6 +41044,26 @@
           }
         },
         "additionalProperties": false
+      },
+      "RouterProfileCreated": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RouterProfileView"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "model_group_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The model group made with the profile, under the profile's name: a request names it as its\n`model` to go through the profile. Null in the replay of a create that made none."
+              }
+            }
+          }
+        ],
+        "description": "A profile as its create answers it."
       },
       "RouterProfileIssueView": {
         "type": "object",
@@ -44347,6 +44897,13 @@
           },
           "joinable": {
             "type": "boolean"
+          },
+          "limit_template_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The limit template the team takes its limits from; null when it has its own limits or none."
           },
           "member_key_max_duration_seconds": {
             "type": [
