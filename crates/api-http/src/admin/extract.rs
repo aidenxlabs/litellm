@@ -257,11 +257,20 @@ impl<Au: Clone, T> Clone for Group<Au, T> {
     }
 }
 
-/// A JSON request body of at most 1 MiB; a page's form cannot send `application/json`, so
-/// requiring it keeps a forged cross-site form from reaching a handler.
+/// A JSON request body of at most 1 MiB ([`json_body_within`]).
 pub(crate) async fn json_body<T: DeserializeOwned>(
     headers: &HeaderMap,
     body: Body,
+) -> Result<T, AdminError> {
+    json_body_within(headers, body, BODY_LIMIT).await
+}
+
+/// A JSON request body of at most `limit` bytes; a page's form cannot send `application/json`, so
+/// requiring it keeps a forged cross-site form from reaching a handler.
+pub(crate) async fn json_body_within<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    body: Body,
+    limit: usize,
 ) -> Result<T, AdminError> {
     if !is_json(headers) {
         return Err(AdminError::new(
@@ -270,7 +279,7 @@ pub(crate) async fn json_body<T: DeserializeOwned>(
             "the body must be application/json",
         ));
     }
-    let bytes = to_bytes(body, BODY_LIMIT).await.map_err(|_| {
+    let bytes = to_bytes(body, limit).await.map_err(|_| {
         AdminError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "payload_too_large",

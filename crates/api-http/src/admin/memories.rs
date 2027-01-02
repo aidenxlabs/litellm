@@ -13,13 +13,18 @@ use litellm_app::platform::memory::{
     AdminMemory, AdminMemoryEdit, MemoryAdminError, MemoryAdminFlows,
 };
 use litellm_domain::ids::{MemoryId, OrgId, TeamId, UserId};
+use litellm_domain::platform::limits::{MAX_MEMORY_METADATA_BYTES, MAX_MEMORY_VALUE_BYTES};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::error::AdminError;
-use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body};
+use super::extract::{AdminAuthority, AdminCaller, Group, IfMatch, Page, json_body_within};
 use super::{no_content, ok, page_reply, path_id, query_param, shape};
 use crate::session::PublicEdge;
+
+/// The largest body of an edit: a value and metadata at their own limits, each of their characters
+/// escaped to two. What is over its own limit is then refused as that, `memory_too_large`.
+const EDIT_BODY_LIMIT: usize = 2 * (MAX_MEMORY_VALUE_BYTES + MAX_MEMORY_METADATA_BYTES);
 
 pub fn router<Au, S>(auth: Au, service: Arc<S>, edge: PublicEdge) -> Router
 where
@@ -171,7 +176,7 @@ async fn update<Au: AdminAuthority, S: MemoryAdminFlows>(
     let id: MemoryId = path_id(&id)?;
     let version = if_match.require()?;
     let (parts, body) = req.into_parts();
-    let body: MemoryAdminBody = json_body(&parts.headers, body).await?;
+    let body: MemoryAdminBody = json_body_within(&parts.headers, body, EDIT_BODY_LIMIT).await?;
     let memory = st
         .service
         .update(

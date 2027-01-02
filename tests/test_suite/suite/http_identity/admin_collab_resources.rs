@@ -22,6 +22,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream;
+use http::{Method, StatusCode};
 use litellm_api_http::admin::extract::AdminAuthority;
 use litellm_api_http::admin::{memories, skills, vector_stores};
 use litellm_api_http::session::PublicEdge;
@@ -42,6 +43,7 @@ use litellm_app::resources::{BindingSealer, Deleters, ManagedResourceService, Re
 use litellm_app::{SystemClock, UlidGen};
 use litellm_domain::authz::Role;
 use litellm_domain::ids::{MemoryId, OrgId, RequestId, SkillId, TeamId};
+use litellm_domain::platform::limits::MAX_MEMORY_VALUE_BYTES;
 use litellm_domain::router::Timeouts;
 use litellm_infra_postgres::audit::PgAuditSink;
 use litellm_infra_postgres::blobs::PgBlobStore;
@@ -65,7 +67,8 @@ use ulid::Ulid;
 
 use super::admin_collab::{RigTeamSealer, SharedTeamSealer, ring, team_sealer};
 use super::admin_identity::AdminRig;
-use super::{Base, PASSWORD};
+use super::admin_spend::member;
+use super::{Base, PASSWORD, body_json};
 
 /// The account that owns the seeded vector store (a store always has an owner and a key).
 const STORE_OWNER_EMAIL: &str = "closure-store-owner@example.test";
@@ -478,4 +481,47 @@ async fn vector_store(
     .map_err(|error| error.to_string())?;
     vars.insert(var.to_owned(), id);
     Ok(())
+}
+
+#[tokio::test]
+async fn a_memory_value_is_stored_up_to_its_limit_and_refused_under_its_own_code_above_it() {
+    let rig = AdminRig::new("memory_value_limit").await;
+    rig.bootstrap().await;
+    let (admin, _, _) = member(&rig, "memory-admin@example.test", Role::OrgAdmin, None).await;
+    let mut vars = BTreeMap::new();
+    memory(&rig, "limit", "id", &mut vars).await.unwrap();
+    let uri = format!("/admin/v1/memories/{}", vars["id"]);
+    let put = |version: u64, value: &str| {
+        admin
+            .write(Method::PUT, &uri)
+            .header("if-match", &version.to_string())
+            .json(&json!({ "value": value }))
+            .send(&rig.app)
+    };
+
+    // A line feed takes two characters in JSON, so the second body is twice as long as its value.
+    let plain = "x".repeat(MAX_MEMORY_VALUE_BYTES);
+    let escaped = "\n".repeat(MAX_MEMORY_VALUE_BYTES);
+    for (version, value) in [(1, &plain), (2, &escaped)] {
+        let stored = put(version, value).await;
+        assert_eq!(stored.status(), StatusCode::OK, "version {version}");
+        let shown = body_json(admin.get(&uri).send(&rig.app).await).await;
+        assert_eq!(shown["version"], version + 1);
+        assert!(shown["value"] == value.as_str(), "the value is read back");
+    }
+
+    for (length, code) in [
+        (MAX_MEMORY_VALUE_BYTES + 1, "memory_too_large"),
+        (3 * MAX_MEMORY_VALUE_BYTES, "payload_too_large"),
+    ] {
+        let refused = put(3, &"x".repeat(length)).await;
+        assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE, "{length}");
+        assert_eq!(body_json(refused).await["error"]["code"], code, "{length}");
+    }
+    let kept = body_json(admin.get(&uri).send(&rig.app).await).await;
+    assert_eq!(kept["version"], 3);
+    assert!(
+        kept["value"] == escaped.as_str(),
+        "a refusal changes nothing"
+    );
 }
