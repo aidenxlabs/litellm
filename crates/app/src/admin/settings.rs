@@ -11,6 +11,7 @@ use litellm_domain::admin::settings::{
 };
 use litellm_domain::authz::{Action, AdminResource, Decision, Target, authorize};
 use litellm_domain::ids::{EventId, OrgId, TeamId};
+use litellm_domain::limits::LimitPolicy;
 use litellm_domain::request_log::PatternLimits;
 use litellm_ports::clock::IdGen;
 use litellm_ports::settings::SettingsRepo;
@@ -110,6 +111,22 @@ fn typed<T: DeserializeOwned + Serialize>(
     })
 }
 
+/// The defaults of a team as they will be stored. A limit policy checks itself while it is parsed,
+/// so one that does not hold is named here, like any other bad value of a setting.
+fn team_defaults(value: &Value) -> Result<Value, AdminFailure> {
+    if let Some(policy) = value.get("limit_policy") {
+        serde_json::from_value::<Option<LimitPolicy>>(policy.clone()).map_err(|e| {
+            AdminFailure::Validation {
+                fields: vec![FieldError {
+                    path: "limit_policy".to_owned(),
+                    reason: e.to_string(),
+                }],
+            }
+        })?;
+    }
+    typed::<TenantDefaultsTeam>(value, TenantDefaultsTeam::validate)
+}
+
 /// The value as it will be stored: parsed into its namespace's type and validated. Namespaces
 /// without a typed shape yet take a JSON object and nothing else.
 pub fn validated(
@@ -135,9 +152,7 @@ pub fn validated(
         Namespace::WebsearchInterception => {
             typed::<WebsearchInterceptionSettings>(value, WebsearchInterceptionSettings::validate)
         }
-        Namespace::TenantDefaultsTeam => {
-            typed::<TenantDefaultsTeam>(value, TenantDefaultsTeam::validate)
-        }
+        Namespace::TenantDefaultsTeam => team_defaults(value),
         Namespace::TenantDefaultsUser => {
             typed::<TenantDefaultsUser>(value, TenantDefaultsUser::validate)
         }

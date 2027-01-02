@@ -110,6 +110,46 @@ async fn each_namespace_rejects_unknown_fields_and_bad_bounds() {
 }
 
 #[tokio::test]
+async fn a_limit_of_the_team_defaults_that_does_not_hold_is_refused_at_its_place() {
+    let rig = AdminRig::new("settings_team_default_limits").await;
+    rig.bootstrap().await;
+    let admin = rig.admin_browser().await;
+    let path = "/admin/v1/tenant-defaults/team";
+    for (limit_policy, reason) in [
+        (
+            json!({"budget": {"hard_limit": "1", "soft_limit": "2", "period": "month"}}),
+            "soft_limit must not exceed hard_limit",
+        ),
+        (
+            json!({"budget": {"hard_limit": "-1", "soft_limit": null, "period": "month"}}),
+            "hard_limit",
+        ),
+        (json!({"budgets": {}}), "budgets"),
+    ] {
+        let resp = admin
+            .write(Method::PUT, path)
+            .json(&json!({"limit_policy": limit_policy, "allowed_models": []}))
+            .send(&rig.app)
+            .await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{reason}");
+        let body = body_json(resp).await;
+        assert_eq!(body["error"]["code"], "validation_failed");
+        let field = &body["error"]["details"]["fields"][0];
+        assert_eq!(field["path"], "limit_policy");
+        assert!(field["reason"].as_str().unwrap().contains(reason), "{body}");
+    }
+    // A document that is none of the defaults has no place to name.
+    let unknown = admin
+        .write(Method::PUT, path)
+        .json(&json!({"limits": null}))
+        .send(&rig.app)
+        .await;
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+    let stored = admin.get(path).send(&rig.app).await;
+    assert_eq!(stored.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn request_affecting_writes_bump_the_global_revision() {
     let rig = AdminRig::new("settings_revision").await;
     rig.bootstrap().await;
