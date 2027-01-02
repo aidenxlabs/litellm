@@ -1,6 +1,7 @@
 //! The cost upper bound of the media calls (§8.18.3 A table): the facts the request fixes
-//! (`bound_inputs`) priced in the units the model's catalog entry bills. A model the entry
-//! prices in tokens has no per-unit rate, so its bound is refused (fail closed).
+//! (`bound_inputs`) priced in the units the model's catalog entry bills. An image model the entry
+//! prices by the token is bound by `image_token_bound`; one that table does not hold has no
+//! per-unit rate either, so its bound is refused (fail closed).
 
 use litellm_domain::cost::apply::PricingContext;
 use litellm_domain::cost::bound::{
@@ -9,6 +10,7 @@ use litellm_domain::cost::bound::{
 };
 use litellm_domain::cost::version::PriceVersion;
 use litellm_domain::usage::{ServiceUnit, Usage};
+use litellm_infra_providers_core::bound::image_token_bound;
 use litellm_infra_providers_core::decisions::IMAGE_TOKENS_BOUND;
 use litellm_ports::media::{MediaBody, bound_inputs};
 use litellm_ports::provider::{
@@ -40,6 +42,10 @@ impl CostBoundProvider for OpenAiFamilies {
         let prices = &entry.lowered.prices;
         let adjustments = &entry.lowered.adjustments;
         let ctx = self.pricing(price);
+        let rates = (prices, adjustments);
+        if let Some(bound) = image_token_bound(&model, body, req.input_tokens, rates, &ctx) {
+            return bound;
+        }
         // Ruling 118: each unit's price before the request's facts bound its quantity.
         let priced = |billed: BilledUnits| require_prices(prices, adjustments, &billed, &ctx);
         let billed = BilledUnits::of(&Usage::estimated());

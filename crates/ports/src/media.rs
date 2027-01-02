@@ -203,7 +203,8 @@ pub fn image_unit(size: Option<&str>, quality: Option<&str>) -> ServiceUnit {
     }
 }
 
-fn named(value: Option<&str>) -> Option<&str> {
+/// The size or quality an image request names; `None` when it is `auto` or left out.
+pub fn named(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.is_empty() && *value != AUTO)
 }
 

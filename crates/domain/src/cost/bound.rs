@@ -754,6 +754,12 @@ impl BilledUnits {
         self
     }
 
+    /// Image output tokens, for a call that bills the images it paints as tokens.
+    pub fn image_out_tokens(mut self) -> BilledUnits {
+        self.probe.image_out = 1;
+        self
+    }
+
     /// Audio input tokens, for a call that bills the audio it reads as tokens.
     pub fn audio_in_tokens(mut self) -> BilledUnits {
         self.probe.audio_in = 1;

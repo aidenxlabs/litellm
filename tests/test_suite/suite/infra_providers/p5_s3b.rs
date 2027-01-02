@@ -471,6 +471,24 @@ async fn a_deployment_advertises_exactly_the_protocols_of_its_model_family() {
 }
 
 #[tokio::test]
+async fn gpt_image_is_bounded_by_the_tokens_of_the_image_it_paints() {
+    let rig = Rig::new().await;
+    let target = rig.target("gpt-image-2", DeploymentParams::default());
+    let wanted = images::GenerateRequest {
+        size: Some("1024x1024".to_owned()),
+        quality: Some("low".to_owned()),
+        ..generate_request()
+    };
+    let request = frozen(FrozenBody::Media(MediaBody::ImageGeneration(wanted)));
+    let bound = rig
+        .adapter
+        .bound(&target.view(), &request, &price())
+        .unwrap();
+    // 10 text tokens at 5 dollars and 196 image tokens at 30 dollars per million.
+    assert_eq!(bound.amount.amount(), Decimal::new(593, 5));
+}
+
+#[tokio::test]
 async fn rerank_is_bounded_by_the_services_spec_not_by_the_chat_shape() {
     let rig = Rig::new().await;
     let rerank_target = rig.target("cohere-rerank-v3.5", DeploymentParams::default());

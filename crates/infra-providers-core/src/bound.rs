@@ -10,12 +10,12 @@ use litellm_domain::cost::bound::{
     token_bound_usage, unit_upper_bound,
 };
 use litellm_domain::cost::catalog::{Capabilities as CatalogCapabilities, CatalogEntry};
-use litellm_domain::cost::meter::{InputUnit, Meter, TokenKind};
-use litellm_domain::cost::price::Prices;
+use litellm_domain::cost::meter::{InputUnit, Meter, OutputUnit, TokenKind};
+use litellm_domain::cost::price::{Adjustments, Prices};
 use litellm_domain::cost::version::PriceVersion;
 use litellm_domain::usage::{ServiceTier, ServiceUnit, Usage};
 use litellm_ports::clock::Clock;
-use litellm_ports::media::{MediaBody, bound_inputs};
+use litellm_ports::media::{MediaBody, StagedFile, bound_inputs, named, pixels_of};
 use litellm_ports::provider::{
     Capabilities, CostBoundProvider, DeploymentView, FrozenBody, FrozenRequest, PriceLookup,
     Provider, ProviderId,
@@ -271,6 +271,13 @@ impl SpecCostBound {
             explicit_cache: false,
             price_version: *price,
         };
+        if declared.native.is_none() && matches!(declared.units, ServiceUnits::Count) {
+            let rates = (prices, &entry.lowered.adjustments);
+            let model = model_of(d);
+            if let Some(bound) = image_token_bound(&model, body, req.input_tokens, rates, &ctx) {
+                return bound;
+            }
+        }
         let billed = service_billed(service, declared.units, body, prices, output_seconds)?;
         require_prices(prices, &entry.lowered.adjustments, &billed, &ctx)?;
         let request_bounded = declared.native.as_deref().is_none_or(|id| {
@@ -544,6 +551,252 @@ fn media_units(
         units.push((ServiceUnit::ImageInCount, BoundUnit::ImageInCount));
     }
     Ok(units)
+}
+
+/// The image output tokens of one image of a GPT Image model (§8.18.3 A table).
+enum ImageOutput {
+    /// A model that paints the listed sizes only: size, quality, tokens.
+    Listed(&'static [(&'static str, &'static str, u64)]),
+    /// A model that paints any [`paintable`] size: the bands of each quality, see [`banded`].
+    Banded(&'static [(&'static str, u64)]),
+}
+
+/// OpenAI, "Image generation", "Models prior to gpt-image-2"
+/// (https://developers.openai.com/api/docs/guides/image-generation, looked up 2027-01-02).
+const EARLIER_SIZES: ImageOutput = ImageOutput::Listed(&[
+    ("1024x1024", "low", 272),
+    ("1024x1024", "medium", 1056),
+    ("1024x1024", "high", 4160),
+    ("1024x1536", "low", 408),
+    ("1024x1536", "medium", 1584),
+    ("1024x1536", "high", 6240),
+    ("1536x1024", "low", 400),
+    ("1536x1024", "medium", 1568),
+    ("1536x1024", "high", 6208),
+]);
+const BANDS_2: ImageOutput = ImageOutput::Banded(&[("low", 16), ("medium", 48), ("high", 96)]);
+const BANDS_2_5: ImageOutput = ImageOutput::Banded(&[
+    ("low", 16),
+    ("medium", 24),
+    ("high", 48),
+    ("xhigh", 64),
+    ("max", 96),
+]);
+
+/// The models whose image tokens OpenAI states; Azure sells the same models. `gpt-image-1.5` and
+/// `chatgpt-image-latest` are not among them: they bill the text they write beside the image as
+/// well, and no document bounds it.
+const GPT_IMAGE_MODELS: [(&str, &ImageOutput); 8] = [
+    ("gpt-image-1", &EARLIER_SIZES),
+    ("gpt-image-1-mini", &EARLIER_SIZES),
+    ("gpt-image-2", &BANDS_2),
+    ("gpt-image-2-2026-04-21", &BANDS_2),
+    ("gpt-image-2.5-flare", &BANDS_2_5),
+    ("gpt-image-2.5-flare-2026-09-08", &BANDS_2_5),
+    ("gpt-image-2.5-sunburst", &BANDS_2_5),
+    ("gpt-image-2.5-sunburst-2026-09-08", &BANDS_2_5),
+];
+
+/// "Each partial image will incur an additional 100 image output tokens" (same guide and day).
+const PARTIAL_IMAGE_TOKENS: u64 = 100;
+
+/// The sizes gpt-image-2 and later paint (same guide and day): both edges multiples of 16 and at
+/// most 3840, the longer at most three times the shorter, 655,360 to 8,294,400 pixels.
+const EDGE_STEP: u32 = 16;
+const MAX_EDGE: u32 = 3840;
+const MAX_EDGE_RATIO: u32 = 3;
+const PAINTED_PIXELS: std::ops::RangeInclusive<u64> = 655_360..=8_294_400;
+/// The paintable size that costs most: the most pixels there may be, in a square.
+const LARGEST_PAINTED: (u32, u32) = (2880, 2880);
+
+/// The input tokens of an image. OpenAI states them for gpt-image-1 alone ("Images and vision",
+/// "GPT Image 1", https://developers.openai.com/api/docs/guides/images-vision, looked up
+/// 2027-01-02): 65, and 129 for each 512-pixel tile once the shorter side is scaled to 512; at
+/// high input fidelity 4,160 more for a square image and 6,240 for another. The later models
+/// always read at high fidelity, and what they bill is not stated. Every image is therefore bound
+/// at the largest of these numbers.
+const INPUT_IMAGE_TOKENS: u64 = 65;
+const INPUT_TILE_TOKENS: u64 = 129;
+const HIGH_FIDELITY_TOKENS: u64 = 6240;
+
+/// A GIF has several frames, and no document states the tokens of one.
+const ANIMATED: &str = "gif";
+
+const UNLISTED_IMAGE: Unboundable = fail("image_out", "size_or_quality_not_listed");
+
+fn paintable(size: &str) -> Option<(u32, u32)> {
+    pixels_of(size).filter(|(width, height)| {
+        let (long, short) = (*width.max(height), *width.min(height));
+        width.is_multiple_of(EDGE_STEP)
+            && height.is_multiple_of(EDGE_STEP)
+            && long <= MAX_EDGE
+            && long <= short.saturating_mul(MAX_EDGE_RATIO)
+            && PAINTED_PIXELS.contains(&u64::from(*width).saturating_mul(u64::from(*height)))
+    })
+}
+
+/// The tokens of an image of `bands` bands on its longer side.
+///
+/// OpenAI publishes the tokens of 1024x1024, 1536x1024 and 1024x1536 only ("Calculating costs",
+/// same guide and day) and no rule for another size. This rule was inferred by a developer
+/// (https://community.openai.com/t/1382699, looked up 2027-01-02); it gives every number OpenAI
+/// publishes for gpt-image-2 and gpt-image-2.5. Here the bands of the shorter side are rounded up
+/// where that text rounds to the nearest, so the result is never below it.
+fn banded(bands: u64, (width, height): (u32, u32)) -> u64 {
+    const OFFSET_PIXELS: u64 = 2_000_000;
+    const PIXELS_PER_TOKEN: u64 = 4_000_000;
+    let (width, height) = (u64::from(width), u64::from(height));
+    let short_bands = bands
+        .saturating_mul(width.min(height))
+        .div_ceil(width.max(height).max(1));
+    bands
+        .saturating_mul(short_bands)
+        .saturating_mul(width.saturating_mul(height).saturating_add(OFFSET_PIXELS))
+        .div_ceil(PIXELS_PER_TOKEN)
+}
+
+impl ImageOutput {
+    /// The most tokens an image of this size and quality costs; one left open counts as the
+    /// largest the model has (the client cannot lower the reservation by saying less).
+    fn tokens(&self, size: Option<&str>, quality: Option<&str>) -> Result<u64, Unboundable> {
+        let is = |asked: Option<&str>, listed: &str| asked.is_none_or(|asked| asked == listed);
+        match self {
+            ImageOutput::Listed(cells) => cells
+                .iter()
+                .filter(|(of_size, of_quality, _)| is(size, of_size) && is(quality, of_quality))
+                .map(|(_, _, tokens)| *tokens)
+                .max()
+                .ok_or(UNLISTED_IMAGE),
+            ImageOutput::Banded(bands) => {
+                let bands = bands
+                    .iter()
+                    .filter(|(of_quality, _)| is(quality, of_quality))
+                    .map(|(_, bands)| *bands)
+                    .max()
+                    .ok_or(UNLISTED_IMAGE)?;
+                let size = match size {
+                    Some(size) => paintable(size).ok_or(UNLISTED_IMAGE)?,
+                    None => LARGEST_PAINTED,
+                };
+                Ok(banded(bands, size))
+            }
+        }
+    }
+}
+
+/// What the tokens of an image generation or edit depend on.
+struct ImageCall<'a> {
+    n: Option<u32>,
+    size: Option<&'a str>,
+    quality: Option<&'a str>,
+    partial_images: Option<u32>,
+    output_format: Option<&'a str>,
+    files: &'a [StagedFile],
+}
+
+impl<'a> ImageCall<'a> {
+    fn of(body: &'a MediaBody) -> Option<ImageCall<'a>> {
+        match body {
+            MediaBody::ImageGeneration(request) => Some(ImageCall {
+                n: request.n,
+                size: request.size.as_deref(),
+                quality: request.quality.as_deref(),
+                partial_images: request.partial_images,
+                output_format: request.output_format.as_deref(),
+                files: &[],
+            }),
+            MediaBody::ImageEdit(staged) => Some(ImageCall {
+                n: staged.fields.n,
+                size: staged.fields.size.as_deref(),
+                quality: staged.fields.quality.as_deref(),
+                partial_images: staged.fields.partial_images,
+                output_format: staged.fields.output_format.as_deref(),
+                files: &staged.files,
+            }),
+            MediaBody::ImageVariation(_)
+            | MediaBody::Transcription(_)
+            | MediaBody::Translation(_)
+            | MediaBody::Speech(_)
+            | MediaBody::Moderations(_)
+            | MediaBody::Rerank(_)
+            | MediaBody::Ocr(_)
+            | MediaBody::Decisions(_)
+            | MediaBody::Extraction(_) => None,
+        }
+    }
+
+    /// The tokens of the files the call sends, a mask counted as an image.
+    fn input_image_tokens(&self) -> Result<u64, Unboundable> {
+        self.files.iter().try_fold(0u64, |total, file| {
+            let (width, height) = file
+                .dimensions
+                .ok_or(fail("image_in", "unreadable_image_size"))?;
+            let tiles = u64::from(width.max(height)).div_ceil(u64::from(width.min(height)).max(1));
+            Ok(total
+                .saturating_add(INPUT_IMAGE_TOKENS)
+                .saturating_add(INPUT_TILE_TOKENS.saturating_mul(tiles))
+                .saturating_add(HIGH_FIDELITY_TOKENS))
+        })
+    }
+
+    fn usage(&self, output: &ImageOutput, input: Option<u64>) -> Result<Usage, Unboundable> {
+        if self.output_format == Some(ANIMATED) {
+            return Err(fail("image_out", "frames_not_listed"));
+        }
+        let partials = u64::from(self.partial_images.unwrap_or(0));
+        let image = output
+            .tokens(named(self.size), named(self.quality))?
+            .saturating_add(partials.saturating_mul(PARTIAL_IMAGE_TOKENS));
+        Ok(Usage {
+            requests: 1,
+            input_uncached: input.ok_or(fail("input_tokens", "missing_input"))?,
+            image_in: self.input_image_tokens()?,
+            image_out: image.saturating_mul(u64::from(self.n.unwrap_or(1).max(1))),
+            ..Usage::estimated()
+        })
+    }
+}
+
+/// Whether the entry bills what a call paints by the token and has no rate per image.
+fn bills_image_tokens(prices: &Prices) -> bool {
+    let has = |wanted: fn(&OutputUnit) -> bool| {
+        prices
+            .online_base_rates()
+            .any(|(meter, _)| matches!(meter, Meter::Output(unit) if wanted(unit)))
+    };
+    has(|unit| *unit == OutputUnit::Token(TokenKind::Image))
+        && !has(|unit| matches!(unit, OutputUnit::Image(_)))
+}
+
+/// The cost bound of an image generation or edit on a GPT Image model the catalog prices by the
+/// token: the prompt at `input_tokens`, the images it sends, and what it may paint, partial images
+/// included. `None` when the call is not one of these, and its bound is that of the units its
+/// entry bills.
+pub fn image_token_bound(
+    model: &str,
+    body: &MediaBody,
+    input_tokens: Option<u64>,
+    (prices, adjustments): (&Prices, &Adjustments),
+    ctx: &PricingContext,
+) -> Option<Result<UpperBound, Unboundable>> {
+    let call = ImageCall::of(body)?;
+    let (_, output) = GPT_IMAGE_MODELS.iter().find(|(name, _)| *name == model)?;
+    if !bills_image_tokens(prices) {
+        return None;
+    }
+    let billed = BilledUnits::of(&Usage::estimated())
+        .input_tokens()
+        .image_out_tokens();
+    let billed = if call.files.is_empty() {
+        billed
+    } else {
+        billed.image_in_tokens()
+    };
+    Some(
+        require_prices(prices, adjustments, &billed, ctx)
+            .and_then(|()| call.usage(output, input_tokens))
+            .and_then(|usage| price_upper_bound(prices, adjustments, &usage, ctx)),
+    )
 }
 
 /// The request's facts, an image request counting at least one image.

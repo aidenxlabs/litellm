@@ -50,6 +50,21 @@ impl Rig {
             creds: bearer(),
         }
     }
+
+    async fn azure(model: &str) -> Rig {
+        let rig = Rig::new(model).await;
+        Rig {
+            target: Target::new("azure", &rig.server.base_url(), model),
+            adapter: openai_adapter(
+                Flavor::Azure,
+                ScriptedDialer::with(Err(UpstreamFault {
+                    kind: FaultKind::Connect,
+                    sent: false,
+                })),
+            ),
+            ..rig
+        }
+    }
 }
 
 fn part(field: &str, name: &str, data: &'static [u8]) -> UploadPart {
@@ -728,6 +743,203 @@ async fn an_image_bound_is_never_a_silent_zero() {
     .unwrap();
     if let Ok(amount) = bound_amount(&rig, &view, MediaBody::ImageGeneration(request)) {
         assert!(amount > Decimal::ZERO);
+    }
+}
+
+/// The output tokens OpenAI states for one image, by quality and then by [`STATED_SIZES`]
+/// (https://developers.openai.com/api/docs/guides/image-generation, looked up 2027-01-02).
+type Stated = (&'static str, [u64; 3]);
+const STATED_SIZES: [&str; 3] = ["1024x1024", "1024x1536", "1536x1024"];
+const STATED_EARLIER: [Stated; 3] = [
+    ("low", [272, 408, 400]),
+    ("medium", [1056, 1584, 1568]),
+    ("high", [4160, 6240, 6208]),
+];
+const STATED_2: [Stated; 3] = [
+    ("low", [196, 158, 158]),
+    ("medium", [1756, 1372, 1372]),
+    ("high", [7024, 5488, 5488]),
+];
+const STATED_2_5: [Stated; 5] = [
+    ("low", [196, 158, 158]),
+    ("medium", [439, 343, 343]),
+    ("high", [1756, 1372, 1372]),
+    ("xhigh", [3122, 2459, 2459]),
+    ("max", [7024, 5488, 5488]),
+];
+
+/// The bound of an image call whose prompt counts 10 tokens: an edit of `files`, or a generation
+/// when there are none. The error is the reason the bound is refused for.
+fn image_bound(rig: &Rig, files: &[StagedFile], wanted: &Value) -> Result<Decimal, &'static str> {
+    let mut fields = json!({"model": "client", "prompt": "a cat"});
+    fields
+        .as_object_mut()
+        .unwrap()
+        .extend(wanted.as_object().unwrap().clone());
+    let body = if files.is_empty() {
+        MediaBody::ImageGeneration(serde_json::from_value(fields).unwrap())
+    } else {
+        MediaBody::ImageEdit(Staged {
+            fields: serde_json::from_value(fields).unwrap(),
+            files: files.to_vec(),
+        })
+    };
+    let request = FrozenRequest {
+        input_tokens: Some(10),
+        ..frozen(body)
+    };
+    rig.adapter
+        .bound(&rig.target.view(), &request, &price())
+        .map(|bound| bound.amount.amount())
+        .map_err(|refused| refused.reason)
+}
+
+/// `tokens` at `rate` dollars per million.
+fn per_million(tokens: u64, rate: i64) -> Decimal {
+    Decimal::from(tokens) * Decimal::from(rate) / Decimal::from(1_000_000)
+}
+
+fn picture(dimensions: Option<(u32, u32)>) -> StagedFile {
+    StagedFile {
+        field: "image".to_owned(),
+        dimensions,
+        ..audio_file(1, None)
+    }
+}
+
+#[tokio::test]
+async fn an_image_is_bound_at_the_tokens_openai_states_for_its_size_and_quality() {
+    let tables: [(&str, i64, i64, &[Stated]); 6] = [
+        ("gpt-image-1", 5, 40, &STATED_EARLIER),
+        ("gpt-image-1-mini", 2, 8, &STATED_EARLIER),
+        ("gpt-image-2", 5, 30, &STATED_2),
+        ("gpt-image-2-2026-04-21", 5, 30, &STATED_2),
+        ("gpt-image-2.5-flare", 5, 30, &STATED_2_5),
+        ("gpt-image-2.5-sunburst", 5, 30, &STATED_2_5),
+    ];
+    for (model, text, image, stated) in tables {
+        for rig in [Rig::new(model).await, Rig::azure(model).await] {
+            for (quality, by_size) in stated {
+                for (size, tokens) in STATED_SIZES.into_iter().zip(*by_size) {
+                    let wanted = json!({"size": size, "quality": quality});
+                    assert_eq!(
+                        image_bound(&rig, &[], &wanted),
+                        Ok(per_million(10, text) + per_million(tokens, image)),
+                        "{} {model} {quality} {size}",
+                        rig.target.row.provider
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_an_image_request_leaves_open_is_bound_at_the_most_it_may_cost() {
+    for (model, rate, wanted, tokens) in [
+        ("gpt-image-1", 40, json!({}), 6240),
+        (
+            "gpt-image-1",
+            40,
+            json!({"size": "auto", "quality": "auto"}),
+            6240,
+        ),
+        ("gpt-image-1", 40, json!({"size": "1024x1024"}), 4160),
+        ("gpt-image-1", 40, json!({"quality": "low"}), 408),
+        // 2880x2880 has the most pixels gpt-image-2 paints, and no other shape costs as much.
+        ("gpt-image-2", 30, json!({}), 23_719),
+        ("gpt-image-2", 30, json!({"size": "1024x1024"}), 7024),
+        ("gpt-image-2", 30, json!({"quality": "low"}), 659),
+        // Each image comes with its own partial images, 100 tokens apiece.
+        (
+            "gpt-image-2",
+            30,
+            json!({"size": "1024x1024", "quality": "low", "n": 2, "partial_images": 3}),
+            2 * (196 + 3 * 100),
+        ),
+    ] {
+        let rig = Rig::new(model).await;
+        assert_eq!(
+            image_bound(&rig, &[], &wanted),
+            Ok(per_million(10, 5) + per_million(tokens, rate)),
+            "{model} {wanted}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_image_edit_is_bound_by_the_images_it_reads_too() {
+    let rig = Rig::new("gpt-image-1").await;
+    let wanted = json!({"size": "1024x1024", "quality": "low"});
+    let painted = per_million(10, 5) + per_million(272, 40);
+    // One 512-pixel tile for the square, two for the other, both at high input fidelity.
+    let (square, wide) = (65 + 129 + 6240, 65 + 2 * 129 + 6240);
+    let files = [
+        picture(Some((1024, 1024))),
+        picture(Some((1536, 1024))),
+    ];
+    assert_eq!(
+        image_bound(&rig, &files[..1], &wanted),
+        Ok(painted + per_million(square, 10))
+    );
+    assert_eq!(
+        image_bound(&rig, &files, &wanted),
+        Ok(painted + per_million(square + wide, 10))
+    );
+    assert_eq!(
+        image_bound(&rig, &[picture(None)], &wanted),
+        Err("unreadable_image_size")
+    );
+}
+
+#[tokio::test]
+async fn an_image_no_document_states_the_tokens_of_is_refused() {
+    for (model, wanted, reason) in [
+        // It bills the text it writes as well.
+        ("gpt-image-1.5", json!({}), "price_missing"),
+        (
+            "gpt-image-1",
+            json!({"size": "512x512"}),
+            "size_or_quality_not_listed",
+        ),
+        (
+            "gpt-image-2",
+            json!({"quality": "max"}),
+            "size_or_quality_not_listed",
+        ),
+        // An edge that is no multiple of 16, one above 3840, a shape above 3:1, too few pixels.
+        (
+            "gpt-image-2",
+            json!({"size": "1000x1000"}),
+            "size_or_quality_not_listed",
+        ),
+        (
+            "gpt-image-2",
+            json!({"size": "3856x2048"}),
+            "size_or_quality_not_listed",
+        ),
+        (
+            "gpt-image-2",
+            json!({"size": "3200x1024"}),
+            "size_or_quality_not_listed",
+        ),
+        (
+            "gpt-image-2",
+            json!({"size": "512x512"}),
+            "size_or_quality_not_listed",
+        ),
+        (
+            "gpt-image-2.5-flare",
+            json!({"output_format": "gif"}),
+            "frames_not_listed",
+        ),
+    ] {
+        let rig = Rig::new(model).await;
+        assert_eq!(
+            image_bound(&rig, &[], &wanted),
+            Err(reason),
+            "{model} {wanted}"
+        );
     }
 }
 

@@ -1320,6 +1320,7 @@ fn every_billed_unit_is_refused_as_price_missing_against_an_entry_with_no_price(
         ("input", billed().input_tokens()),
         ("output", billed().output_tokens()),
         ("image_in", billed().image_in_tokens()),
+        ("image_out", billed().image_out_tokens()),
         ("audio_in", billed().audio_in_tokens()),
     ] {
         let refused = require(&none, &tokens).unwrap_err();
