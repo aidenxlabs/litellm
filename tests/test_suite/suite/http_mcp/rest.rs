@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use http::StatusCode;
+use litellm_app::mcp::features::CALL_TOOL;
 use serde_json::json;
 use tower::ServiceExt;
 
@@ -48,6 +49,51 @@ async fn tools_list_and_call_use_the_same_use_cases() {
     assert_eq!(called.messages[0]["content"][0]["text"], "rest");
     assert_eq!(rig.flows.seen.calls.load(Ordering::SeqCst), 1);
     assert_eq!(rig.flows.seen.sources.lock().unwrap().as_slice(), ["Rest"]);
+}
+
+/// The id a call goes on with is the one the pipeline logs and bills it under
+/// (`app::mcp::call`), also when a virtual tool makes the call (`app::mcp::session_edges`).
+#[tokio::test]
+async fn a_rest_reply_names_the_request_id_its_call_runs_under() {
+    let rig = rig();
+    let mut named = Vec::new();
+    for (tool, status) in [
+        ("echo", StatusCode::OK),
+        ("fail-setup", StatusCode::PRECONDITION_FAILED),
+        (CALL_TOOL, StatusCode::NOT_FOUND),
+    ] {
+        let reply = send(
+            &rig,
+            request(
+                "POST",
+                "/mcp-rest/tools/call",
+                Some("good-a"),
+                &[],
+                Some(&json!({"name": tool})),
+            ),
+        )
+        .await;
+        assert_eq!(reply.status, status, "{tool}");
+        named.push(reply.headers["x-request-id"].to_str().unwrap().to_owned());
+    }
+    let ran_under: Vec<String> = rig
+        .flows
+        .seen
+        .request_ids
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|id| id.unwrap().to_string())
+        .collect();
+    assert_eq!(named, ran_under);
+    assert!(named[0] != named[1] && named[1] != named[2] && named[0] != named[2]);
+
+    let listed = send(
+        &rig,
+        request("GET", "/mcp-rest/tools/list", Some("good-a"), &[], None),
+    )
+    .await;
+    assert!(listed.headers.contains_key("x-request-id"));
 }
 
 #[tokio::test]

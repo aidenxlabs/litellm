@@ -113,6 +113,10 @@ pub struct ToolCallRequest {
     /// the upstream's own state.
     pub resume: Option<ToolResume>,
     pub end_user: RequestIdentities,
+    /// The id of the HTTP request that carries this one call, which its answer names: the call is
+    /// logged and billed under it. A transport that carries many calls in a request leaves it
+    /// empty, and the call gets an id of its own.
+    pub request_id: Option<RequestId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -868,7 +872,9 @@ where
         if let Some(trace) = req.meta.as_ref().and_then(|meta| meta.trace) {
             span.record("traceparent", traceparent_of(&trace).as_str());
         }
-        let request_id = RequestId::from_ulid(self.ids.ulid());
+        let request_id = req
+            .request_id
+            .unwrap_or_else(|| RequestId::from_ulid(self.ids.ulid()));
         let work = self
             .call_in_scope(p, scope, req, cancel, request_id)
             .instrument(span);

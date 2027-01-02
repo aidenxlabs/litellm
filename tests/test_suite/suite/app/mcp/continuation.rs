@@ -224,6 +224,7 @@ fn tool_call(resume: Option<ToolResume>) -> ToolCallRequest {
             anthropic_user_id: None,
             safety_identifier: None,
         },
+        request_id: None,
     }
 }
 

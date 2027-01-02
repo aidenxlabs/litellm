@@ -336,7 +336,13 @@ async fn virtual_calls_without_a_name_or_with_non_object_arguments_are_unknown_t
         json!({ "name": "weather", "arguments": [1, 2] }),
     ] {
         let outcome = search
-            .call(&caller, &scope, &args(arguments), CancellationToken::new())
+            .call(
+                &caller,
+                &scope,
+                &args(arguments),
+                None,
+                CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert!(matches!(outcome, VirtualCall::UnknownTool), "{outcome:?}");
@@ -349,6 +355,7 @@ async fn virtual_calls_without_a_name_or_with_non_object_arguments_are_unknown_t
             &caller,
             &RouteScope::Proxy,
             &args(json!({ "tool_id": id, "arguments": "city=Oslo" })),
+            None,
             CancellationToken::new(),
         )
         .await

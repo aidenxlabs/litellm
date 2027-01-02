@@ -883,6 +883,7 @@ impl Rig {
                 anthropic_user_id: None,
                 safety_identifier: None,
             },
+            request_id: None,
         }
     }
 
@@ -3122,6 +3123,49 @@ mod tool_policy {
             // No guardrail layer is known to apply, so the body is not stored under this fixture's
             // hooks either: they say nothing about their guardrails.
             assert!(body.is_none() && !record.body_stored);
+            rig.close().await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_call_that_brings_the_id_of_its_request_is_recorded_and_booked_under_it() {
+        let _heavy = litellm_test_suite::pg::heavy_slot();
+        bounded(async {
+            let rig = Rig::open("mcp_log_given_id", e2e::Setup::default(), priced()).await;
+            let sink = Arc::new(LogSink::default());
+            let (pipeline, principal) = logged(&rig, logging_hook(sink.clone(), BodyMode::None));
+            let mut given = Vec::new();
+            for tool in ["echo", "no_such_tool"] {
+                let request_id = litellm_domain::ids::RequestId::from_ulid(ulid::Ulid::new());
+                given.push(request_id);
+                let answer = pipeline
+                    .call(
+                        &principal,
+                        &RouteScope::Aggregate,
+                        ToolCallRequest {
+                            request_id: Some(request_id),
+                            ..Rig::request(tool, json!({"text": "hi"}))
+                        },
+                        CancellationToken::new(),
+                    )
+                    .await;
+                assert_eq!(answer.is_ok(), tool == "echo", "{answer:?}");
+                records(&sink, given.len()).await;
+            }
+            let recorded: Vec<_> = records(&sink, 2)
+                .await
+                .into_iter()
+                .map(|(record, _)| record.request_id)
+                .collect();
+            assert_eq!(recorded, given, "the answered call and the refused one");
+            let booked = sqlx::query_scalar!(
+                r#"SELECT request_id AS "request_id!" FROM billing_operations"#
+            )
+            .fetch_all(&rig.stack.fx.h.pool)
+            .await
+            .unwrap();
+            assert_eq!(booked, vec![to_uuid(given[0].ulid())]);
             rig.close().await;
         })
         .await;

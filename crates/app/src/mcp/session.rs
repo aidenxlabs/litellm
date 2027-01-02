@@ -426,7 +426,13 @@ where
             }
             (RouteScope::Proxy, PROXY_CALL_TOOL) => {
                 self.search
-                    .proxy_call(principal, scope, &request.arguments, cancel)
+                    .proxy_call(
+                        principal,
+                        scope,
+                        &request.arguments,
+                        request.request_id,
+                        cancel,
+                    )
                     .await
             }
             (RouteScope::Proxy, _) => return Ok(ToolReply::UnknownTool),
@@ -440,7 +446,13 @@ where
             }
             (_, CALL_TOOL) => {
                 self.search
-                    .call(principal, scope, &request.arguments, cancel)
+                    .call(
+                        principal,
+                        scope,
+                        &request.arguments,
+                        request.request_id,
+                        cancel,
+                    )
                     .await
             }
             _ => {

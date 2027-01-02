@@ -357,6 +357,25 @@ fn no_identities() -> RequestIdentities {
     }
 }
 
+/// The call of `tool` that a virtual tool asks for.
+fn virtual_request(
+    tool: &CatalogTool,
+    arguments: Map<String, Value>,
+    source: CallSource,
+    request_id: Option<RequestId>,
+) -> ToolCallRequest {
+    ToolCallRequest {
+        name: tool.name.clone(),
+        arguments,
+        meta: None,
+        source,
+        tags: Vec::new(),
+        resume: None,
+        end_user: no_identities(),
+        request_id,
+    }
+}
+
 fn text_result(text: String, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
@@ -544,12 +563,14 @@ impl<C: ToolCatalog, I: ToolInvoker> ToolSearch<C, I> {
     }
 
     /// `mcp_tool_call`: the tool must be one the principal can see, its arguments must match its
-    /// schema, and the call runs through the pipeline that decides access.
+    /// schema, and the call runs through the pipeline that decides access, under `request_id` when
+    /// the request that asked for it has one.
     pub async fn call(
         &self,
         principal: &McpPrincipal,
         scope: &RouteScope,
         arguments: &Map<String, Value>,
+        request_id: Option<RequestId>,
         cancel: CancellationToken,
     ) -> Result<VirtualCall, FeatureError> {
         let Some(name) = arguments.get("name").and_then(Value::as_str) else {
@@ -565,15 +586,8 @@ impl<C: ToolCatalog, I: ToolInvoker> ToolSearch<C, I> {
         let Some(tool) = tools.iter().find(|tool| tool.name == name) else {
             return Ok(VirtualCall::UnknownTool);
         };
-        self.dispatch(
-            principal,
-            scope,
-            tool,
-            call_arguments,
-            CallSource::VirtualTool,
-            cancel,
-        )
-        .await
+        let request = virtual_request(tool, call_arguments, CallSource::VirtualTool, request_id);
+        self.dispatch(principal, scope, tool, request, cancel).await
     }
 
     async fn dispatch(
@@ -581,22 +595,12 @@ impl<C: ToolCatalog, I: ToolInvoker> ToolSearch<C, I> {
         principal: &McpPrincipal,
         scope: &RouteScope,
         tool: &CatalogTool,
-        arguments: Map<String, Value>,
-        source: CallSource,
+        request: ToolCallRequest,
         cancel: CancellationToken,
     ) -> Result<VirtualCall, FeatureError> {
-        if let Err(error) = check_arguments(&tool.input_schema, &arguments) {
+        if let Err(error) = check_arguments(&tool.input_schema, &request.arguments) {
             return Ok(VirtualCall::InvalidArguments(error));
         }
-        let request = ToolCallRequest {
-            name: tool.name.clone(),
-            arguments,
-            meta: None,
-            source,
-            tags: Vec::new(),
-            resume: None,
-            end_user: no_identities(),
-        };
         Ok(
             match self.invoker.invoke(principal, scope, request, cancel).await {
                 Ok(outcome) => VirtualCall::Outcome(outcome),
@@ -653,6 +657,7 @@ impl<C: ToolCatalog, I: ToolInvoker> ToolSearch<C, I> {
         principal: &McpPrincipal,
         scope: &RouteScope,
         arguments: &Map<String, Value>,
+        request_id: Option<RequestId>,
         cancel: CancellationToken,
     ) -> Result<VirtualCall, FeatureError> {
         let Some(call_arguments) = arguments_of(arguments) else {
@@ -666,15 +671,8 @@ impl<C: ToolCatalog, I: ToolInvoker> ToolSearch<C, I> {
         let Some(tool) = found else {
             return Ok(VirtualCall::UnknownTool);
         };
-        self.dispatch(
-            principal,
-            scope,
-            tool,
-            call_arguments,
-            CallSource::Proxy,
-            cancel,
-        )
-        .await
+        let request = virtual_request(tool, call_arguments, CallSource::Proxy, request_id);
+        self.dispatch(principal, scope, tool, request, cancel).await
     }
 }
 

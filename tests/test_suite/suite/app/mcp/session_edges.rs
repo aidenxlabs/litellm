@@ -27,7 +27,7 @@ use litellm_app::mcp::session::{
 };
 use litellm_app::oauth::envelope::Opened;
 use litellm_domain::admission::end_user::RequestIdentities;
-use litellm_domain::ids::{McpServerId, UserId};
+use litellm_domain::ids::{McpServerId, RequestId, UserId};
 use litellm_domain::mcp::permission::TriState;
 use litellm_domain::mcp::session::RouteScope;
 use litellm_ports::secrets::{EnvelopeError, SubkeyPurpose, SubkeySource};
@@ -322,6 +322,7 @@ fn request(name: &str, arguments: Value) -> ToolCallRequest {
             anthropic_user_id: None,
             safety_identifier: None,
         },
+        request_id: None,
     }
 }
 
@@ -641,6 +642,52 @@ async fn tool_search_calls_run_through_the_pipeline_and_pass_its_refusals_on() {
             .await,
         Err(McpFlowError::Features)
     ));
+}
+
+#[tokio::test]
+async fn a_call_runs_under_the_id_of_its_request_also_through_a_virtual_tool() {
+    let rig = Rig::open(true, |_, _| None).await;
+    let aggregate = RouteScope::Aggregate;
+    let found = result(
+        rig.call(
+            &RouteScope::Proxy,
+            request(PROXY_SEARCH_TOOL, json!({ "query": "forecast" })),
+        )
+        .await,
+    );
+    let listed: Value = serde_json::from_str(text(&found)).unwrap();
+    let id = listed[0]["tool_id"].as_str().unwrap().to_owned();
+    let city = json!({ "city": "Oslo" });
+    let calls = [
+        (&aggregate, request(CORE_TOOL, city.clone())),
+        (
+            &aggregate,
+            request(CALL_TOOL, json!({ "name": CORE_TOOL, "arguments": city })),
+        ),
+        (
+            &RouteScope::Proxy,
+            request(
+                PROXY_CALL_TOOL,
+                json!({ "tool_id": id, "arguments": { "city": "Oslo" } }),
+            ),
+        ),
+    ];
+    for (scope, call) in calls {
+        for request_id in [Some(RequestId::from_ulid(Ulid::new())), None] {
+            let name = call.name.clone();
+            let call = ToolCallRequest {
+                request_id,
+                ..call.clone()
+            };
+            result(rig.call(scope, call).await);
+            let seen = rig.invoker.seen.lock().unwrap().pop();
+            assert_eq!(
+                seen.map(|call| (call.name, call.request_id)),
+                Some((CORE_TOOL.to_owned(), request_id)),
+                "{name}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

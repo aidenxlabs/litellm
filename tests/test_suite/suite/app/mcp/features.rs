@@ -377,6 +377,7 @@ async fn mcp_tool_call_reuses_pipeline_authorization_and_does_not_widen_access()
             &p,
             &RouteScope::Aggregate,
             &args(json!({ "name": "weather-get_forecast", "arguments": { "city": "Oslo" } })),
+            None,
             CancellationToken::new(),
         )
         .await
@@ -394,6 +395,7 @@ async fn mcp_tool_call_reuses_pipeline_authorization_and_does_not_widen_access()
             &p,
             &RouteScope::Aggregate,
             &args(json!({ "name": "weather-get_forecast", "arguments": { "city": "Oslo" } })),
+            None,
             CancellationToken::new(),
         )
         .await
@@ -419,6 +421,7 @@ async fn mcp_tool_call_reuses_pipeline_authorization_and_does_not_widen_access()
                 &p,
                 &RouteScope::Aggregate,
                 &args(json!({ "name": name })),
+                None,
                 CancellationToken::new(),
             )
             .await
@@ -491,6 +494,7 @@ async fn a_virtual_call_to_a_tool_whose_upstream_schema_is_too_deep_is_refused_b
                 &p,
                 &RouteScope::Aggregate,
                 &args(json!({ "name": name, "arguments": {} })),
+                None,
                 CancellationToken::new(),
             )
             .await
@@ -581,6 +585,7 @@ async fn proxy_tool_id_from_other_key_ring_is_rejected() {
             &p,
             &RouteScope::Proxy,
             &args(json!({ "tool_id": id })),
+            None,
             CancellationToken::new(),
         )
         .await
@@ -624,6 +629,7 @@ async fn proxy_call_validates_arguments_before_pipeline() {
             &p,
             &RouteScope::Proxy,
             &args(json!({ "tool_id": id, "arguments": { "city": 7 } })),
+            None,
             CancellationToken::new(),
         )
         .await
@@ -643,6 +649,7 @@ async fn proxy_call_validates_arguments_before_pipeline() {
             &p,
             &RouteScope::Proxy,
             &args(json!({ "tool_id": id, "arguments": { "city": "Oslo" } })),
+            None,
             CancellationToken::new(),
         )
         .await

@@ -22,7 +22,7 @@ use litellm_app::mcp::authz::McpDenied;
 use litellm_app::mcp::call::{McpCallError, Reauthorize, ToolCallRequest};
 use litellm_app::mcp::catalog::{CatalogPage, ItemPage};
 use litellm_app::mcp::session::{ListedTools, McpAccessError, McpFlowError, McpFlows, ToolReply};
-use litellm_domain::ids::{ApiKeyId, McpServerId, OrgId, TeamId};
+use litellm_domain::ids::{ApiKeyId, McpServerId, OrgId, RequestId, TeamId};
 use litellm_domain::mcp::permission::TriState;
 use litellm_domain::mcp::session::RouteScope;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -58,6 +58,7 @@ pub(super) struct Seen {
     pub calls: AtomicUsize,
     pub sources: Mutex<Vec<String>>,
     pub metas: Mutex<Vec<Option<litellm_app::mcp::call::RequestMeta>>>,
+    pub request_ids: Mutex<Vec<Option<RequestId>>>,
 }
 
 /// The use-case seam with fixed answers: tokens `good-<name>` authenticate as an owner of their
@@ -251,6 +252,11 @@ impl McpFlows for StubFlows {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(request.meta);
+            self.seen
+                .request_ids
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(request.request_id);
             if let Some(resume) = &request.resume
                 && resume.request_state.as_deref() != Some("sealed-by-this-gateway")
             {

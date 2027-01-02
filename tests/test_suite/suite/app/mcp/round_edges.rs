@@ -102,6 +102,7 @@ async fn the_bridge_authorizes_the_caller_over_the_gateway_and_lists_and_calls_t
                     anthropic_user_id: None,
                     safety_identifier: None,
                 },
+                request_id: None,
             },
             CancellationToken::new(),
         )

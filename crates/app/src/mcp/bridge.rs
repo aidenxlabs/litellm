@@ -381,6 +381,7 @@ async fn run_call<I: ToolInvoker>(
         tags: Vec::new(),
         resume: None,
         end_user: no_identities(),
+        request_id: None,
     };
     match invoker
         .invoke(principal, &tool.scope, request, cancel.child_token())

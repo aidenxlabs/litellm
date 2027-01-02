@@ -16,12 +16,14 @@ use http_body_util::{BodyExt, LengthLimitError, Limited};
 use litellm_app::mcp::call::{CallSource, McpCallError, Reauthorize, ToolCallRequest};
 use litellm_app::mcp::session::{McpFlowError, McpFlows, ToolReply};
 use litellm_domain::admission::end_user::RequestIdentities;
+use litellm_domain::ids::RequestId;
 use litellm_domain::mcp::session::RouteScope;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::routes::{McpHttp, McpRefusal, admit, refusal};
 use crate::admin::shape;
+use crate::request_log_mw::stamp_request_id;
 use crate::session::{form_pairs, only};
 
 /// The tools a caller may call, one page; `nextCursor` is there while more follow and `_meta`
@@ -90,11 +92,14 @@ pub enum McpRestFailure {
     Failure(McpRestErrorReply),
 }
 
+/// Every answer names the id of its request in `x-request-id`; a tool call is logged and billed
+/// under that id.
 pub fn routes<F: McpFlows>(state: Arc<McpHttp<F>>) -> Router {
     Router::new()
         .route("/mcp-rest/tools/list", get(list::<F>))
         .route("/mcp-rest/tools/call", post(call::<F>))
         .with_state(state)
+        .layer(axum::middleware::from_fn(stamp_request_id))
 }
 
 fn json_reply(status: StatusCode, body: &Value) -> Response {
@@ -236,6 +241,7 @@ async fn call<F: McpFlows>(State(st): State<Arc<McpHttp<F>>>, request: Request<B
             anthropic_user_id: None,
             safety_identifier: None,
         },
+        request_id: parts.extensions.get::<RequestId>().copied(),
     };
     // A tool call answered as one JSON body is not a streaming request: a client that leaves does
     // not cancel it (design §8.4 client disconnect, user ruling 2026-12-04). It runs on the call

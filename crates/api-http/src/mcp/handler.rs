@@ -439,6 +439,7 @@ impl<F: McpFlows> ServerHandler for GatewayHandler<F> {
                 anthropic_user_id: None,
                 safety_identifier: None,
             },
+            request_id: None,
         };
         let reply = self
             .flows
