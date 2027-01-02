@@ -1,8 +1,14 @@
-use fancy_regex::{NoExpand, Regex};
+use fancy_regex::{NoExpand, Regex, RegexBuilder};
 
 pub const REDACTED: &str = "REDACTED";
 
 pub const DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH: usize = 16;
+
+/// How often the secret rules may backtrack over one text of a request body. A text without a
+/// secret makes each rule fail once at every character, some 25 times in all, so the engine's own
+/// limit ends at some 40 thousand characters; this one is enough for the largest body the request
+/// log reads (1 MiB and its margin) and still ends a text made to be slow.
+const BODY_BACKTRACK_LIMIT: usize = 40_000_000;
 
 /// Failure to compile or apply a redaction pattern.
 #[derive(Debug, thiserror::Error)]
@@ -155,10 +161,28 @@ pub struct SecretRedactor {
 
 impl SecretRedactor {
     pub fn new(minimum_custom_key_length: usize) -> Result<Self, RedactionError> {
-        let pattern = Regex::new(&format!(
+        Self::built(minimum_custom_key_length, None)
+    }
+
+    /// The redactor of the request log, which judges whole bodies: the same rules, with a limit
+    /// that a long text without a secret stays under. Such a text takes it up to seconds, so it is
+    /// not for a thread that others wait for.
+    pub fn for_bodies(minimum_custom_key_length: usize) -> Result<Self, RedactionError> {
+        Self::built(minimum_custom_key_length, Some(BODY_BACKTRACK_LIMIT))
+    }
+
+    fn built(
+        minimum_custom_key_length: usize,
+        backtrack_limit: Option<usize>,
+    ) -> Result<Self, RedactionError> {
+        let mut rules = RegexBuilder::new(&format!(
             "(?i){}",
             secret_patterns(minimum_custom_key_length)
-        ))?;
+        ));
+        if let Some(limit) = backtrack_limit {
+            rules.backtrack_limit(limit);
+        }
+        let pattern = rules.build()?;
         let internal_pattern = Regex::new(concat!(
             r#"(?i)/(?:etc|var|opt|usr|home|root|private|Users|tmp|mnt|srv)/[^\s'"\)\]}>,]+|"#,
             r#"[A-Za-z]:\\[^\s'"\)\]}>,]+|"#,

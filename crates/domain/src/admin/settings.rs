@@ -339,6 +339,8 @@ pub enum BodyMode {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RedactionSettings {
+    /// A body longer than what is kept is redacted with 64 KiB beyond the cut. A pattern that only
+    /// matches with its end therefore misses a longer text that runs past that.
     pub extra_patterns: Vec<String>,
     pub use_guardrail_mask: bool,
 }

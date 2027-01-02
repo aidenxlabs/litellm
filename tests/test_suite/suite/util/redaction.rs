@@ -204,6 +204,64 @@ fn redact_json_keeping_keys_scrubs_every_string_at_any_depth_and_keeps_scalars()
     );
 }
 
+/// `len` bytes of `pattern` repeated.
+fn repeated(pattern: &str, len: usize) -> String {
+    pattern.chars().cycle().take(len).collect()
+}
+
+/// `len` characters of Base64 over bytes that do not repeat.
+fn base64_text(len: usize) -> String {
+    use base64::Engine as _;
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let bytes: Vec<u8> = std::iter::repeat_with(|| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state.to_le_bytes()
+    })
+    .take(len / 8 + 1)
+    .flatten()
+    .collect();
+    let mut text = base64::engine::general_purpose::STANDARD.encode(bytes);
+    text.truncate(len);
+    text
+}
+
+/// What the rules take on long texts, printed for both limits, and that the redactor of the
+/// request log hides none of them whole up to the largest body it reads.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "times a release build")]
+fn the_redactor_of_bodies_hides_no_long_text_whole() {
+    let short = SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let bodies = SecretRedactor::for_bodies(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    for len in [64 * 1024, 128 * 1024, 1024 * 1024 + 64 * 1024] {
+        for (name, text) in [
+            (
+                "words",
+                repeated("the quick brown fox jumps over the lazy dog ", len),
+            ),
+            ("base64", base64_text(len)),
+            (
+                "urls",
+                repeated(
+                    "https://example.com/reports/2026/summary?page=3&size=50 ",
+                    len,
+                ),
+            ),
+        ] {
+            for (limit, redactor) in [("default", &short), ("bodies", &bodies)] {
+                let started = std::time::Instant::now();
+                let hidden = redactor.redact(&text) == REDACTED;
+                println!(
+                    "{name} {len} bytes, limit {limit}: {:?}, hidden whole: {hidden}",
+                    started.elapsed()
+                );
+                assert!(!hidden || limit == "default", "{name} {len} bytes");
+            }
+        }
+    }
+}
+
 #[test]
 fn redact_json_by_key_replaces_values_under_sensitive_names_and_keeps_counts() {
     let r = SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap();

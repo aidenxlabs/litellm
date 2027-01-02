@@ -4355,7 +4355,7 @@ async fn request_log_hook(
             .clone()
             .run(policy_repo, section.policy_refresh, stop.clone()),
     );
-    let redactor = match litellm_util::redaction::SecretRedactor::new(
+    let redactor = match litellm_util::redaction::SecretRedactor::for_bodies(
         litellm_util::redaction::DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH,
     ) {
         Ok(redactor) => redactor,

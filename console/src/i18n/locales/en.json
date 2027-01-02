@@ -1471,7 +1471,7 @@
   "settings.request_logging.store_upstream_request": "Keep the request sent to the provider",
   "settings.request_logging.store_upstream_request.hint": "Stored beside the request the gateway received.",
   "settings.request_logging.redaction.extra_patterns": "More patterns to redact",
-  "settings.request_logging.redaction.extra_patterns.hint": "Regular expressions. Built-in secret patterns are always redacted.",
+  "settings.request_logging.redaction.extra_patterns.hint": "Regular expressions. Built-in secret patterns are always redacted. A pattern that needs its end to match may miss text longer than 64 KiB where a body is cut.",
   "settings.request_logging.redaction.use_guardrail_mask": "Reuse guardrail masking",
   "settings.request_logging.redaction.use_guardrail_mask.hint": "What a guardrail masked in a request is masked in its log too.",
   "settings.websearch.enabled": "Answer web searches in the gateway",

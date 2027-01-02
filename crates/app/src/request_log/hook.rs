@@ -28,9 +28,14 @@ use litellm_ports::billing::{SettleItem, SettleOutcome, Settled};
 use litellm_ports::clock::Clock;
 use litellm_ports::clock::RandomDraw;
 use litellm_ports::request_log::{BodyPayload, RequestLogPolicySource, RequestLogSink};
-use litellm_util::redaction::SecretRedactor;
+use litellm_util::redaction::{REDACTED, SecretRedactor};
 
 use crate::auth::Principal;
+
+/// How much of a body is redacted beyond what is kept of it. It is longer than a private key, a
+/// service account file or the longest user part of a URL the built-in rules look for, so a secret
+/// that runs across the cut is seen whole.
+const REDACTION_MARGIN: usize = 64 * 1024;
 
 /// Facts about a response that only the gateway's own handlers set (a typed response extension,
 /// never read from headers: a passthrough upstream controls its response headers).
@@ -260,7 +265,7 @@ impl Drop for EndHold {
             end.ended_at = self.ctx.hook.clock.now();
             end.cancelled_by_client |= gone;
             end.http_status = status.unwrap_or(end.http_status);
-            self.ctx.finish(end);
+            self.ctx.make_record(end);
         }
     }
 }
@@ -292,7 +297,7 @@ impl RequestLogContext {
     }
 
     /// The response has ended: records now, or when the last hold is released.
-    pub fn end_response(&self, mut end: ResponseEnd) {
+    pub fn end_response(self: &Arc<Self>, mut end: ResponseEnd) {
         let ready = self.with_deferral(|d| {
             end.cancelled_by_client |= d.client_gone;
             if d.holds == 0 {
@@ -306,7 +311,21 @@ impl RequestLogContext {
             }
         });
         if let Some(end) = ready {
-            self.finish(end);
+            self.make_record(end);
+        }
+    }
+
+    /// Makes the record. Redacting a body takes longer than an async thread may be held, so the
+    /// record of a request whose bodies are kept is made on a thread of the blocking pool.
+    fn make_record(self: &Arc<Self>, end: ResponseEnd) {
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) if self.wants_bodies() => {
+                let ctx = Arc::clone(self);
+                runtime.spawn_blocking(move || ctx.finish(end));
+            }
+            Ok(_) | Err(_) => {
+                self.finish(end);
+            }
         }
     }
 
@@ -318,7 +337,7 @@ impl RequestLogContext {
     /// The client went away before its answer began: the request ends with `http_status`, once the
     /// work that goes on without the client has ended. A client that was not yet known leaves no
     /// record, or anybody could fill the log with connections it opens and drops.
-    pub fn client_left(&self, http_status: u16) {
+    pub fn client_left(self: &Arc<Self>, http_status: u16) {
         let known = self.with(|f| f.principal.is_some().then_some(f.request_id));
         if let Some(request_id) = known {
             self.end_response(ResponseEnd {
@@ -608,12 +627,10 @@ impl RequestLogContext {
         let mut hits = 0u32;
         let mut truncated = false;
         let mut part = |bytes: Option<&Bytes>| -> Vec<u8> {
-            let (cut, was_cut) = truncate_body(bytes.map_or(&[][..], |b| &b[..]), max);
+            let (kept, n, was_cut) = kept_part(bytes.map_or(&[][..], |b| &b[..]), max, &redactor);
             truncated |= was_cut;
-            let text = String::from_utf8_lossy(&cut);
-            let (redacted, n) = redactor.redact(&text);
             hits = hits.saturating_add(n);
-            redacted.into_bytes()
+            kept
         };
         // Unknown guardrails keep nothing; bound ones keep only the version the plugin stage handed
         // over; the copy read before it is for requests whose resolution completed with none.
@@ -744,6 +761,24 @@ fn guardrail_effect(decisions: &[GuardrailDecision]) -> GuardrailEffect {
     } else {
         GuardrailEffect::None
     }
+}
+
+/// The first `max` bytes of `body` with its secrets redacted, the number of rule hits and whether
+/// anything was cut off. The redactor reads [`REDACTION_MARGIN`] bytes more than are kept. When
+/// that is not the whole body, the last margin of the redacted text is left out: a secret may run
+/// across the end of what was read and then stands there in part, and every secret replaced before
+/// it moves it closer to what is kept.
+fn kept_part(body: &[u8], max: usize, redactor: &BodyRedactor<'_>) -> (Vec<u8>, u32, bool) {
+    let (read, more) = truncate_body(body, max.saturating_add(REDACTION_MARGIN));
+    let (redacted, hits) = redactor.redact(&String::from_utf8_lossy(&read));
+    // A body that was replaced whole has nothing of its own left at its end.
+    let limit = if more && redacted != REDACTED {
+        max.min(redacted.len().saturating_sub(REDACTION_MARGIN))
+    } else {
+        max
+    };
+    let (kept, cut) = truncate_body(redacted.as_bytes(), limit);
+    (kept, hits, more || cut)
 }
 
 /// Where the request ended, from what was learned: without a principal it never got past

@@ -846,7 +846,7 @@ const RAW: &str =
 const MASKED: &str = r#"{"model":"m","messages":[{"role":"user","content":"[REDACTED]"}]}"#;
 
 fn hook_with_policy(
-    sink: Arc<Recorder>,
+    sink: Arc<dyn RequestLogSink>,
     policy: litellm_domain::request_log::RetentionPolicy,
 ) -> Arc<RequestLogHook> {
     let cache = PolicyCache::new();
@@ -858,7 +858,7 @@ fn hook_with_policy(
     RequestLogHook::new(
         sink,
         Arc::new(cache),
-        SecretRedactor::new(16).expect("redactor"),
+        SecretRedactor::for_bodies(16).expect("redactor"),
         AuthFailureDetailLimiter::new(50, 20),
         Arc::new(Fixed(0)),
         Arc::new(Now),
@@ -906,6 +906,148 @@ fn kept(sink: &Recorder) -> Option<String> {
     payload
         .as_ref()
         .map(|payload| String::from_utf8(payload.request.clone()).expect("utf-8"))
+}
+
+/// What the record of a request with `body` keeps under a policy that keeps every body up to
+/// `max_body_bytes` and also hides what `pattern` matches.
+fn kept_of(
+    body: &str,
+    max_body_bytes: u32,
+    pattern: Option<&str>,
+) -> litellm_ports::request_log::BodyPayload {
+    let mut policy = keeping(litellm_domain::admin::settings::BodyMode::All);
+    policy.max_body_bytes = max_body_bytes;
+    policy.redaction.extra_patterns = pattern.into_iter().map(str::to_owned).collect();
+    let sink = Arc::new(Recorder::default());
+    let ctx = begin(&hook_with_policy(sink.clone(), policy));
+    ctx.set_principal(&principal());
+    ctx.set_early_request(bytes::Bytes::from(body.to_owned()));
+    ctx.set_guardrails_free();
+    assert!(ctx.finish(end(200, Some(id()), false)));
+    let (_, payload) = sink.0.lock().expect("records").remove(0);
+    payload.expect("the policy keeps every body")
+}
+
+/// Plain words, `len` bytes of them, the last one a space.
+fn words(len: usize) -> String {
+    let mut text: String = "the quick brown fox jumps over the lazy dog "
+        .chars()
+        .cycle()
+        .take(len.saturating_sub(1))
+        .collect();
+    text.push(' ');
+    text
+}
+
+#[test]
+fn a_secret_across_the_cut_is_not_kept_in_part() {
+    let max = 1024;
+    let private_key = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----",
+        "LEAK".repeat(400)
+    );
+    for secret in [
+        "sk-LEAKLEAKLEAKLEAKLEAKLEAKLEAK".to_owned(),
+        "Bearer LEAKLEAKLEAKLEAKLEAKLEAK".to_owned(),
+        "https://LEAKLEAK:LEAKLEAK@example.com".to_owned(),
+        private_key,
+    ] {
+        // The cut falls into the secret: 12 bytes after its start, and near its end.
+        for before in [max - 12, max + 12 - secret.len().min(max)] {
+            let body = format!("{}{secret} {}", words(before), words(2_000));
+            let kept = kept_of(&body, 1024, None);
+            let text = String::from_utf8(kept.request).expect("utf-8");
+            assert!(!text.contains("LEAK"), "{secret}: {text}");
+            assert!(text.starts_with(&words(before)), "{secret}: {text}");
+            assert!(text.len() <= max);
+            assert!(kept.truncated);
+        }
+    }
+}
+
+#[test]
+fn what_a_rule_of_the_platform_hides_across_the_cut_is_hidden() {
+    let body = format!("{}<case>LEAK-4711</case> {}", words(1_014), words(2_000));
+    let kept = kept_of(&body, 1024, Some("<case>.*?</case>"));
+    let text = String::from_utf8(kept.request).expect("utf-8");
+    assert!(!text.contains("LEAK"), "{text}");
+    assert!(text.starts_with(&words(1_014)), "{text}");
+}
+
+/// Secrets that are replaced move the rest of the text forward. A secret the redactor only saw in
+/// part, at the end of what it read, stays out all the same.
+#[test]
+fn a_secret_at_the_end_of_the_window_does_not_slide_in() {
+    const MAX: u32 = 128 * 1024;
+    const WINDOW: usize = 192 * 1024;
+    let long_secret = format!("sk-{}", "a".repeat(70_000));
+    let plain = words(WINDOW - long_secret.len() - 1 - 10);
+    let body = format!("{long_secret} {plain}sk-LEAKLEAKLEAKLEAKLEAK {}", words(2_000));
+    let kept = kept_of(&body, MAX, None);
+    let text = String::from_utf8(kept.request).expect("utf-8");
+    assert!(!text.contains("LEAK"), "the end is {:?}", text.get(text.len() - 40..));
+    assert!(text.starts_with("REDACTED the quick brown fox"));
+    assert!(kept.truncated);
+}
+
+#[test]
+fn a_long_plain_text_is_not_hidden_whole() {
+    let body = words(100_000);
+    let kept = kept_of(&body, 64 * 1024, None);
+    assert_eq!(
+        String::from_utf8(kept.request).expect("utf-8"),
+        body[..64 * 1024]
+    );
+    assert!(kept.truncated);
+}
+
+#[test]
+fn a_text_that_only_got_shorter_is_not_marked_as_cut() {
+    let body = format!("{}sk-{}", words(1_000), "a".repeat(100));
+    let kept = kept_of(&body, 1024, None);
+    assert_eq!(
+        String::from_utf8(kept.request).expect("utf-8"),
+        format!("{}REDACTED", words(1_000))
+    );
+    assert!(!kept.truncated, "nothing was left out");
+    let longer = kept_of(&words(1_025), 1024, None);
+    assert!(longer.truncated, "one byte was left out");
+}
+
+/// Remembers the thread each record was made on.
+#[derive(Default)]
+struct MadeOn(Mutex<Vec<std::thread::ThreadId>>);
+
+impl RequestLogSink for MadeOn {
+    fn try_record(&self, _: RequestLogRecord, _: Option<BodyPayload>) {
+        self.0
+            .lock()
+            .expect("threads")
+            .push(std::thread::current().id());
+    }
+}
+
+/// Redacting a body can take long, so it holds up no thread that serves other requests.
+#[tokio::test]
+async fn a_record_with_bodies_is_made_off_the_async_threads() {
+    use litellm_domain::admin::settings::BodyMode;
+    for (mode, here) in [(BodyMode::All, false), (BodyMode::None, true)] {
+        let sink = Arc::new(MadeOn::default());
+        let ctx = begin(&hook_with_policy(sink.clone(), keeping(mode)));
+        ctx.set_principal(&principal());
+        ctx.set_early_request(bytes::Bytes::from(RAW));
+        ctx.set_guardrails_free();
+        ctx.end_response(end(200, Some(id()), false));
+        for _ in 0..500 {
+            if !sink.0.lock().expect("threads").is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let threads = sink.0.lock().expect("threads").clone();
+        assert_eq!(threads.len(), 1, "one record for the request");
+        assert_eq!(threads[0] == std::thread::current().id(), here, "{mode:?}");
+    }
 }
 
 #[test]

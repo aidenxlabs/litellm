@@ -1471,7 +1471,7 @@
   "settings.request_logging.store_upstream_request": "记录发往提供商的上游请求",
   "settings.request_logging.store_upstream_request.hint": "与网关收到的原始请求一并保存。",
   "settings.request_logging.redaction.extra_patterns": "额外脱敏正则规则",
-  "settings.request_logging.redaction.extra_patterns.hint": "填写正则表达式；系统内置的敏感凭据规则始终自动脱敏。",
+  "settings.request_logging.redaction.extra_patterns.hint": "填写正则表达式；系统内置的敏感凭据规则始终自动脱敏。必须匹配到结尾的规则，在请求体被截断处可能漏掉超过 64 KiB 的内容。",
   "settings.request_logging.redaction.use_guardrail_mask": "复用安全护栏脱敏结果",
   "settings.request_logging.redaction.use_guardrail_mask.hint": "护栏在请求中遮蔽的内容在日志中也保持遮蔽。",
   "settings.websearch.enabled": "由网关代执行联网搜索",
