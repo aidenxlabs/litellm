@@ -696,6 +696,7 @@ impl ServiceAccountTagRepo for PgServiceAccountTagRepo {
     async fn list_tags(
         &self,
         scope: &VisibleScope,
+        org: Option<OrgId>,
         after: Option<TagId>,
         limit: u32,
     ) -> Result<Vec<TagRow>, TenancyError> {
@@ -707,12 +708,14 @@ impl ServiceAccountTagRepo for PgServiceAccountTagRepo {
               WHERE ($1 OR org_id = ANY($2)
                      OR org_id IN (SELECT org_id FROM teams WHERE id = ANY($3)))
                 AND deleted_at IS NULL AND ($4::uuid IS NULL OR id > $4)
+                AND ($6::uuid IS NULL OR org_id = $6)
               ORDER BY id LIMIT $5",
             platform,
             &orgs,
             &teams,
             after.map(|t| to_uuid(t.ulid())),
-            i64::from(limit)
+            i64::from(limit),
+            org.map(|o| to_uuid(o.ulid()))
         )
         .fetch_all(&self.pool)
         .await

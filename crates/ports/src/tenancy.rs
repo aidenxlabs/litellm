@@ -1031,9 +1031,12 @@ pub trait ServiceAccountTagRepo: Send + Sync {
 
     fn get_tag(&self, id: TagId) -> impl Future<Output = Result<TagRow, TenancyError>> + Send;
 
+    /// The tags the scope can see, ordered by id after `after`; `org` narrows them to one
+    /// organization.
     fn list_tags(
         &self,
         scope: &litellm_domain::admin::VisibleScope,
+        org: Option<OrgId>,
         after: Option<TagId>,
         limit: u32,
     ) -> impl Future<Output = Result<Vec<TagRow>, TenancyError>> + Send;

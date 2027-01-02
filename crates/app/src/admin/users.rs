@@ -396,14 +396,16 @@ where
         }
     }
 
+    /// The tags the actor can see; `org` narrows them to one organization and never widens them.
     pub async fn list_tags(
         &self,
         actor: &Actor,
+        org: Option<OrgId>,
         after: Option<TagId>,
         limit: u32,
     ) -> Result<Vec<TagRow>, TenancyError> {
         let scope = visible_scope(&actor.subject, AdminResource::Tags);
-        self.sa_tags.list_tags(&scope, after, limit).await
+        self.sa_tags.list_tags(&scope, org, after, limit).await
     }
 
     /// The row of a tag the actor may write (`tags:write` in its organization).
@@ -467,7 +469,7 @@ flows! {
         fn update_service_account(&self, actor: &Actor, id: ServiceAccountId, expected_version: u64, patch: ServiceAccountPatch) -> Result<u64, TenancyError>;
         fn delete_service_account(&self, actor: &Actor, id: ServiceAccountId) -> Result<CascadeEffects, TenancyError>;
         fn get_tag(&self, actor: &Actor, id: TagId) -> Result<TagRow, TenancyError>;
-        fn list_tags(&self, actor: &Actor, after: Option<TagId>, limit: u32) -> Result<Vec<TagRow>, TenancyError>;
+        fn list_tags(&self, actor: &Actor, org: Option<OrgId>, after: Option<TagId>, limit: u32) -> Result<Vec<TagRow>, TenancyError>;
         fn update_tag(&self, actor: &Actor, id: TagId, expected_version: u64, name: String) -> Result<u64, TenancyError>;
         fn delete_tag(&self, actor: &Actor, id: TagId) -> Result<TagCleanup, TenancyError>;
     }

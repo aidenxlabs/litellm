@@ -18,7 +18,9 @@ use utoipa::{OpenApi, ToSchema};
 
 use super::error::AdminError;
 use super::extract::{AdminAuthority, AdminCaller, Group};
-use crate::data_plane_openapi::{Body, Headers, Need, RouteDoc, Success, document_routes};
+use crate::data_plane_openapi::{
+    Body, Headers, Need, Param, ParamIn, RouteDoc, Success, document_routes,
+};
 use crate::session::PublicEdge;
 use Need::{No, Optional, Required};
 
@@ -5332,6 +5334,26 @@ const TABLE_ROUTES: &[TableRoute] = &[
     ),
 ];
 
+/// The query parameters of a table route, beside the cursor and limit every list takes.
+const TABLE_PARAMS: &[(&str, &str, &[Param<'static>])] = &[(
+    "GET",
+    "/admin/v1/tags",
+    &[Param {
+        name: "org_id",
+        location: ParamIn::Query,
+        required: false,
+        description: "only the tags of this organization, within the caller's visible scope",
+    }],
+)];
+
+fn table_params(method: &str, path: &str) -> &'static [Param<'static>] {
+    TABLE_PARAMS
+        .iter()
+        .find(|(m, p, _)| *m == method && *p == path)
+        .map(|(_, _, params)| *params)
+        .unwrap_or_default()
+}
+
 /// The list components (`<item>Page`, `<item>DataPage`, `<item>Data`) the table's
 /// list replies refer to.
 fn add_list_schemas(api: &mut utoipa::openapi::OpenApi) {
@@ -5370,7 +5392,7 @@ pub fn admin_document() -> Result<String, serde_json::Error> {
                 success: reply.success(component.as_deref()),
                 also: reply.also(component.as_deref()),
                 headers: *headers,
-                params: &[],
+                params: table_params(method, path),
                 error: None,
                 public: false,
             },

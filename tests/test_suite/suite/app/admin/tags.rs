@@ -205,16 +205,52 @@ async fn only_the_organization_administrator_writes_its_tags() {
         rig.users.get_tag(&boss_b, tag).await,
         Err(TenancyError::NotFound)
     );
-    let listed = rig.users.list_tags(&boss_a, None, 10).await.unwrap();
+    let listed = rig.users.list_tags(&boss_a, None, None, 10).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert!(
         rig.users
-            .list_tags(&boss_b, None, 10)
+            .list_tags(&boss_b, None, None, 10)
             .await
             .unwrap()
             .is_empty()
     );
     rig.users.delete_tag(&boss_a, tag).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_tag_list_narrows_to_one_organization_within_what_the_caller_sees() {
+    let rig = rig("tags_org_filter").await;
+    for (org, name) in [
+        (rig.org_a, "prod"),
+        (rig.org_a, "test"),
+        (rig.org_b, "prod"),
+    ] {
+        let tag = NewTag {
+            org,
+            name: name.into(),
+            policy: None,
+        };
+        rig.tenancy.create_tag(&rig.root, tag, None).await.unwrap();
+    }
+    let boss_a = actor(
+        rig.member("a@example.test", Role::OrgAdmin, rig.org_a, None)
+            .await,
+        Role::OrgAdmin,
+        RoleScope::Org(rig.org_a),
+    );
+    for (who, org, mut expected) in [
+        (&rig.root, None, vec![rig.org_a, rig.org_a, rig.org_b]),
+        (&rig.root, Some(rig.org_a), vec![rig.org_a, rig.org_a]),
+        (&rig.root, Some(rig.org_b), vec![rig.org_b]),
+        (&boss_a, None, vec![rig.org_a, rig.org_a]),
+        (&boss_a, Some(rig.org_b), vec![]),
+    ] {
+        let listed = rig.users.list_tags(who, org, None, 10).await.unwrap();
+        let mut orgs: Vec<_> = listed.into_iter().map(|tag| tag.org).collect();
+        orgs.sort();
+        expected.sort();
+        assert_eq!(orgs, expected, "{org:?}");
+    }
 }
 
 fn routing_budget_policy() -> litellm_domain::limits::LimitPolicy {

@@ -578,11 +578,13 @@ async fn list_tags<Au: AdminAuthority, U: UserFlows, E: EndUserFlows>(
     State(st): St<Au, U, E>,
     caller: AdminCaller,
     page: Page,
+    RawQuery(query): RawQuery,
 ) -> Result<Response, AdminError> {
+    let org = query_param::<OrgId>(&query, "org_id")?;
     let rows = st
         .service
         .users
-        .list_tags(&caller.actor, cursor_id(&page)?, fetch_limit(&page))
+        .list_tags(&caller.actor, org, cursor_id(&page)?, fetch_limit(&page))
         .await
         .map_err(tenancy_error)?;
     Ok(page_reply(rows, &page, |t| t.id.to_string(), tag_json))
