@@ -98,6 +98,13 @@ pub fn take(b: &TokenBucket, s: BucketState, now: Timestamp) -> (BucketState, bo
     }
 }
 
+/// How long, in whole seconds rounded up, until a bucket that refused a token holds one again. A
+/// bucket that never refills never does.
+pub fn next_token_in(b: &TokenBucket, s: BucketState) -> Duration {
+    let seconds = (1.0 - s.tokens).max(0.0) / b.refill_per_s;
+    Duration::try_from_secs_f64(seconds.ceil()).unwrap_or(Duration::MAX)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Silence {
     pub pattern: AlertPattern,

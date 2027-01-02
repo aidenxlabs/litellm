@@ -190,6 +190,17 @@ impl Site {
         path: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        let (parts, body) = self.exchange(token, method, path, body).await;
+        (parts.status, body)
+    }
+
+    async fn exchange(
+        &self,
+        token: Option<&str>,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (http::response::Parts, Value) {
         let mut builder = Request::builder().method(method).uri(path);
         if let Some(token) = token {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
@@ -208,7 +219,7 @@ impl Site {
         let (parts, body) = resp.into_parts();
         let bytes = to_bytes(body, usize::MAX).await.unwrap();
         (
-            parts.status,
+            parts,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
     }
@@ -620,13 +631,25 @@ async fn channel_test_endpoint_is_redacted_and_rate_limited() {
             (status, code(&limited)),
             (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
         );
-        assert_eq!(
+        let sent = || {
             *s.delivery
                 .sent
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-            3
-        );
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        assert_eq!(sent(), 3);
+        s.w.clock.advance(12);
+        let (parts, _) = s.exchange(Some(ORG_A), "POST", &path, None).await;
+        assert_eq!(parts.status, StatusCode::TOO_MANY_REQUESTS);
+        let wait: i64 = parts.headers[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(wait, 18, "what is left of the thirty seconds of one test");
+        s.w.clock.advance(wait);
+        assert_eq!(s.post(ORG_A, &path, json!({})).await.0, StatusCode::OK);
+        assert_eq!(sent(), 4, "the wait is enough for one test");
         assert_eq!(
             s.post(ORG_B, &path, json!({})).await.0,
             StatusCode::NOT_FOUND

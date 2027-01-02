@@ -17,7 +17,8 @@ use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
-use http::StatusCode;
+use http::header::RETRY_AFTER;
+use http::{HeaderValue, StatusCode};
 use jiff::Timestamp;
 use litellm_app::alerting::{
     AlertAdmin, AlertAdminError, ChannelKind, ChannelPatch, ChannelRow, DetectorSetting,
@@ -106,12 +107,18 @@ fn admin_error(error: &AlertAdminError) -> Response {
             "the request is not valid",
             Some(field),
         ),
-        AlertAdminError::RateLimited => error_body(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "too many tests of this channel, try again later",
-            None,
-        ),
+        AlertAdminError::RateLimited { retry_after } => {
+            let mut response = error_body(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "too many tests of this channel, try again later",
+                None,
+            );
+            response
+                .headers_mut()
+                .insert(RETRY_AFTER, HeaderValue::from(retry_after.as_secs()));
+            response
+        }
         AlertAdminError::Unavailable => error_body(
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable",

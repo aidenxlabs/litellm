@@ -14,7 +14,7 @@ use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use litellm_domain::alerting::{
     AlertPattern, AlertRoute, AlertType, BucketState, Level, RouteActor, RouteScope, Silence,
-    TokenBucket, may_route, take,
+    TokenBucket, may_route, next_token_in, take,
 };
 use litellm_domain::authz::{
     Action, AdminResource, Decision, DenyReason, Role, RoleScope, Target, authorize,
@@ -93,8 +93,9 @@ pub enum AlertAdminError {
         field: &'static str,
         reason: InvalidReason,
     },
+    /// `retry_after` is in whole seconds: the next test is allowed once they have passed.
     #[error("rate limited")]
-    RateLimited,
+    RateLimited { retry_after: Duration },
     #[error("unavailable")]
     Unavailable,
 }
@@ -660,7 +661,8 @@ impl AlertAdmin {
         Ok(row)
     }
 
-    fn take_test_token(&self, channel: ChannelId) -> bool {
+    /// Counts one test of `channel`, or says how long until the next one is allowed.
+    fn take_test_token(&self, channel: ChannelId) -> Result<(), Duration> {
         let now = self.clock.now();
         let mut buckets = self
             .test_buckets
@@ -671,7 +673,11 @@ impl AlertAdmin {
             .or_insert_with(|| BucketState::full(&TEST_BUCKET, now));
         let (next, taken) = take(&TEST_BUCKET, *state, now);
         *state = next;
-        taken
+        if taken {
+            Ok(())
+        } else {
+            Err(next_token_in(&TEST_BUCKET, next))
+        }
     }
 
     /// Sends one clearly marked synthetic alert to the stored channel. The channel is read from
@@ -684,12 +690,12 @@ impl AlertAdmin {
     ) -> Result<TestResult, AlertAdminError> {
         let row = self.channel_of(actor, id).await?;
         let audit = self.audit(actor);
-        if !self.take_test_token(id) {
+        if let Err(retry_after) = self.take_test_token(id) {
             self.extra
                 .audit_channel_test(&audit, &row, "rate_limited")
                 .await
                 .map_err(store_failure)?;
-            return Err(AlertAdminError::RateLimited);
+            return Err(AlertAdminError::RateLimited { retry_after });
         }
         let msg = RenderedAlert {
             alert_type: AlertType::OpsAlertChannelDown,

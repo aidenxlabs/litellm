@@ -7,8 +7,8 @@ use litellm_domain::alerting::{
     Alert, AlertFacts, AlertPattern, AlertRoute, AlertType, BucketState, Category, DedupWindow,
     DigestKey, DigestWindow, Level, RouteActor, RouteForbidden, RouteScope, Silence, Tier,
     TokenBucket, UserSpendPeriod, dedup_key, dedup_window, deprecation_tier, hanging_cutoff,
-    matches, may_route, outage_tier, outbox_dedup_window, projected_limit_exceeded, select,
-    silenced, slow_request, spend_anomaly, take,
+    matches, may_route, next_token_in, outage_tier, outbox_dedup_window, projected_limit_exceeded,
+    select, silenced, slow_request, spend_anomaly, take,
 };
 use litellm_domain::ids::{ChannelId, EventId, McpServerId, OperationId, OrgId, TeamId, UserId};
 use litellm_domain::integrations::EventKind;
@@ -720,6 +720,32 @@ fn token_bucket_refills_and_denies_bursts() {
         s = next;
     }
     assert_eq!(granted, 3, "refill is capped at capacity");
+}
+
+/// The wait a refusal names is enough for one token, and not a second more than that.
+#[test]
+fn a_refused_token_says_how_long_to_wait() {
+    let cfg = TokenBucket {
+        capacity: 1,
+        refill_per_s: 1.0 / 30.0,
+    };
+    let (empty, ok) = take(&cfg, BucketState::full(&cfg, t(0)), t(0));
+    assert!(ok);
+    for (asked_at, wait) in [(0, 30), (12, 18), (29, 1)] {
+        let (state, ok) = take(&cfg, empty, t(asked_at));
+        assert!(!ok);
+        assert_eq!(
+            next_token_in(&cfg, state),
+            Duration::from_secs(u64::try_from(wait).unwrap())
+        );
+        assert!(!take(&cfg, state, t(asked_at + wait - 1)).1);
+        assert!(take(&cfg, state, t(asked_at + wait)).1);
+    }
+    let never = TokenBucket {
+        capacity: 1,
+        refill_per_s: 0.0,
+    };
+    assert_eq!(next_token_in(&never, empty), Duration::MAX);
 }
 
 #[test]

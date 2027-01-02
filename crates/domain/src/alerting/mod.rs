@@ -22,5 +22,7 @@ pub use route::{
     Alert, AlertPattern, AlertRoute, RouteActor, RouteForbidden, RouteScope, matches, may_route,
     select,
 };
-pub use storm::{BucketState, DigestKey, DigestWindow, Silence, TokenBucket, silenced, take};
+pub use storm::{
+    BucketState, DigestKey, DigestWindow, Silence, TokenBucket, next_token_in, silenced, take,
+};
 pub use types::{AlertType, Category, Level};

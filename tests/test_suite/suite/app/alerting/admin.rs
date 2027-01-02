@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use jiff::{SignedDuration, Timestamp};
@@ -675,7 +676,9 @@ async fn channel_test_endpoint_is_redacted_and_rate_limited() {
         );
         assert_eq!(
             admin.test_channel(&actor_a, own.id).await.unwrap_err(),
-            AlertAdminError::RateLimited,
+            AlertAdminError::RateLimited {
+                retry_after: Duration::from_secs(30)
+            },
             "failed attempts count against the limit"
         );
         assert_eq!(
