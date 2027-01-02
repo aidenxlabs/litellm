@@ -20,10 +20,12 @@ use litellm_domain::admission::models::ModelGroupKind;
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
 use litellm_domain::ids::{OrgId, UserId};
 use litellm_domain::platform::policy::templates::{TestAction, builtin};
+use litellm_domain::router::UpstreamErrorClass;
 use litellm_infra_guardrails_core::StaticGuardrailRegistry;
 use litellm_infra_guardrails_local::content_filter::ContentFilterDriver;
 use litellm_ports::alerting::{AlertWriteError, OpsAlert, OpsAlertWriter};
 use litellm_ports::platform::{AgentOutbound, OutboundCall, OutboundFailure, OutboundReply};
+use litellm_ports::provider::UpstreamError;
 use litellm_ports::telemetry::NoopServiceMetrics;
 use litellm_ports::tenancy::Actor;
 use litellm_test_suite::fake_guardrail_vendor::LoopbackEgressProvider;
@@ -147,6 +149,44 @@ async fn subcall_assist_forces_the_named_tool_and_returns_its_arguments() {
             reply.tool_arguments.as_deref(),
             Some("{\"selected_templates\":[]}")
         );
+        rig.close().await;
+    })
+    .await;
+}
+
+/// An adapter whose model takes no tools refuses the call before anything is sent. A provider that
+/// answers 400 itself, and a refused call that forces no tool, are failures of another kind.
+#[tokio::test]
+async fn subcall_assist_tells_a_model_without_tools_from_a_failed_call() {
+    bounded(async {
+        let rig = assist_rig("policy_assist_no_tools").await;
+        let assist = assist_of(&rig);
+        let tool = || AssistTool {
+            name: "select_policy_templates",
+            parameters: json!({"type": "object", "properties": {}}),
+        };
+        for (sent, tool, due) in [
+            (false, Some(tool()), AssistFailure::ToolsUnsupported),
+            (true, Some(tool()), AssistFailure::Failed),
+            (false, None, AssistFailure::Failed),
+        ] {
+            *rig.stub
+                .fail
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(UpstreamError {
+                class: UpstreamErrorClass::BadRequest,
+                status: sent.then_some(400),
+                provider_code: None,
+                retry_after: None,
+                sent,
+            });
+            let request = AssistRequest {
+                tool,
+                ..plain_request("chat")
+            };
+            let failed = assist.ask(&org_admin_of(rig.org()), request).await;
+            assert_eq!(failed, Err(due), "sent: {sent}");
+        }
         rig.close().await;
     })
     .await;

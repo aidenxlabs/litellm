@@ -29,6 +29,7 @@ use litellm_domain::platform::policy::templates::{
     refinement_prompt, suggest_system_prompt, suggest_tool_parameters, suggest_user_prompt,
     variations_prompt,
 };
+use litellm_domain::router::UpstreamErrorClass;
 use litellm_ports::guardrail::{PiiVault, ResolvedGuardrail};
 use litellm_ports::platform::{AgentOutbound, NetworkScope, OutboundCall, OutboundFailure};
 use litellm_ports::tenancy::Actor;
@@ -894,6 +895,15 @@ impl<A: ApiAuthentication + 'static> AssistModel for SubCallAssist<A> {
                 }),
                 Err(SubCallError::BudgetDenied(_)) => Err(AssistFailure::BudgetDenied),
                 Err(SubCallError::Internal("rejected")) if forced_tool => {
+                    Err(AssistFailure::ToolsUnsupported)
+                }
+                // An adapter refuses a tool its model does not take before anything is sent. A
+                // provider's own 400 may be about anything else in the request.
+                Err(SubCallError::Upstream(error))
+                    if forced_tool
+                        && !error.sent
+                        && error.class == UpstreamErrorClass::BadRequest =>
+                {
                     Err(AssistFailure::ToolsUnsupported)
                 }
                 Err(error) => {
