@@ -641,7 +641,8 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
 
     /// The ticket and attempt index of the next attempt: the ticket admitted before routing for
     /// attempt 0 of the requested group, a fresh admission (new operation, new reservation,
-    /// §8.3) for every other attempt.
+    /// §8.3) for every other attempt. A ticket admitted while the group had no deployment reserved
+    /// nothing, so an attempt on one that was enabled since is admitted afresh too.
     pub(super) async fn ticket_for(
         &self,
         f: &Frozen<E>,
@@ -655,6 +656,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             // ticket taken before routing is billable.
             Some(ticket)
                 if target.group == f.requested.group
+                    && !f.without_deployment()
                     && charge_of(Some(&decision.deployment)) == ChargePolicy::Billable =>
             {
                 st.next_attempt = 1;

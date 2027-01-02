@@ -40,6 +40,10 @@ pub const BOUND_REQUIRED: &str = "bound_required";
 /// 71). A free service states its unit price as an explicit 0.0, which prices the unit.
 pub const PRICE_MISSING: &str = "price_missing";
 
+/// The reason of a call whose model group has no enabled deployment: nothing of the group can run,
+/// so the zero bound that stands in for it reserves nothing and never pays for a call.
+pub const NO_DEPLOYMENT: &str = "no_deployment";
+
 impl Unboundable {
     /// Whether admission refuses the call whatever the budgets of its scopes are: a missing price
     /// ([`PRICE_MISSING`], [`PRICE_REQUIRED`]) or a bound the gateway cannot compute although every

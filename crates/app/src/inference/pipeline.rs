@@ -19,7 +19,7 @@ use litellm_domain::controls::{
     ControlError, MAX_TAGS, RequestControls, apply_caching_flag, check_controls, check_root_fields,
     parse_controls,
 };
-use litellm_domain::cost::bound::{Unboundable, UpperBound};
+use litellm_domain::cost::bound::{NO_DEPLOYMENT, Unboundable, UpperBound};
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::guardrails::mounts::RequestGuardrails;
 use litellm_domain::ids::{AgentId, DeploymentId, EndUserRef, ModelGroupId, RequestId, ResponseId};
@@ -27,8 +27,9 @@ use litellm_domain::money::Money;
 use litellm_domain::ratelimit::InputTokens;
 use litellm_domain::request_log::PluginStop;
 use litellm_domain::resource::ResourceRef;
-use litellm_domain::router::ContinuityDomain;
 use litellm_domain::router::fallback::opens_budget_chain;
+use litellm_domain::router::unavailable::all_unavailable;
+use litellm_domain::router::{ContinuityDomain, UpstreamErrorClass};
 use litellm_domain::usage::Usage;
 use litellm_domain::usage::event::{EventControls, TraceRef};
 use litellm_ports::billing::{AdmitEffect, OperationKey};
@@ -79,7 +80,7 @@ use crate::router::smart::hook::{
     SmartFailure, SmartRequest, SmartState, SmartTurn, bound_rows, serves,
 };
 use crate::router::smart::shadow_stage::PendingShadow;
-use crate::router::{RoutingControls, group_deployments, group_row};
+use crate::router::{RouterError, RoutingControls, group_deployments, group_row};
 use litellm_domain::responses::background::is_generating;
 use litellm_domain::smart_routing::shadow::Surface as ShadowSurface;
 use litellm_ports::billing::EventMeta;
@@ -181,11 +182,23 @@ pub(super) struct Frozen<E: CallEndpoint> {
     pub(super) extras: Option<Arc<ResponseExtras>>,
 }
 
+/// Whether a call may be tried once only: a call the gateway makes for another request, or an
+/// endpoint whose calls start something that cannot be repeated.
+fn tried_once<E: CallEndpoint>(internal: Option<InternalCall>) -> bool {
+    E::SINGLE_ATTEMPT || internal.is_some_and(|call| call.single_attempt)
+}
+
 impl<E: CallEndpoint> Frozen<E> {
-    /// Whether the call may be tried once only: a call the gateway makes for another request, or
-    /// an endpoint whose calls start something that cannot be repeated.
     pub(super) fn single_attempt(&self) -> bool {
-        E::SINGLE_ATTEMPT || self.internal.is_some_and(|call| call.single_attempt)
+        tried_once::<E>(self.internal)
+    }
+
+    /// Whether the requested group had no enabled deployment when the call was frozen. The ticket
+    /// admitted before routing then reserves nothing: it opens the way to a fallback group and
+    /// never pays for an attempt.
+    pub(super) fn without_deployment(&self) -> bool {
+        self.unboundable
+            .is_some_and(|refusal| refusal.reason == NO_DEPLOYMENT)
     }
 
     /// The `part_index` the call's own operations are booked under.
@@ -1022,6 +1035,8 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 (row.id, requested.captured.as_deref()),
                 E::max_tokens(&req),
                 (&rows, smart.as_ref()),
+                (controls.disable_fallbacks != Some(true) && !tried_once::<E>(origin.4))
+                    .then_some(fallbacks.generic.as_slice()),
             )?;
             let param = E::output_cap_param(&req);
             E::set_output_cap(&mut req, cap, param);
@@ -1328,7 +1343,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             },
             None => unbounded(Unboundable {
                 unit: "requests",
-                reason: "no_deployment",
+                reason: NO_DEPLOYMENT,
             }),
         }
     }
@@ -1623,13 +1638,18 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             part_index: f.part(),
             slot: Slot::PRIMARY,
         };
+        // A group without a deployment cannot spend: the call is admitted on nothing and goes on to
+        // the fallbacks, each of which is admitted on its own bound.
         let plan = self.plan(
             &f,
             f.requested.group,
             None,
             None,
             first,
-            (f.bound.clone(), f.unboundable),
+            (
+                f.bound.clone(),
+                f.unboundable.filter(|_| !f.without_deployment()),
+            ),
         );
         let plan = self.with_parts(&f, &f.requested, None, plan).await?;
         let plan = self.with_attached(&f, plan, 0);
@@ -2127,7 +2147,8 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
     }
 
     /// The output cap the admission bound of the call is taken at: the group's own cap, and for a
-    /// router group the largest cap over its candidates. A candidate that refuses the request is
+    /// router group the largest cap over its candidates, and of a group without a deployment the
+    /// cap of its fallbacks (`fallback_output_cap`). A candidate that refuses the request is
     /// skipped, because the router may not choose it; a capacity the catalog does not know stays
     /// unknown for that candidate, so the bound is never lower than the candidate's.
     fn output_cap_over(
@@ -2137,12 +2158,18 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
         (group, captured): (ModelGroupId, Option<&str>),
         max_tokens: Option<u64>,
         (rows, smart): (&[DeploymentRow], Option<&SmartState>),
+        fallbacks: Option<&[ModelGroupId]>,
     ) -> Result<u64, AppError> {
         let admission = &self.svc.admission;
         let Some(state) = smart else {
             let capacity = context_capacity(snapshot, rows, captured);
             check_requested_output(max_tokens, capacity)?;
-            return Ok(admission.max_output(principal, group, max_tokens, capacity)?);
+            return match admission.max_output(principal, group, max_tokens, capacity) {
+                Err(AdmissionFailure::Unboundable(_)) if rows.is_empty() => {
+                    self.fallback_output_cap(snapshot, principal, (group, captured), fallbacks)
+                }
+                cap => Ok(cap?),
+            };
         };
         let mut largest: Option<u64> = None;
         let mut refusal = None;
@@ -2174,6 +2201,53 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             (Some(cap), _) => Ok(cap),
             (None, Some(error)) => Err(error.into()),
             (None, None) => Err(smart_refusal(SmartFailure::TargetForbidden, group)),
+        }
+    }
+
+    /// The output cap of a call without one to a group that has neither a deployment nor a default
+    /// of its own: the largest cap of the fallback groups that can answer in its place, since which
+    /// of them will is not known yet. Each one tightens it to its own when its turn comes
+    /// (`output_cap_for`). `fallbacks` is the request's own list, `None` when the call may not fall
+    /// back; without a group that can answer, the requested one is unavailable.
+    fn fallback_output_cap(
+        &self,
+        snapshot: &Snapshot,
+        principal: &Principal,
+        (group, captured): (ModelGroupId, Option<&str>),
+        fallbacks: Option<&[ModelGroupId]>,
+    ) -> Result<u64, AppError> {
+        let targets = fallbacks.map_or_else(Vec::new, |own| {
+            self.svc.router.fallback_targets(
+                principal,
+                group,
+                UpstreamErrorClass::Server,
+                captured,
+                own,
+            )
+        });
+        let mut largest: Option<u64> = None;
+        let mut refusal = None;
+        for target in targets {
+            let rows = group_deployments(snapshot, principal, target.group);
+            if rows.is_empty() {
+                continue;
+            }
+            let capacity = context_capacity(snapshot, &rows, target.captured.as_deref());
+            match self
+                .svc
+                .admission
+                .max_output(principal, target.group, None, capacity)
+            {
+                Ok(cap) => largest = largest.max(Some(cap)),
+                Err(error) => refusal = refusal.or(Some(error)),
+            }
+        }
+        match (largest, refusal) {
+            (Some(cap), _) => Ok(cap),
+            (None, Some(error)) => Err(error.into()),
+            (None, None) => Err(AppError::Routing(RouterError::Unavailable(
+                all_unavailable(None, false, 0),
+            ))),
         }
     }
 
@@ -2368,7 +2442,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             .fallback_targets(
                 &f.principal,
                 router.id,
-                litellm_domain::router::UpstreamErrorClass::Server,
+                UpstreamErrorClass::Server,
                 None,
                 &[],
             )

@@ -30,7 +30,7 @@ use futures_util::future::BoxFuture;
 use litellm_domain::admission::models::Resolution;
 use litellm_domain::billing::{AttachedRole, CallEnd, ChargePolicy};
 use litellm_domain::cost::apply::PricingContext;
-use litellm_domain::cost::bound::{Unboundable, price_upper_bound};
+use litellm_domain::cost::bound::{NO_DEPLOYMENT, Unboundable, price_upper_bound};
 use litellm_domain::ids::ModelGroupId;
 use litellm_domain::money::Quantity;
 use litellm_domain::ratelimit::InputTokens;
@@ -612,7 +612,7 @@ impl<A: ApiAuthentication + 'static> RagAttached<A> {
             .map_err(|reason| AppError::Admission(AdmissionFailure::Unboundable(reason)))?
             .into_iter()
             .max_by(|a, b| a.amount.cmp(&b.amount))
-            .ok_or_else(|| unpriced("no_deployment"))?;
+            .ok_or_else(|| unpriced(NO_DEPLOYMENT))?;
         Ok(AttachedDraft {
             role: AttachedRole::RagRerank,
             resource: ResourceRef::ModelGroup(group),

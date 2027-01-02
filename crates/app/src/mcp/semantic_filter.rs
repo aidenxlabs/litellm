@@ -57,7 +57,7 @@ const UNPRICED: Unboundable = Unboundable {
 };
 const NO_DEPLOYMENT: Unboundable = Unboundable {
     unit: "embedding",
-    reason: "no_deployment",
+    reason: litellm_domain::cost::bound::NO_DEPLOYMENT,
 };
 
 /// An MCP tool among the `tools` of a request.

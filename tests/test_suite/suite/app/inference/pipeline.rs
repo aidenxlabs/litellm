@@ -8,21 +8,27 @@ use std::time::Duration;
 use litellm_app::admission::AdmissionFailure;
 use litellm_app::auth::Credentials;
 use litellm_app::error::AppError;
+use litellm_app::router::{RouterError, group_deployments};
 use litellm_domain::admission::models::{ModelGroupKind, WildcardPolicy};
 use litellm_domain::controls::ControlError;
 use litellm_domain::cost::bound::PRICE_MISSING;
-use litellm_domain::ids::RequestId;
+use litellm_domain::ids::{DeploymentId, ModelGroupId, RequestId};
 use litellm_domain::limits::{Budget, BudgetPeriod, LimitScope, ScopeKind};
+use litellm_domain::money::Money;
 use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::affinity::AffinityMode;
 use litellm_domain::router::policy::{AffinityPolicy, RoutingPolicy};
 use litellm_domain::router::retry::RetryPolicy;
+use litellm_infra_postgres::ids::to_uuid;
+use litellm_infra_postgres::revision::bump;
+use litellm_ports::config::ConfigScope;
 use litellm_test_suite::faults::{Fault, FaultProxy};
 use litellm_test_suite::http_fixture::HttpFixture;
 use litellm_test_suite::tenant::GroupPolicy;
 use serde_json::{Value, json};
 
 use super::rig::{Rig, STUB, base_of, chat, closed_base, closed_port};
+use super::success::PRICED_MODEL;
 use crate::app::admission::e2e::{Setup, policy, rates};
 use crate::infra_postgres::billing::{money, monthly};
 use crate::support::bounded;
@@ -234,6 +240,203 @@ async fn connection_refused_retries_then_falls_back() {
         );
         assert!(plans[1].deployment.is_some() && plans[2].deployment.is_some());
         assert!(rig.metrics.render().contains("litellm_fallbacks_total{"));
+        rig.close().await;
+    })
+    .await;
+}
+
+/// Sets the administrative state of `deployment`; the next publication carries it.
+async fn set_state(rig: &Rig, deployment: DeploymentId, state: &str) {
+    sqlx::query!(
+        "UPDATE deployments SET admin_state = $2 WHERE id = $1",
+        to_uuid(deployment.ulid()),
+        state
+    )
+    .execute(rig.pg())
+    .await
+    .unwrap();
+}
+
+/// A group `primary` whose only deployment is switched off, in front of `backup` when there is
+/// one.
+async fn switched_off(rig: &Rig, backup: Option<ModelGroupId>) -> (ModelGroupId, DeploymentId) {
+    let primary = rig
+        .group(
+            "primary",
+            ModelGroupKind::Exact,
+            quick(|routing| routing.fallbacks.generic = backup.into_iter().collect()),
+        )
+        .await;
+    let deployment = rig
+        .deployment(primary, STUB, closed_base(), PRICED_MODEL)
+        .await;
+    set_state(rig, deployment, "disabled").await;
+    (primary, deployment)
+}
+
+async fn stub_backup(rig: &Rig) -> ModelGroupId {
+    let backup = rig
+        .group("backup", ModelGroupKind::Exact, quick(|_| {}))
+        .await;
+    rig.deployment(backup, STUB, closed_base(), PRICED_MODEL)
+        .await;
+    backup
+}
+
+/// A team whose hard budget is `limit`.
+fn hard(limit: &str) -> Setup {
+    Setup {
+        team_policy: Some(policy(Some(monthly(limit)), None)),
+        ..Setup::default()
+    }
+}
+
+#[tokio::test]
+async fn a_group_without_a_deployment_is_answered_by_its_fallback_at_the_fallbacks_own_cap() {
+    bounded(async {
+        let mut rig = Rig::open("inf_off_served", Setup::default()).await;
+        let backup = stub_backup(&rig).await;
+        let (primary, _) = switched_off(&rig, Some(backup)).await;
+        rig.publish().await;
+        let served = rig.call(chat("primary"), &[]).await.unwrap();
+        assert_eq!(served.status, 200);
+        assert!(served.headers.fallback);
+        assert_eq!(served.headers.model_group, "backup");
+        rig.call(chat("backup"), &[]).await.unwrap();
+        let plans = rig.plans.lock().unwrap().clone();
+        assert_eq!(
+            plans
+                .iter()
+                .map(|plan| plan.served_group)
+                .collect::<Vec<_>>(),
+            [primary, backup, backup]
+        );
+        assert_eq!(plans[0].ops[0].bound.amount, Money::ZERO);
+        let (fallen, direct) = (&plans[1], &plans[2]);
+        assert!(fallen.max_output > 0);
+        assert_eq!(fallen.max_output, direct.max_output);
+        assert_eq!(fallen.ops[0].bound.amount, direct.ops[0].bound.amount);
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_hard_budget_lets_a_group_without_a_deployment_reach_its_fallback_on_a_reservation() {
+    bounded(async {
+        let mut rig = Rig::open("inf_off_budget", hard("10.00")).await;
+        let backup = stub_backup(&rig).await;
+        switched_off(&rig, Some(backup)).await;
+        rig.publish().await;
+        for body in [capped_chat("primary"), chat("primary")] {
+            let served = rig.call(body, &[]).await.unwrap();
+            assert_eq!(served.headers.model_group, "backup");
+            let paid = rig.plans.lock().unwrap().last().cloned().unwrap();
+            assert_eq!(paid.served_group, backup);
+            assert!(paid.ops[0].bound.amount > Money::ZERO);
+        }
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 2);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// The stub bounds a call at one cent.
+#[tokio::test]
+async fn a_fallback_above_the_hard_budget_is_402_and_not_let_through() {
+    bounded(async {
+        let mut rig = Rig::open("inf_off_over_budget", hard("0.001")).await;
+        let backup = stub_backup(&rig).await;
+        switched_off(&rig, Some(backup)).await;
+        rig.publish().await;
+        let refused = rig.call(capped_chat("primary"), &[]).await;
+        assert!(
+            matches!(
+                refused,
+                Err(AppError::Admission(AdmissionFailure::BudgetExceeded { .. }))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(rig.stack.in_state("dispatched").await, 0);
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_group_without_a_deployment_or_a_fallback_is_503() {
+    bounded(async {
+        let mut rig = Rig::open("inf_off_alone", hard("10.00")).await;
+        switched_off(&rig, None).await;
+        let backup = stub_backup(&rig).await;
+        rig.group(
+            "fallen-back",
+            ModelGroupKind::Exact,
+            quick(|routing| routing.fallbacks.generic = vec![backup]),
+        )
+        .await;
+        rig.publish().await;
+        let no_fallbacks = |mut body: Value| {
+            body["litellm"] = json!({"disable_fallbacks": true});
+            body
+        };
+        for body in [
+            chat("primary"),
+            capped_chat("primary"),
+            no_fallbacks(chat("fallen-back")),
+            no_fallbacks(capped_chat("fallen-back")),
+        ] {
+            let refused = rig.call(body.clone(), &[]).await;
+            assert!(
+                matches!(
+                    &refused,
+                    Err(AppError::Routing(RouterError::Unavailable(unavailable)))
+                        if unavailable.status == 503
+                ),
+                "{body}: {refused:?}"
+            );
+        }
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 0);
+        rig.close().await;
+    })
+    .await;
+}
+
+/// The first ticket of such a call reserves nothing. A deployment that is switched on between its
+/// admission and the routing is paid for by a ticket of its own.
+#[tokio::test]
+async fn a_deployment_switched_on_during_the_admission_is_admitted_on_its_own_bound() {
+    bounded(async {
+        let mut rig = Rig::open("inf_off_switched_on", hard("10.00")).await;
+        let (primary, deployment) = switched_off(&rig, None).await;
+        rig.publish().await;
+        let principal = rig.principal().await;
+        rig.admit_delay.store(3_000, Ordering::SeqCst);
+        let switch_on = async {
+            while rig.plans.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            rig.admit_delay.store(0, Ordering::SeqCst);
+            set_state(&rig, deployment, "enabled").await;
+            let mut tx = rig.pg().begin().await.unwrap();
+            bump(&mut tx, &ConfigScope::Global).await.unwrap();
+            tx.commit().await.unwrap();
+            while group_deployments(&rig.stack.running.handle.load(), &principal, primary)
+                .is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let (served, ()) = tokio::join!(rig.call(capped_chat("primary"), &[]), switch_on);
+        assert_eq!(served.unwrap().headers.model_group, "primary");
+        let plans = rig.plans.lock().unwrap().clone();
+        assert_eq!(plans.len(), 2, "the first ticket is given up");
+        assert_eq!(plans[0].ops[0].bound.amount, Money::ZERO);
+        assert_eq!(plans[1].deployment, Some(deployment));
+        assert!(plans[1].ops[0].bound.amount > Money::ZERO);
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rig.stack.in_state("settled").await, 1);
         rig.close().await;
     })
     .await;
