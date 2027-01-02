@@ -1093,7 +1093,8 @@ pub struct IntegrationView {
     pub created_by: Value,
 }
 
-/// The result of sending a test event; `phase` names where a failed delivery stopped.
+/// The result of sending a test event of a kind the integration takes; `phase` names where a
+/// failed delivery stopped and is `nothing_sent` when no request went out to the destination.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct IntegrationTestReply {
     pub delivered: bool,

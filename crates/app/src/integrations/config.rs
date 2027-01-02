@@ -8,12 +8,23 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
-use litellm_domain::ids::{CredentialId, EventId, IntegrationId, OrgId};
+use jiff::Timestamp;
+use litellm_domain::billing::{ChargePolicy, OperationRole, SettlementBasis, Slot, UsageOrigin};
+use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
+use litellm_domain::ids::{
+    ApiKeyId, CatalogVersionId, CredentialId, DeploymentId, EndUserId, EventId, IntegrationId,
+    ModelGroupId, OperationId, OrgId, RequestId, TeamId, UserId,
+};
 use litellm_domain::integrations::binding::{endpoint_of, inline_secret_path, scope_owner};
 use litellm_domain::integrations::{
     DeliveryError, EventBody, EventKind, IntegrationEvent, IntegrationKind, IntegrationScope,
 };
+use litellm_domain::money::Money;
+use litellm_domain::resource::ResourceRef;
 use litellm_domain::secret_ref::SCHEME;
+use litellm_domain::usage::Usage;
+use litellm_domain::usage::detail::UsageDetail;
+use litellm_domain::usage::event::{ErrorClass, UsageEvent, UsageEventStatus};
 use litellm_ports::clock::{Clock, IdGen};
 use litellm_ports::egress::{
     DriverRegistry, Egress, EgressError, EgressProvider, EgressResponse, EndpointPolicy,
@@ -29,6 +40,11 @@ use super::secret_opener::{IntegrationSecrets, SecretOpenError};
 
 /// The most of a destination's answer a test send reports.
 pub const SUMMARY_BODY_LIMIT: usize = 512;
+/// The phase of a test send whose driver had nothing to send to the destination.
+const NOTHING_SENT: &str = "nothing_sent";
+/// The tag and the provider of the usage a test send carries, so the destination can tell it from
+/// the usage of a call.
+const TEST_LABEL: &str = "litellm-test";
 
 /// Who writes the destination: a platform admin anywhere, an org admin only inside their own
 /// organization.
@@ -253,13 +269,16 @@ impl<R: IntegrationRepo> ConnectionTester<R> {
             egress: &capture,
             now: started,
         };
-        let sent = driver.send(&cx, &[self.synthetic_event(&rec)]).await;
+        let sent = driver
+            .send(&cx, &[self.synthetic_event(&rec, started)])
+            .await;
         let elapsed = self.svc.clock.now().duration_since(started);
         let answer = capture.take();
         Ok(TestSummary {
-            verdict: match sent {
-                Ok(()) => TestVerdict::Delivered,
-                Err(error) => TestVerdict::Failed(phase(error)),
+            verdict: match (sent, &answer) {
+                (Ok(()), Some(_)) => TestVerdict::Delivered,
+                (Ok(()), None) => TestVerdict::Failed(NOTHING_SENT),
+                (Err(error), _) => TestVerdict::Failed(phase(error)),
             },
             status: answer.as_ref().map(|answer| answer.status),
             elapsed: Duration::try_from(elapsed).unwrap_or_default(),
@@ -267,17 +286,77 @@ impl<R: IntegrationRepo> ConnectionTester<R> {
         })
     }
 
-    fn synthetic_event(&self, rec: &IntegrationRecord) -> IntegrationEvent {
-        IntegrationEvent {
+    fn synthetic_event(&self, rec: &IntegrationRecord, at: Timestamp) -> IntegrationEvent {
+        let kind = test_kind(rec);
+        let event_id = EventId::new(self.svc.ids.ulid());
+        let (team, key) = match rec.scope {
+            IntegrationScope::Global | IntegrationScope::Org(_) => (None, None),
+            IntegrationScope::Team { team, .. } => (Some(team), None),
+            IntegrationScope::Key { team, key, .. } => (Some(team), Some(key)),
+        };
+        let mut event = IntegrationEvent {
             schema_version: 1,
             seq: 0,
-            event_id: EventId::new(self.svc.ids.ulid()),
-            kind: EventKind::Ops,
+            event_id,
+            kind,
             org: scope_owner(&rec.scope),
-            team: None,
-            key: None,
+            team,
+            key,
             body: EventBody::Other(json!({ "synthetic": true })),
             content: None,
+        };
+        if matches!(kind, EventKind::Usage | EventKind::UsageFailed) {
+            event.body = EventBody::Usage(Box::new(self.test_usage(&event, at)));
+        }
+        event
+    }
+
+    /// The usage of a call nobody made: it costs nothing and names whoever the destination may
+    /// ask for, by ids that belong to nobody where its scope does not fix them.
+    fn test_usage(&self, event: &IntegrationEvent, at: Timestamp) -> UsageEvent {
+        let id = || self.svc.ids.ulid();
+        let group = ModelGroupId::new(id());
+        UsageEvent {
+            event_id: event.event_id,
+            operation_id: OperationId::new(id()),
+            request_id: RequestId::from_ulid(id()),
+            attempt_index: 0,
+            part_index: 0,
+            slot: Slot::PRIMARY,
+            role: OperationRole::Primary,
+            origin: UsageOrigin::Probe,
+            parent_operation_id: None,
+            parent_request_id: None,
+            org: event.org.unwrap_or_else(|| OrgId::new(id())),
+            team: event.team.unwrap_or_else(|| TeamId::new(id())),
+            project: None,
+            key: Some(event.key.unwrap_or_else(|| ApiKeyId::new(id()))),
+            user: Some(UserId::new(id())),
+            end_user: Some(EndUserId::new(id())),
+            tags: vec![TEST_LABEL.to_owned()],
+            resource: ResourceRef::ModelGroup(group),
+            charge: ChargePolicy::MeteredOnly,
+            settlement_basis: Some(SettlementBasis::ProvenZero),
+            price_version: PriceVersion {
+                catalog: CatalogVersionId::new(id()),
+                overrides: OverridesRevision(0),
+            },
+            cost: Money::ZERO,
+            price_missing: false,
+            status: UsageEventStatus::Settled,
+            detail: test_detail(group, DeploymentId::new(id())),
+            session_id: None,
+            credential_source: None,
+            event_at: at,
+            trace: None,
+            timeline: None,
+            error: (event.kind == EventKind::UsageFailed).then_some(ErrorClass::Cancelled),
+            adjusts_event_id: None,
+            agent_actor_id: None,
+            agent_target_id: None,
+            agent_billing_id: None,
+            controls: None,
+            imported: false,
         }
     }
 
@@ -293,6 +372,37 @@ impl<R: IntegrationRepo> ConnectionTester<R> {
             .find(|end| redacted.is_char_boundary(*end))
             .unwrap_or(0);
         redacted.get(..end).unwrap_or_default().to_owned()
+    }
+}
+
+/// A kind of event the destination takes: the first one it lists, in its record or in the
+/// configuration of its driver, and `usage`, which every driver takes, when it lists none.
+fn test_kind(rec: &IntegrationRecord) -> EventKind {
+    let configured = rec
+        .config
+        .get("event_kinds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|name| name.parse::<EventKind>().ok());
+    rec.event_kinds
+        .iter()
+        .copied()
+        .chain(configured)
+        .next()
+        .unwrap_or(EventKind::Usage)
+}
+
+fn test_detail(group: ModelGroupId, deployment: DeploymentId) -> UsageDetail {
+    UsageDetail::Llm {
+        requested_group: group,
+        served_group: group,
+        deployment,
+        provider: TEST_LABEL.to_owned(),
+        captured_model: None,
+        usage: Usage::default(),
+        cache_hit: false,
     }
 }
 

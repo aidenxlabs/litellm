@@ -19,8 +19,12 @@ use litellm_domain::integrations::{
 };
 use litellm_infra_http::{HttpClients, HttpConfig};
 use litellm_infra_integrations_core::schema::ManifestSchemas;
-use litellm_infra_integrations_core::{EgressConfig, EgressFactory};
-use litellm_ports::integration::{ConfigSchemas, IntegrationRecord};
+use litellm_infra_integrations_core::{DriverDeps, EgressConfig, EgressFactory};
+use litellm_infra_integrations_sinks::generic_api::GenericApiDriver;
+use litellm_ports::egress::{DriverRegistry, EgressProvider};
+use litellm_ports::integration::{
+    ConfigSchemas, ExportDriver, IntegrationDriver, IntegrationRecord, IntegrationRepo,
+};
 use litellm_test_suite::fake_destination::{
     Behavior, FakeDestination, FakeDestinationDriver, FakeRegistry,
 };
@@ -29,7 +33,9 @@ use litellm_util::secret::SecretValue;
 use serde_json::{Value, json};
 use ulid::Ulid;
 
-use super::delivery::{Env, NoSecrets, WIDE, org_scope, setup};
+use super::delivery::{
+    AllScopesAsGlobal, Env, NoSecrets, WIDE, key_scope, org_scope, setup, team_scope,
+};
 use crate::support::{bounded, capture_logs};
 
 fn platform_factory() -> Arc<EgressFactory> {
@@ -431,21 +437,171 @@ impl IntegrationSecrets for TokenSecrets {
     }
 }
 
+/// The driver the gateway itself serves `generic_api` destinations with.
+struct Shipped;
+
+impl DriverRegistry for Shipped {
+    fn integration(&self, kind: IntegrationKind) -> Option<Arc<dyn IntegrationDriver>> {
+        (kind == IntegrationKind::GenericApi).then(|| {
+            Arc::new(GenericApiDriver::new(&DriverDeps::default())) as Arc<dyn IntegrationDriver>
+        })
+    }
+
+    fn export(&self, _kind: IntegrationKind) -> Option<Arc<dyn ExportDriver>> {
+        None
+    }
+}
+
 fn tester(
     env: &Env,
     secrets: Arc<dyn IntegrationSecrets>,
 ) -> ConnectionTester<litellm_infra_postgres::integrations::PgIntegrations> {
+    tester_with(
+        env,
+        secrets,
+        Arc::new(FakeRegistry::new(FakeDestinationDriver::new(WIDE))),
+        env.egress.clone(),
+    )
+}
+
+fn tester_with(
+    env: &Env,
+    secrets: Arc<dyn IntegrationSecrets>,
+    drivers: Arc<dyn DriverRegistry>,
+    egress: Arc<dyn EgressProvider>,
+) -> ConnectionTester<litellm_infra_postgres::integrations::PgIntegrations> {
     ConnectionTester::new(
         env.repo(),
         TestSendServices {
-            drivers: Arc::new(FakeRegistry::new(FakeDestinationDriver::new(WIDE))),
-            egress: env.egress.clone(),
+            drivers,
+            egress,
             secrets,
             clock: Arc::new(SystemClock),
             ids: Arc::new(UlidGen),
             redactor: SecretRedactor::new(DEFAULT_MINIMUM_CUSTOM_KEY_LENGTH).unwrap(),
         },
     )
+}
+
+/// The test send goes through the driver that serves the destination: what it reports is what the
+/// destination answered, and the event is one the destination takes.
+#[tokio::test]
+async fn a_test_send_reaches_the_destination_and_reports_its_answer() {
+    bounded(async {
+        let env = setup("config_test_shipped").await;
+        let fake = FakeDestination::start().await.unwrap();
+        let id = env
+            .add("dest", IntegrationScope::Global, &fake.endpoint())
+            .await;
+        let tester = tester_with(
+            &env,
+            Arc::new(NoSecrets),
+            Arc::new(Shipped),
+            env.egress.clone(),
+        );
+
+        let summary = tester.test_connection(id).await.unwrap();
+        assert_eq!(
+            (summary.verdict, summary.status),
+            (TestVerdict::Delivered, Some(200))
+        );
+        let sent: Vec<Value> = serde_json::from_slice(&fake.received()[0].body).unwrap();
+        assert_eq!(sent.len(), 1, "one event per test send");
+        assert_eq!(sent[0]["kind"], "usage");
+        assert_eq!(sent[0]["body"]["tags"], json!(["litellm-test"]));
+        assert_eq!(sent[0]["body"]["cost"], "0", "{}", sent[0]["body"]);
+
+        fake.set(Behavior::Status(500));
+        let summary = tester.test_connection(id).await.unwrap();
+        assert_eq!(
+            (summary.verdict, summary.status),
+            (TestVerdict::Failed("retryable"), Some(500))
+        );
+
+        fake.set(Behavior::Ok);
+        let mut rec = env.repo().by_id(id).await.unwrap().unwrap();
+        rec.config = json!({ "endpoint": fake.endpoint(), "event_kinds": ["usage_failed"] });
+        env.repo().update(&rec).await.unwrap();
+        let summary = tester.test_connection(id).await.unwrap();
+        assert_eq!(summary.verdict, TestVerdict::Delivered);
+        let sent: Vec<Value> = serde_json::from_slice(&fake.received()[2].body).unwrap();
+        assert_eq!(sent[0]["kind"], "usage_failed");
+        env.close().await;
+    })
+    .await;
+}
+
+/// A driver refuses an event of another organization, team or key than its destination's own, so
+/// the test event names those of the scope.
+#[tokio::test]
+async fn a_test_send_names_the_scope_of_its_destination() {
+    bounded(async {
+        let env = setup("config_test_scope").await;
+        let ids = env.tenant().await;
+        let fake = FakeDestination::start().await.unwrap();
+        let tester = tester_with(
+            &env,
+            Arc::new(NoSecrets),
+            Arc::new(FakeRegistry::new(FakeDestinationDriver::new(WIDE))),
+            Arc::new(AllScopesAsGlobal(env.egress.clone())),
+        );
+        let (org, team, key) = (
+            json!(ids.org.to_string()),
+            json!(ids.team.to_string()),
+            json!(ids.key.to_string()),
+        );
+        for (index, (name, scope, expected)) in [
+            ("org", org_scope(&ids), [&org, &Value::Null, &Value::Null]),
+            ("team", team_scope(&ids), [&org, &team, &Value::Null]),
+            ("key", key_scope(&ids), [&org, &team, &key]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = env.add(name, scope, &fake.endpoint()).await;
+            let summary = tester.test_connection(id).await.unwrap();
+            assert_eq!(summary.verdict, TestVerdict::Delivered, "{name}");
+            let sent: Vec<Value> = serde_json::from_slice(&fake.received()[index].body).unwrap();
+            for (field, expected) in ["org", "team", "key"].into_iter().zip(expected) {
+                assert_eq!(&sent[0][field], expected, "{name}: {field}");
+                if !expected.is_null() {
+                    assert_eq!(&sent[0]["body"][field], expected, "{name}: body.{field}");
+                }
+            }
+        }
+        env.close().await;
+    })
+    .await;
+}
+
+/// A driver that has nothing to send to the destination did not reach it.
+#[tokio::test]
+async fn a_test_send_that_sends_nothing_is_not_a_success() {
+    bounded(async {
+        let env = setup("config_test_nothing").await;
+        let fake = FakeDestination::start().await.unwrap();
+        let id = env
+            .add("dest", IntegrationScope::Global, &fake.endpoint())
+            .await;
+        let mut rec = env.repo().by_id(id).await.unwrap().unwrap();
+        rec.event_kinds = vec![EventKind::AdminAudit];
+        env.repo().update(&rec).await.unwrap();
+
+        let tester = tester_with(
+            &env,
+            Arc::new(NoSecrets),
+            Arc::new(Shipped),
+            env.egress.clone(),
+        );
+        let summary = tester.test_connection(id).await.unwrap();
+        assert_eq!(
+            (summary.verdict, summary.status, summary.body.as_str()),
+            (TestVerdict::Failed("nothing_sent"), None, "")
+        );
+        assert!(fake.received().is_empty());
+        env.close().await;
+    })
+    .await;
 }
 
 #[tokio::test]
