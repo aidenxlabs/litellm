@@ -164,9 +164,23 @@ pub(super) struct DriveState {
     last_route: Option<RouterError>,
     /// The protocol of the last deployment left out because it needs a bridge response direction.
     bridged: Option<litellm_ports::provider::Protocol>,
+    /// The deployments the call is not put on again even when no other is left: one that needs a
+    /// bridge, and one that refused the gateway's credentials or its account.
+    unfit: BTreeSet<DeploymentId>,
 }
 
 impl DriveState {
+    /// Takes in a failed attempt: a refusal of the credentials or the account would be repeated by
+    /// the same deployment, any other failure may have passed by the time of the next retry.
+    pub(super) fn failed_on(&mut self, deployment: DeploymentId, class: UpstreamErrorClass) {
+        if matches!(
+            class,
+            UpstreamErrorClass::Auth | UpstreamErrorClass::PaymentRequired
+        ) {
+            self.unfit.insert(deployment);
+        }
+    }
+
     /// The state of a call that only routes: no ticket was admitted before it.
     pub(super) fn routing_only(group: ModelGroupId) -> DriveState {
         DriveState {
@@ -177,7 +191,22 @@ impl DriveState {
             last: None,
             last_route: None,
             bridged: None,
+            unfit: BTreeSet::new(),
         }
+    }
+}
+
+/// Whether leaving deployments out can be what left a call without one; any other refusal stands
+/// whatever is left out.
+fn may_lack_the_excluded(error: &RouterError) -> bool {
+    match error {
+        RouterError::Unavailable(_)
+        | RouterError::PinnedTargetUnavailable
+        | RouterError::NoDeploymentsWithTagRouting
+        | RouterError::NoDeploymentsWithProviderBudgetRouting => true,
+        RouterError::NoAuthorizedCandidate
+        | RouterError::QueueFull { .. }
+        | RouterError::InvalidPriority => false,
     }
 }
 
@@ -204,6 +233,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             last: None,
             last_route: None,
             bridged: None,
+            unfit: BTreeSet::new(),
         };
         match self.drive(&f, &mut state).await {
             Ok(Served::Complete(success)) => self.finish(f, row, *success, seen).await,
@@ -398,7 +428,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             }
             let affinity = st.affinity.take();
             let decision = match self
-                .route_open(f, target, st, &mut excluded, affinity)
+                .route_next(f, target, st, &mut excluded, affinity)
                 .await
             {
                 Ok(decision) => decision,
@@ -451,6 +481,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 AttemptEnd::Failed { error, deployment } => {
                     excluded.insert(deployment);
                     let class = error.class;
+                    st.failed_on(deployment, class);
                     let delay = self.retry_delay(f, &error, &mut retries);
                     st.last = Some(error);
                     match delay {
@@ -459,6 +490,26 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                     }
                 }
             }
+        }
+    }
+
+    /// The deployment of the next attempt: one that has not failed the call yet, and when none of
+    /// those is left, any of them again, so the retries of the policy are made whatever the number
+    /// of deployments.
+    async fn route_next(
+        &self,
+        f: &Frozen<E>,
+        target: &ResolvedModel,
+        st: &mut DriveState,
+        excluded: &mut BTreeSet<DeploymentId>,
+        affinity: Option<DeploymentId>,
+    ) -> Result<RouteDecision, RouterError> {
+        match self.route_open(f, target, st, excluded, affinity).await {
+            Err(error) if may_lack_the_excluded(&error) && !excluded.is_subset(&st.unfit) => {
+                excluded.clone_from(&st.unfit);
+                self.route_open(f, target, st, excluded, None).await
+            }
+            routed => routed,
         }
     }
 
@@ -494,6 +545,7 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
                 return Ok(decision);
             }
             st.bridged = Some(decision.target_protocol);
+            st.unfit.insert(decision.deployment.id);
             excluded.insert(decision.deployment.id);
         }
     }

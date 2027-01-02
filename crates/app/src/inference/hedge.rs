@@ -11,6 +11,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use litellm_domain::admission::models::ResolvedModel;
 use litellm_domain::ids::{DeploymentId, ModelGroupId};
+use litellm_domain::router::UpstreamErrorClass;
 use litellm_domain::router::commit::AttemptState;
 use litellm_domain::router::policy::Hedge;
 use tokio::sync::Mutex;
@@ -63,6 +64,8 @@ struct Round<'a, E: CallEndpoint> {
     closing: CancellationToken,
     result: Result<AttemptEnd<E>, AppError>,
     ended_for_good: bool,
+    /// The attempts that failed, and how.
+    failures: Vec<(DeploymentId, UpstreamErrorClass)>,
 }
 
 impl<E: CallEndpoint> Round<'_, E> {
@@ -85,10 +88,11 @@ impl<E: CallEndpoint> Round<'_, E> {
                 self.mark(index, AttemptState::Committed { order: 0 });
                 return Some(served);
             }
-            Ok(failed @ AttemptEnd::Failed { .. }) => {
+            Ok(AttemptEnd::Failed { error, deployment }) => {
                 self.mark(index, AttemptState::Failed);
+                self.failures.push((deployment, error.class));
                 if !self.ended_for_good {
-                    self.result = Ok(failed);
+                    self.result = Ok(AttemptEnd::Failed { error, deployment });
                 }
             }
             Err(error) => {
@@ -149,11 +153,17 @@ impl<E: CallEndpoint, A: ApiAuthentication + 'static> CallPipeline<E, A> {
             closing: CancellationToken::new(),
             result: Err(AppError::Internal("no hedged attempt ran")),
             ended_for_good: false,
+            failures: Vec::new(),
         };
         self.start(&mut round, &ctx, first).await;
         let won = self.await_winner(&mut round, &ctx).await;
         round.closing.cancel();
         let Some(won) = won else {
+            // Nothing of the round is left running, so nothing else holds the state.
+            let mut guard = shared.lock().await;
+            for (deployment, class) in round.failures {
+                guard.0.failed_on(deployment, class);
+            }
             return round.result;
         };
         round.cancel_losers();

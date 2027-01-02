@@ -22,6 +22,7 @@ use litellm_domain::router::retry::RetryPolicy;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::revision::bump;
 use litellm_ports::config::ConfigScope;
+use litellm_ports::provider::UpstreamError;
 use litellm_test_suite::faults::{Fault, FaultProxy};
 use litellm_test_suite::http_fixture::HttpFixture;
 use litellm_test_suite::tenant::GroupPolicy;
@@ -217,29 +218,157 @@ async fn connection_refused_retries_then_falls_back() {
         }
         assert_eq!(
             rig.attempts(request).await,
-            (3, 2),
-            "attempts 0..2, one operation each"
+            (6, 5),
+            "attempts 0..5, one operation each"
         );
-        assert_eq!(rig.stack.in_state("settled").await, 3);
+        assert_eq!(rig.stack.in_state("settled").await, 6);
         let plans = rig.plans.lock().unwrap().clone();
-        assert_eq!(plans.len(), 3);
         assert_eq!(
-            plans[2].served_group, second,
-            "the third attempt is the fallback group's"
+            plans.iter().map(|p| p.served_group).collect::<Vec<_>>(),
+            [first, first, first, second, second, second],
+            "each group is tried once and twice again, whatever the number of its deployments"
         );
         assert_eq!(
             plans
                 .iter()
                 .map(|p| p.ops[0].key.attempt_index)
                 .collect::<Vec<_>>(),
-            [0, 1, 2]
+            [0, 1, 2, 3, 4, 5]
         );
         assert_eq!(
             plans[0].deployment, None,
             "attempt 0 is admitted before routing"
         );
-        assert!(plans[1].deployment.is_some() && plans[2].deployment.is_some());
+        assert!(plans[1..].iter().all(|plan| plan.deployment.is_some()));
         assert!(rig.metrics.render().contains("litellm_fallbacks_total{"));
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_group_of_one_deployment_is_tried_as_often_as_set() {
+    bounded(async {
+        let mut rig = Rig::open("inf_lone_retries", Setup::default()).await;
+        let lone = rig
+            .group(
+                "lone",
+                ModelGroupKind::Exact,
+                quick(|routing| {
+                    routing.retry.per_class = [(UpstreamErrorClass::Server, 1)].into();
+                }),
+            )
+            .await;
+        rig.deployment(lone, STUB, closed_base(), PRICED_MODEL)
+            .await;
+        rig.publish().await;
+        // A message that is no message: the stub fails that call as a server error.
+        let unreadable = || json!("no message");
+        rig.stub.answers.lock().unwrap().push_back(unreadable());
+        let served = rig.call(chat("lone"), &[]).await.unwrap();
+        assert_eq!(served.status, 200);
+        assert!(!served.headers.fallback);
+        assert_eq!(rig.stub.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(rig.plans.lock().unwrap().len(), 2, "each on its own ticket");
+        rig.stub
+            .answers
+            .lock()
+            .unwrap()
+            .extend([unreadable(), unreadable(), unreadable()]);
+        let failed = rig.call(chat("lone"), &[]).await;
+        assert!(
+            matches!(&failed, Err(AppError::Upstream(error)) if error.class == UpstreamErrorClass::Server),
+            "{failed:?}"
+        );
+        assert_eq!(
+            rig.stub.calls.load(Ordering::SeqCst),
+            4,
+            "one retry and no more"
+        );
+        assert_eq!(rig.stack.in_state("settled").await, 4);
+        rig.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn another_deployment_is_still_tried_first() {
+    bounded(async {
+        let mut rig = Rig::open("inf_retry_order", Setup::default()).await;
+        let pair = rig
+            .group("pair", ModelGroupKind::Exact, quick(|_| {}))
+            .await;
+        let proxies = [recorder().await, recorder().await];
+        for proxy in &proxies {
+            rig.deployment(
+                pair,
+                "mistral",
+                base_of(proxy.addr()),
+                "mistral-small-latest",
+            )
+            .await;
+        }
+        rig.publish().await;
+        let asked = || {
+            proxies
+                .each_ref()
+                .map(|proxy| proxy.captured_requests().len())
+        };
+        let mut body = chat("pair");
+        body["litellm"] = json!({"num_retries": 1});
+        let once = rig.call(body, &[]).await;
+        assert!(matches!(once, Err(AppError::Upstream(_))), "{once:?}");
+        assert_eq!(asked(), [1, 1], "the retry goes to the one not tried yet");
+        let twice = rig.call(chat("pair"), &[]).await;
+        assert!(matches!(twice, Err(AppError::Upstream(_))), "{twice:?}");
+        let mut total = asked();
+        total.sort_unstable();
+        assert_eq!(total, [2, 3], "the third attempt returns to one of them");
+        rig.close().await;
+    })
+    .await;
+}
+
+/// The statuses are ones a lone deployment is not cooled down for, so only the call itself keeps
+/// off it.
+#[tokio::test]
+async fn a_refused_credential_or_account_is_not_asked_again() {
+    bounded(async {
+        let mut rig = Rig::open("inf_refused_retries", Setup::default()).await;
+        let lone = rig
+            .group(
+                "lone",
+                ModelGroupKind::Exact,
+                quick(|routing| {
+                    routing.retry.per_class = [
+                        (UpstreamErrorClass::Auth, 2),
+                        (UpstreamErrorClass::PaymentRequired, 2),
+                    ]
+                    .into();
+                }),
+            )
+            .await;
+        rig.deployment(lone, STUB, closed_base(), PRICED_MODEL)
+            .await;
+        rig.publish().await;
+        for (calls, class, status) in [
+            (1, UpstreamErrorClass::Auth, 403),
+            (2, UpstreamErrorClass::PaymentRequired, 402),
+        ] {
+            *rig.stub.fail.lock().unwrap() = Some(UpstreamError {
+                class,
+                status: Some(status),
+                provider_code: None,
+                retry_after: None,
+                sent: true,
+            });
+            let refused = rig.call(chat("lone"), &[]).await;
+            assert!(
+                matches!(&refused, Err(AppError::Upstream(error)) if error.class == class),
+                "{refused:?}"
+            );
+            assert_eq!(rig.stub.calls.load(Ordering::SeqCst), calls, "{class:?}");
+        }
         rig.close().await;
     })
     .await;
