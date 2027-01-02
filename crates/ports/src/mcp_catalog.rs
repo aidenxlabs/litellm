@@ -3,6 +3,7 @@
 //! policies. Every write bumps the revision of the owner scope and writes its audit entry in the
 //! same transaction.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 
 use litellm_domain::ids::{
@@ -86,6 +87,13 @@ pub trait GrantAdminRepo: Send + Sync {
         resource: Option<GrantResource>,
         grantee_org: Option<OrgId>,
     ) -> impl Future<Output = Result<Vec<GrantRow>, CatalogRepoError>> + Send;
+
+    /// The servers granted to `orgs` and to their teams and projects, each with its grantee: the
+    /// grants the data plane applies, with the ones of an access group as one per server it gives.
+    fn granted_servers(
+        &self,
+        orgs: &BTreeSet<OrgId>,
+    ) -> impl Future<Output = Result<Vec<(McpServerId, Grantee)>, CatalogRepoError>> + Send;
 
     /// With `idem` the claim, the row and the completed record are one transaction: a retry of
     /// the same request answers the id of the first grant and writes nothing (design §8.11).

@@ -2,7 +2,7 @@
 //! built-in catalogs and the public registry (plan P7 Task 32). The real use cases and routes run
 //! over in-memory stores; the public listing query runs over real PostgreSQL.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -593,6 +593,21 @@ impl GrantAdminRepo for Grants {
             .filter(|grant| resource.is_none_or(|wanted| grant.resource == wanted))
             .filter(|grant| grantee_org.is_none_or(|org| grant.grantee_org == org))
             .copied()
+            .collect())
+    }
+
+    async fn granted_servers(
+        &self,
+        orgs: &BTreeSet<OrgId>,
+    ) -> Result<Vec<(McpServerId, Grantee)>, CatalogRepoError> {
+        Ok(self
+            .0
+            .iter()
+            .filter(|grant| orgs.contains(&grant.grantee_org))
+            .filter_map(|grant| match grant.resource {
+                GrantResource::Server(server) => Some((server, grant.grantee)),
+                GrantResource::Toolset(_) | GrantResource::AccessGroup(_) => None,
+            })
             .collect())
     }
 
@@ -2877,6 +2892,145 @@ mod pg_adapters {
 
         pool.close().await;
         pools.close().await.unwrap();
+    }
+
+    /// What a member of a team is listed when a global server that needs a grant is in an access
+    /// group granted to the team, with the id of the server. The group is the platform's or, with
+    /// `own_group`, the one of the member's organization.
+    async fn listed_through_a_group(
+        case: &str,
+        own_group: bool,
+    ) -> (McpServerId, Vec<McpServerId>) {
+        let db = TestDb::fresh(case).unwrap();
+        let pool = db.pool().await.unwrap();
+        let pools = PgPools::connect(&PoolsConfig {
+            url: SecretValue::new(db.url()),
+            read_replica_url: None,
+            sizes: test_pool_sizes(),
+            acquire_timeout: Duration::from_secs(5),
+            analytics_statement_timeout: Duration::from_secs(30),
+            admission_statement_timeout: Duration::from_secs(30),
+            application_name: "litellm-test-pg-group-server".to_owned(),
+            close_timeout: Duration::from_secs(30),
+        })
+        .await
+        .unwrap();
+        let (org, team, group) = (Ulid::new(), Ulid::new(), Ulid::new());
+        let member = UserId::new(Ulid::new());
+        sqlx::query!(
+            "INSERT INTO organizations (id, name) VALUES ($1, 'alpha')",
+            to_uuid(org)
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'one')",
+            to_uuid(team),
+            to_uuid(org)
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "INSERT INTO users (id, email, home_org_id, status)
+             VALUES ($1, 'member@example.test', $2, 'active')",
+            to_uuid(member.ulid()),
+            to_uuid(org)
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "INSERT INTO memberships (id, user_id, org_id, team_id, role)
+             VALUES ($1, $2, $3, $4, 'member')",
+            to_uuid(Ulid::new()),
+            to_uuid(member.ulid()),
+            to_uuid(org),
+            to_uuid(team)
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let server = insert(&PgMcpServerRepo::new(&pools), member, "shared_tools", |r| {
+            r.def.auth = byok();
+            r.def.visibility = Visibility::Granted;
+        })
+        .await;
+        sqlx::query!(
+            "INSERT INTO access_groups (id, owner_org, name) VALUES ($1, $2, 'shared')",
+            to_uuid(group),
+            own_group.then(|| to_uuid(org))
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "INSERT INTO access_group_members (id, access_group_id, mcp_server_id)
+             VALUES (gen_random_uuid(), $1, $2)",
+            to_uuid(group),
+            to_uuid(server.ulid())
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "INSERT INTO grants (id, access_group_id, team_id, created_by_user_id)
+             VALUES ($1, $2, $3, $4)",
+            to_uuid(Ulid::new()),
+            to_uuid(group),
+            to_uuid(team),
+            to_uuid(member.ulid())
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let credentials = Arc::new(UserCredentialService::new(
+            Creds::default(),
+            Vars::default(),
+            NoOAuth,
+            Bus::default(),
+            SetupLinks::new(Url::parse("https://gw.example.test/").unwrap()).unwrap(),
+            CredentialConfig {
+                variable_ttl: Duration::from_secs(300),
+                variable_capacity: 100,
+            },
+        ));
+        let service = CredentialAdminService::new(
+            credentials,
+            Creds::default(),
+            PgCredentialUsers::new(&pools),
+            PgMcpDirectory::new(&pools),
+            PgMcpServerRepo::new(&pools),
+            PgMcpCatalogRepo::new(&pools),
+            UlidGen,
+        );
+        let actor = UserActors(PgMcpDirectory::new(&pools))
+            .actor(member)
+            .await
+            .unwrap();
+        let listed = service
+            .visible_servers(&actor)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.server)
+            .collect();
+        pool.close().await;
+        pools.close().await.unwrap();
+        (server, listed)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_comes_with_a_group_is_listed() {
+        let (server, listed) = listed_through_a_group("http_mcp_pg_group_listed", false).await;
+        assert_eq!(listed, [server]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_put_into_the_group_of_an_organization_is_not() {
+        let (_, listed) = listed_through_a_group("http_mcp_pg_group_unlisted", true).await;
+        assert_eq!(listed, []);
     }
 }
 

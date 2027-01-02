@@ -11,7 +11,7 @@ use litellm_domain::ids::{
 };
 use litellm_domain::mcp::permission::{McpPermissionSet, TriState};
 use litellm_domain::money::Money;
-use litellm_ports::config::{ConfigScope, Grantee};
+use litellm_ports::config::{ConfigScope, Grantee, McpGrantTarget};
 use litellm_ports::idempotency::{Guarded, IdempotencyKey};
 use litellm_ports::mcp_catalog::{
     CatalogRepoError, GrantAdminRepo, GrantResource, GrantRow, OverrideTarget, PermissionAdminRepo,
@@ -339,6 +339,25 @@ impl GrantAdminRepo for PgMcpCatalogRepo {
             grantee_org: grantee_org.map(|org| to_uuid(org.ulid())),
         };
         fetch_grants(&mut conn, filter).await
+    }
+
+    async fn granted_servers(
+        &self,
+        orgs: &BTreeSet<OrgId>,
+    ) -> Result<Vec<(McpServerId, Grantee)>, CatalogRepoError> {
+        let orgs = uuids(orgs, |org| to_uuid(org.ulid()));
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let grants = crate::mcp::fetch_grants(&mut conn, &orgs)
+            .await
+            .map_err(db)?;
+        Ok(grants
+            .into_values()
+            .flatten()
+            .filter_map(|grant| match grant.target {
+                McpGrantTarget::Server(server) => Some((server, grant.grantee)),
+                McpGrantTarget::Toolset(_) => None,
+            })
+            .collect())
     }
 
     async fn create(

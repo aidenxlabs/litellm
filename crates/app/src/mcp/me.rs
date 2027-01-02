@@ -27,8 +27,7 @@ use litellm_ports::mcp::{
     CredentialInvalidation, CredentialUser, CredentialUsers, McpServerRepo,
     UpstreamCredentialStore, UserCredentialMeta, UserOAuth, UserRoles, UserVariableStore,
 };
-use litellm_ports::mcp_catalog::{GrantAdminRepo, GrantResource};
-use litellm_ports::platform::AdminReach;
+use litellm_ports::mcp_catalog::GrantAdminRepo;
 use litellm_ports::tenancy::{Actor, AuditEntry};
 use litellm_util::secret::SecretValue;
 
@@ -418,8 +417,8 @@ where
     }
 
     /// The active servers `user` sees: their organizations' own, and the global ones open to every
-    /// key or granted to one of the user's grantees. A global server that needs a grant and has
-    /// none is absent, as it is on the data plane.
+    /// key or granted to one of the user's grantees, directly or through an access group. A global
+    /// server that needs a grant and has none is absent, as it is on the data plane.
     async fn visible_rows(
         &self,
         actor: &Actor,
@@ -427,28 +426,18 @@ where
         team: Option<TeamId>,
     ) -> Result<Vec<McpServerRow>, CredentialAdminError> {
         let (orgs, grantees) = self.scope(actor, user, team).await?;
-        let single_org = if orgs.len() == 1 {
-            orgs.first().copied()
-        } else {
-            None
-        };
-        let grants = self
+        let granted: BTreeSet<McpServerId> = self
             .grants
-            .list(
-                &AdminReach::Orgs(orgs.iter().copied().collect()),
-                None,
-                single_org,
-            )
+            .granted_servers(&orgs)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "mcp_visible_grants_unavailable");
                 CredentialAdminError::Unavailable
-            })?;
-        let granted = |server: McpServerId| {
-            grants.iter().any(|grant| {
-                grant.resource == GrantResource::Server(server) && grantees.contains(&grant.grantee)
-            })
-        };
+            })?
+            .into_iter()
+            .filter(|(_, grantee)| grantees.contains(grantee))
+            .map(|(server, _)| server)
+            .collect();
         Ok(self
             .own_servers(&orgs)
             .await?
@@ -456,7 +445,7 @@ where
             .filter(|row| {
                 row.def.owner_org.is_some_and(|owner| orgs.contains(&owner))
                     || row.def.visibility == Visibility::AllKeys
-                    || granted(row.id)
+                    || granted.contains(&row.id)
             })
             .collect())
     }
