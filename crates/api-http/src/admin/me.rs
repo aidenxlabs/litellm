@@ -153,10 +153,10 @@ impl From<KeyError> for AdminError {
                 "claim_expired",
                 "the claim window has passed",
             ),
-            KeyError::Validation(_) => AdminError::new(
+            KeyError::Validation(reason) => AdminError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "validation_failed",
-                "the request is not valid",
+                &reason,
             ),
             KeyError::NetworkExceedsCaller => AdminError::new(
                 StatusCode::FORBIDDEN,

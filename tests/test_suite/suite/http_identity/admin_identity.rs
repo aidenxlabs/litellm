@@ -30,7 +30,7 @@ use litellm_domain::authz::{Caller, KeyScope, Role, RoleGrant, RoleScope, Subjec
 use litellm_domain::identity::login::MAX_PENDING_CLAIMS_PER_ORG;
 use litellm_domain::identity::provider::ProviderKind;
 use litellm_domain::ids::{ApiKeyId, IdentityProviderId, OrgId, UserId};
-use litellm_domain::keys::RotationPolicy;
+use litellm_domain::keys::{KeyNamePattern, RotationPolicy};
 use litellm_infra_http::TxtResolver;
 use litellm_infra_identity::saml::BergshamraSamlVerifier;
 use litellm_infra_identity::{
@@ -211,7 +211,21 @@ impl AdminRig {
     }
 
     pub(super) async fn with_invitations(case: &str, creation: InvitationCreation) -> AdminRig {
-        AdminRig::build(case, creation, None, false, false).await
+        AdminRig::build(case, creation, None, false, false, None).await
+    }
+
+    /// A rig that issues keys only under names that match `pattern`.
+    pub(super) async fn with_key_names(case: &str, pattern: &str) -> AdminRig {
+        let names = KeyNamePattern::compile(pattern).unwrap();
+        AdminRig::build(
+            case,
+            InvitationCreation::Mounted,
+            None,
+            false,
+            false,
+            Some(names),
+        )
+        .await
     }
 
     /// A rig whose management calls are counted against `limits` per principal.
@@ -225,20 +239,21 @@ impl AdminRig {
             Some(limits),
             false,
             false,
+            None,
         )
         .await
     }
 
     /// A rig whose gateway runs in maintenance mode: ledger imports are accepted.
     pub(super) async fn in_maintenance(case: &str) -> AdminRig {
-        AdminRig::build(case, InvitationCreation::Mounted, None, true, false).await
+        AdminRig::build(case, InvitationCreation::Mounted, None, true, false, None).await
     }
 
     /// The rig of the sample runner (`admin_samples`): in maintenance mode, and the remote catalog
     /// sources of a price catalog refresh and a beta header reload serve documents
     /// (`admin_collab_remote`).
     pub(super) async fn for_samples(case: &str) -> AdminRig {
-        AdminRig::build(case, InvitationCreation::Mounted, None, true, true).await
+        AdminRig::build(case, InvitationCreation::Mounted, None, true, true, None).await
     }
 
     async fn build(
@@ -247,6 +262,7 @@ impl AdminRig {
         throttle: Option<litellm_app::admin::throttle::AdminThrottleConfig>,
         maintenance: bool,
         samples: bool,
+        key_names: Option<KeyNamePattern>,
     ) -> AdminRig {
         let base = Base::new(case).await;
         let remote = if samples {
@@ -359,17 +375,20 @@ impl AdminRig {
             edge: public_edge.clone(),
         });
         let admin_auth_for_keys = admin_auth.clone();
-        let playground_keys = Arc::new(Keys::new(
-            KeyStores {
-                repo: PgKeyRepo::new(&base.pools),
-                idempotency: PgIdempotencyRepo::new(&base.pools),
-                tenancy: PgTenancyRepo::new(&base.pools),
-            },
-            OsSecretRng,
-            SystemClock,
-            UlidGen,
-            RotationPolicy::default(),
-        ));
+        let playground_keys = Arc::new(
+            Keys::new(
+                KeyStores {
+                    repo: PgKeyRepo::new(&base.pools),
+                    idempotency: PgIdempotencyRepo::new(&base.pools),
+                    tenancy: PgTenancyRepo::new(&base.pools),
+                },
+                OsSecretRng,
+                SystemClock,
+                UlidGen,
+                RotationPolicy::default(),
+            )
+            .with_name_pattern(key_names),
+        );
         let budgets = Arc::new(litellm_app::admin::budgets::BudgetAdmin::new(
             litellm_infra_postgres::billing::PgBillingRepo::new(
                 &base.pools,
@@ -966,7 +985,7 @@ impl AdminRig {
     }
 
     /// A key of a member of the fixture team.
-    async fn issue_key(&self) -> ApiKeyId {
+    pub(super) async fn issue_key(&self) -> ApiKeyId {
         let base = &self.base;
         let owner = base
             .user_with_password("key-owner@example.test", PASSWORD)

@@ -1,16 +1,17 @@
 //! Memberships of organizations and teams (design §8.11.2; plan P10 Task 11): list, add, change
-//! the role, remove. The role of the new or changed membership must fit its scope and stay within
-//! the caller's ceiling, and the caller must outrank the member (the use cases check both).
+//! the role, set the limits, remove. The role of the new or changed membership must fit its scope
+//! and stay within the caller's ceiling, and the caller must outrank the member (the use cases check
+//! both).
 
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Path, RawQuery, Request, State};
 use axum::response::Response;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use litellm_app::admin::tenancy::MEMBER_BULK_MAX;
 use litellm_app::admin::tenancy::TenancyFlows;
-use litellm_app::admin::types::{MemberRow, NewMembership};
+use litellm_app::admin::types::{LimitTarget, MemberRow, NewMembership};
 use litellm_domain::authz::Role;
 use litellm_domain::ids::{MembershipId, OrgId, TeamId, UserId};
 use serde::Deserialize;
@@ -23,8 +24,8 @@ use super::extract::{
 };
 use super::paging::{decode_cursor, encode_cursor, paged};
 use super::{
-    count, created, id_reply, ok, page_reply, parsed, path_id, query_param, shape, tenancy_error,
-    version_reply,
+    LimitPolicyBody, count, created, id_reply, ok, page_reply, parsed, path_id, query_param, shape,
+    tenancy_error, version_reply,
 };
 use crate::session::PublicEdge;
 
@@ -55,6 +56,10 @@ where
             "/admin/v1/teams/{id}/members/{membership_id}",
             patch(update::<Au, T>).delete(remove::<Au, T>),
         )
+        .route(
+            "/admin/v1/teams/{id}/members/{member_id}/limit-policy",
+            put(put_policy::<Au, T>),
+        )
         .with_state(Group {
             auth,
             service,
@@ -70,6 +75,7 @@ fn member_json(row: &MemberRow) -> Value {
         team_id: row.team.map(|team| team.to_string()),
         project_id: row.project.map(|project| project.to_string()),
         role: row.role.name().to_owned(),
+        limit_policy: row.limit_policy.as_ref().map(shape),
         version: row.version,
     })
 }
@@ -268,6 +274,30 @@ async fn update<Au: AdminAuthority, T: TenancyFlows>(
     Ok(with_etag(ok(&version_reply(new_version)), new_version))
 }
 
+async fn put_policy<Au: AdminAuthority, T: TenancyFlows>(
+    State(st): State<Group<Au, T>>,
+    caller: AdminCaller,
+    if_match: IfMatch,
+    Path(path): Path<std::collections::HashMap<String, String>>,
+    req: Request,
+) -> Result<Response, AdminError> {
+    let version = if_match.require()?;
+    let member: MembershipId = path_id(path.get("member_id").map_or("", String::as_str))?;
+    let (parts, body) = req.into_parts();
+    let body: LimitPolicyBody = json_body(&parts.headers, body).await?;
+    let new_version = st
+        .service
+        .set_limit_policy(
+            &caller.actor,
+            LimitTarget::Membership(member),
+            body.policy,
+            version,
+        )
+        .await
+        .map_err(tenancy_error)?;
+    Ok(with_etag(ok(&version_reply(new_version)), new_version))
+}
+
 async fn remove<Au: AdminAuthority, T: TenancyFlows>(
     State(st): State<Group<Au, T>>,
     caller: AdminCaller,
@@ -285,7 +315,8 @@ async fn remove<Au: AdminAuthority, T: TenancyFlows>(
     })))
 }
 
-/// A membership of an organization (and of a team or project, when it has one).
+/// A membership of an organization (and of a team or project, when it has one); `limit_policy` is
+/// the member's own policy there, if any.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct MemberView {
     pub id: String,
@@ -294,6 +325,8 @@ pub struct MemberView {
     pub team_id: Option<String>,
     pub project_id: Option<String>,
     pub role: String,
+    #[schema(value_type = Option<Object>)]
+    pub limit_policy: Option<Value>,
     pub version: u64,
 }
 

@@ -6,7 +6,10 @@ use std::collections::BTreeSet;
 
 use litellm_domain::admin::VisibleScope;
 use litellm_domain::authz::Role;
-use litellm_domain::ids::{AgentId, GuardrailId, MembershipId, OrgId, ProjectId, TeamId, UserId};
+use litellm_domain::ids::{
+    AgentId, GuardrailId, LimitTemplateId, MembershipId, OrgId, ProjectId, TeamId, UserId,
+};
+use litellm_ports::config::Grantee;
 use litellm_ports::idempotency::{IdemOutcome, IdempotencyKey};
 use litellm_ports::tenancy::{
     AuditEntry, BulkFailure, BulkMembersOutcome, BulkNewMember, MemberRow, OrgPatch, OrgRow,
@@ -19,7 +22,8 @@ use uuid::Uuid;
 use crate::idempotency::{claim, finish};
 use crate::ids::{from_uuid, to_uuid};
 use crate::pools::PgPools;
-use crate::tenancy::{Audited, bump_org, insert_membership, persistence, record};
+use crate::snapshot::fetch_grants;
+use crate::tenancy::{Audited, bump_org, insert_membership, persistence, record, stored_policy};
 
 /// Tenancy updates through the admin pool.
 #[derive(Debug, Clone)]
@@ -604,7 +608,7 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
                       policies, allowed_prompts, allowed_plugins, allowed_search_tools,
                       allowed_harnesses, allow_request_modification, disable_global_guardrails,
                       opted_out_global_guardrails, allowed_agents, allowed_vector_stores,
-                      member_key_max_duration
+                      member_key_max_duration, limit_template_id
                  FROM teams WHERE id = $1"#,
             to_uuid(id.ulid())
         )
@@ -656,6 +660,9 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
                 .map(|s| u64::try_from(s).map(std::time::Duration::from_secs))
                 .transpose()
                 .map_err(persistence)?,
+            limit_template: r
+                .limit_template_id
+                .map(|t| LimitTemplateId::new(from_uuid(t))),
         })
     }
 
@@ -786,7 +793,7 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
             return Ok(Vec::new());
         };
         let rows = sqlx::query!(
-            r#"SELECT id, user_id, org_id, team_id, project_id, role, version
+            r#"SELECT id, user_id, org_id, team_id, project_id, role, limit_policy, version
                  FROM memberships
                 WHERE ($1 OR org_id = ANY($2) OR team_id = ANY($3))
                   AND ($4::uuid IS NULL OR team_id = $4)
@@ -813,6 +820,7 @@ impl TenancyReadRepo for PgTenancyAdminRepo {
                     team: r.team_id.map(|t| TeamId::new(from_uuid(t))),
                     project: r.project_id.map(|p| ProjectId::new(from_uuid(p))),
                     role: r.role.parse().map_err(persistence)?,
+                    limit_policy: stored_policy(r.limit_policy)?,
                     version: nonneg(r.version)?,
                 })
             })

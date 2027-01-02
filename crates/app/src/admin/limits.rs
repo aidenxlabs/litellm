@@ -227,7 +227,8 @@ where
     /// entity. A key setting a key's template or clearing it is held to the limit part of the
     /// mint ceiling (ruling 257), as an inline policy is in `Tenancy::set_limit_policy`
     /// (`keys::check_key_write_ceilings`): the template's policy, or no limit at all, must lie within
-    /// the calling key's.
+    /// the calling key's. A template that is missing and one of another organization are the same
+    /// refusal to everyone but the platform.
     pub async fn assign_limit_source(
         &self,
         actor: &Actor,
@@ -235,6 +236,7 @@ where
         source: Option<LimitSource>,
         expected_version: u64,
     ) -> Result<u64, TenancyError> {
+        let refused = |e| hide_missing(actor, AdminResource::Limits, e);
         match source {
             Some(LimitSource::Inline(policy)) => {
                 self.tenancy
@@ -247,7 +249,8 @@ where
                     .authorized_target(actor, AdminResource::Limits, target)
                     .await?;
                 if let LimitTarget::Key(_) = target {
-                    let policy = self.templates.get_template(template).await?.policy;
+                    let found = self.templates.get_template(template).await;
+                    let policy = found.map_err(refused)?.policy;
                     check_key_write_ceilings(
                         &self.tenancy.repo,
                         at.team.map(|team| (team, at.project)),
@@ -264,6 +267,7 @@ where
                         expected_version,
                     )
                     .await
+                    .map_err(refused)
             }
             None => {
                 self.tenancy

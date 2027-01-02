@@ -1,6 +1,7 @@
 //! `/admin/v1/limit-policy-templates`, `/access-groups`, `/grants` and `/meta/roles` (design
-//! §8.11.2; plan P10 Task 12b). A grant's resource and grantee come from the stored rows; the
-//! request names them and the use case checks the names against the rows before it writes.
+//! §8.11.2; plan P10 Task 12b), and what the limits of a key come from and the template of a team. A
+//! grant's resource and grantee come from the stored rows; the request names them and the use case
+//! checks the names against the rows before it writes.
 
 use std::sync::Arc;
 
@@ -11,12 +12,13 @@ use axum::routing::{get, put};
 use litellm_app::admin::grants::GrantFlows;
 use litellm_app::admin::limits::LimitTemplateFlows;
 use litellm_app::admin::types::{
-    AccessGroupRow, GrantFilter, GrantRow, Grantee, MemberSet, NewGrant, TemplateRow,
+    AccessGroupRow, GrantFilter, GrantRow, Grantee, LimitSource, LimitTarget, MemberSet, NewGrant,
+    TemplateRow,
 };
 use litellm_domain::authz::Role;
 use litellm_domain::ids::{
-    AccessGroupId, ClaudeCodePluginId, GrantId, LimitTemplateId, McpServerId, ModelGroupId, OrgId,
-    ProjectId, TeamId,
+    AccessGroupId, ApiKeyId, ClaudeCodePluginId, GrantId, LimitTemplateId, McpServerId,
+    ModelGroupId, OrgId, ProjectId, TeamId,
 };
 use litellm_domain::limits::LimitPolicy;
 use serde::Deserialize;
@@ -31,8 +33,8 @@ use super::identity::present;
 use super::openapi::GranteeView;
 use super::paging::{decode_cursor, encode_cursor, paged};
 use super::{
-    created, id_reply, no_content, ok, parsed, path_id, query_param, shape, tenancy_error,
-    version_reply,
+    LimitPolicyBody, created, id_reply, no_content, ok, parsed, path_id, query_param, shape,
+    tenancy_error, version_reply,
 };
 use crate::session::PublicEdge;
 
@@ -73,6 +75,18 @@ where
         .route(
             "/admin/v1/limit-policy-templates/{id}/referrers",
             get(template_referrers::<Au, T, G>),
+        )
+        .route(
+            "/admin/v1/keys/{id}/limit-policy",
+            put(put_key_policy::<Au, T, G>),
+        )
+        .route(
+            "/admin/v1/keys/{id}/limit-template",
+            put(put_key_template::<Au, T, G>),
+        )
+        .route(
+            "/admin/v1/teams/{id}/limit-template",
+            put(put_team_template::<Au, T, G>),
         )
         .route(
             "/admin/v1/access-groups",
@@ -327,6 +341,90 @@ async fn delete_template<Au: AdminAuthority, T: LimitTemplateFlows, G: GrantFlow
         .await
         .map_err(tenancy_error)?;
     Ok(no_content())
+}
+
+/// Sets what the limits of `target` come from, at the version its limits were read at, and answers
+/// the new one.
+async fn put_source<Au: AdminAuthority, T: LimitTemplateFlows, G: GrantFlows>(
+    st: &Group<Au, TenantObjects<T, G>>,
+    caller: &AdminCaller,
+    target: LimitTarget,
+    source: Option<LimitSource>,
+    version: u64,
+) -> Result<Response, AdminError> {
+    let new_version = st
+        .service
+        .templates
+        .assign_limit_source(&caller.actor, target, source, version)
+        .await
+        .map_err(tenancy_error)?;
+    Ok(with_etag(ok(&version_reply(new_version)), new_version))
+}
+
+/// The limits of a key are its lineage's, so `If-Match` is the key's `limit_version`.
+async fn put_key_policy<Au: AdminAuthority, T: LimitTemplateFlows, G: GrantFlows>(
+    State(st): St<Au, T, G>,
+    caller: AdminCaller,
+    if_match: IfMatch,
+    Path(id): Path<String>,
+    req: Request,
+) -> Result<Response, AdminError> {
+    let version = if_match.require()?;
+    let (parts, body) = req.into_parts();
+    let body: LimitPolicyBody = json_body(&parts.headers, body).await?;
+    let key = LimitTarget::Key(path_id::<ApiKeyId>(&id)?);
+    put_source(
+        &st,
+        &caller,
+        key,
+        body.policy.map(LimitSource::Inline),
+        version,
+    )
+    .await
+}
+
+/// The body of a `PUT .../limit-template`: the template that replaces the limits. Limits of its own,
+/// or none, are set through `PUT .../limit-policy`.
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LimitTemplateBody {
+    limit_template_id: String,
+}
+
+impl LimitTemplateBody {
+    fn source(&self) -> Result<Option<LimitSource>, AdminError> {
+        parsed::<LimitTemplateId>(&self.limit_template_id, "limit_template_id")
+            .map(|id| Some(LimitSource::Template(id)))
+    }
+}
+
+/// `If-Match` is the key's `limit_version`, as in [`put_key_policy`].
+async fn put_key_template<Au: AdminAuthority, T: LimitTemplateFlows, G: GrantFlows>(
+    State(st): St<Au, T, G>,
+    caller: AdminCaller,
+    if_match: IfMatch,
+    Path(id): Path<String>,
+    req: Request,
+) -> Result<Response, AdminError> {
+    let version = if_match.require()?;
+    let (parts, body) = req.into_parts();
+    let body: LimitTemplateBody = json_body(&parts.headers, body).await?;
+    let key = LimitTarget::Key(path_id::<ApiKeyId>(&id)?);
+    put_source(&st, &caller, key, body.source()?, version).await
+}
+
+async fn put_team_template<Au: AdminAuthority, T: LimitTemplateFlows, G: GrantFlows>(
+    State(st): St<Au, T, G>,
+    caller: AdminCaller,
+    if_match: IfMatch,
+    Path(id): Path<String>,
+    req: Request,
+) -> Result<Response, AdminError> {
+    let version = if_match.require()?;
+    let (parts, body) = req.into_parts();
+    let body: LimitTemplateBody = json_body(&parts.headers, body).await?;
+    let team = LimitTarget::Team(path_id::<TeamId>(&id)?);
+    put_source(&st, &caller, team, body.source()?, version).await
 }
 
 fn group_view(row: &AccessGroupRow) -> AccessGroupView {

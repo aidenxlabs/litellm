@@ -903,7 +903,7 @@ async fn keys_are_listed_by_state() {
     ] {
         key_in(&rig, team, alice.user, name, set).await;
     }
-    // A successor that was never claimed is no key yet: no state shows it.
+    // The successor that waits for its owner to claim it has a state of its own.
     let root = to_uuid(first.parse::<Ulid>().unwrap());
     let unclaimed = format!(
         "state = 'pending_claim', lineage_root_id = '{root}', predecessor_key_id = '{root}',
@@ -915,7 +915,13 @@ async fn keys_are_listed_by_state() {
         (
             "",
             vec![
-                "active", "lapsed", "expired", "rotating", "blocked", "revoked",
+                "active",
+                "lapsed",
+                "expired",
+                "rotating",
+                "blocked",
+                "revoked",
+                "unclaimed",
             ],
         ),
         ("?state=active", vec!["active"]),
@@ -924,6 +930,7 @@ async fn keys_are_listed_by_state() {
         ("?state=blocked", vec!["blocked"]),
         ("?state=revoked", vec!["revoked"]),
         ("?state=deleted", vec!["deleted"]),
+        ("?state=pending_claim", vec!["unclaimed"]),
     ] {
         let mut listed = names_of(&rig, &alice.browser, query).await;
         listed.sort();
@@ -937,17 +944,200 @@ async fn keys_are_listed_by_state() {
 async fn an_unknown_key_state_is_refused() {
     let rig = AdminRig::new("keys_state_unknown").await;
     let alice = member(&rig, "alice@example.test").await;
-    for state in ["pending_claim", "x"] {
-        let uri = format!("/admin/v1/keys?state={state}");
-        let (status, refused) = get_json(&rig, &alice.browser, &uri).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{state}");
-        let message = refused["error"]["message"].as_str().unwrap();
-        for known in [
-            "active", "expired", "rotating", "blocked", "revoked", "deleted",
-        ] {
-            assert!(message.contains(known), "{message}");
+    let (status, refused) = get_json(&rig, &alice.browser, "/admin/v1/keys?state=x").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let message = refused["error"]["message"].as_str().unwrap();
+    for known in [
+        "active",
+        "expired",
+        "rotating",
+        "blocked",
+        "revoked",
+        "deleted",
+        "pending_claim",
+    ] {
+        assert!(message.contains(known), "{message}");
+    }
+}
+
+fn monthly(hard_limit: &str) -> Value {
+    json!({"budget": {"hard_limit": hard_limit, "soft_limit": null, "period": "month"}})
+}
+
+/// `PUT uri` with `body`, at `version` when there is one.
+async fn put(
+    rig: &AdminRig,
+    who: &Browser,
+    uri: &str,
+    version: Option<u64>,
+    body: &Value,
+) -> (StatusCode, Value) {
+    let mut req = who.write(Method::PUT, uri);
+    if let Some(version) = version {
+        req = req.header("if-match", &format!("\"{version}\""));
+    }
+    send(rig, req.json(body)).await
+}
+
+#[tokio::test]
+async fn the_limits_of_a_key_are_read_and_changed_at_the_version_read() {
+    let rig = AdminRig::new("keys_limits").await;
+    let alice = member(&rig, "alice@example.test").await;
+    let boss = rig.browser_with("oa@example.test", None, true).await;
+    let team = format!("/admin/v1/teams/{}", rig.base.team);
+    let (_, read) = get_json(&rig, &boss, &team).await;
+    let (status, body) = put(
+        &rig,
+        &boss,
+        &format!("{team}/limit-policy"),
+        read["version"].as_u64(),
+        &json!({"policy": monthly("10")}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut body = create_body(rig.base.team);
+    body["limit_policy"] = monthly("5");
+    let (status, made) = create(&rig, &alice, "idem-1", &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let uri = format!("/admin/v1/keys/{}", made["key_id"].as_str().unwrap());
+    let limits = format!("{uri}/limit-policy");
+    let shown = async |uri: &str| {
+        let (status, key) = get_json(&rig, &boss, uri).await;
+        assert_eq!(status, StatusCode::OK, "{key}");
+        assert_eq!(key["limit_template_id"], Value::Null);
+        (
+            key["limit_policy"]["budget"]["hard_limit"].clone(),
+            key["limit_version"].clone(),
+        )
+    };
+    assert_eq!(shown(&uri).await, (json!("5"), json!(1)));
+
+    for (who, version, hard_limit, expected) in [
+        (&boss, None, "4", StatusCode::PRECONDITION_REQUIRED),
+        // Wider than the team's.
+        (&boss, Some(1), "11", StatusCode::BAD_REQUEST),
+        // The owner of a key does not set its limits.
+        (&alice.browser, Some(1), "4", StatusCode::FORBIDDEN),
+    ] {
+        let policy = json!({"policy": monthly(hard_limit)});
+        let (status, body) = put(&rig, who, &limits, version, &policy).await;
+        assert_eq!(status, expected, "{body}");
+    }
+    assert_eq!(shown(&uri).await, (json!("5"), json!(1)));
+
+    let policy = json!({"policy": monthly("4")});
+    let (status, body) = put(&rig, &boss, &limits, Some(1), &policy).await;
+    assert_eq!((status, &body["version"]), (StatusCode::OK, &json!(2)));
+    let (status, body) = put(&rig, &boss, &limits, Some(1), &policy).await;
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::CONFLICT, "version_conflict")
+    );
+    assert_eq!(shown(&uri).await, (json!("4"), json!(2)));
+
+    // The key that follows it holds the same limits, and a change of them changes those of both.
+    let rotate = alice
+        .browser
+        .write(Method::POST, &format!("{uri}/rotate"))
+        .header("idempotency-key", "rot-1")
+        .json(&json!({}));
+    let (status, rotated) = send(&rig, rotate).await;
+    assert_eq!(status, StatusCode::CREATED, "{rotated}");
+    let next = format!("/admin/v1/keys/{}", rotated["key_id"].as_str().unwrap());
+    assert_eq!(shown(&next).await, (json!("4"), json!(2)));
+    let policy = json!({"policy": monthly("3")});
+    let limits = format!("{next}/limit-policy");
+    let (status, body) = put(&rig, &boss, &limits, Some(2), &policy).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for uri in [&uri, &next] {
+        assert_eq!(shown(uri).await, (json!("3"), json!(3)));
+    }
+    let (status, _) = put(&rig, &boss, &limits, Some(3), &json!({"policy": null})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shown(&uri).await, (Value::Null, json!(4)));
+    let (_, listed) = get_json(&rig, &boss, "/admin/v1/keys").await;
+    let rows = listed["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["limit_policy"], Value::Null, "{row}");
+        assert_eq!(row["limit_version"], 4, "{row}");
+    }
+}
+
+#[tokio::test]
+async fn the_passthrough_routes_of_a_key_are_read_back_as_written() {
+    let rig = AdminRig::new("keys_passthrough_read").await;
+    let alice = member(&rig, "alice@example.test").await;
+    let boss = rig.browser_with("oa@example.test", None, true).await;
+    let (_, made) = create(&rig, &alice, "idem-1", &create_body(rig.base.team)).await;
+    let uri = format!("/admin/v1/keys/{}", made["key_id"].as_str().unwrap());
+    for (version, allowed, denied) in [
+        (1, json!(["/a", "/b"]), json!(["/b/private"])),
+        // An emptied list is an empty list, not the absence of one.
+        (2, json!([]), json!([])),
+        (3, Value::Null, Value::Null),
+    ] {
+        let change = json!({
+            "allowed_passthrough_routes": allowed,
+            "denied_passthrough_routes": denied,
+        });
+        let req = boss
+            .write(Method::PATCH, &uri)
+            .header("if-match", &format!("\"{version}\""))
+            .json(&change);
+        let (status, body) = send(&rig, req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, read) = get_json(&rig, &boss, &uri).await;
+        let (_, listed) = get_json(&rig, &boss, "/admin/v1/keys").await;
+        for key in [&read, &listed["items"][0]] {
+            assert_eq!(key["allowed_passthrough_routes"], allowed, "{key}");
+            assert_eq!(key["denied_passthrough_routes"], denied, "{key}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_refused_key_says_why() {
+    let rig = AdminRig::with_key_names("keys_refused_why", "ci-[a-z]+").await;
+    let alice = member(&rig, "alice@example.test").await;
+    let pool = &rig.base.pool;
+    sqlx::query!(
+        "UPDATE teams SET member_key_max_duration = 3600 WHERE id = $1",
+        to_uuid(rig.base.team.ulid())
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "ALTER TABLE api_keys ADD CONSTRAINT api_keys_not_this_name CHECK (name <> 'ci-never')"
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let soon = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(30);
+    let late = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(2);
+    for (name, tags, expires_at, why) in [
+        ("ci-tags", json!(["nowhere"]), soon, "tag `nowhere`"),
+        ("nightly", json!([]), soon, "the key name must"),
+        ("ci-late", json!([]), late, "must expire within 3600 seconds"),
+        ("ci-never", json!([]), soon, "a value violates a constraint"),
+    ] {
+        let mut body = create_body(rig.base.team);
+        body["name"] = json!(name);
+        body["allowed_tags"] = tags;
+        body["expires_at"] = json!(expires_at.to_string());
+        let (status, refused) = create(&rig, &alice, name, &body).await;
+        assert_eq!(
+            (status, code(&refused)),
+            (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
+            "{name}"
+        );
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains(why), "{message}");
+        assert!(!message.contains("api_keys_not_this_name"), "{message}");
+    }
+    let (_, listed) = get_json(&rig, &alice.browser, "/admin/v1/keys").await;
+    assert!(listed["items"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]

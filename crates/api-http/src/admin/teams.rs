@@ -190,6 +190,7 @@ fn detail_json(detail: &TeamDetail) -> Value {
             .map(|ids| ids.iter().map(ToString::to_string).collect()),
         allowed_vector_stores: detail.allowed_vector_stores.clone(),
         member_key_max_duration_seconds: detail.member_key_max_duration.map(|cap| cap.as_secs()),
+        limit_template_id: detail.limit_template.map(|id| id.to_string()),
     })
 }
 
@@ -516,6 +517,8 @@ pub struct TeamDetailView {
     /// The longest lifetime a member's key of the team may have, in seconds; null is no team cap
     /// (ruling 262).
     pub member_key_max_duration_seconds: Option<u64>,
+    /// The limit template the team takes its limits from; null when it has its own limits or none.
+    pub limit_template_id: Option<String>,
 }
 
 /// The permissions a plain member of the team holds.

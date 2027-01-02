@@ -332,7 +332,12 @@ fn key_json(key: &KeyRow) -> Value {
         "default_tags": key.default_tags,
         "allowed_agents": key.allowed_agents,
         "allowed_vector_stores": key.allowed_vector_stores,
+        "allowed_passthrough_routes": key.allowed_passthrough_routes,
+        "denied_passthrough_routes": key.denied_passthrough_routes,
         "enforced_params": key.enforced_params,
+        "limit_policy": key.limit_policy,
+        "limit_template_id": key.limit_template,
+        "limit_version": key.limit_version,
         "expires_at": key.expires_at.map(|at| at.to_string()),
         "origin": key.origin,
         "disable_global_guardrails": key.disable_global_guardrails,
@@ -354,18 +359,19 @@ fn state_filter(state: Option<&str>) -> Result<KeyStateFilter, AdminError> {
         KeyStateFilter::Rotating,
         KeyStateFilter::Blocked,
         KeyStateFilter::Revoked,
+        KeyStateFilter::PendingClaim,
         KeyStateFilter::Deleted,
     ]
     .into_iter()
     .find(|known| known.name() == state)
     .ok_or_else(|| {
         AdminError::bad_request(
-            "`state` is one of active, expired, rotating, blocked, revoked, deleted",
+            "`state` is one of active, expired, rotating, blocked, revoked, pending_claim, deleted",
         )
     })
 }
 
-#[utoipa::path(get, path = "/admin/v1/keys", tag = "keys", operation_id = "keys_list", params(("q" = Option<String>, Query), ("state" = Option<String>, Query, description = "active, expired, rotating, blocked, revoked or deleted; without it, every key that is not deleted"), ("owner" = Option<String>, Query, description = "me"), ("project_id" = Option<String>, Query), ("team_id" = Option<String>, Query, description = "only the keys of this team, within the caller's visible scope"), ("agent_id" = Option<String>, Query, description = "only the keys acting as this agent"), ("cursor" = Option<String>, Query), ("limit" = Option<u32>, Query)), responses((status = 200, body = crate::admin::openapi::KeyPage), (status = 400, body = crate::admin::openapi::ErrorEnvelope)))]
+#[utoipa::path(get, path = "/admin/v1/keys", tag = "keys", operation_id = "keys_list", params(("q" = Option<String>, Query), ("state" = Option<String>, Query, description = "active, expired, rotating, blocked, revoked, pending_claim or deleted; without it, every key that is not deleted"), ("owner" = Option<String>, Query, description = "me"), ("project_id" = Option<String>, Query), ("team_id" = Option<String>, Query, description = "only the keys of this team, within the caller's visible scope"), ("agent_id" = Option<String>, Query, description = "only the keys acting as this agent"), ("cursor" = Option<String>, Query), ("limit" = Option<u32>, Query)), responses((status = 200, body = crate::admin::openapi::KeyPage), (status = 400, body = crate::admin::openapi::ErrorEnvelope)))]
 async fn list<Au: AdminAuthority, V: KeyViewFlows>(
     State(st): State<Group<Au, V>>,
     caller: AdminCaller,

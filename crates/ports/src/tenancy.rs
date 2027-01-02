@@ -734,6 +734,8 @@ pub struct TeamDetail {
     pub allowed_vector_stores: Option<Vec<String>>,
     /// The longest lifetime a member's key of the team may have; `None` is no team cap.
     pub member_key_max_duration: Option<std::time::Duration>,
+    /// The limit template the team takes its limits from.
+    pub limit_template: Option<LimitTemplateId>,
 }
 
 /// A project as the API reads it.
@@ -762,6 +764,7 @@ pub struct MemberRow {
     pub team: Option<TeamId>,
     pub project: Option<ProjectId>,
     pub role: Role,
+    pub limit_policy: Option<LimitPolicy>,
     pub version: u64,
 }
 

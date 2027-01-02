@@ -53,15 +53,11 @@ fn persistence(e: impl std::fmt::Display) -> KeyError {
 
 /// Foreign key → `NotFound`, check → `Validation`, anything else → `Persistence`.
 fn write_error(e: sqlx::Error) -> KeyError {
-    let classified = e.as_database_error().and_then(|d| {
-        let constraint = d.constraint().unwrap_or_default().to_owned();
-        match d.code().as_deref() {
-            Some("23503") => Some(KeyError::NotFound),
-            Some("23514") => Some(KeyError::Validation(constraint)),
-            _ => None,
-        }
-    });
-    classified.unwrap_or_else(|| persistence(e))
+    match e.as_database_error().and_then(|d| d.code()).as_deref() {
+        Some("23503") => KeyError::NotFound,
+        Some("23514") => KeyError::Validation("a value violates a constraint".to_owned()),
+        _ => persistence(e),
+    }
 }
 
 fn key_id(u: Uuid) -> ApiKeyId {

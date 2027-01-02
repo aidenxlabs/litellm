@@ -2,7 +2,7 @@
 # rotate and bulk update carry `Idempotency-Key`; a lifecycle write is one audit row. The key of the
 # administrator is owned by the administrator, which may not lift its own administrative block
 # (`Keys::unblock`), so block and unblock run on a key owned by `accounts_sa_keep` (accounts.toml).
-# A fresh key is at version 1.
+# A fresh key is at version 1, and so are its limits.
 
 [[step]]
 method = "POST"
@@ -28,6 +28,33 @@ headers = { idempotency-key = "keys-bulk-update" }
 body = { items = [{ id = "${keys_user_key}", version = 2, name = "keys-user-bulk" }] }
 status = 200
 audit_rows = 1
+
+[[step]]
+method = "PUT"
+path = "/admin/v1/keys/${keys_user_key}/limit-policy"
+headers = { if-match = "1" }
+body = { policy = { budget = { hard_limit = "5", period = "month" } } }
+status = 200
+audit_rows = 1
+audit = { target_kind = "key", target_id = "${keys_user_key}" }
+capture = { keys_limit_version = "version" }
+
+[[step]]
+method = "POST"
+path = "/admin/v1/limit-policy-templates"
+body = { owner_org_id = "${org}", name = "keys-template", policy = {} }
+status = 201
+audit_rows = 1
+capture = { keys_template = "id" }
+
+[[step]]
+method = "PUT"
+path = "/admin/v1/keys/${keys_user_key}/limit-template"
+headers = { if-match = "${keys_limit_version}" }
+body = { limit_template_id = "${keys_template}" }
+status = 200
+audit_rows = 1
+audit = { target_kind = "key", target_id = "${keys_user_key}" }
 
 [[step]]
 method = "POST"

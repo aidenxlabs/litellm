@@ -24,7 +24,8 @@ use ipnet::IpNet;
 use jiff::Timestamp;
 use litellm_domain::authz::{KeyScope, Role, Target};
 use litellm_domain::ids::{
-    AgentId, ApiKeyId, EventId, OAuthGrantId, OrgId, ProjectId, ServiceAccountId, TeamId, UserId,
+    AgentId, ApiKeyId, EventId, LimitTemplateId, OAuthGrantId, OrgId, ProjectId, ServiceAccountId,
+    TeamId, UserId,
 };
 use litellm_domain::keys::{KeyHash, KeyPrefix, KeyTimes};
 use litellm_domain::limits::LimitPolicy;
@@ -468,8 +469,16 @@ pub struct KeyRow {
     pub allowed_agents: Option<Vec<AgentId>>,
     /// The vector stores the key may address; `None` is unrestricted (ruling 157).
     pub allowed_vector_stores: Option<Vec<String>>,
+    /// The passthrough routes the key may call, and those it may not; `None` is no list.
+    pub allowed_passthrough_routes: Option<Vec<String>>,
+    pub denied_passthrough_routes: Option<Vec<String>>,
     /// The body parameters every inference request through the key must carry (`enforced_params`).
     pub enforced_params: Vec<String>,
+    /// The limits of the key's lineage: the keys of one rotation share them. `limit_version` is
+    /// the version a write of them names; it is not the key's own `version`.
+    pub limit_policy: Option<LimitPolicy>,
+    pub limit_template: Option<LimitTemplateId>,
+    pub limit_version: u64,
     pub expires_at: Option<Timestamp>,
     pub origin: String,
     /// The key opts out of every `default_on` global guardrail.
@@ -481,7 +490,7 @@ pub struct KeyRow {
     pub deleted: bool,
 }
 
-/// The keys a list shows by their state. A successor that was not claimed yet is in none.
+/// The keys a list shows by their state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum KeyStateFilter {
     /// Every key that is not deleted.
@@ -495,6 +504,8 @@ pub enum KeyStateFilter {
     Rotating,
     Blocked,
     Revoked,
+    /// A successor its owner has not claimed yet; it has no prefix.
+    PendingClaim,
 }
 
 impl KeyStateFilter {
@@ -507,6 +518,7 @@ impl KeyStateFilter {
             KeyStateFilter::Rotating => "rotating",
             KeyStateFilter::Blocked => "blocked",
             KeyStateFilter::Revoked => "revoked",
+            KeyStateFilter::PendingClaim => "pending_claim",
         }
     }
 }

@@ -2,14 +2,16 @@
 
 use jiff::Timestamp;
 use litellm_domain::admin::VisibleScope;
-use litellm_domain::ids::{AgentId, ApiKeyId, OrgId, ProjectId, ServiceAccountId, TeamId, UserId};
+use litellm_domain::ids::{
+    AgentId, ApiKeyId, LimitTemplateId, OrgId, ProjectId, ServiceAccountId, TeamId, UserId,
+};
 use litellm_ports::keys::{KeyAdminRepo, KeyError, KeyListFilter, KeyPatch, KeyRow, KeyWrite};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::ids::{from_uuid, to_uuid, ts_from_micros};
 use crate::pools::PgPools;
-use crate::tenancy::{Audited, bump_org, record};
+use crate::tenancy::{Audited, bump_org, record, stored_policy};
 
 /// Key reads and edits through the admin pool.
 #[derive(Debug, Clone)]
@@ -48,7 +50,12 @@ struct Raw {
     default_tags: Vec<String>,
     allowed_agents: Option<Vec<Uuid>>,
     allowed_vector_stores: Option<Vec<String>>,
+    allowed_passthrough_routes: Option<Vec<String>>,
+    denied_passthrough_routes: Option<Vec<String>>,
     enforced_params: Vec<String>,
+    limit_policy: Option<serde_json::Value>,
+    limit_template_id: Option<Uuid>,
+    limit_version: i64,
     expires_us: Option<i64>,
     origin: String,
     disable_global_guardrails: bool,
@@ -79,7 +86,14 @@ fn row(raw: Raw) -> Result<KeyRow, KeyError> {
                 .collect()
         }),
         allowed_vector_stores: raw.allowed_vector_stores,
+        allowed_passthrough_routes: raw.allowed_passthrough_routes,
+        denied_passthrough_routes: raw.denied_passthrough_routes,
         enforced_params: raw.enforced_params,
+        limit_policy: stored_policy(raw.limit_policy)?,
+        limit_template: raw
+            .limit_template_id
+            .map(|t| LimitTemplateId::new(from_uuid(t))),
+        limit_version: u64::try_from(raw.limit_version).map_err(persistence)?,
         expires_at: raw
             .expires_us
             .map(ts_from_micros)
@@ -181,27 +195,28 @@ impl KeyAdminRepo for PgKeyAdminRepo {
         });
         let rows = sqlx::query_as!(
             Raw,
-            r#"SELECT id, team_id, project_id, owner_user_id, owner_service_account_id, name, state,
-                      key_prefix, scopes, allowed_models, allowed_tags, default_tags, allowed_agents, allowed_vector_stores, enforced_params,
-                      (extract(epoch from expires_at) * 1000000)::bigint AS "expires_us",
-                      origin, disable_global_guardrails, agent_id, version, deleted_at IS NOT NULL AS "deleted!"
-                 FROM api_keys
-                WHERE ($1 OR org_id = ANY($2) OR team_id = ANY($3)
-                       OR project_id = ANY($12)
-                       OR (owner_user_id = $4 AND team_id = ANY($5)))
-                  AND (deleted_at IS NOT NULL) = ($6::text = 'deleted')
+            r#"SELECT k.id, k.team_id, k.project_id, k.owner_user_id, k.owner_service_account_id, k.name, k.state,
+                      k.key_prefix, k.scopes, k.allowed_models, k.allowed_tags, k.default_tags, k.allowed_agents,
+                      k.allowed_vector_stores, k.allowed_passthrough_routes, k.denied_passthrough_routes, k.enforced_params,
+                      r.limit_policy, r.limit_template_id, r.limit_version,
+                      (extract(epoch from k.expires_at) * 1000000)::bigint AS "expires_us",
+                      k.origin, k.disable_global_guardrails, k.agent_id, k.version, k.deleted_at IS NOT NULL AS "deleted!"
+                 FROM api_keys k JOIN api_keys r ON r.id = k.lineage_root_id
+                WHERE ($1 OR k.org_id = ANY($2) OR k.team_id = ANY($3)
+                       OR k.project_id = ANY($12)
+                       OR (k.owner_user_id = $4 AND k.team_id = ANY($5)))
+                  AND (k.deleted_at IS NOT NULL) = ($6::text = 'deleted')
                   AND ($6 IN ('live', 'deleted')
-                       OR $6 = CASE WHEN state = 'active'
-                                     AND expires_at <= timestamptz 'epoch' + $15::bigint * interval '1 microsecond'
-                                    THEN 'expired' ELSE state END)
-                  AND ($7::text IS NULL OR name ILIKE $7 OR key_prefix ILIKE $7)
-                  AND ($8::uuid IS NULL OR project_id = $8)
-                  AND ($9::uuid IS NULL OR owner_user_id = $9)
-                  AND ($13::uuid IS NULL OR team_id = $13)
-                  AND ($14::uuid IS NULL OR agent_id = $14)
-                  AND ($10::uuid IS NULL OR id > $10)
-                  AND state <> 'pending_claim'
-                ORDER BY id
+                       OR $6 = CASE WHEN k.state = 'active'
+                                     AND k.expires_at <= timestamptz 'epoch' + $15::bigint * interval '1 microsecond'
+                                    THEN 'expired' ELSE k.state END)
+                  AND ($7::text IS NULL OR k.name ILIKE $7 OR k.key_prefix ILIKE $7)
+                  AND ($8::uuid IS NULL OR k.project_id = $8)
+                  AND ($9::uuid IS NULL OR k.owner_user_id = $9)
+                  AND ($13::uuid IS NULL OR k.team_id = $13)
+                  AND ($14::uuid IS NULL OR k.agent_id = $14)
+                  AND ($10::uuid IS NULL OR k.id > $10)
+                ORDER BY k.id
                 LIMIT $11"#,
             platform,
             &orgs,
@@ -228,11 +243,14 @@ impl KeyAdminRepo for PgKeyAdminRepo {
     async fn get_key(&self, id: ApiKeyId) -> Result<KeyRow, KeyError> {
         let raw = sqlx::query_as!(
             Raw,
-            r#"SELECT id, team_id, project_id, owner_user_id, owner_service_account_id, name, state,
-                      key_prefix, scopes, allowed_models, allowed_tags, default_tags, allowed_agents, allowed_vector_stores, enforced_params,
-                      (extract(epoch from expires_at) * 1000000)::bigint AS "expires_us",
-                      origin, disable_global_guardrails, agent_id, version, deleted_at IS NOT NULL AS "deleted!"
-                 FROM api_keys WHERE id = $1"#,
+            r#"SELECT k.id, k.team_id, k.project_id, k.owner_user_id, k.owner_service_account_id, k.name, k.state,
+                      k.key_prefix, k.scopes, k.allowed_models, k.allowed_tags, k.default_tags, k.allowed_agents,
+                      k.allowed_vector_stores, k.allowed_passthrough_routes, k.denied_passthrough_routes, k.enforced_params,
+                      r.limit_policy, r.limit_template_id, r.limit_version,
+                      (extract(epoch from k.expires_at) * 1000000)::bigint AS "expires_us",
+                      k.origin, k.disable_global_guardrails, k.agent_id, k.version, k.deleted_at IS NOT NULL AS "deleted!"
+                 FROM api_keys k JOIN api_keys r ON r.id = k.lineage_root_id
+                WHERE k.id = $1"#,
             to_uuid(id.ulid())
         )
         .fetch_optional(&self.pool)

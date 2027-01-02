@@ -58,6 +58,16 @@ headers = { if-match = "${teams_member_version}" }
 body = { role = "viewer" }
 status = 200
 audit_rows = 1
+capture = { teams_member_version_viewer = "version" }
+
+[[step]]
+method = "PUT"
+path = "/admin/v1/teams/${teams_team}/members/${teams_member}/limit-policy"
+headers = { if-match = "${teams_member_version_viewer}" }
+body = { policy = { budget = { hard_limit = "5", period = "month" } } }
+status = 200
+audit_rows = 1
+audit = { target_kind = "membership", target_id = "${teams_member}" }
 
 [[step]]
 method = "DELETE"
@@ -158,6 +168,24 @@ headers = { if-match = "${teams_version_unblocked}" }
 body = {}
 status = 200
 audit_rows = 1
+capture = { teams_version_limited = "version" }
+
+[[step]]
+method = "POST"
+path = "/admin/v1/limit-policy-templates"
+body = { owner_org_id = "${org}", name = "teams-template", policy = {} }
+status = 201
+audit_rows = 1
+capture = { teams_template = "id" }
+
+[[step]]
+method = "PUT"
+path = "/admin/v1/teams/${teams_team}/limit-template"
+headers = { if-match = "${teams_version_limited}" }
+body = { limit_template_id = "${teams_template}" }
+status = 200
+audit_rows = 1
+audit = { target_kind = "team", target_id = "${teams_team}" }
 
 [[step]]
 method = "DELETE"

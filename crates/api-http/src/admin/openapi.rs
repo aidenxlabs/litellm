@@ -116,9 +116,19 @@ pub struct KeyView {
     pub allowed_agents: Option<Vec<String>>,
     /// The vector stores the key may address; null is unrestricted.
     pub allowed_vector_stores: Option<Vec<String>>,
+    /// The passthrough routes the key may call, and those it may not; null is no list.
+    pub allowed_passthrough_routes: Option<Vec<String>>,
+    pub denied_passthrough_routes: Option<Vec<String>>,
     /// The body parameters every inference request through the key must carry, on top of its
     /// team's.
     pub enforced_params: Vec<String>,
+    /// The key's own limits; the keys of one rotation share them.
+    #[schema(value_type = Option<Object>)]
+    pub limit_policy: Option<serde_json::Value>,
+    /// The limit template the key takes its limits from.
+    pub limit_template_id: Option<String>,
+    /// The version a write of the limits names in `If-Match`.
+    pub limit_version: u64,
     pub expires_at: Option<String>,
     pub origin: String,
     pub agent_id: Option<String>,
@@ -810,6 +820,7 @@ pub struct GrantBody {
         super::tenant_objects::AccessGroupDetailView,
         super::tenant_objects::AccessGroupView,
         super::tenant_objects::GroupPatchBody,
+        super::tenant_objects::LimitTemplateBody,
         super::tenant_objects::LimitTemplateView,
         super::tenant_objects::MembersBody,
         super::tenant_objects::ModelGrantView,
@@ -3187,6 +3198,15 @@ const TABLE_ROUTES: &[TableRoute] = &[
         headers(No, Required, true),
     ),
     (
+        "PUT",
+        "/admin/v1/teams/{id}/limit-template",
+        "teams",
+        "put_template",
+        Request::Schema("LimitTemplateBody"),
+        Reply::Ok("VersionReply"),
+        headers(No, Required, true),
+    ),
+    (
         "GET",
         "/admin/v1/teams/{id}/members",
         "memberships",
@@ -3221,6 +3241,15 @@ const TABLE_ROUTES: &[TableRoute] = &[
         Request::None,
         Reply::Ok("MemberRemoveEffects"),
         NO_HEADERS,
+    ),
+    (
+        "PUT",
+        "/admin/v1/teams/{id}/members/{member_id}/limit-policy",
+        "memberships",
+        "put_policy",
+        Request::Schema("LimitPolicyBody"),
+        Reply::Ok("VersionReply"),
+        headers(No, Required, true),
     ),
     (
         "GET",
@@ -3545,6 +3574,24 @@ const TABLE_ROUTES: &[TableRoute] = &[
         Request::None,
         Reply::Ok("TemplateReferrersView"),
         NO_HEADERS,
+    ),
+    (
+        "PUT",
+        "/admin/v1/keys/{id}/limit-policy",
+        "keys",
+        "put_policy",
+        Request::Schema("LimitPolicyBody"),
+        Reply::Ok("VersionReply"),
+        headers(No, Required, true),
+    ),
+    (
+        "PUT",
+        "/admin/v1/keys/{id}/limit-template",
+        "keys",
+        "put_template",
+        Request::Schema("LimitTemplateBody"),
+        Reply::Ok("VersionReply"),
+        headers(No, Required, true),
     ),
     (
         "PATCH",
