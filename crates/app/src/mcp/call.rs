@@ -549,12 +549,11 @@ impl ToolCallLog {
         });
     }
 
-    /// What the call came to: the status and error code its failure maps to, or its cost and, for
-    /// a result the model reads, the body.
+    /// What the call came to: the status and error code its failure maps to or, for a result the
+    /// model reads, the body.
     fn finish(mut self, result: &Result<ToolCallOutcome, McpCallError>, at: Timestamp) {
         let status = match result {
             Ok(outcome) if !outcome.is_error => {
-                self.context.set_settlement(outcome.usage.cost);
                 if let Ok(bytes) = serde_json::to_vec(&outcome.content) {
                     self.context
                         .set_bodies(None, Some(bytes::Bytes::from(bytes)));
@@ -562,7 +561,6 @@ impl ToolCallLog {
                 200
             }
             Ok(outcome) => {
-                self.context.set_settlement(outcome.usage.cost);
                 // A call that was never sent was refused by the gateway; one that was sent and
                 // failed is the upstream's.
                 let (status, code) = if outcome.usage.calls == 0 {
@@ -1843,6 +1841,9 @@ where
             controls: None,
             imported: false,
         };
+        crate::request_log::RequestLogContext::with_current(|log| {
+            log.note_free_tool(event.event_at);
+        });
         if let Err(error) = self.emitter.emit(&event).await {
             tracing::error!(%error, server = %usage.server, "mcp_tool_usage_not_recorded");
         }

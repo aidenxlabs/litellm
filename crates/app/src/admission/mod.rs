@@ -1808,6 +1808,7 @@ where
             .collect();
         let release = prev.unsettled_reserved(&items);
         let settled = items.clone();
+        let event_at = prev.ops.first().map(|op| op.event_at);
         let settlement = SettlementBatch {
             lease: prev.lease,
             items,
@@ -1820,7 +1821,10 @@ where
             .await
         {
             Ok(armed) => {
-                RequestLogContext::with_current(|log| log.note_settlement(&settled));
+                RequestLogContext::with_current(|log| {
+                    log.note_settlement(&settled);
+                    log.note_ledger(event_at, &armed.settled, &[]);
+                });
                 self.finish_settled(prev, actual_tokens).await;
                 Ok(self.armed_ticket(pending, armed.admitted, armed.dispatched))
             }
@@ -2275,8 +2279,16 @@ where
                 release: reserved.clone(),
                 effects: Vec::new(),
             };
-            if let Err(error) = self.repo.settle(batch).await {
-                tracing::warn!(event = "attached_settlement_failed", %error, operations = t.recorded.len());
+            match self.repo.settle(batch).await {
+                Ok(settled) => {
+                    let event_at = t.ops.first().map(|op| op.event_at);
+                    RequestLogContext::with_current(|log| {
+                        log.note_ledger(event_at, &settled, &[]);
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(event = "attached_settlement_failed", %error, operations = t.recorded.len());
+                }
             }
         } else if !reserved.is_empty()
             && let Err(error) = self.repo.abort_before_dispatch(&reserved).await

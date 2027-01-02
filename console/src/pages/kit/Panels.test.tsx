@@ -371,6 +371,45 @@ describe('kit forms, gates and spend filters', () => {
     expect(within(bar()).queryByRole('button', { name: /^Group by/ })).toBeNull();
   });
 
+  /** The table of the report of the tags, whose reply holds `items`, cell by cell. */
+  async function tagsReport(items: readonly unknown[]): Promise<string[][]> {
+    const gateway = runtime.fetch;
+    runtime.fetch = async (input, init) =>
+      new URL(String(input), 'http://gateway.test').pathname === '/admin/v1/analytics/tags' ? json({ items }) : gateway(input, init);
+    renderApp('/usage?section=entity_views_team_org_tag_customer_agent');
+    const table = await screen.findByRole('table', { name: /analytics\/tags/ });
+    return within(table)
+      .getAllByRole('row')
+      .map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.textContent.trim()));
+  }
+
+  it('shows every column a report has, however many there are', async () => {
+    const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india', 'juliett'];
+    const [head, first] = await tagsReport([Object.fromEntries(names.map((name, at) => [name, `v${String(at)}`]))]);
+    expect(head).toEqual(names.map((name) => name.charAt(0).toUpperCase() + name.slice(1)));
+    expect(first).toEqual(names.map((_, at) => `v${String(at)}`));
+  });
+
+  it('shows the fields of an object as columns where every row of a report has the same', async () => {
+    const row = (name: string, currency: string, label: string) => ({ label, account: { name, currency }, plan: { name: 'pro' } });
+    expect(await tagsReport([row('north', 'EUR', 'a'), row('north', 'USD', 'b')])).toEqual([
+      ['Label', 'Account name', 'Currency', 'Plan name'],
+      ['a', 'north', 'EUR', 'pro'],
+      ['b', 'north', 'USD', 'pro'],
+    ]);
+  });
+
+  it('shows any other object and every list of a report as they are', async () => {
+    const lists = { tools: ['a', 'b', 'c', 'd', 'e', 'f'], spans: [{ start: '2026-12-01' }] };
+    const [head, ...rows] = await tagsReport([
+      { label: 'x', parts: { north: 1 }, kept: { '2026-12-01': 2 }, none: {}, ...lists },
+      { label: 'y', parts: { south: 1 }, kept: { '2026-12-01': 3 }, none: {}, tools: [], spans: [] },
+    ]);
+    expect(head).toEqual(['Label', 'Parts', 'Kept', 'Tools', 'Spans']);
+    expect(rows[0]).toEqual(['x', '{"north":1}', '{"2026-12-01":2}', '["a","b","c","d","e","f"]', '[{"start":"2026-12-01"}]']);
+    expect(rows[1]?.slice(0, 3)).toEqual(['y', '{"south":1}', '{"2026-12-01":3}']);
+  });
+
   it('starts organization-scoped ParamGates on a single-organization administrator own organization', async () => {
     caller = {
       caller: 'session',

@@ -316,7 +316,10 @@ impl SpendReadRepo for PgSpendReadRepo {
 
     async fn memberships_of_user(&self, user: UserId) -> Result<Vec<MembershipRef>, TenancyError> {
         let rows = sqlx::query!(
-            "SELECT id, org_id, team_id, project_id FROM memberships WHERE user_id = $1 ORDER BY id",
+            r#"SELECT id AS "id!", org_id AS "org_id!", team_id, project_id FROM memberships WHERE user_id = $1
+               UNION ALL
+               SELECT id, org_id, team_id, project_id FROM past_memberships WHERE user_id = $1
+                ORDER BY 1"#,
             to_uuid(user.ulid())
         )
         .fetch_all(&self.pool)

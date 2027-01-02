@@ -1,0 +1,51 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(client_kind, 'other') AS \"kind!\",\n                      count(DISTINCT user_id) FILTER (WHERE day >= $2::text::date - 1)::bigint AS \"dau!\",\n                      count(DISTINCT user_id) FILTER (WHERE day >= $2::text::date - 7)::bigint AS \"wau!\",\n                      count(DISTINCT user_id) FILTER (WHERE day >= $2::text::date - 30)::bigint AS \"mau!\"\n                 FROM request_rollups\n                WHERE day >= LEAST($1::text::date, $2::text::date - 30) AND day < $2::text::date\n                  AND user_id IS NOT NULL\n                  AND ($3 OR org_id = ANY($4) OR team_id = ANY($5) OR project_id = ANY($6)\n                       OR (user_id = $7 AND team_id = ANY($8)))\n                GROUP BY 1 ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "dau!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "wau!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "mau!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Bool",
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "fd2c4c8e7ca4c5be9c1d7079683aa6b488c4a9021e7e1ffbe3cd6751ec639845"
+}

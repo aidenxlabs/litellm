@@ -31,7 +31,7 @@ use rust_decimal::Decimal;
 use serde_json::json;
 use ulid::Ulid;
 
-use crate::app::admission::e2e::Setup;
+use crate::app::admission::e2e::{Setup, logged_cost, logged_request};
 use crate::app::inference::rig::{Rig, STUB, chat, closed_base, offset_from_now};
 use crate::app::sandbox::session::claude_code_session;
 use crate::infra_postgres::billing::{Ledger, Table, dec, monthly};
@@ -764,6 +764,45 @@ async fn a_code_execution_reserves_its_bound_next_to_the_model_call_and_settles_
             vec![(0, "dispatched".to_owned()), (1, "settled".to_owned())]
         );
         assert_eq!(f.basis(state.op).await.as_deref(), Some("authoritative"));
+        f.ledger.close().await;
+    })
+    .await;
+}
+
+/// The code a request ran is part of what the request cost, at the seconds the ledger settled; a run
+/// that never started adds nothing.
+#[tokio::test]
+async fn a_code_execution_is_part_of_the_logged_cost() {
+    bounded(async {
+        let f = fixture(
+            "sandbox_billing_execution_logged",
+            Some(priced("0.01", "0.50")),
+            "10.00",
+        )
+        .await;
+        let id = HarnessSessionId::new(Ulid::new());
+        f.reserve(id).await;
+        let target = execution_of(&f, id);
+        let first = f.billing.reserve_execution(&target, 1, 100).await.unwrap();
+        let second = f.billing.reserve_execution(&target, 2, 100).await.unwrap();
+        let unrun = f.billing.reserve_execution(&target, 3, 100).await.unwrap();
+        let record = logged_request(async {
+            for (state, charge) in [
+                (&first, ExecutionCharge::Seconds(30)),
+                (&second, ExecutionCharge::Seconds(20)),
+                (&unrun, ExecutionCharge::NotRun),
+            ] {
+                f.billing
+                    .settle_execution(&target, 100, state, charge)
+                    .await
+                    .unwrap();
+            }
+        })
+        .await;
+        assert_eq!(f.settled().await, dec("0.50"));
+        assert_eq!(logged_cost(&record), Some(dec("0.50")));
+        assert_eq!(record.billed_at, Some(first.event_at));
+        assert_eq!(record.attempts, 0, "no model was called");
         f.ledger.close().await;
     })
     .await;

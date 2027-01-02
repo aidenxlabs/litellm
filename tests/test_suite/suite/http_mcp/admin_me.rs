@@ -2733,56 +2733,58 @@ mod pg_adapters {
             (beta, "beta", false),
             (deleted_org, "gone", true),
         ] {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO organizations (id, name, deleted_at)
                  VALUES ($1, $2, CASE WHEN $3 THEN now() ELSE NULL END)",
+                to_uuid(org.ulid()),
+                name,
+                deleted
             )
-            .bind(to_uuid(org.ulid()))
-            .bind(name)
-            .bind(deleted)
             .execute(&pool)
             .await
             .unwrap();
         }
         let data_science = TeamId::new(Ulid::new());
-        sqlx::query("INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Data Science')")
-            .bind(to_uuid(data_science.ulid()))
-            .bind(to_uuid(alpha.ulid()))
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query!(
+            "INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Data Science')",
+            to_uuid(data_science.ulid()),
+            to_uuid(alpha.ulid())
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
 
         // A bootstrapped platform administrator has `home_org_id = NULL`.
         let admin = UserId::new(Ulid::new());
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO users (id, email, platform_role, status)
              VALUES ($1, 'admin@example.test', 'platform_admin', 'active')",
+            to_uuid(admin.ulid())
         )
-        .bind(to_uuid(admin.ulid()))
         .execute(&pool)
         .await
         .unwrap();
 
         let directory = PgCredentialUsers::new(&pools);
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO memberships (id, user_id, org_id, role) VALUES ($1, $2, $3, 'org_admin')",
+            to_uuid(Ulid::new()),
+            to_uuid(admin.ulid()),
+            to_uuid(deleted_org.ulid())
         )
-        .bind(to_uuid(Ulid::new()))
-        .bind(to_uuid(admin.ulid()))
-        .bind(to_uuid(deleted_org.ulid()))
         .execute(&pool)
         .await
         .unwrap();
         assert!(directory.resolve(admin).await.unwrap().is_none());
 
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO memberships (id, user_id, org_id, team_id, role)
              VALUES ($1, $2, $3, $4, 'member')",
+            to_uuid(Ulid::new()),
+            to_uuid(admin.ulid()),
+            to_uuid(alpha.ulid()),
+            to_uuid(data_science.ulid())
         )
-        .bind(to_uuid(Ulid::new()))
-        .bind(to_uuid(admin.ulid()))
-        .bind(to_uuid(alpha.ulid()))
-        .bind(to_uuid(data_science.ulid()))
         .execute(&pool)
         .await
         .unwrap();
@@ -2797,39 +2799,45 @@ mod pg_adapters {
         assert_eq!(resolved.email.as_deref(), Some("admin@example.test"));
 
         let homed = UserId::new(Ulid::new());
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO users (id, email, home_org_id, status)
              VALUES ($1, 'homed@example.test', $2, 'active')",
+            to_uuid(homed.ulid()),
+            to_uuid(beta.ulid())
         )
-        .bind(to_uuid(homed.ulid()))
-        .bind(to_uuid(beta.ulid()))
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(
-            "INSERT INTO memberships (id, user_id, org_id, role) VALUES ($1, $2, $3, 'member')",
+        sqlx::query!(
+            "INSERT INTO memberships (id, user_id, org_id, team_id, role)
+             VALUES ($1, $2, $3, $4, 'member')",
+            to_uuid(Ulid::new()),
+            to_uuid(homed.ulid()),
+            to_uuid(alpha.ulid()),
+            to_uuid(data_science.ulid())
         )
-        .bind(to_uuid(Ulid::new()))
-        .bind(to_uuid(homed.ulid()))
-        .bind(to_uuid(alpha.ulid()))
         .execute(&pool)
         .await
         .unwrap();
         assert_eq!(directory.resolve(homed).await.unwrap().unwrap().org, beta);
 
-        sqlx::query("UPDATE users SET home_org_id = $2 WHERE id = $1")
-            .bind(to_uuid(homed.ulid()))
-            .bind(to_uuid(deleted_org.ulid()))
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query!(
+            "UPDATE users SET home_org_id = $2 WHERE id = $1",
+            to_uuid(homed.ulid()),
+            to_uuid(deleted_org.ulid())
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         assert_eq!(directory.resolve(homed).await.unwrap().unwrap().org, alpha);
 
-        sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
-            .bind(to_uuid(homed.ulid()))
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query!(
+            "UPDATE users SET status = 'disabled' WHERE id = $1",
+            to_uuid(homed.ulid())
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         assert!(directory.resolve(homed).await.unwrap().is_none());
 
         let repo = PgMcpServerRepo::new(&pools);

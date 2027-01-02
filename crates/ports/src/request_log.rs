@@ -516,7 +516,7 @@ pub enum UserOwner {
 }
 
 /// One user's use over a window: the sum of the ledger's `membership` rollups of the memberships
-/// the caller may see.
+/// the caller may see, those the user no longer holds among them.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct UserSpend {
     pub user_id: ulid::Ulid,
@@ -670,7 +670,8 @@ pub trait AnalyticsQuery: Send + Sync {
         q: &KeyBreakdown,
     ) -> impl Future<Output = Result<Ranked<KeySpend>, RequestLogError>> + Send;
 
-    /// The users of the visible memberships ranked by their spend in the window, highest first.
+    /// The users of the visible memberships, held now or before, ranked by their spend in the window,
+    /// highest first.
     fn user_spend(
         &self,
         scope: &VisibleScope,

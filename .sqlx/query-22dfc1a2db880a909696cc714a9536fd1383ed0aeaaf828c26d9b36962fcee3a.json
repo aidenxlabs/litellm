@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO memberships (id, user_id, org_id, team_id, role)\n             VALUES ($1, $2, $3, $4, 'member')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "22dfc1a2db880a909696cc714a9536fd1383ed0aeaaf828c26d9b36962fcee3a"
+}

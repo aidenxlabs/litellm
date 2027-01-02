@@ -253,28 +253,28 @@ fn in_window(day: Date, from: Date, to: Date) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Status {
+pub(super) enum Status {
     Proven,
     Defective,
     Unproven,
 }
 
-/// What is known of one function or one figure.
+/// What is known of one function or one figure; `D` is how its defects are written down.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Claim {
-    status: Status,
+pub(super) struct Claim<D> {
+    pub(super) status: Status,
     /// The cases that prove it.
-    tests: Vec<String>,
+    pub(super) tests: Vec<String>,
     /// What the proof does not cover, and why something is unproven.
-    limits: String,
-    /// What is wrong, to the last value.
-    defect: Vec<Difference>,
+    pub(super) limits: String,
+    /// What is wrong.
+    pub(super) defect: Vec<D>,
 }
 
-impl Claim {
+impl<D> Claim<D> {
     /// What a claim of this status has to say and does not.
-    fn lacks(&self) -> Option<&'static str> {
+    pub(super) fn lacks(&self) -> Option<&'static str> {
         match self.status {
             Status::Unproven if self.limits.is_empty() => Some("needs a reason"),
             Status::Proven | Status::Defective if self.tests.is_empty() => Some("names no case"),
@@ -287,30 +287,36 @@ impl Claim {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Proof {
-    /// By `<page>/<function>`.
-    functions: BTreeMap<String, Claim>,
-    /// By `F01` to `F20`.
-    figures: BTreeMap<String, Claim>,
+pub(super) struct Proof {
+    /// By `<page>/<function>`; a defect is the number it is registered under.
+    pub(super) functions: BTreeMap<String, Claim<String>>,
+    /// By `F01` to `F20`; a defect is what differs, to the last value.
+    figures: BTreeMap<String, Claim<Difference>>,
     /// The figures of every route `pages.json` declares; empty for a route without one.
     routes: BTreeMap<String, Vec<String>>,
     /// The same of the routes the console reads and `pages.json` does not declare.
     undeclared: BTreeMap<String, Vec<String>>,
 }
 
-fn proof() -> Proof {
+pub(super) fn proof() -> Proof {
     serde_json::from_value(fixture_json("proof.json")).unwrap()
 }
 
 /// What the run found of each figure; `None` for one it did not read on a page.
 type Findings = BTreeMap<String, Option<Vec<Difference>>>;
 
+/// The claims that do not say what their status needs.
+pub(super) fn wanting<D>(claims: &BTreeMap<String, Claim<D>>) -> Vec<String> {
+    let claims = claims.iter();
+    claims
+        .filter_map(|(name, claim)| claim.lacks().map(|what| format!("{name} {what}")))
+        .collect()
+}
+
 /// Where the claims of `proof` and what the run found part; empty when they agree.
 fn verdicts(proof: &Proof, findings: &Findings) -> Vec<String> {
-    let claims = proof.functions.iter().chain(&proof.figures);
-    let mut said: Vec<String> = claims
-        .filter_map(|(name, claim)| claim.lacks().map(|what| format!("{name} {what}")))
-        .collect();
+    let mut said = wanting(&proof.functions);
+    said.extend(wanting(&proof.figures));
     for (name, claim) in &proof.figures {
         let found = match (claim.status, findings.get(name).and_then(Option::as_ref)) {
             (Status::Unproven, None) => continue,
@@ -342,22 +348,25 @@ fn verdicts(proof: &Proof, findings: &Findings) -> Vec<String> {
 
 /// How many claims of `proof` stand where, and the names of those that are not proven.
 fn standing(proof: &Proof) -> Vec<String> {
-    let kinds = [("functions", &proof.functions), ("figures", &proof.figures)];
-    let lines = kinds.map(|(kind, claims)| {
-        let of = |status: Status| -> Vec<&str> {
-            let claims = claims.iter().filter(|(_, claim)| claim.status == status);
-            claims.map(|(name, _)| name.as_str()).collect()
-        };
-        let (proven, defective) = (of(Status::Proven).len(), of(Status::Defective).len());
-        let unproven = of(Status::Unproven);
-        let names = match unproven.is_empty() {
-            true => String::new(),
-            false => format!(": {}", unproven.join(", ")),
-        };
-        let unproven = unproven.len();
-        format!("{kind}: {proven} proven, {defective} defective, {unproven} unproven{names}")
-    });
-    lines.to_vec()
+    vec![
+        line_of("functions", &proof.functions),
+        line_of("figures", &proof.figures),
+    ]
+}
+
+fn line_of<D>(kind: &str, claims: &BTreeMap<String, Claim<D>>) -> String {
+    let of = |status: Status| -> Vec<&str> {
+        let claims = claims.iter().filter(|(_, claim)| claim.status == status);
+        claims.map(|(name, _)| name.as_str()).collect()
+    };
+    let (proven, defective) = (of(Status::Proven).len(), of(Status::Defective).len());
+    let unproven = of(Status::Unproven);
+    let names = match unproven.is_empty() {
+        true => String::new(),
+        false => format!(": {}", unproven.join(", ")),
+    };
+    let unproven = unproven.len();
+    format!("{kind}: {proven} proven, {defective} defective, {unproven} unproven{names}")
 }
 
 /// How much of what one settled call used, by what it is priced as.
@@ -974,8 +983,12 @@ fn a_claim_says_what_its_status_needs() {
         "more than registered",
     );
     let mut silent = claimed("proven", "", &[]);
-    let mut function = silent.figures["F01"].clone();
-    function.status = Status::Unproven;
+    let function = Claim {
+        status: Status::Unproven,
+        tests: Vec::new(),
+        limits: String::new(),
+        defect: Vec::new(),
+    };
     silent
         .functions
         .insert("home/overview".to_owned(), function);
@@ -1297,13 +1310,15 @@ async fn signed_in(server: &ServerProcess, who: &Value) -> Session {
 }
 
 /// The settings of the gateway. Its own address is among them: without one it serves no agents.
-fn configured(fx: &Fixture) -> toml::Table {
+pub(super) fn configured(fx: &Fixture) -> toml::Table {
     let mut config = with_master_key(fx);
     let own = format!("127.0.0.1:{}", free_port().unwrap());
     let text = |text: &str| toml::Value::String(text.to_owned());
     let dist = console_dir().join("dist");
     let loopback = toml::Value::Array(vec![text("127.0.0.0/8")]);
     let tools = toml::Value::Array(vec![text("127.0.0.1")]);
+    // The console calls tools from a page of the gateway itself, and an empty list admits no page.
+    let console = toml::Value::Array(vec![text(&format!("http://{own}"))]);
     // One run reads and writes more than a caller may in a minute, and the imported months stay
     // however long ago they are.
     for (path, value) in [
@@ -1317,6 +1332,7 @@ fn configured(fx: &Fixture) -> toml::Table {
         ("admin.rate_limit.write_per_min", 100_000.into()),
         ("http.egress.allow_private_cidrs", loopback),
         ("mcp.allowed_hosts", tools),
+        ("mcp.allowed_origins", console),
         ("billing.retention.spend_events", text("1200 months")),
     ] {
         set(&mut config, path, value);
@@ -1673,8 +1689,6 @@ impl World {
         (group, upstream)
     }
 
-    /// Waits until the gateway goes by everything that has been changed so far. It is not asked
-    /// for its models: that would be one more request in its log each time.
     async fn wait_until_applied(&self) {
         let mut conn = PgConnection::connect(&self.fx.db.url()).await.unwrap();
         wait_until_applied(&mut conn, &self.server).await;
@@ -2316,9 +2330,15 @@ async fn wait_for_logs(world: &World, sent: &[Sent]) -> Result<(), Vec<String>> 
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
-/// What a page reads of the summary of requests. It has columns for the other tokens too, which none
-/// does.
-const LOG_COLUMNS: [&str; 4] = ["requests", "errors", "duration_ms_sum", "output_tokens"];
+/// What a page reads of the summary of requests, and the input of them, audio and all. It has columns
+/// for the tokens of the cache too, which no page reads.
+const LOG_COLUMNS: [&str; 5] = [
+    "requests",
+    "errors",
+    "duration_ms_sum",
+    "input_tokens",
+    "output_tokens",
+];
 const CALL_COLUMNS: [&str; 3] = ["calls", "errors", "duration_ms_sum"];
 
 /// The summary of requests by day, team, key, provider and status.
@@ -2330,7 +2350,8 @@ async fn request_rollups(conn: &mut PgConnection, names: &Names) -> Vec<Figure> 
     let rows = sqlx::query!(
         r#"SELECT day::text AS "day!", team_id, key_id, provider, http_status,
                   sum(requests)::numeric AS "requests!", sum(errors)::numeric AS "errors!",
-                  sum(duration_ms_sum)::numeric AS "duration!", sum(output_tokens)::numeric AS "output!"
+                  sum(duration_ms_sum)::numeric AS "duration!", sum(input_tokens)::numeric AS "input!",
+                  sum(output_tokens)::numeric AS "output!"
              FROM request_rollups GROUP BY 1, 2, 3, 4, 5"#
     )
     .fetch_all(conn)
@@ -2346,7 +2367,13 @@ async fn request_rollups(conn: &mut PgConnection, names: &Names) -> Vec<Figure> 
             provider,
             status,
         ];
-        let values = [row.requests, row.errors, row.duration, row.output];
+        let values = [
+            row.requests,
+            row.errors,
+            row.duration,
+            row.input,
+            row.output,
+        ];
         cells("F09/request_rollups", &at, &LOG_COLUMNS, &values)
     });
     cells.flatten().collect()
@@ -2404,7 +2431,7 @@ async fn log_rollups(conn: &mut PgConnection, names: &Names) -> Vec<Figure> {
 
 /// What the summaries of requests and of tool calls have to hold for `rows`.
 fn log_rolled_up(rows: &[LogRow]) -> Vec<Figure> {
-    let mut requests: BTreeMap<[String; 5], [Decimal; 4]> = BTreeMap::new();
+    let mut requests: BTreeMap<[String; 5], [Decimal; 5]> = BTreeMap::new();
     let mut calls: BTreeMap<[String; 3], [Decimal; 3]> = BTreeMap::new();
     for row in rows {
         let failed = Decimal::from(u8::from(row.outcome != "success"));
@@ -2418,8 +2445,8 @@ fn log_rolled_up(rows: &[LogRow]) -> Vec<Figure> {
             row.provider.clone().unwrap_or_default(),
             row.status.unwrap_or_default().to_string(),
         ];
-        let [_, output, _, _] = row.tokens.map(Decimal::from);
-        let adds = [Decimal::ONE, failed, took, output];
+        let [input, output, _, _] = row.tokens.map(Decimal::from);
+        let adds = [Decimal::ONE, failed, took, input, output];
         let sum = requests.entry(at).or_default();
         sum.iter_mut().zip(adds).for_each(|(sum, add)| *sum += add);
         if let Some(tool) = &row.tool {
@@ -3513,8 +3540,8 @@ async fn read_pages(
     unaccounted
 }
 
-/// Whoever opens a page asks no model for anything: that leaves no request in the log, whatever
-/// it would have been answered with.
+/// The requests in the log that nobody sent but the pages that were opened, by what they were answered
+/// with. The chat of a member asks the gateway for its models, which is a request like any other.
 fn left_behind(world: &World, log: &Times) -> Vec<Difference> {
     let place = "F16/page/admin/opening every page";
     let [status, column] = ["HTTP status", "Requests left in the log"].map(str::to_owned);
@@ -4216,7 +4243,8 @@ async fn insights(analytics: &PgAnalytics, weekly: bool) -> Vec<Figure> {
     figures.collect()
 }
 
-/// A call that arrives before midnight and is let through after it is one call of one day.
+/// A call that arrives before midnight and is let through after it is one call of one day, the one it
+/// is charged on.
 #[tokio::test]
 async fn a_request_across_midnight_is_on_one_day() {
     let store = Store::open("figures_midnight").await;
@@ -4233,13 +4261,16 @@ async fn a_request_across_midnight_is_on_one_day() {
     let (importer, repo) = (audit(), &store.ledger.repo);
     let done = repo.import_operation(&importer, &settled).await.unwrap();
     assert_eq!(done, ImportOutcome::Imported);
-    let logged = store.call("2026-04-01T23:59:59.9Z", tenant.user);
+    let logged = RequestLogRecord {
+        billed_at: Some(at),
+        ..store.call("2026-04-01T23:59:59.9Z", tenant.user)
+    };
     let (ledger, analytics) = store.log(vec![logged]).await;
 
     let of = |day: &str, column: &str, value: &str| Figure::new("F06/store", &[day], column, value);
     let due = [
-        of("2026-04-01", "requests", "1"),
-        of("2026-04-01", "spend", "0.05"),
+        of("2026-04-02", "requests", "1"),
+        of("2026-04-02", "spend", "0.05"),
     ];
     let found = insights(&analytics, false).await;
     assert_eq!(differences(&due, &found), registered_in_store("F06"));

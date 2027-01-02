@@ -199,6 +199,44 @@ A database that still had the license tables has only the second way, with the b
 - An `nvidia_riva` deployment on NVIDIA's hosted service (host `grpc.nvcf.nvidia.com`) now needs the parameter `nvcf_function_id`, the NVCF function its calls are for. One saved without it (item 5 lists it) still loads, and can still be enabled, disabled and given another weight or limit. A change of its upstream model, credential or parameters, or of its address to another one on that host, is refused until the parameter is filled in, and a new deployment there is refused without it. Fill it in by hand; the previous program takes it too, so this can be done before the window.
 - A `nimble` or `xai` search tool without `params.api_base` uses the new address at once, `https://api.nimbleway.com/v2` or `https://api.grok.com/v1`: it takes the default address at each call. The old hosts still answered when this was written. The gateway does not check the `allowed_origins` of a search tool's credential, neither when the tool is saved nor when it is called, so the call is not refused and the key goes to the new host even when the list names only the old one. Where the key may only go to the old host, set `params.api_base` of the tool to it (`https://sdk.nimbleway.com/v2`, `https://api.x.ai/v1`) before the window.
 
+## Schema upgrade that keeps removed memberships
+
+Spend is stored by membership. Until this version the row of a membership was deleted with it, and with the row the only link from a former member to what it spent. This version keeps removed memberships in `past_memberships`. The upgrade adds one table, one index and one trigger, and fills the table from the operations that are still there, in place and in one transaction. It is a maintenance event. A database that has not taken "Schema upgrade that adds the credential address" follows "A database without the credential address" below.
+
+Before the window, with the gateways running:
+
+1. Confirm the database. Action is `SELECT schema_sha256 FROM schema_meta`. Expected result is `0e503fb2f1f37636e2213d230f6ba198ca573a26818eca71fbe172b57e5e9941`.
+2. Confirm the new program. Action is `litellm-server schema-hash`. Expected result is `376f4f9cc2d71ae44fb474569acc3df6cef64876eb5ec0409ed772a492cd70ca`, the `new_sha256` of the upgrade script. With another value do not open the window: no instance would start after the upgrade.
+
+In the window:
+
+3. Drain and stop every gateway. Expected result is no gateway process and no session named `litellm_...` in `pg_stat_activity`.
+4. Take a full backup and check that it can be listed with `pg_restore --list`. Record the row count of `memberships` and the row count and the sum of `cost` of `spend_rollups`.
+5. Run `psql -X "<database URL>" -f scripts/upgrades/2026-12-31-past-memberships.sql`, with `psql` and as this one command only. Expected result is exit code 0. On any error the transaction is rolled back and the database is as it was. The script stops by itself when a gateway is still connected, when the database is at another schema version, and when a table stays locked for 10 seconds.
+6. Verify. Expected result is `schema_meta.schema_sha256` equal to the hash of item 2, and the counts and the sum of item 4 unchanged.
+7. Start the new version on one instance, then on the others. Expected result is `GET /health/ready` 200 on every instance.
+
+What the upgrade cannot restore: a membership whose operations were all archived before it stays unknown, and so does its spend by user. The memberships of an account that was merged into another before the upgrade stay with the merged account.
+
+What the upgrade infers: the team of a membership that was removed before it. When all operations that are still there are of one team, the membership is taken to be of that team, and the administrators of that team see what it spent. A former administrator of the organization who used the keys of one team only is taken for a member of that team too. When the operations are of more than one team, only who may read the spend of the organization sees it. No project is recorded, so a former project administrator is not shown to the administrators of the project. To check the result, run `SELECT id, user_id, org_id, team_id, removed_at FROM past_memberships` before item 7, and set `team_id` to `NULL` where the team is wrong.
+
+What the upgrade does not work out again: the summaries of the request log that were written before it. In them a request that was let through after midnight is on the day it arrived, audio tokens are missing from the input and the output, and a request does not have the cost of what was charged beside the call itself. The ledger is not affected.
+
+The previous version does not start on the upgraded database. After item 5 the only way back is to restore the backup of item 4 and start the previous version again.
+
+### A database without the credential address
+
+A database at `4f13ef8a8cd46faf1062bdf3a6f04a7bcfa43aac1d81f6c8d55f9a4e4a60183f` runs `2026-12-30-credential-address.sql` and then this script in one window. The only program started is that of this version, and only one backup is taken, before any script. In this order:
+
+1. Before the window: items 1 and 3 to 5 of "Schema upgrade that adds the credential address", with the program of this version, then item 2 above. Item 2 of that section does not apply: its hash is that of the schema between the two scripts, which this version does not start on.
+2. In the window: items 6 and 7 of that section, recording at item 7 also the counts and the sum of item 4 above.
+3. Items 8 and 9 of that section (the first script), then items 5 and 6 above.
+4. Items 10 and 11 of that section.
+
+A database that still has the license tables runs all three scripts in one window: steps 1 to 3 of "A database that still has the license tables" in that section, with item 2 above in place of its check of the program and with the counts and the sum of item 4 above recorded at the backup, and then steps 3 and 4 of the order above.
+
+The only way back is the backup. The statements in the header comment of `2026-12-30-credential-address.sql` do not apply: they lead to a schema that no version starts on while `past_memberships` is there.
+
 ## After the cut-over
 
 1. On-call mode runs for 14 calendar days. Thresholds in `docs/parity/alert_baseline.toml` switch from `threshold_normal` to `threshold_on_call`, which is half of the normal value, and the implementation team stays on call. Expected result is the on-call handbook in `docs/release/oncall-handbook.md` in use and a dated entry for the start and the end of the period.

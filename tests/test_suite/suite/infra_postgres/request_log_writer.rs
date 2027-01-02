@@ -213,6 +213,7 @@ pub(crate) fn record(outcome: Outcome, status: u16) -> RequestLogRecord {
         cost_display: Some(litellm_domain::money::Money::new(
             rust_decimal::Decimal::new(125, 2),
         )),
+        billed_at: None,
         trace_id: Some("0af7651916cd43dd8448eb211c80319c".to_owned()),
         mcp_server_id: None,
         tool_name: None,

@@ -199,7 +199,7 @@ pub trait SpendReadRepo: Send + Sync {
         month: Date,
     ) -> impl Future<Output = Result<Vec<KeyUsageRow>, TenancyError>> + Send;
 
-    /// The memberships of a user.
+    /// The memberships of a user, with those it no longer holds: their spend stays its own.
     fn memberships_of_user(
         &self,
         user: UserId,

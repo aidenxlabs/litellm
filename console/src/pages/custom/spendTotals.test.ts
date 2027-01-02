@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Me } from '../../api/client';
-import { OTHER, byDay, daysOf, listedId, perThousand, periodOf, restByDay, scopeChoice, sumOf, withRest } from './spendTotals';
+import {
+  OTHER,
+  byDay,
+  daysOf,
+  grantedTeams,
+  listedId,
+  perThousand,
+  periodOf,
+  restByDay,
+  scopeChoice,
+  sumOf,
+  withRest,
+} from './spendTotals';
 import type { SpendRow } from './spendTotals';
 
 const row = (period_start: string, cost: string, more: Partial<SpendRow> = {}): SpendRow => ({
@@ -69,6 +81,14 @@ describe('totals', () => {
     expect(withRest([{ cost: '11', requests: 2 }], { cost: '10', requests: 1 })).toBeUndefined();
   });
 
+  it('names the requests that are left, though they cost nothing', () => {
+    expect(withRest([{ cost: '10', requests: 1 }], { cost: '10', requests: 4 })).toEqual({ cost: '0', requests: 3 });
+    expect(withRest([], { cost: '0', requests: 0 })).toBeUndefined();
+    // Neither of the two is less than nothing.
+    expect(withRest([{ cost: '11', requests: 1 }], { cost: '10', requests: 3 })).toEqual({ cost: '0', requests: 2 });
+    expect(withRest([{ cost: '1', requests: 9 }], { cost: '10', requests: 3 })).toEqual({ cost: '9', requests: 0 });
+  });
+
   it('has a cost of a thousand requests when there was one', () => {
     expect(perThousand('3', 0)).toBeUndefined();
     expect(perThousand('1284', 163_016)).toBe('7.876527');
@@ -125,5 +145,21 @@ describe('scopeChoice', () => {
     // Neither a project's administrator nor a caller without a role sees more than their own.
     expect(scopeChoice(grants('project_admin'))).toBe('me');
     expect(scopeChoice([])).toBe('me');
+  });
+});
+
+describe('grantedTeams', () => {
+  it('are those of a role that reads what a team spends, once and not again where they are listed', () => {
+    const of = (role: string, type: string, id: string) => ({ role, scope: { type, id } });
+    const grants = [
+      of('org_admin', 'org', 'a'),
+      of('team_admin', 'team', 'ant'),
+      of('viewer', 'team', 'bee'),
+      of('member', 'team', 'cat'),
+      of('project_admin', 'project', 'dog'),
+    ] as Me['grants'];
+    expect(grantedTeams(grants, [])).toEqual(['ant', 'bee']);
+    expect(grantedTeams(grants, ['ant', 'eel'])).toEqual(['bee']);
+    expect(grantedTeams([], ['ant'])).toEqual([]);
   });
 });

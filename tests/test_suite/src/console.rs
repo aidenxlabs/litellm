@@ -247,9 +247,12 @@ pub fn ensure_browser_ready(test: &str) -> Result<bool, SupportError> {
     ensure_installed(test)
 }
 
-/// Runs the Playwright specs matching `filter` with `env` as the whole environment (plus `PATH`
+/// Runs the Playwright spec named `file` with `env` as the whole environment (plus `PATH`
 /// and `HOME`, which the browser needs); the JSON report's failures are returned by name.
-pub fn run_playwright(filter: &str, env: &[(&str, &str)]) -> Result<VitestReport, SupportError> {
+pub fn run_playwright(file: &str, env: &[(&str, &str)]) -> Result<VitestReport, SupportError> {
+    // Playwright looks for the name anywhere in a path: only the slash keeps `usage.spec.ts` from
+    // being `functions-usage.spec.ts` as well.
+    let filter = format!("/{file}");
     let mut command = Command::new(console_dir().join("node_modules/.bin/playwright"));
     command
         .args([
@@ -257,7 +260,7 @@ pub fn run_playwright(filter: &str, env: &[(&str, &str)]) -> Result<VitestReport
             "--config",
             "e2e/playwright.config.ts",
             "--reporter=json",
-            filter,
+            &filter,
         ])
         .current_dir(console_dir())
         .env_clear()

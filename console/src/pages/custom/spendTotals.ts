@@ -56,11 +56,14 @@ export const sumOf = (parts: readonly Total[]): Total =>
     requests: 0,
   });
 
-/** What `parts` leave of `total`; undefined when that is nothing. */
+/** What `parts` leave of `total`, be it money or only requests that cost nothing; undefined when that is
+ * nothing. */
 export function withRest(parts: readonly Total[], total: Total): Total | undefined {
   const sum = sumOf(parts);
-  const cost = subtract(total.cost, sum.cost);
-  return compare(cost, '0') > 0 ? { cost, requests: Math.max(0, total.requests - sum.requests) } : undefined;
+  const left = subtract(total.cost, sum.cost);
+  const cost = compare(left, '0') > 0 ? left : '0';
+  const requests = Math.max(0, total.requests - sum.requests);
+  return cost === '0' && requests === 0 ? undefined : { cost, requests };
 }
 
 /** What a thousand requests cost; undefined when there was none. */
@@ -139,3 +142,9 @@ export function scopeChoice(grants: Me['grants']): ScopeChoice {
   const held = grants.map(({ role }) => REACH[role]);
   return WIDEST.find((choice) => held.includes(choice)) ?? 'me';
 }
+
+/** The teams one of the roles in `grants` gives the spend of, without those already `listed`. */
+export const grantedTeams = (grants: Me['grants'], listed: readonly string[]): string[] =>
+  grants.flatMap(({ role, scope }) =>
+    REACH[role] === 'teams' && scope.type === 'team' && !listed.includes(scope.id) ? [scope.id] : [],
+  );

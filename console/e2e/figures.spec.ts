@@ -104,11 +104,13 @@ const QUIET_MS = 250;
 
 /** Waits until the page has asked for all it shows and has the answers. */
 async function settled(page: Page): Promise<void> {
+  // What was quiet before says nothing of what the last thing done is about to ask for.
+  const from = Date.now();
   await expect(page.getByRole('main')).toBeVisible();
   await expect
     .poll(() => {
       const state = asked.get(page);
-      return state !== undefined && state.open.size === 0 && Date.now() - state.at > QUIET_MS;
+      return state !== undefined && state.open.size === 0 && Date.now() - Math.max(state.at, from) > QUIET_MS;
     })
     .toBe(true);
   await expect(page.getByRole('main').getByText(text('shell.loading'), { exact: true }).filter({ visible: true })).toHaveCount(0);

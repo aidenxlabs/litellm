@@ -104,9 +104,14 @@ impl Seeder {
 
     /// A user who can sign in with [`USER_PASSWORD`].
     async fn user(&self, email: &str) -> UserId {
+        self.user_with(email, None).await
+    }
+
+    /// The same, who holds `platform_role` on the whole gateway.
+    async fn user_with(&self, email: &str, platform_role: Option<Role>) -> UserId {
         let new = NewUser {
             email: email.to_owned(),
-            platform_role: None,
+            platform_role,
         };
         let user = self
             .tenancy
@@ -270,4 +275,30 @@ pub(crate) async fn seed_figures(fx: &Fixture, server: &ServerProcess) -> Figure
         json,
         names: names.map(|(name, id)| (name.to_owned(), id)).into(),
     }
+}
+
+/// [`seed_figures`] with the three roles nobody there has: who may read the whole gateway, who may
+/// look after what it bills, and who may only read one team.
+pub(crate) async fn seed_functions(fx: &Fixture, server: &ServerProcess) -> Value {
+    let FigureSeed { mut json, names } = seed_figures(fx, server).await;
+    let by = Seeder::open(fx).await;
+    for (who, role) in [
+        ("platform_viewer", Role::PlatformViewer),
+        ("billing_admin", Role::BillingAdmin),
+    ] {
+        let email = format!("console-{who}@example.test");
+        let user = by.user_with(&email, Some(role)).await;
+        json[who] = json!({
+            "email": email, "password": USER_PASSWORD, "user_id": user.to_string(),
+        });
+    }
+    let (org, team) = (OrgId::new(names["@org-a"]), TeamId::new(names["@a1"]));
+    let viewer = (org, Some(team), Role::Viewer);
+    let viewer = by.person("viewer", org, &[viewer]).await;
+    json["viewer"] = sign_in("figures-viewer@example.test", org, team, viewer);
+    json["second_team"] = names["@a2"].to_string().into();
+    json["other_org"] = json!({
+        "org_id": names["@org-b"].to_string(), "team_id": names["@b1"].to_string(),
+    });
+    json
 }

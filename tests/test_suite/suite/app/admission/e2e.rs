@@ -15,7 +15,7 @@ use litellm_app::admission::backlog::{BacklogBlocked, BacklogConfig, BacklogGuar
 use litellm_app::admission::degrade::LocalLimiter;
 use litellm_app::admission::{
     AdmissionConfig, AdmissionFailure, AdmissionParts, AdmissionService, AdmissionShape, CallPlan,
-    PlannedOp, SettleError, SettleRetry, ToolCallPlan,
+    PlannedOp, SettleError, SettleRetry, Ticket, ToolCallPlan,
 };
 use litellm_app::auth::{AuthConfig, KeyAdmission, Principal};
 use litellm_app::end_users::EndUserCache;
@@ -28,24 +28,27 @@ use litellm_domain::billing::{
     AttachedRole, BillingEvent, ChargePolicy, OperationRole, SettlementBasis, SettlementContract,
     Slot, UsageOrigin,
 };
-use litellm_domain::cost::apply::CostBreakdown;
+use litellm_domain::cost::apply::{CostBreakdown, CostLine};
 use litellm_domain::cost::bound::{PRICE_MISSING, PRICE_REQUIRED, Unboundable, UpperBound};
+use litellm_domain::cost::free_quota::FreeQuotaClaim;
+use litellm_domain::cost::meter::Meter;
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::error::DomainError;
 use litellm_domain::ids::{
-    CatalogVersionId, DeploymentId, GuardrailId, InstanceId, McpServerId, McpToolId, ModelGroupId,
-    OperationId, OrgId, RequestId, ResponseId,
+    CatalogVersionId, CredentialId, DeploymentId, GuardrailId, InstanceId, McpServerId, McpToolId,
+    ModelGroupId, OperationId, OrgId, RequestId, ResponseId,
 };
 use litellm_domain::limits::{
     Budget, BudgetPeriod, Enforce, LimitPolicy, LimitScope, RATE_LIMIT_MAX, RateLimits, ScopeKind,
 };
-use litellm_domain::money::Money;
+use litellm_domain::money::{Money, Quantity, UnitPrice};
 use litellm_domain::ratelimit::InputTokens;
+use litellm_domain::request_log::RequestLogRecord;
 use litellm_domain::resource::ResourceRef;
 use litellm_domain::responses::ResponseProtocol;
 use litellm_domain::state::response::ResponseState;
-use litellm_domain::usage::Usage;
 use litellm_domain::usage::detail::UsageDetail;
+use litellm_domain::usage::{SearchTier, Usage};
 use litellm_infra_postgres::billing::{BillingConfig, PgBillingRepo};
 use litellm_infra_postgres::end_users::PgEndUserRepo;
 use litellm_infra_postgres::ids::{from_uuid, to_uuid};
@@ -57,8 +60,8 @@ use litellm_infra_redis::{
 };
 use litellm_infra_telemetry::metrics::MetricsRegistry;
 use litellm_ports::billing::{
-    self as ledger, AdmitEffect, BillingError, BillingRepo, OperationKey, SettleEffect, SettleItem,
-    SettleOutcome,
+    self as ledger, AdmitEffect, BillingError, BillingRepo, OperationKey, ReservationReason,
+    SettleEffect, SettleItem, SettleOutcome,
 };
 use litellm_ports::config::ConfigScope;
 use litellm_ports::keys::Issued;
@@ -80,6 +83,7 @@ use ulid::Ulid;
 
 use super::super::auth::{Running, start};
 use super::super::keys::{Fx, body, fixture, request};
+use super::super::request_log::hook::{Recorder, begin, end, hook, id};
 use super::super::tenancy::{at, session};
 use crate::infra_postgres::billing::{
     activate_embedded_catalog, counted, money, monthly, statement_counts,
@@ -5228,6 +5232,295 @@ async fn an_exhausted_membership_budget_refuses_the_members_team_key_and_not_a_p
             .unwrap();
         assert_eq!(t.operations().len(), 1);
         s.service.abandon(t).await;
+        s.close().await;
+    })
+    .await;
+}
+
+/// The record of a request that did `work`.
+pub(in crate::app) async fn logged_request(work: impl Future<Output = ()>) -> RequestLogRecord {
+    let sink = Arc::new(Recorder::default());
+    let log = begin(&hook(Arc::clone(&sink), 20));
+    log.scope(work).await;
+    log.finish(end(200, Some(id()), false));
+    sink.first().await
+}
+
+/// A call admitted with a guardrail attached to it, which is dispatched, and `call_too` the call: the
+/// ticket and the operations of the call and of the guardrail.
+async fn guarded_call(s: &Stack, call_too: bool) -> (Ticket, OperationId, OperationId) {
+    let p = s.principal().await;
+    let mut plan = s.plan(None);
+    let main = plan.ops[0].key;
+    let guardrail = PlannedOp {
+        role: OperationRole::Attached(AttachedRole::GuardrailPre),
+        parent: Some(main),
+        resource: ResourceRef::Guardrail(GuardrailId::new(Ulid::new())),
+        ..s.op(main.request_id, 0, 1, "0.001")
+    };
+    let attached = guardrail.key;
+    plan.ops.push(guardrail);
+    let mut t = s
+        .service
+        .admit(&p, AdmissionShape::CALL, plan)
+        .await
+        .unwrap();
+    s.service.dispatch(&mut t, &[attached]).await.unwrap();
+    if call_too {
+        s.service.dispatch(&mut t, &[main]).await.unwrap();
+    }
+    let (main, attached) = (t.operation(&main).unwrap(), t.operation(&attached).unwrap());
+    (t, main, attached)
+}
+
+/// What the ledger settled `op` at.
+async fn settled_amount(s: &Stack, op: OperationId) -> Option<Decimal> {
+    sqlx::query_scalar!(
+        "SELECT settled_amount FROM billing_operations WHERE id = $1",
+        to_uuid(op.ulid())
+    )
+    .fetch_one(&s.fx.h.pool)
+    .await
+    .unwrap()
+}
+
+pub(in crate::app) fn logged_cost(record: &RequestLogRecord) -> Option<Decimal> {
+    record.cost_display.map(|cost| cost.amount())
+}
+
+/// What a call was charged beside the model (a guardrail, the embedding of a tool
+/// filter) is part of what the request cost, whether the call went ahead or was given up; how often
+/// the model was called is not.
+#[tokio::test]
+async fn an_attached_operation_is_part_of_the_logged_cost() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open("adm_log_attached", Setup::default()).await;
+        let (mut t, main, attached) = guarded_call(&s, true).await;
+        let admitted = t.operations()[0].event_at;
+        t.record(s.item(attached, "0.0001"));
+        let served = logged_request(async {
+            settle_with_retries(&s.service, 0, t, vec![s.item(main, "0.01")], 0)
+                .await
+                .unwrap();
+        })
+        .await;
+        assert_eq!(logged_cost(&served), Some(Decimal::new(101, 4)));
+        assert_eq!(
+            logged_cost(&served),
+            Some(
+                settled_amount(&s, main).await.unwrap()
+                    + settled_amount(&s, attached).await.unwrap()
+            )
+        );
+        assert_eq!(served.attempts, 1);
+        assert_eq!(served.billed_at, Some(admitted));
+
+        let (mut t, main, attached) = guarded_call(&s, false).await;
+        t.record(s.item(attached, "0.0002"));
+        let given_up = logged_request(s.service.abandon(t)).await;
+        assert_eq!(s.state(main).await, "cancelled");
+        assert_eq!(logged_cost(&given_up), Some(Decimal::new(2, 4)));
+        assert_eq!(given_up.attempts, 0);
+        s.close().await;
+    })
+    .await;
+}
+
+/// A credential that a free quota is counted on.
+async fn credential(s: &Stack) -> CredentialId {
+    let id = Ulid::new();
+    sqlx::query!(
+        "INSERT INTO credentials (id, name, credential_kind, ciphertext, wrapped_dek, kek_id)
+         VALUES ($1, $2, 'api_key', '\\x00'::bytea, '\\x00'::bytea, 'kek-test')",
+        to_uuid(id),
+        format!("cred-{id}")
+    )
+    .execute(&s.fx.h.pool)
+    .await
+    .unwrap();
+    CredentialId::new(id)
+}
+
+/// Two searches at 0.01 each, of which the free quota pays for one.
+fn half_free(s: &Stack, op: OperationId, credential: CredentialId) -> SettleItem {
+    let meter = Meter::WebSearch(SearchTier::Medium);
+    let quantity = Quantity::from_u64(2);
+    let unit_price = UnitPrice::new(Decimal::new(1, 2)).unwrap();
+    let mut item = s.item(op, "0.02");
+    item.cost.lines = vec![CostLine {
+        meter: meter.clone(),
+        quantity,
+        unit_price,
+        amount: unit_price.times(quantity).unwrap(),
+    }];
+    item.free_quota = Some(FreeQuotaClaim {
+        credential,
+        group: "grounding".to_owned(),
+        period_start: "2026-12-01T00:00:00Z".parse().unwrap(),
+        allowance: 1,
+        units: 2,
+        meter,
+    });
+    item
+}
+
+/// The log shows what the ledger settled the call at, not what it was priced at: less
+/// where a free quota pays a part, the reservation where the usage could not all be read, and
+/// nothing at all while the ledger does not know.
+#[tokio::test]
+async fn the_logged_cost_is_the_amount_the_ledger_settled_at() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open("adm_log_ledger_amount", Setup::default()).await;
+        let p = s.principal().await;
+        let credential = credential(&s).await;
+        let at_reservation = |op| SettleItem {
+            settle_at_reservation: Some(ReservationReason::UnreadableUsage),
+            ..s.item(op, "0.01")
+        };
+        let unknown = |op| SettleItem {
+            event: BillingEvent::Settle {
+                basis: SettlementBasis::Unknown,
+            },
+            ..s.item(op, "0.01")
+        };
+        type Ending<'a> = &'a dyn Fn(OperationId) -> SettleItem;
+        let endings: [(&str, Ending<'_>, Option<Decimal>); 3] = [
+            (
+                "free quota",
+                &|op| half_free(&s, op, credential),
+                Some(Decimal::new(1, 2)),
+            ),
+            (
+                "at the reservation",
+                &at_reservation,
+                Some(BOUND.parse().unwrap()),
+            ),
+            ("unknown", &unknown, None),
+        ];
+        for (name, ending, cost) in endings {
+            let plan = s.plan(None);
+            let key = plan.ops[0].key;
+            let mut t = s
+                .service
+                .admit(&p, AdmissionShape::CALL, plan)
+                .await
+                .unwrap();
+            s.service.dispatch(&mut t, &[key]).await.unwrap();
+            let op = t.operation(&key).unwrap();
+            let record = logged_request(async {
+                settle_with_retries(&s.service, 0, t, vec![ending(op)], 0)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            assert_eq!(logged_cost(&record), cost, "{name}");
+            assert_eq!(settled_amount(&s, op).await, cost, "{name}");
+        }
+        s.close().await;
+    })
+    .await;
+}
+
+/// A call that recovery took over and that has nothing to settle it with stays open in the ledger:
+/// the log shows no cost, and the request counts on the day the ledger will count it.
+#[tokio::test]
+async fn a_call_left_uncertain_is_logged_without_a_cost_on_the_day_of_the_ledger() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open("adm_log_uncertain", Setup::default()).await;
+        let (t, main, _) = guarded_call(&s, true).await;
+        let first = t.operations()[0].clone();
+        s.recover_request(first.key.request_id).await;
+        let unknown = SettleItem {
+            event: BillingEvent::Settle {
+                basis: SettlementBasis::Unknown,
+            },
+            ..s.item(main, "0.01")
+        };
+        let record = logged_request(async {
+            let answer = settle_with_retries(&s.service, 0, t, vec![unknown], 0).await;
+            assert!(
+                matches!(answer, Err(AppError::SettlementUncertain)),
+                "{answer:?}"
+            );
+        })
+        .await;
+        assert_eq!(s.state(main).await, "uncertain");
+        assert_eq!(logged_cost(&record), None);
+        assert_eq!(record.billed_at, Some(first.event_at));
+        s.close().await;
+    })
+    .await;
+}
+
+/// The attempts of a settlement that PostgreSQL did not confirm say nothing; the one it did is
+/// logged, once.
+#[tokio::test]
+async fn a_settlement_that_is_tried_again_is_logged_once() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open("adm_log_retried", Setup::default()).await;
+        let faulty = FaultyLedger::over(s.repo.clone());
+        let service = s.service_on(&faulty);
+        let p = s.principal().await;
+        let plan = s.plan(None);
+        let key = plan.ops[0].key;
+        let mut t = service.admit(&p, AdmissionShape::CALL, plan).await.unwrap();
+        service.dispatch(&mut t, &[key]).await.unwrap();
+        let op = t.operation(&key).unwrap();
+        let (logs, _guard) = capture_logs();
+        faulty.settle_down.store(true, Ordering::SeqCst);
+        let record = logged_request(async {
+            let settle = settle_with_retries(&service, 0, t, vec![s.item(op, "0.01")], 0);
+            let recover = async {
+                logged_times(&logs, "settlement_retryable", 1).await;
+                faulty.settle_down.store(false, Ordering::SeqCst);
+            };
+            let (settled, ()) = tokio::join!(settle, recover);
+            settled.unwrap();
+        })
+        .await;
+        assert_eq!(logged_cost(&record), Some(Decimal::new(1, 2)));
+        assert_eq!(record.attempts, 1);
+        s.close().await;
+    })
+    .await;
+}
+
+/// The turns of a session settle as the next one is armed: each is part of what the session cost,
+/// which counts on the day of the first.
+#[tokio::test]
+async fn every_turn_of_a_session_is_part_of_the_logged_cost() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    bounded(async {
+        let s = Stack::open("adm_log_turns", Setup::default()).await;
+        let p = s.principal().await;
+        let (first, second) = (s.plan(None), s.plan(None));
+        let (one, two) = (first.ops[0].key, second.ops[0].key);
+        let t = s
+            .service
+            .arm(&p, AdmissionShape::TURN, first)
+            .await
+            .unwrap();
+        let started = t.operations()[0].event_at;
+        let record = logged_request(async {
+            let item = s.item(t.operation(&one).unwrap(), "0.01");
+            let t = s
+                .service
+                .settle_and_arm(&p, t, vec![item], AdmissionShape::TURN, second, 0)
+                .await
+                .unwrap();
+            let item = s.item(t.operation(&two).unwrap(), "0.02");
+            settle_with_retries(&s.service, 0, t, vec![item], 0)
+                .await
+                .unwrap();
+        })
+        .await;
+        assert_eq!(logged_cost(&record), Some(Decimal::new(3, 2)));
+        assert_eq!(record.attempts, 2);
+        assert_eq!(record.billed_at, Some(started));
         s.close().await;
     })
     .await;

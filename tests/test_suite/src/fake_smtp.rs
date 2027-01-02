@@ -87,7 +87,8 @@ fn lock(inner: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
 
 impl FakeSmtp {
     pub async fn start(kind: TlsKind) -> Result<FakeSmtp, SupportError> {
-        let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+        let names = ["localhost", "127.0.0.1"].map(str::to_owned);
+        let issued = rcgen::generate_simple_self_signed(names)
             .map_err(|error| SupportError::Fixture(error.to_string()))?;
         let key =
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der()));

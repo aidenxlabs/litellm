@@ -16,8 +16,8 @@ use litellm_domain::cost::apply::{PricingContext, apply};
 use litellm_domain::cost::bound::UpperBound;
 use litellm_domain::cost::version::{OverridesRevision, PriceVersion};
 use litellm_domain::ids::{
-    ApiKeyId, CatalogVersionId, DeploymentId, EndUserId, EventId, ModelGroupId, OperationId, OrgId,
-    RequestId, TeamId, UserId,
+    ApiKeyId, CatalogVersionId, DeploymentId, EndUserId, EventId, MembershipId, ModelGroupId,
+    OperationId, OrgId, RequestId, TeamId, UserId,
 };
 use litellm_domain::money::Money;
 use litellm_domain::usage::Usage;
@@ -649,6 +649,85 @@ async fn model_insights_show_each_role_the_spend_of_its_scope_once() {
             );
         }
     }
+}
+
+/// What the ledger billed for a model with no request logged beside it (one still running,
+/// one whose log was dropped) is listed with no requests, so the report adds up to the ledger. A
+/// request that reached no provider keeps its own row and takes none of that money.
+#[tokio::test]
+async fn model_insights_keep_what_only_the_ledger_has() {
+    let rig = AdminRig::new("rl_http_insights_ledger_only").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let (both, billed) = (Ulid::new(), Ulid::new());
+    insight_rows(&rig, base.org, base.team, both, 5).await;
+    spend_row(&rig, "org", base.org.to_string(), billed, 3).await;
+    sqlx::query!(
+        "INSERT INTO request_rollups (day, org_id, team_id, served_group_id, http_status, requests, errors)
+         VALUES (current_date, $1, $2, $3, 503, 2, 2)",
+        to_uuid(base.org.ulid()),
+        to_uuid(base.team.ulid()),
+        to_uuid(billed)
+    )
+    .execute(&base.pool)
+    .await
+    .unwrap();
+    let admin = rig.admin_browser().await;
+    let day = today();
+    for granularity in ["day", "week"] {
+        let uri = format!(
+            "/admin/v1/analytics/model-insights?from={day}&to={day}&granularity={granularity}"
+        );
+        let report = body_json(admin.get(&uri).send(&rig.app).await).await;
+        let mut rows: Vec<_> = report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["model_group_id"].as_str().unwrap().to_owned(),
+                    row["provider"].as_str(),
+                    row["requests"].as_i64().unwrap(),
+                    row["failed_requests"].as_i64().unwrap(),
+                    row["prompt_tokens"].as_i64().unwrap(),
+                    row["spend"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        let mut due = vec![
+            (both.to_string(), Some("openai"), 4, 1, 10, "5"),
+            (billed.to_string(), Some("openai"), 0, 0, 10, "3"),
+            (billed.to_string(), None, 2, 2, 0, "0"),
+        ];
+        // The rows come by group, and within one the providers before what reached none.
+        due.sort_by_key(|row| (row.0.clone(), row.1.is_none()));
+        assert_eq!(rows, due, "{granularity}");
+        rows.retain(|row| row.2 == 0);
+        assert_eq!(rows.len(), 1, "{granularity}");
+    }
+}
+
+/// One rollup row counts the successes and the failures of its day together.
+#[tokio::test]
+async fn model_insights_count_the_successes_beside_failures() {
+    let rig = AdminRig::new("rl_http_insights_successes").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let group = Ulid::new();
+    insight_rows(&rig, base.org, base.team, group, 5).await;
+    let admin = rig.admin_browser().await;
+    let day = today();
+    let uri = format!("/admin/v1/analytics/model-insights?from={day}&to={day}");
+    let report = body_json(admin.get(&uri).send(&rig.app).await).await;
+    let row = find(&report, "model_group_id", &group.to_string());
+    assert_eq!(
+        (
+            &row["requests"],
+            &row["successful_requests"],
+            &row["failed_requests"]
+        ),
+        (&json!(4), &json!(3), &json!(1))
+    );
 }
 
 #[tokio::test]
@@ -1706,6 +1785,95 @@ async fn the_error_cache_client_tool_guardrail_and_leaky_key_reports_read_their_
     );
 }
 
+/// A day of `user` on `client`, all but `errors` of its `requests` answered well.
+fn client_day(
+    client: &'static str,
+    user: Ulid,
+    days_ago: i32,
+    status: i16,
+    (requests, errors): (i64, i64),
+) -> Rollup {
+    Rollup {
+        key: None,
+        user: Some(user),
+        group: None,
+        deployment: None,
+        status,
+        cache_hit: false,
+        client,
+        days_ago,
+        requests,
+        errors,
+    }
+}
+
+/// An answer that broke off after its 200 is counted beside the ones that went well; the
+/// errors by status count the failures alone, and add up to the errors of the report.
+#[tokio::test]
+async fn errors_by_status_count_the_errors_only() {
+    let rig = AdminRig::new("rl_http_errors_by_status").await;
+    rig.bootstrap().await;
+    let user = Ulid::new();
+    for (status, counts) in [(200, (10, 2)), (500, (5, 5)), (204, (7, 0))] {
+        rollup_detail(&rig, client_day("curl", user, 0, status, counts)).await;
+    }
+    let admin = rig.admin_browser().await;
+    let day = today();
+    let uri = format!("/admin/v1/analytics/errors?from={day}&to={day}");
+    let report = body_json(admin.get(&uri).send(&rig.app).await).await;
+    let by_status: Vec<(i64, i64)> = report["by_status"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["http_status"].as_i64().unwrap(),
+                row["requests"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(by_status, [(500, 5), (200, 2)], "most failures first");
+    assert_eq!(report["daily"]["items"][0]["errors"], 7);
+}
+
+/// The users of the last month are those of the 30 days before the end of the window,
+/// wherever it starts. A client seen only before them stays listed, with none.
+#[tokio::test]
+async fn monthly_users_do_not_depend_on_the_chosen_start() {
+    let rig = AdminRig::new("rl_http_monthly_users").await;
+    rig.bootstrap().await;
+    let (recent, earlier) = (Ulid::new(), Ulid::new());
+    for (client, user, days_ago) in [
+        ("curl", recent, 0),
+        ("curl", earlier, 20),
+        ("cursor", earlier, 45),
+    ] {
+        rollup_detail(&rig, client_day(client, user, days_ago, 200, (1, 0))).await;
+    }
+    let admin = rig.admin_browser().await;
+    let day = today();
+    for (days, clients) in [(0, 1), (5, 1), (29, 1), (60, 2)] {
+        let from = day.checked_sub(jiff::Span::new().days(days)).unwrap();
+        let uri = format!("/admin/v1/analytics/user-agents?from={from}&to={day}");
+        let report = body_json(admin.get(&uri).send(&rig.app).await).await;
+        let activity = &report["activity"];
+        assert_eq!(
+            activity["items"].as_array().unwrap().len(),
+            clients,
+            "{days} days back"
+        );
+        let curl = find(activity, "client_kind", "curl");
+        assert_eq!(
+            (&curl["dau"], &curl["wau"], &curl["mau"]),
+            (&json!(1), &json!(1), &json!(2)),
+            "{days} days back"
+        );
+        if clients == 2 {
+            assert_eq!(find(activity, "client_kind", "cursor")["mau"], 0);
+        }
+    }
+}
+
 #[tokio::test]
 async fn leaky_keys_are_weighted_by_the_sample_weight_like_prompt_caching() {
     let rig = AdminRig::new("rl_http_leaky_weight").await;
@@ -2079,6 +2247,155 @@ async fn user_breakdown_sums_the_membership_rollups_of_the_visible_memberships()
         StatusCode::UNPROCESSABLE_ENTITY,
         "a limit above the cap is refused, not cut"
     );
+}
+
+/// What `user` spent today as `browser` reads it: by the spend of the user (`None` when that user is
+/// unknown to the caller) and by the ranking of the users.
+async fn spent_by(rig: &AdminRig, browser: &Browser, user: UserId) -> (Option<i64>, Vec<String>) {
+    let day = today();
+    let next = day.tomorrow().unwrap();
+    let uri = format!("/admin/v1/spend?scope_type=user&scope_id={user}&from={day}&to={next}");
+    let answer = browser.get(&uri).send(&rig.app).await;
+    let spend = match answer.status() {
+        StatusCode::NOT_FOUND => None,
+        status => {
+            assert_eq!(status, StatusCode::OK);
+            let page = body_json(answer).await;
+            let costs = field_of(&page, "cost");
+            Some(costs.iter().map(|cost| cost.parse::<i64>().unwrap()).sum())
+        }
+    };
+    let uri = format!("/admin/v1/analytics/users?from={day}&to={day}");
+    let ranking = body_json(browser.get(&uri).send(&rig.app).await).await;
+    let ranked = ranking["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["user_id"] == user.to_string())
+        .map(|row| row["spend"].as_str().unwrap().to_owned())
+        .collect();
+    (spend, ranked)
+}
+
+/// A member of the rig's own team that spent `cost` today, and its membership.
+async fn spender(rig: &AdminRig, email: &str, cost: i64) -> (UserId, MembershipId) {
+    let base = &rig.base;
+    let (user, _) = member_of(rig, email, Role::Member, base.org, Some(base.team)).await;
+    let membership = membership_of(rig, user).await;
+    spend_row(rig, "membership", membership.clone(), Ulid::new(), cost).await;
+    (user, membership.parse().unwrap())
+}
+
+/// Removing a member, or deleting its account, does not take its spend out of the reports.
+#[tokio::test]
+async fn the_spend_of_a_removed_member_can_still_be_read() {
+    let rig = AdminRig::new("rl_http_past_member").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let (ann, held) = spender(&rig, "ann@example.test", 4).await;
+    let (bob, _) = spender(&rig, "bob@example.test", 6).await;
+    let admin = rig.admin_browser().await;
+    let due = |cost: i64| (Some(cost), vec![cost.to_string()]);
+    assert_eq!(spent_by(&rig, &admin, ann).await, due(4));
+
+    base.tenancy.remove_member(&base.root, held).await.unwrap();
+    assert_eq!(spent_by(&rig, &admin, ann).await, due(4));
+
+    sqlx::query!(
+        "DELETE FROM memberships WHERE user_id = $1",
+        to_uuid(bob.ulid())
+    )
+    .execute(&base.pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE users SET deleted_at = now(), status = 'disabled' WHERE id = $1",
+        to_uuid(bob.ulid())
+    )
+    .execute(&base.pool)
+    .await
+    .unwrap();
+    assert_eq!(spent_by(&rig, &admin, bob).await, due(6));
+}
+
+/// Someone who left and came back has a membership of its own for each time: the spend of both, once.
+#[tokio::test]
+async fn a_member_who_came_back_has_both_parts_once() {
+    let rig = AdminRig::new("rl_http_past_and_present").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let (ann, held) = spender(&rig, "ann@example.test", 4).await;
+    base.tenancy.remove_member(&base.root, held).await.unwrap();
+    let back = NewMembership {
+        user: ann,
+        org: base.org,
+        team: Some(base.team),
+        project: None,
+        role: Role::Member,
+    };
+    let again = base
+        .tenancy
+        .add_membership(&base.root, back, None)
+        .await
+        .unwrap();
+    spend_row(&rig, "membership", again.to_string(), Ulid::new(), 3).await;
+    let admin = rig.admin_browser().await;
+    assert_eq!(
+        spent_by(&rig, &admin, ann).await,
+        (Some(7), vec!["7".to_owned()])
+    );
+}
+
+/// The past of a team is read by who may read the team: its administrator and that of its
+/// organization, not one of another team or another organization.
+#[tokio::test]
+async fn who_may_not_read_a_team_does_not_see_its_past_members() {
+    let rig = AdminRig::new("rl_http_past_scope").await;
+    rig.bootstrap().await;
+    let base = &rig.base;
+    let (other, other_team) = other_tenant(&rig).await;
+    let sibling = NewTeam {
+        org: base.org,
+        name: "sibling".into(),
+        limit_policy: None,
+        allowed_models: None,
+    };
+    let sibling = base.tenancy.create_team(&base.root, sibling).await.unwrap();
+    let (ann, held) = spender(&rig, "ann@example.test", 4).await;
+    base.tenancy.remove_member(&base.root, held).await.unwrap();
+    for (email, role, org, team, sees) in [
+        ("oa@example.test", Role::OrgAdmin, base.org, None, true),
+        (
+            "ta@example.test",
+            Role::TeamAdmin,
+            base.org,
+            Some(base.team),
+            true,
+        ),
+        (
+            "sa@example.test",
+            Role::TeamAdmin,
+            base.org,
+            Some(sibling),
+            false,
+        ),
+        ("xa@example.test", Role::OrgAdmin, other, None, false),
+        (
+            "xt@example.test",
+            Role::TeamAdmin,
+            other,
+            Some(other_team),
+            false,
+        ),
+    ] {
+        let (_, browser) = member_of(&rig, email, role, org, team).await;
+        let due = if sees {
+            (Some(4), vec!["4".to_owned()])
+        } else {
+            (None, Vec::new())
+        };
+        assert_eq!(spent_by(&rig, &browser, ann).await, due, "{email}");
+    }
 }
 
 #[tokio::test]

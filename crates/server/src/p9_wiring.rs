@@ -1519,13 +1519,11 @@ where
     );
     PlatformPlane {
         routes: litellm_api_http::request_log_mw::log_platform_routes(
-            memory_routes
-                .merge(public_skills)
-                .merge(marketplace)
-                .merge(hub),
+            memory_routes.merge(public_skills).merge(marketplace),
             edge.request_log.clone(),
             edge.trusted_proxies.clone(),
-        ),
+        )
+        .merge(hub),
         skills: skills_edge,
     }
 }

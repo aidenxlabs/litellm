@@ -1770,22 +1770,18 @@ pub(super) struct TokenColumns {
     pub(super) cache_write: i64,
 }
 
-/// The rollup token columns: input = uncached text, audio, image and video input; output = text,
-/// reasoning, audio and image output; cache read = text, audio and image reads; cache write =
-/// every write TTL.
+/// The rollup token columns ([`Usage::token_totals`]); a count the columns cannot hold is an error.
 pub(super) fn token_columns(u: &Usage) -> Result<TokenColumns, BillingError> {
-    let sum = |parts: &[u64]| -> Result<i64, BillingError> {
-        parts
-            .iter()
-            .try_fold(0u64, |acc, n| acc.checked_add(*n))
-            .and_then(|total| i64::try_from(total).ok())
-            .ok_or_else(|| persistence(DbError::IntegerOutOfRange("usage token count")))
+    let column = |total: u64| {
+        i64::try_from(total)
+            .map_err(|_| persistence(DbError::IntegerOutOfRange("usage token count")))
     };
+    let totals = u.token_totals();
     Ok(TokenColumns {
-        input: sum(&[u.input_uncached, u.audio_in, u.image_in, u.video_in])?,
-        output: sum(&[u.output_text, u.output_reasoning, u.audio_out, u.image_out])?,
-        cache_read: sum(&[u.cache_read, u.cache_read_audio, u.cache_read_image])?,
-        cache_write: sum(&[u.cache_write_5m, u.cache_write_1h, u.cache_write_12h])?,
+        input: column(totals.input)?,
+        output: column(totals.output)?,
+        cache_read: column(totals.cache_read)?,
+        cache_write: column(totals.cache_write)?,
     })
 }
 

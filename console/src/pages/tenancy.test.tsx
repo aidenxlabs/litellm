@@ -492,8 +492,10 @@ describe('tenancy', () => {
       await userEvent.selectOptions(form.getByLabelText(say('fields.role')), role);
       await userEvent.click(form.getByRole('button', { name: say('actions.create') }));
       await waitFor(() => expect(form.getByLabelText(say('fields.user_id'))).toHaveValue(''));
-      // The list has them by their email, although nobody had it when the page was opened.
-      expect(await screen.findByRole('cell', { name: email })).toBeInTheDocument();
+      // The list has them by their email, although nobody had it when the page was opened, and with the role they
+      // were given: an organization lists the members of its teams too, so the email alone is there before.
+      const given = new RegExp(`${email} .*${say(`roles.${role}`)}`);
+      expect(await screen.findByRole('row', { name: given })).toBeInTheDocument();
       const [user, ...others] = await usersNow();
       expect(others).toEqual([]);
       expect(user?.email).toBe(email);
@@ -1060,8 +1062,8 @@ describe('tenancy', () => {
     await confirm();
     const said = (await within(section).findByText('6 blocked')).closest<HTMLElement>('[role="status"]');
     expect(most).toBe(4);
-    // The button that was used is off now: the focus is at what came of it.
-    expect(said).toHaveFocus();
+    // The button that was used is off now: the focus is at what came of it, a moment after that is there.
+    await waitFor(() => expect(said).toHaveFocus());
     await waitFor(() => expect(within(section).getAllByText(words('blocked'))).toHaveLength(6));
     expect(all).not.toBeChecked();
     expect(together('block')).toBeDisabled();
@@ -1287,11 +1289,18 @@ describe('tenancy', () => {
       const typedIn = list === undefined || required.length > 0 ? required : fields.slice(0, 1);
       for (const field of typedIn) {
         const kind = objectKindOf(field.name, edit.submit.path);
+        const label = say(fieldText(field.label ?? field.name, kind));
+        if (field.type === 'limits') {
+          // A policy is a group of controls.
+          const policy = within(form).getByRole('group', { name: label });
+          await user.type(within(policy).getByLabelText(say('create_key.limits.hard_limit')), '1');
+          continue;
+        }
         // A list of ids takes whole ones only: anything else keeps the form from being sent.
         const ofIds = typeof field.source === 'object' && 'ids' in field.source;
         const text = kind === undefined && !ofIds ? 'x' : SOME_ID;
         const value = field.type === 'json' || field.type === 'secret_json' ? '{{}' : field.type === 'number' ? '1' : text;
-        const control = within(form).getByLabelText(say(fieldText(field.label ?? field.name, kind)));
+        const control = within(form).getByLabelText(label);
         if (field.type === 'choice') await user.selectOptions(control, field.options?.[0] ?? '');
         else await user.type(control, value);
       }
@@ -1343,7 +1352,12 @@ describe('tenancy', () => {
     const panel = await openRow(section, id);
     const form = await within(panel).findByRole('form', { name: say('actions.save') });
     const field = (key: string) => within(form).getByLabelText(say(`fields.${key}`));
-    const save = () => userEvent.click(within(form).getByRole('button', { name: say('actions.save') }));
+    /** Presses Save once it can be: it is off while the row is read again after a save. */
+    const save = async () => {
+      const button = within(form).getByRole('button', { name: say('actions.save') });
+      await waitFor(() => expect(button).toBeEnabled());
+      await userEvent.click(button);
+    };
     const entries = (key: string) => entriesIn(form, key);
     const drop = (entry: string) => dropIn(form, entry);
     return { id, name, section, form, field, save, entries, drop };

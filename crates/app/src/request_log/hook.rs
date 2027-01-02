@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use jiff::Timestamp;
+use litellm_domain::billing::{BillingEvent, BillingOpState, SettlementBasis};
 use litellm_domain::ids::{
-    AgentId, DeploymentId, EndUserId, McpServerId, ModelGroupId, ProjectId, RequestId,
+    AgentId, DeploymentId, EndUserId, McpServerId, ModelGroupId, OperationId, ProjectId, RequestId,
 };
 use litellm_domain::money::Money;
 use litellm_domain::request_log::record::{
@@ -23,7 +24,7 @@ use litellm_domain::request_log::{
 };
 use litellm_domain::usage::Usage;
 use litellm_domain::usage::detail::{EndpointFamily, UsageDetail};
-use litellm_ports::billing::SettleItem;
+use litellm_ports::billing::{SettleItem, SettleOutcome, Settled};
 use litellm_ports::clock::Clock;
 use litellm_ports::clock::RandomDraw;
 use litellm_ports::request_log::{BodyPayload, RequestLogPolicySource, RequestLogSink};
@@ -85,9 +86,15 @@ struct Facts {
     stream: bool,
     upstream_status: Option<u16>,
     usage: Option<Usage>,
-    /// What the settlements of the request came to.
+    /// What the ledger settled of the request.
     cost: Option<Money>,
-    /// The cost the answer named, shown when nothing settled.
+    /// The ledger was asked to settle something: what it did not settle may still cost something.
+    billed: bool,
+    /// The request used a tool that is free.
+    free_tool: bool,
+    /// When the ledger first counts the request.
+    billed_at: Option<Timestamp>,
+    /// The cost the answer named, shown when the ledger had nothing to settle.
     response_cost: Option<Money>,
     guardrails: Vec<GuardrailDecision>,
     /// Guardrail edits applied to the request so far, and how many of them the body handed over with
@@ -111,6 +118,26 @@ struct Facts {
     tool: Option<String>,
     project: Option<ProjectId>,
     class: Option<(Surface, RouteFamily)>,
+}
+
+impl Facts {
+    /// What the request cost: what the ledger settled. Only a request that asked it for nothing is
+    /// free for a free tool, or costs what its answer named.
+    fn cost_display(&self) -> Option<Money> {
+        if self.billed {
+            return self.cost;
+        }
+        self.free_tool.then_some(Money::ZERO).or(self.response_cost)
+    }
+
+    /// The request counts from `at` when nothing of it counts earlier: operations do not settle in
+    /// the order they were admitted in.
+    fn count_from(&mut self, at: Option<Timestamp>) {
+        self.billed_at = match (self.billed_at, at) {
+            (Some(known), Some(at)) => Some(known.min(at)),
+            (known, at) => known.or(at),
+        };
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -437,11 +464,6 @@ impl RequestLogContext {
         self.with(|f| f.early_request_body = Some(request));
     }
 
-    /// The settled cost, for display only; absent until the call has settled.
-    pub fn set_settlement(&self, cost_display: Money) {
-        self.with(|f| f.cost = Some(cost_display));
-    }
-
     pub fn set_stream(&self, stream: bool) {
         self.with(|f| f.stream = stream);
     }
@@ -679,7 +701,8 @@ impl RequestLogContext {
             cache_hit: facts.cache_hit,
             stream: facts.stream,
             usage_summary: facts.usage.clone(),
-            cost_display: facts.cost.or(facts.response_cost),
+            cost_display: facts.cost_display(),
+            billed_at: facts.billed_at,
             trace_id: facts.trace_id.clone(),
             mcp_server_id: facts.mcp_server,
             tool_name: facts.tool.clone(),
@@ -797,24 +820,26 @@ impl RequestLogContext {
     }
 
     /// What a settlement says about the call: the groups, the deployment and provider, one attempt
-    /// per model operation, the usage of the model and agent calls, and the cost every item was
-    /// priced at (for display; the ledger holds the authoritative figures). A request that settles
-    /// more than once, as one that is tried again or a session of many turns, uses and costs the
-    /// sum. What was recorded on the ticket beside the call ([`crate::admission::Ticket::record`])
-    /// is not among the items.
+    /// per model operation, and the usage of the model and agent calls. A request that settles more
+    /// than once, as one that is tried again or a session of many turns, uses the sum; an item whose
+    /// usage is not known adds none. What it cost is what the ledger answers
+    /// ([`RequestLogContext::note_ledger`]). What was recorded on the ticket beside the call
+    /// ([`crate::admission::Ticket::record`]) is not among the items.
     pub fn note_settlement(&self, items: &[SettleItem]) {
         self.with(|f| {
+            f.billed |= !items.is_empty();
             for item in items {
-                f.cost = match f.cost {
-                    Some(sum) => sum.checked_add(item.cost.total).ok().or(Some(sum)),
-                    None => Some(item.cost.total),
-                };
+                let unknown = item.event
+                    == BillingEvent::Settle {
+                        basis: SettlementBasis::Unknown,
+                    };
                 if let UsageDetail::Llm { usage, .. }
                 | UsageDetail::Service {
                     family: EndpointFamily::A2a,
                     usage,
                     ..
                 } = &item.usage_detail
+                    && !unknown
                 {
                     f.usage = Some(usage_sum(f.usage.take(), usage));
                 }
@@ -835,6 +860,46 @@ impl RequestLogContext {
                     f.cache_hit |= *cache_hit;
                 }
             }
+        });
+    }
+
+    /// What the ledger made of a settlement: the cost is the sum of what it settled, with everything
+    /// recorded beside the call, at the amounts it settled them at. An operation it cancelled or
+    /// left `uncertain` costs nothing yet. The request counts on the day of the earliest `event_at`,
+    /// the instant of the first operation of a settlement, that did not have all of them cancelled.
+    pub fn note_ledger(
+        &self,
+        event_at: Option<Timestamp>,
+        settled: &Settled,
+        uncertain: &[OperationId],
+    ) {
+        self.with(|f| {
+            f.billed = true;
+            let mut counted = !uncertain.is_empty();
+            for item in &settled.items {
+                let (state, amount) = match item.outcome {
+                    SettleOutcome::Applied { state, amount } => (state, Some(amount)),
+                    SettleOutcome::Existing { state, amount } => (state, amount),
+                };
+                counted |= state != BillingOpState::Cancelled;
+                if state == BillingOpState::Settled {
+                    f.cost = match (f.cost, amount) {
+                        (Some(sum), Some(added)) => sum.checked_add(added).ok().or(Some(sum)),
+                        (sum, added) => sum.or(added),
+                    };
+                }
+            }
+            if counted {
+                f.count_from(event_at);
+            }
+        });
+    }
+
+    /// A tool that is free has no operation the ledger could settle: it adds nothing to the cost.
+    pub fn note_free_tool(&self, event_at: Timestamp) {
+        self.with(|f| {
+            f.free_tool = true;
+            f.count_from(Some(event_at));
         });
     }
 

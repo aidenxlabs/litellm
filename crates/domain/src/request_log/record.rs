@@ -69,7 +69,7 @@ pub struct GuardrailDecision {
     pub duration_ms: u32,
 }
 
-/// Every column of `request_logs` (design §8.26.2), typed.
+/// Every column of `request_logs` (design §8.26.2), typed, and what only the rollups need.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestLogRecord {
     pub request_id: RequestId,
@@ -111,6 +111,9 @@ pub struct RequestLogRecord {
     pub usage_summary: Option<Usage>,
     /// For display only; reports, budgets and exports take money from the ledger.
     pub cost_display: Option<Money>,
+    /// The instant the ledger counts the request at, which decides its day in the rollups; `None`
+    /// when it has none. Not a column.
+    pub billed_at: Option<Timestamp>,
     pub trace_id: Option<String>,
     pub mcp_server_id: Option<McpServerId>,
     pub tool_name: Option<String>,
@@ -147,7 +150,8 @@ pub fn truncate_text(text: &str, max_bytes: usize) -> String {
 }
 
 /// The dimensions of `request_rollups` (design §8.26.2): no client IP, and no tenant for a
-/// failed authentication.
+/// failed authentication. The day is the ledger's, so that a request counts on the day of its spend;
+/// one the ledger does not have counts on the day it arrived.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RollupKey {
     pub day: jiff::civil::Date,
@@ -172,7 +176,11 @@ impl RollupKey {
         let tenant = r.outcome != Outcome::RejectedAuth;
         let keep = |present: bool| tenant && present;
         RollupKey {
-            day: r.started_at.to_zoned(TimeZone::UTC).date(),
+            day: r
+                .billed_at
+                .unwrap_or(r.started_at)
+                .to_zoned(TimeZone::UTC)
+                .date(),
             org_id: r.org_id.filter(|_| keep(true)),
             team_id: r.team_id.filter(|_| keep(true)),
             project_id: r.project_id.filter(|_| keep(true)),
