@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use jiff::{SignedDuration, Timestamp};
 use litellm_domain::alerting::outbox_dedup_window;
 use litellm_domain::ids::{ApiKeyId, EventId, IntegrationId, OrgId, TeamId};
+use litellm_domain::integrations::export::scheduled_kind_names;
 use litellm_domain::integrations::{EventBody, EventKind, IntegrationEvent, IntegrationScope};
 use litellm_ports::clock::Clock;
 use litellm_ports::event_payloads::{
@@ -605,8 +606,11 @@ impl PgEventLogRetention {
         if let Some(high) = dropped_high {
             let moved = sqlx::query!(
                 r#"WITH lagging AS (
-                     SELECT integration_id, cursor_seq, state FROM integration_cursors
-                      WHERE cursor_seq < $1 FOR UPDATE),
+                     SELECT c.integration_id, c.cursor_seq, c.state
+                       FROM integration_cursors c
+                       JOIN integrations i ON i.id = c.integration_id
+                      WHERE c.cursor_seq < $1 AND i.kind <> ALL($2)
+                        FOR UPDATE OF c),
                    gaps AS (
                      INSERT INTO integration_gaps (integration_id, from_seq, to_seq, reason)
                      SELECT integration_id, cursor_seq + 1, $1,
@@ -622,7 +626,8 @@ impl PgEventLogRetention {
                      FROM lagging l
                     WHERE c.integration_id = l.integration_id
                 RETURNING l.state AS "was!""#,
-                high
+                high,
+                &scheduled_kind_names()
             )
             .fetch_all(&mut *tx)
             .await

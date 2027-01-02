@@ -7,7 +7,7 @@
 
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
-use super::IntegrationKind;
+use super::{DeliveryMode, IntegrationKind};
 
 /// How long after a day ended its rollups may still change.
 pub const GRACE: SignedDuration = SignedDuration::from_mins(5);
@@ -21,6 +21,16 @@ pub const DEFAULT_BACKFILL_DAYS: u32 = 1;
 pub const MAX_BACKFILL_DAYS: u32 = 31;
 
 const DAY: SignedDuration = SignedDuration::from_hours(24);
+
+/// The names of the kinds the export job runs on a schedule. They take no events: the delivery
+/// loop never claims them, and their cursor only holds their state, it does not follow the log.
+pub fn scheduled_kind_names() -> Vec<String> {
+    IntegrationKind::ALL
+        .iter()
+        .filter(|kind| kind.delivery() == DeliveryMode::Scheduled)
+        .map(|kind| kind.id().to_owned())
+        .collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cadence {

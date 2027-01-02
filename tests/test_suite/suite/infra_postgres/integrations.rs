@@ -11,7 +11,7 @@ use litellm_domain::ids::{
 use litellm_domain::integrations::consent::{ConsentTarget, DataCategory};
 use litellm_domain::integrations::policy::ContentMode;
 use litellm_domain::integrations::{
-    EventBody, EventKind, IntegrationEvent, IntegrationKind, IntegrationScope,
+    DeliveryMode, EventBody, EventKind, IntegrationEvent, IntegrationKind, IntegrationScope,
 };
 use litellm_domain::resilience::{BreakerSnapshot, BreakerState};
 use litellm_infra_postgres::ids::to_uuid;
@@ -576,6 +576,117 @@ async fn dlq_row_keeps_a_copy_of_the_event_for_replay_after_retention() {
         let replayed = h.repo.replay(id, 5).await.unwrap();
         assert_eq!(replayed.event, entry.event);
         assert!(replayed.event.content.is_none());
+        h.close().await;
+    })
+    .await;
+}
+
+/// The export job runs the kinds of a schedule: no driver sends events to them, so a delivery
+/// round that took one would stop it for the missing driver.
+#[tokio::test]
+async fn a_scheduled_export_is_never_claimed_for_delivery() {
+    bounded(async {
+        let h = harness("integrations_scheduled_unclaimed").await;
+        let (mut exports, mut sinks) = (Vec::new(), BTreeSet::new());
+        for kind in IntegrationKind::ALL {
+            let mut rec = record(kind.id());
+            rec.kind = kind;
+            h.repo.create(&rec).await.unwrap();
+            match kind.delivery() {
+                DeliveryMode::Scheduled => exports.push(rec.id),
+                DeliveryMode::Event => {
+                    sinks.insert(rec.id);
+                }
+            }
+        }
+        assert_eq!(exports.len(), 6);
+
+        let claimed = h.claim(1_000, base()).await;
+
+        assert_eq!(ids_of(&claimed).into_iter().collect::<BTreeSet<_>>(), sinks);
+        for id in exports {
+            let row = h.cursor(id).await;
+            assert_eq!((row.state.as_str(), row.lease_epoch), ("active", 0));
+            assert!(!row.leased);
+        }
+        h.close().await;
+    })
+    .await;
+}
+
+/// Runs `scripts/upgrades/2027-01-02-finops-exports.sql` as `psql` does, without its one
+/// `psql` setting.
+async fn run_exports_upgrade(pool: &PgPool) {
+    let path = litellm_test_suite::workspace_root()
+        .join("scripts/upgrades/2027-01-02-finops-exports.sql");
+    let script = std::fs::read_to_string(path).unwrap();
+    let statements = script.replacen("\\set ON_ERROR_STOP on\n", "", 1);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(statements))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn stop_for(pool: &PgPool, id: IntegrationId, state: &str, error: &str) {
+    sqlx::query!(
+        "UPDATE integration_cursors SET state = $2, last_error = $3, consecutive_failures = 1
+          WHERE integration_id = $1",
+        to_uuid(id.ulid()),
+        state,
+        error
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_upgrade_restores_only_the_exports_stopped_for_the_missing_driver() {
+    bounded(async {
+        const NO_DRIVER: &str = "permanent batch failure: no_driver";
+        const NO_SECRET: &str = "permanent batch failure: missing_secret";
+        let h = harness("integrations_exports_upgrade").await;
+        let mut stopped = Vec::new();
+        for kind in IntegrationKind::ALL {
+            let mut rec = record(kind.id());
+            rec.kind = kind;
+            h.repo.create(&rec).await.unwrap();
+            stop_for(&h.pool, rec.id, "misconfigured", NO_DRIVER).await;
+            stopped.push((rec.id, kind.delivery() == DeliveryMode::Scheduled));
+        }
+        let mut keyless = record("keyless");
+        keyless.kind = IntegrationKind::Focus;
+        h.repo.create(&keyless).await.unwrap();
+        stop_for(&h.pool, keyless.id, "misconfigured", NO_SECRET).await;
+        let mut stalled = record("stalled");
+        stalled.kind = IntegrationKind::Vantage;
+        h.repo.create(&stalled).await.unwrap();
+        stop_for(&h.pool, stalled.id, "stalled", NO_DRIVER).await;
+
+        for run in ["first", "second"] {
+            run_exports_upgrade(&h.pool).await;
+            for (id, export) in &stopped {
+                let row = h.cursor(*id).await;
+                let want = if *export {
+                    ("active", None, 0)
+                } else {
+                    ("misconfigured", Some(NO_DRIVER), 1)
+                };
+                let got = (
+                    row.state.as_str(),
+                    row.last_error.as_deref(),
+                    row.consecutive_failures,
+                );
+                assert_eq!(got, want, "{run} run, {id}");
+            }
+            let row = h.cursor(keyless.id).await;
+            assert_eq!(
+                (row.state.as_str(), row.last_error.as_deref()),
+                ("misconfigured", Some(NO_SECRET)),
+                "{run} run: a key is still missing"
+            );
+            assert_eq!(h.cursor(stalled.id).await.state, "stalled", "{run} run");
+        }
         h.close().await;
     })
     .await;

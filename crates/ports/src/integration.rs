@@ -196,7 +196,8 @@ pub trait EventLogRetentionRepo: Send + Sync {
     /// before `cutoff` and, for every destination whose cursor sits before the dropped range,
     /// records the skipped seq range in `integration_gaps` and moves the cursor to the end of
     /// it. An `active` cursor becomes `stalled`, any other state is kept. A leased holder is
-    /// fenced out. Nothing is dropped when any partition name is outside the naming rule.
+    /// fenced out. A scheduled export reads no events, so its cursor is left alone. Nothing is
+    /// dropped when any partition name is outside the naming rule.
     fn enforce<'a>(
         &'a self,
         lease: &'a LeaderLease,

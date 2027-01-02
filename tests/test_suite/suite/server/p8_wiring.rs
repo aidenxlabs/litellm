@@ -9,8 +9,10 @@ use litellm_test_suite::dist_dir;
 use litellm_test_suite::fake_destination::{Behavior, FakeDestination};
 use litellm_test_suite::server::{ServerProcess, run};
 use litellm_test_suite::wait;
-use serde_json::json;
+use serde_json::{Value, json};
+use sqlx::PgPool;
 use ulid::Ulid;
+use uuid::Uuid;
 
 use super::p6_wiring::{MASTER, http, with_master_key};
 use super::startup::startup_steps;
@@ -297,6 +299,29 @@ async fn every_p8_job_reports_last_success_metric() {
     }
 }
 
+/// Writes usage events of `org` until the destination receives a request.
+async fn usage_until_received(pool: &PgPool, org: Uuid, fake: &FakeDestination) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut n = 0;
+    while fake.received().is_empty() {
+        n += 1;
+        let event = usage_event(n, Ulid::from(org), Ulid::new(), None);
+        sqlx::query!(
+            "INSERT INTO event_outbox (event_id, kind, org_id, team_id, metadata) \
+             VALUES ($1, 'usage', $2, $3, $4)",
+            Uuid::from(event.event_id.ulid()),
+            org,
+            Uuid::from(event.team.ulid()),
+            serde_json::to_value(&event).unwrap(),
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert!(Instant::now() < deadline, "the destination was never tried");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 async fn all_destinations_down(fx: &Fixture, server: &ServerProcess, fake: &FakeDestination) {
     let auth = format!("Bearer {MASTER}");
     let json_headers = [
@@ -341,25 +366,7 @@ async fn all_destinations_down(fx: &Fixture, server: &ServerProcess, fake: &Fake
     .execute(&pool)
     .await
     .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(40);
-    let mut n = 0;
-    while fake.received().is_empty() {
-        n += 1;
-        let event = usage_event(n, Ulid::from(org), Ulid::new(), None);
-        sqlx::query!(
-            "INSERT INTO event_outbox (event_id, kind, org_id, team_id, metadata) \
-             VALUES ($1, 'usage', $2, $3, $4)",
-            uuid::Uuid::from(event.event_id.ulid()),
-            org,
-            uuid::Uuid::from(event.team.ulid()),
-            serde_json::to_value(&event).unwrap(),
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        assert!(Instant::now() < deadline, "the destination was never tried");
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+    usage_until_received(&pool, org, fake).await;
     pool.close().await;
     let (status, _) = server.get("/health/ready").await.unwrap();
     assert_eq!(status, 200, "readiness does not depend on destinations");
@@ -384,6 +391,160 @@ async fn all_destinations_down_does_not_change_request_latency_or_readiness() {
     let (status, _) = server.get("/health/live").await.unwrap();
     assert_eq!(status, 200);
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+async fn post_as_master(server: &ServerProcess, path: &str, body: &Value) -> (u16, String) {
+    let auth = format!("Bearer {MASTER}");
+    let headers = [
+        ("Authorization", auth.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    http(server, "POST", path, &headers, &body.to_string()).await
+}
+
+/// A daily export to an address where nothing answers, with the key it signs with.
+async fn create_unanswered_export(server: &ServerProcess) {
+    const NOWHERE: &str = "https://127.0.0.1";
+    let (status, reply) = post_as_master(
+        server,
+        "/admin/v1/credentials",
+        &json!({
+            "kind": "integration_secret",
+            "name": "export-keys",
+            "allowed_origins": [NOWHERE],
+            "payload": {"values": {
+                "access_key_id": Ulid::new().to_string(),
+                "secret_access_key": Ulid::new().to_string(),
+            }},
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "{reply}");
+    let credential: Value = serde_json::from_str(&reply).unwrap();
+    let export = json!({
+        "scope": {"type": "global"},
+        "kind": "focus",
+        "name": "export",
+        "credential_id": credential["id"],
+        "config": {
+            "endpoint": NOWHERE,
+            "store": "s3",
+            "bucket": "process-exports",
+            "region": "us-east-1",
+            "format": "csv",
+        },
+    });
+    // The credential is checked against the configuration in force, which it joins a moment later.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (status, reply) = post_as_master(server, "/admin/v1/integrations", &export).await;
+        if status == 201 {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{status}: {reply}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// The delivery loop leaves an export to the export job, which runs it at its next start: a
+/// restart stands for the five minutes between two passes of the job.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_export_stays_out_of_the_delivery_loop_and_runs() {
+    let _heavy = litellm_test_suite::pg::heavy_slot();
+    let fx = Fixture::new("server_p8_export");
+    let fake = FakeDestination::start().await.unwrap();
+    let mut config = with_master_key(&fx);
+    set(
+        &mut config,
+        "http.egress.allow_private_cidrs",
+        toml::Value::Array(vec![toml::Value::String("127.0.0.0/8".to_owned())]),
+    );
+    let mut server = fx.spawn("server_p8_export", &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    wait_for_leaders(&fx, &["finops_export"]).await;
+    let (status, reply) = post_as_master(
+        &server,
+        "/admin/v1/bootstrap",
+        &json!({"email": "first-admin@example.test", "password": "initial-admin-password"}),
+    )
+    .await;
+    assert_eq!(status, 201, "{reply}");
+    create_unanswered_export(&server).await;
+    let pool = fx.db.pool().await.unwrap();
+
+    feed_events_until_delivered(&server, &pool, &fake).await;
+
+    let export = sqlx::query!(
+        r#"SELECT c.state, c.last_error, c.lease_epoch
+             FROM integration_cursors c JOIN integrations i ON i.id = c.integration_id
+            WHERE i.name = 'export'"#
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (export.state.as_str(), export.last_error, export.lease_epoch),
+        ("active", None, 0),
+        "a delivery round took the export"
+    );
+
+    server.stop(Duration::from_secs(30)).unwrap();
+    let aged = sqlx::query!(
+        "UPDATE job_runs SET last_started_at = now() - interval '1 day'
+          WHERE job_name = 'finops_export'"
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(aged.rows_affected(), 1);
+    let server = fx.spawn("server_p8_export_again", &config, &[]);
+    server.wait_ready(STARTUP).await.unwrap();
+    wait::until("the export to run", Duration::from_secs(60), || async {
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM export_runs r
+                 JOIN integrations i ON i.id = r.integration_id
+                WHERE i.name = 'export' AND r.status = 'failed') AS "ran!""#
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    })
+    .await;
+    pool.close().await;
+}
+
+/// Creates a destination of events, then writes usage of a consenting organization until the
+/// destination receives some: a delivery round has run with every destination in place.
+async fn feed_events_until_delivered(
+    server: &ServerProcess,
+    pool: &PgPool,
+    fake: &FakeDestination,
+) {
+    let (status, reply) = post_as_master(
+        server,
+        "/admin/v1/integrations",
+        &json!({
+            "scope": {"type": "global"},
+            "kind": "generic_api",
+            "name": "sink",
+            "config": {"endpoint": fake.endpoint(), "log_format": "ndjson"},
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "{reply}");
+    let org = sqlx::query_scalar!("SELECT id FROM organizations ORDER BY created_at LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query!(
+        "INSERT INTO plugin_consents (org_id, target_kind, target_id, consented_by) \
+         SELECT $1, 'integration', id, 'test' FROM integrations WHERE name = 'sink'",
+        org,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    usage_until_received(pool, org, fake).await;
 }
 
 #[test]

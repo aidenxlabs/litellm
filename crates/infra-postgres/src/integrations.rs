@@ -5,7 +5,7 @@
 //! write when the caller's epoch is still the stored one, so a holder whose lease expired and
 //! was taken over can never move the cursor. `integrations.status` is the administrator's
 //! intent and `integration_cursors.state` the system's (D22); a destination is claimed only
-//! when both allow it.
+//! when both allow it, and never when it is a scheduled export: the export job runs those.
 //!
 //! The breaker's `open_until` has no column: while the breaker is not closed the cursor's
 //! `next_attempt_at` is the end of the open period (the delivery worker writes it that way), so
@@ -23,6 +23,8 @@ use litellm_domain::ids::{
     ApiKeyId, CredentialId, EventId, InstanceId, IntegrationId, OrgId, TeamId,
 };
 use litellm_domain::integrations::binding::inline_secret_path;
+use litellm_domain::integrations::consent::DataCategory;
+use litellm_domain::integrations::export::scheduled_kind_names;
 use litellm_domain::integrations::policy::ContentMode;
 use litellm_domain::integrations::{
     EventBody, EventKind, IntegrationEvent, IntegrationKind, IntegrationScope,
@@ -157,6 +159,7 @@ impl PgIntegrations {
                         JOIN integrations i ON i.id = c.integration_id
                        CROSS JOIN t
                        WHERE c.state = 'active' AND i.status = 'active'
+                         AND i.kind <> ALL($5)
                          AND (c.lease_until IS NULL OR c.lease_until < t.at)
                          AND c.next_attempt_at <= t.at
                        ORDER BY c.next_attempt_at
@@ -174,7 +177,8 @@ impl PgIntegrations {
             ts_to_micros(now),
             i64::from(slots),
             to_uuid(instance.ulid()),
-            ttl
+            ttl,
+            &scheduled_kind_names()
         )
         .fetch_all(&self.jobs)
         .await

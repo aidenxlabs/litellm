@@ -3,6 +3,7 @@
 //! clock in the statement itself, so instance clock skew cannot move a gauge.
 
 use futures_util::future::BoxFuture;
+use litellm_domain::integrations::export::scheduled_kind_names;
 use litellm_ports::telemetry::{
     CursorLag, JobRunStat, JobRunStats, LedgerSnapshot, LedgerStats, OperationGauge, StatsError,
 };
@@ -68,9 +69,11 @@ impl PgLedgerStats {
                         (SELECT min(c.cursor_seq)
                            FROM integration_cursors c
                            JOIN integrations i ON i.id = c.integration_id
-                          WHERE c.state = 'active' AND i.status = 'active'), w.high), 0)::bigint
+                          WHERE c.state = 'active' AND i.status = 'active'
+                            AND i.kind <> ALL($1)), w.high), 0)::bigint
                       AS "backlog!"
-                 FROM event_log_watermark w"#
+                 FROM event_log_watermark w"#,
+            &scheduled_kind_names()
         )
         .fetch_one(&self.pool)
         .await
@@ -89,8 +92,9 @@ impl PgLedgerStats {
                                      WHERE l.seq > c.cursor_seq
                                      ORDER BY l.seq
                                      LIMIT 1) e
-                WHERE c.state = 'active' AND i.status = 'active'
-                GROUP BY i.kind"#
+                WHERE c.state = 'active' AND i.status = 'active' AND i.kind <> ALL($1)
+                GROUP BY i.kind"#,
+            &scheduled_kind_names()
         )
         .fetch_all(&self.pool)
         .await

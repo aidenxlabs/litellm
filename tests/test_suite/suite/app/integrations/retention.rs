@@ -14,7 +14,7 @@ use litellm_app::UlidGen;
 use litellm_app::integrations::{EventLogRetention, MAX_PURGE_BATCHES, PURGE_BATCH};
 use litellm_app::jobs::{DEFAULT_AHEAD_MONTHS, Job, partitions_ahead};
 use litellm_domain::ids::{InstanceId, IntegrationId};
-use litellm_domain::integrations::IntegrationScope;
+use litellm_domain::integrations::{IntegrationKind, IntegrationScope};
 use litellm_infra_postgres::event_log::PgEventLogRetention;
 use litellm_infra_postgres::ids::to_uuid;
 use litellm_infra_postgres::integrations::PgOpsAlertWriter;
@@ -282,6 +282,50 @@ async fn partition_dropped_only_after_all_cursors_pass() {
             (head_row.state.as_str(), head_row.cursor_seq),
             ("active", 190)
         );
+        env.close().await;
+    })
+    .await;
+}
+
+/// An export reads no events, so its cursor never moves and misses nothing when days are dropped.
+#[tokio::test]
+async fn a_scheduled_export_is_not_stalled_by_dropped_days() {
+    bounded(async {
+        let env = setup("retention_scheduled_export").await;
+        seeded_february(&env).await;
+        let export = env
+            .add_kind(
+                "export",
+                IntegrationKind::Focus,
+                IntegrationScope::Global,
+                "https://exports.example.test",
+            )
+            .await;
+        let sink = add(&env, "sink").await;
+        let clock = Clk::at(ts(MARCH_5_NOON));
+        let lease = elect(&env.pool, 1).await;
+
+        job(&env.pools, clock, SEVEN_DAYS)
+            .run_once(&lease)
+            .await
+            .unwrap();
+
+        let row = env.cursor(sink).await;
+        assert_eq!(
+            (row.cursor_seq, row.state.as_str()),
+            (DROPPED_HIGH, "stalled"),
+            "the days are dropped and a destination of events is stalled"
+        );
+        let row = env.cursor(export).await;
+        assert_eq!((row.cursor_seq, row.state.as_str()), (0, "active"));
+        assert_eq!(row.lease_epoch, 0);
+        assert!(
+            GapRepo::list(&env.repo(), export).await.unwrap().is_empty(),
+            "no gap is recorded"
+        );
+        let alerts = stalled_alerts(&env.pool).await;
+        assert!(mentions(&alerts, sink), "{alerts:?}");
+        assert!(!mentions(&alerts, export), "{alerts:?}");
         env.close().await;
     })
     .await;

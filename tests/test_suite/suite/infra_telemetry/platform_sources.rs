@@ -404,6 +404,43 @@ async fn cursor_lag_takes_the_most_lagging_cursor_of_a_kind() {
     .await;
 }
 
+#[tokio::test]
+async fn a_scheduled_export_counts_in_no_event_gauge() {
+    bounded(async {
+        let rig = Rig::open("platform_sources_scheduled_export").await;
+        rig.five_events().await;
+        rig.integration("sink", "generic_api", "active", 3, "active")
+            .await;
+        rig.integration("export", "focus", "active", 0, "active")
+            .await;
+        let pools = rig.pools().await;
+        let registry = registry();
+        Rig::ledger(&pools, &registry);
+
+        let series = scraped(&registry).await;
+
+        let lag: Vec<_> = named(&series, "litellm_integration_cursor_lag_seconds")
+            .iter()
+            .map(|sample| sample.labels.clone())
+            .collect();
+        assert_eq!(
+            lag,
+            [BTreeMap::from([(
+                "integration_kind".to_owned(),
+                "generic_api".to_owned()
+            )])],
+            "an export follows no event, so it lags behind none"
+        );
+        assert_eq!(
+            find(&series, "litellm_event_log_backlog", &[]),
+            Some(2.0),
+            "watermark 5 minus the cursor of the destination of events (3)"
+        );
+        pools.close().await.unwrap();
+    })
+    .await;
+}
+
 struct Failing {
     broken: AtomicBool,
 }
