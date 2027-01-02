@@ -612,7 +612,10 @@ async fn a_group_the_routing_defaults_make_invalid_keeps_its_own_policy() {
             .lines()
             .find(|l| l.contains(&own.ulid().to_string()))
             .unwrap_or_else(|| panic!("no log line for the group in {text}"));
-        assert!(line.contains("ERROR") && line.contains("lar1 thresholds"), "{line}");
+        assert!(
+            line.contains("ERROR") && line.contains("lar1 thresholds"),
+            "{line}"
+        );
 
         h.routing_defaults(json!({"strategy": "no-such-strategy"}))
             .await;

@@ -481,7 +481,11 @@ async fn a_changed_detector_setting_applies_to_the_next_run() {
         wake(&hanging).await;
         assert_eq!(count("outage_alerts").await, 2);
         assert_eq!(count("llm_too_slow").await, 1);
-        assert_eq!(count("llm_requests_hanging").await, 0, "ten have not passed");
+        assert_eq!(
+            count("llm_requests_hanging").await,
+            0,
+            "ten have not passed"
+        );
         rig.clock.0.fetch_add(5, Ordering::SeqCst);
         wake(&hanging).await;
         assert_eq!(count("llm_requests_hanging").await, 1, "the stored 120 s");

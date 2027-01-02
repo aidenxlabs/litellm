@@ -373,7 +373,10 @@ async fn a_request_of_an_endpoint_without_answered_tools_is_left_alone() {
         assert_eq!(ctx.request, native_messages_request());
         let offered = arrived_on(protocol, converted_messages_request(), &["bedrock"]);
         let (action, body) = answered(&plugin, &offered, search_turn(&["q"])).await;
-        assert_eq!((action, body), (PluginAction::Continue, search_turn(&["q"])));
+        assert_eq!(
+            (action, body),
+            (PluginAction::Continue, search_turn(&["q"]))
+        );
     }
     assert!(searches.asked().is_empty());
     assert!(rerun.requests().is_empty());

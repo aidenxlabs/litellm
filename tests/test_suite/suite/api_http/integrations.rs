@@ -32,9 +32,7 @@ use litellm_domain::credential::CredentialKind;
 use litellm_domain::ids::{
     ApiKeyId, CredentialId, EventId, InstanceId, IntegrationId, OrgId, TeamId, UserId,
 };
-use litellm_domain::integrations::policy::{
-    ContentMode, MAX_CONTENT_BYTES, MAX_RETENTION_DAYS,
-};
+use litellm_domain::integrations::policy::{ContentMode, MAX_CONTENT_BYTES, MAX_RETENTION_DAYS};
 use litellm_domain::integrations::{
     EventBody, EventKind, IntegrationEvent, IntegrationKind, IntegrationScope,
 };
@@ -1531,9 +1529,7 @@ async fn logging_policy_is_scoped_to_its_owner() {
         ] {
             let mut policy = json!({"content": "redacted"});
             policy[member] = refused;
-            let (status, _, body) = site
-                .call(Some(ORG_A), "PUT", &org, Some(policy), &[])
-                .await;
+            let (status, _, body) = site.call(Some(ORG_A), "PUT", &org, Some(policy), &[]).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
             assert_eq!(body["error"]["field"], format!("policy.{member}"));
             assert_eq!(error_code(&body), refusal_codes::INVALID_LOGGING_POLICY);

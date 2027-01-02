@@ -702,7 +702,10 @@ async fn a_prompt_of_the_platform_is_seen_where_it_is_granted_until_the_grant_is
         let granted = body_json(granted).await;
         assert_eq!(granted["grantee"], json!({"kind": "org", "id": org}));
         let again = body_json(give().send(&env.platform).await).await;
-        assert_eq!(again["id"], granted["id"], "a retry answers the first grant");
+        assert_eq!(
+            again["id"], granted["id"],
+            "a retry answers the first grant"
+        );
         assert!(revision(&env).await > before);
 
         let seen = Req::get(&uri).send(&env.admin).await;

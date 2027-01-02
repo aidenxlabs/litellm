@@ -759,7 +759,12 @@ async fn a_template_replaces_the_limits_of_a_team_until_it_is_given_its_own_agai
     let body = |id: &str| json!({"limit_template_id": id});
     let forbidden = (StatusCode::FORBIDDEN, "forbidden".to_owned());
     for (who, version, body, expected) in [
-        (&boss, None, body(&silver), StatusCode::PRECONDITION_REQUIRED),
+        (
+            &boss,
+            None,
+            body(&silver),
+            StatusCode::PRECONDITION_REQUIRED,
+        ),
         (&boss, Some(first), body(&silver), StatusCode::CONFLICT),
         // No template is no way to clear the limits.
         (
@@ -769,7 +774,12 @@ async fn a_template_replaces_the_limits_of_a_team_until_it_is_given_its_own_agai
             StatusCode::BAD_REQUEST,
         ),
         (&boss, Some(first + 1), json!({}), StatusCode::BAD_REQUEST),
-        (&root, Some(first + 1), body(&missing), StatusCode::NOT_FOUND),
+        (
+            &root,
+            Some(first + 1),
+            body(&missing),
+            StatusCode::NOT_FOUND,
+        ),
     ] {
         let (status, code) = put(&rig, who, &attach, version, body).await;
         assert_eq!(status, expected, "{code}");

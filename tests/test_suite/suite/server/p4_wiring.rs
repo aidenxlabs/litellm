@@ -422,11 +422,7 @@ async fn the_decisions_routes_answer_and_hold_the_configured_image_limit() {
     let inside = [format!("{}/inside.png", decider.base)];
     let reply = ask("/v1/systemone", &images(&inside)).await;
     assert_eq!(reply.status, 400, "{}", reply.body);
-    assert!(
-        reply.body.contains("may not be fetched"),
-        "{}",
-        reply.body
-    );
+    assert!(reply.body.contains("may not be fetched"), "{}", reply.body);
     assert_eq!(
         decider.calls.load(Ordering::SeqCst),
         answered,
@@ -473,13 +469,8 @@ credential = "openai-main"
         }),
         ..LimitPolicy::default()
     };
-    let gateway = Gateway::open_seeded(
-        "server_p4_image_budget",
-        &seed,
-        Some(half_a_dollar),
-        |_| {},
-    )
-    .await;
+    let gateway =
+        Gateway::open_seeded("server_p4_image_budget", &seed, Some(half_a_dollar), |_| {}).await;
     let paint = async |body: &Value| {
         let request = post_request(
             "/v1/images/generations",

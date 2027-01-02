@@ -1346,13 +1346,7 @@ async fn words_are_sent_to_whom_they_were_agreed_for() {
         let none = serde_json::Value::Null;
         assert_eq!(
             contents_of(&global),
-            [
-                words(1),
-                none.clone(),
-                masked,
-                none.clone(),
-                none.clone()
-            ],
+            [words(1), none.clone(), masked, none.clone(), none.clone()],
             "the agreed words, masked as their request asked; an audit event and a request that \
              kept nothing have none"
         );
@@ -1367,7 +1361,9 @@ async fn words_are_sent_to_whom_they_were_agreed_for() {
             "a destination that does not ask for content gets none"
         );
         assert!(
-            kept.reads().iter().all(|(_, mode)| *mode == ContentMode::Full),
+            kept.reads()
+                .iter()
+                .all(|(_, mode)| *mode == ContentMode::Full),
             "content is read under the setting of the destination"
         );
         env.close().await;
@@ -1406,7 +1402,10 @@ async fn words_that_cannot_be_read_now_are_sent_by_a_later_round() {
         assert!(sent[0].to_string().contains("answer 1"), "{sent:?}");
         assert_eq!(kept.reads().len(), 3, "two failed reads and one that works");
         let row = env.cursor(id).await;
-        assert_eq!((row.state.as_str(), row.consecutive_failures), ("active", 0));
+        assert_eq!(
+            (row.state.as_str(), row.consecutive_failures),
+            ("active", 0)
+        );
         env.close().await;
     })
     .await;

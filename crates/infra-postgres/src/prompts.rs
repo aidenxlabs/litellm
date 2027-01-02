@@ -791,7 +791,15 @@ impl PromptRepo for PgPromptRepo {
         .ok_or(PromptRepoError::NotFound)?;
         bump_scope(&mut tx, Some(OrgId::new(from_uuid(org)))).await?;
         let details = json!({"grant": id.to_string()});
-        audit(&mut tx, entry, "prompt.grant_revoke", prompt, None, &details).await?;
+        audit(
+            &mut tx,
+            entry,
+            "prompt.grant_revoke",
+            prompt,
+            None,
+            &details,
+        )
+        .await?;
         tx.commit().await.map_err(db)
     }
 

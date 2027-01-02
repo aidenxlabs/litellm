@@ -343,11 +343,7 @@ impl SmtpChannel {
         }
     }
 
-    fn sender(
-        &self,
-        config: &SmtpConfig,
-        cx: &ChannelCx<'_>,
-    ) -> Result<SmtpSender, DeliveryError> {
+    fn sender(&self, config: &SmtpConfig, cx: &ChannelCx<'_>) -> Result<SmtpSender, DeliveryError> {
         SmtpSettings::from_config(config, cx.secrets)
             .and_then(|settings| SmtpSender::new(&settings, self.lookup.clone()))
             .map_err(delivery_error)

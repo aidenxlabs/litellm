@@ -1418,9 +1418,27 @@ async fn the_key_of_a_draft_is_tried_on_the_model_listing_of_its_provider() {
     let base = Base::new("models_http_draft_key").await;
     let right = Some("sk-right");
     for (provider, known, typed, said, tried) in [
-        ("openai", right, right, "accepted", vec!["sk-right", "not-an-issued-key"]),
-        ("openai", right, Some("sk-wrong"), "refused", vec!["sk-wrong"]),
-        ("openai", None, Some("sk-any"), "not_checked", vec!["sk-any", "not-an-issued-key"]),
+        (
+            "openai",
+            right,
+            right,
+            "accepted",
+            vec!["sk-right", "not-an-issued-key"],
+        ),
+        (
+            "openai",
+            right,
+            Some("sk-wrong"),
+            "refused",
+            vec!["sk-wrong"],
+        ),
+        (
+            "openai",
+            None,
+            Some("sk-any"),
+            "not_checked",
+            vec!["sk-any", "not-an-issued-key"],
+        ),
         ("openai", right, None, "not_checked", vec![]),
         ("vertex_ai", right, right, "not_checked", vec![]),
     ] {

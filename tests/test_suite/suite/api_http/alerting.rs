@@ -219,10 +219,7 @@ impl Site {
         let resp = self.app.clone().oneshot(req).await.unwrap();
         let (parts, body) = resp.into_parts();
         let bytes = to_bytes(body, usize::MAX).await.unwrap();
-        (
-            parts,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        (parts, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
     async fn get(&self, token: &str, path: &str) -> (StatusCode, Value) {

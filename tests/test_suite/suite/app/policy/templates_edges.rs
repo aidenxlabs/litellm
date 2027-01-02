@@ -170,10 +170,7 @@ async fn subcall_assist_tells_a_model_without_tools_from_a_failed_call() {
             (true, Some(tool()), AssistFailure::Failed),
             (false, None, AssistFailure::Failed),
         ] {
-            *rig.stub
-                .fail
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(UpstreamError {
+            *rig.stub.fail.lock().unwrap_or_else(PoisonError::into_inner) = Some(UpstreamError {
                 class: UpstreamErrorClass::BadRequest,
                 status: sent.then_some(400),
                 provider_code: None,

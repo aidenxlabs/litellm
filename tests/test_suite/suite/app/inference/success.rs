@@ -874,10 +874,18 @@ async fn a_call_served_by_its_fallback_is_logged_without_an_upstream_status() {
         over_http(&rig, "primary", &first, Some(backup)).await;
         rig.publish().await;
         let (outcome, (record, _)) = rig
-            .recorded(RetentionPolicy::default(), 200, rig.call(chat("primary"), &[]))
+            .recorded(
+                RetentionPolicy::default(),
+                200,
+                rig.call(chat("primary"), &[]),
+            )
             .await;
         outcome.unwrap();
-        assert_eq!(first.requests().len(), 1, "the first attempt failed with 500");
+        assert_eq!(
+            first.requests().len(),
+            1,
+            "the first attempt failed with 500"
+        );
         assert_eq!(record.upstream_status, None);
         assert!(record.fallback_used);
         assert_eq!(record.attempts, 2);

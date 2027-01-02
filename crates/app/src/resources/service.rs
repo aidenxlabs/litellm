@@ -1030,10 +1030,7 @@ pub(crate) fn owner_of(principal: &Principal) -> Result<(Owner, ApiKeyId), AppEr
     owner_with(principal, principal.key)
 }
 
-fn owner_with(
-    principal: &Principal,
-    key: Option<ApiKeyId>,
-) -> Result<(Owner, ApiKeyId), AppError> {
+fn owner_with(principal: &Principal, key: Option<ApiKeyId>) -> Result<(Owner, ApiKeyId), AppError> {
     let owned = principal.user.is_some() != principal.service_account.is_some();
     let key = key
         .filter(|_| owned)

@@ -617,8 +617,8 @@ async fn a_scheduled_export_is_never_claimed_for_delivery() {
 /// Runs `scripts/upgrades/2027-01-02-finops-exports.sql` as `psql` does, without its one
 /// `psql` setting.
 async fn run_exports_upgrade(pool: &PgPool) {
-    let path = litellm_test_suite::workspace_root()
-        .join("scripts/upgrades/2027-01-02-finops-exports.sql");
+    let path =
+        litellm_test_suite::workspace_root().join("scripts/upgrades/2027-01-02-finops-exports.sql");
     let script = std::fs::read_to_string(path).unwrap();
     let statements = script.replacen("\\set ON_ERROR_STOP on\n", "", 1);
     sqlx::raw_sql(sqlx::AssertSqlSafe(statements))

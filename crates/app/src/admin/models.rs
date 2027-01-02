@@ -1536,10 +1536,7 @@ impl<O: AgentOutbound> ReachabilityProbe<O> {
         base_url: &Url,
         key: &SecretValue,
     ) -> KeyVerdict {
-        let Some(ports) = self
-            .providers
-            .get(&ProviderId(deployment.provider.clone()))
-        else {
+        let Some(ports) = self.providers.get(&ProviderId(deployment.provider.clone())) else {
             return KeyVerdict::NotChecked;
         };
         let Some(lister) = &ports.models else {

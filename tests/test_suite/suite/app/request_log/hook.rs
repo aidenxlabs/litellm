@@ -1013,10 +1013,17 @@ fn a_secret_at_the_end_of_the_window_does_not_slide_in() {
     const WINDOW: usize = 192 * 1024;
     let long_secret = format!("sk-{}", "a".repeat(70_000));
     let plain = words(WINDOW - long_secret.len() - 1 - 10);
-    let body = format!("{long_secret} {plain}sk-LEAKLEAKLEAKLEAKLEAK {}", words(2_000));
+    let body = format!(
+        "{long_secret} {plain}sk-LEAKLEAKLEAKLEAKLEAK {}",
+        words(2_000)
+    );
     let kept = kept_of(&body, MAX, None);
     let text = String::from_utf8(kept.request).expect("utf-8");
-    assert!(!text.contains("LEAK"), "the end is {:?}", text.get(text.len() - 40..));
+    assert!(
+        !text.contains("LEAK"),
+        "the end is {:?}",
+        text.get(text.len() - 40..)
+    );
     assert!(text.starts_with("REDACTED the quick brown fox"));
     assert!(kept.truncated);
 }

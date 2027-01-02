@@ -1119,7 +1119,12 @@ async fn a_refused_key_says_why() {
     for (name, tags, expires_at, why) in [
         ("ci-tags", json!(["nowhere"]), soon, "tag `nowhere`"),
         ("nightly", json!([]), soon, "the key name must"),
-        ("ci-late", json!([]), late, "must expire within 3600 seconds"),
+        (
+            "ci-late",
+            json!([]),
+            late,
+            "must expire within 3600 seconds",
+        ),
         ("ci-never", json!([]), soon, "a value violates a constraint"),
     ] {
         let mut body = create_body(rig.base.team);

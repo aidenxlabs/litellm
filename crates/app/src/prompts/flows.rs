@@ -100,11 +100,8 @@ pub trait PromptFlows: Send + Sync + 'static {
         prompt: PromptId,
     ) -> impl Future<Output = Result<Vec<PromptGrant>, PromptError>> + Send;
 
-    fn convert_dotprompt(
-        &self,
-        actor: &Actor,
-        source: &str,
-    ) -> Result<PromptTemplate, PromptError>;
+    fn convert_dotprompt(&self, actor: &Actor, source: &str)
+    -> Result<PromptTemplate, PromptError>;
 
     fn test(&self, actor: &Actor, request: TestPrompt) -> Result<TestRequest, PromptError>;
 }

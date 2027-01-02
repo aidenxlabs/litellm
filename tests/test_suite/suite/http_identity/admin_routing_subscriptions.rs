@@ -571,10 +571,7 @@ async fn a_profile_named_like_a_model_of_its_owner_is_refused_and_leaves_nothing
     let (status, refused) = post(&rig, &oa, PROFILES, "n1", &pattern).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
     assert_eq!(field_paths(&refused), ["name"]);
-    assert_eq!(
-        (profile_count(&rig).await, group_count(&rig).await),
-        before
-    );
+    assert_eq!((profile_count(&rig).await, group_count(&rig).await), before);
     // The names of another owner are free.
     let body = semantic(Some(org), "of-the-platform", "embed", "default");
     let (status, made) = post(&rig, &oa, PROFILES, "n1", &body).await;
@@ -593,7 +590,10 @@ async fn the_model_group_of_a_profile_takes_aliases_and_is_not_made_by_hand() {
     let body = semantic(Some(org), "auto", "embed", "default");
     let (status, made) = post(&rig, &oa, PROFILES, "e1", &body).await;
     assert_eq!(status, StatusCode::CREATED, "{made}");
-    let uri = format!("{MODEL_GROUPS}/{}", made["model_group_id"].as_str().unwrap());
+    let uri = format!(
+        "{MODEL_GROUPS}/{}",
+        made["model_group_id"].as_str().unwrap()
+    );
     let (status, renamed) = patch(
         &rig,
         &oa,

@@ -798,48 +798,47 @@ mod credential_in_use {
     /// Inserts a row of `table` that uses `credential`.
     async fn insert_user_of(pool: &PgPool, table: &str, credential: CredentialId) {
         let (id, credential) = (to_uuid(Ulid::new()), to_uuid(credential.ulid()));
-        let inserted = match table {
-            "alert_channels" => {
-                sqlx::query!(
+        let inserted =
+            match table {
+                "alert_channels" => sqlx::query!(
                     "INSERT INTO alert_channels (id, kind, credential_id) VALUES ($1, 'teams', $2)",
                     id,
                     credential
                 )
                 .execute(pool)
-                .await
-            }
-            "integrations" => {
-                sqlx::query!(
+                .await,
+                "integrations" => {
+                    sqlx::query!(
                     "INSERT INTO integrations (id, scope, kind, name, credential_id, created_by)
                      VALUES ($1, 'global', 'webhook', 'uses-it', $2, 'suite')",
                     id,
                     credential
                 )
-                .execute(pool)
-                .await
-            }
-            "guardrail_configs" => {
-                sqlx::query!(
-                    "INSERT INTO guardrail_configs (id, name, driver, modes, credential_id)
+                    .execute(pool)
+                    .await
+                }
+                "guardrail_configs" => {
+                    sqlx::query!(
+                        "INSERT INTO guardrail_configs (id, name, driver, modes, credential_id)
                      VALUES ($1, 'uses-it', 'presidio', '{pre_call}', $2)",
-                    id,
-                    credential
-                )
-                .execute(pool)
-                .await
-            }
-            "mcp_servers" => {
-                sqlx::query!(
-                    "INSERT INTO mcp_servers (id, name, transport, url, auth, credential_id)
+                        id,
+                        credential
+                    )
+                    .execute(pool)
+                    .await
+                }
+                "mcp_servers" => {
+                    sqlx::query!(
+                        "INSERT INTO mcp_servers (id, name, transport, url, auth, credential_id)
                      VALUES ($1, 'uses_it', 'http', 'https://mcp.example.test', '{}'::jsonb, $2)",
-                    id,
-                    credential
-                )
-                .execute(pool)
-                .await
-            }
-            other => panic!("no row of {other} is known here"),
-        };
+                        id,
+                        credential
+                    )
+                    .execute(pool)
+                    .await
+                }
+                other => panic!("no row of {other} is known here"),
+            };
         assert_eq!(inserted.unwrap().rows_affected(), 1);
     }
 

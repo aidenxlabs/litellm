@@ -874,10 +874,7 @@ async fn an_image_edit_is_bound_by_the_images_it_reads_too() {
     let painted = per_million(10, 5) + per_million(272, 40);
     // One 512-pixel tile for the square, two for the other, both at high input fidelity.
     let (square, wide) = (65 + 129 + 6240, 65 + 2 * 129 + 6240);
-    let files = [
-        picture(Some((1024, 1024))),
-        picture(Some((1536, 1024))),
-    ];
+    let files = [picture(Some((1024, 1024))), picture(Some((1536, 1024)))];
     assert_eq!(
         image_bound(&rig, &files[..1], &wanted),
         Ok(painted + per_million(square, 10))

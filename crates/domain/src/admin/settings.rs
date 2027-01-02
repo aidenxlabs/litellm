@@ -375,7 +375,10 @@ impl RoutingDefaults {
         } else if matches!(error, PolicyError::ZeroTimeout) {
             ("timeouts", "every timeout must be positive")
         } else {
-            ("strategy", "needs arguments that only a model group can set")
+            (
+                "strategy",
+                "needs arguments that only a model group can set",
+            )
         };
         Err(SettingsError { path, reason })
     }
