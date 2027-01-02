@@ -101,7 +101,9 @@ pub fn profile_json(row: &ProfileRow) -> Value {
 /// What a create made as the API shows it: the profile and the id of its model group.
 pub fn created_json(made: &CreatedProfile) -> Value {
     let mut shown = profile_json(&made.profile);
-    shown["model_group_id"] = json!(made.group);
+    if let Some(fields) = shown.as_object_mut() {
+        fields.insert("model_group_id".to_owned(), json!(made.group));
+    }
     shown
 }
 

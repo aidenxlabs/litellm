@@ -800,7 +800,7 @@ impl P8 {
         let spend = || Arc::new(PgSpendAlerts::new(&self.pools)) as Arc<dyn SpendAlertSource>;
         let exports = Arc::new(PgExports::new(&self.pools));
         let pace = || {
-            let stored = Arc::clone(&self.alerts) as Arc<dyn AlertAdminRepo>;
+            let stored = Arc::clone(&self.alerts) as Arc<dyn AlertAdminExtraRepo>;
             DetectorPace::new(stored, self.detectors.clone())
         };
         let spend_settings = &self.spend;

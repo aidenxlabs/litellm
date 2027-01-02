@@ -325,7 +325,7 @@ impl LoggedContent for Kept {
                 .push((seqs.clone(), destination));
             let down = self
                 .failures
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                     left.checked_sub(1)
                 })
                 .is_ok();

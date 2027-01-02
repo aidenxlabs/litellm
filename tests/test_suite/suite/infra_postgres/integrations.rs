@@ -616,6 +616,10 @@ async fn a_scheduled_export_is_never_claimed_for_delivery() {
 
 /// Runs `scripts/upgrades/2027-01-02-finops-exports.sql` as `psql` does, without its one
 /// `psql` setting.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the script under test is read from its file"
+)]
 async fn run_exports_upgrade(pool: &PgPool) {
     let path =
         litellm_test_suite::workspace_root().join("scripts/upgrades/2027-01-02-finops-exports.sql");

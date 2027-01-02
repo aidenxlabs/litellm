@@ -59,10 +59,10 @@ fn org_admin(org: OrgId) -> Actor {
 }
 
 fn user_of(actor: &Actor) -> UserId {
-    match actor.subject.caller {
-        Caller::Session { user } => user,
-        _ => unreachable!("every actor of these tests but the master key is a session"),
-    }
+    let Caller::Session { user } = actor.subject.caller else {
+        panic!("every actor of these tests but the master key is a session");
+    };
+    user
 }
 
 /// Records what it was asked to send and answers as told; it stands for the delivery path.

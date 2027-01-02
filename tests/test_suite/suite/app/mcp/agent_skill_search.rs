@@ -284,6 +284,7 @@ async fn calling_an_agent_through_mcp_tool_call_goes_through_the_mcp_pipeline_au
             &caller,
             &RouteScope::Aggregate,
             &args(json!({ "name": AGENT_SEARCH_TOOL, "arguments": { "query": "x" } })),
+            None,
             CancellationToken::new(),
         )
         .await

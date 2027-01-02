@@ -1394,15 +1394,19 @@ async fn vendor(key: Option<&'static str>) -> (String, Arc<Mutex<Vec<Option<Stri
             .map(|value| value.to_str().unwrap().to_owned());
         let taken = key.is_none_or(|key| sent == Some(format!("Bearer {key}")));
         seen.lock().unwrap().push(sent);
-        async move {
-            if taken {
-                let listed = json!({"object": "list", "data": [{"id": "gpt-test"}]});
-                (StatusCode::OK, axum::Json(listed))
-            } else {
-                let refusal = json!({"error": {"message": "no such key"}});
-                (StatusCode::UNAUTHORIZED, axum::Json(refusal))
-            }
-        }
+        let (status, answer) = if taken {
+            (
+                StatusCode::OK,
+                json!({"object": "list", "data": [{"id": "gpt-test"}]}),
+            )
+        } else {
+            (
+                StatusCode::UNAUTHORIZED,
+                json!({"error": {"message": "no such key"}}),
+            )
+        };
+        let kind = [(http::header::CONTENT_TYPE, "application/json")];
+        async move { (status, kind, answer.to_string()) }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/v1", listener.local_addr().unwrap());

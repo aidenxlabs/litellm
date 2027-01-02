@@ -12,7 +12,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use litellm_domain::alerting::{AlertType, Level, Tier, hanging_cutoff, outage_tier};
 use litellm_ports::alerting::{
-    AlertAdminRepo, AlertWindows, DetectorSetting, HangingRepo, OpsAlert, OpsAlertWriter,
+    AlertAdminExtraRepo, AlertWindows, DetectorSetting, HangingRepo, OpsAlert, OpsAlertWriter,
     WindowCell, WindowKind,
 };
 use litellm_ports::clock::Clock;
@@ -98,7 +98,7 @@ impl DetectorSettingsHandle {
     }
 
     /// Takes over the stored settings; those in force stay when the stored ones cannot be read.
-    pub async fn refresh(&self, repo: &dyn AlertAdminRepo) {
+    pub async fn refresh(&self, repo: &dyn AlertAdminExtraRepo) {
         match repo.detector_settings(&AdminReach::All).await {
             Ok(rows) => {
                 *self.0.write().unwrap_or_else(PoisonError::into_inner) =
@@ -116,13 +116,16 @@ impl DetectorSettingsHandle {
 /// memory: a newly elected leader looks at once, and the dedup window keeps that from alerting
 /// twice.
 pub struct DetectorPace {
-    repo: Arc<dyn AlertAdminRepo>,
+    repo: Arc<dyn AlertAdminExtraRepo>,
     settings: DetectorSettingsHandle,
     last: Mutex<Option<Timestamp>>,
 }
 
 impl DetectorPace {
-    pub fn new(repo: Arc<dyn AlertAdminRepo>, settings: DetectorSettingsHandle) -> DetectorPace {
+    pub fn new(
+        repo: Arc<dyn AlertAdminExtraRepo>,
+        settings: DetectorSettingsHandle,
+    ) -> DetectorPace {
         DetectorPace {
             repo,
             settings,

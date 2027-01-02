@@ -10,7 +10,7 @@ use litellm_domain::admission::tags::validate_tag_name;
 use litellm_domain::authz::{
     Action, AdminResource, Decision, Role, Target, authorize, authorize_service_account_write,
 };
-use litellm_domain::ids::{ServiceAccountId, TagId, UserId};
+use litellm_domain::ids::{OrgId, ServiceAccountId, TagId, UserId};
 use litellm_ports::clock::IdGen;
 use litellm_ports::tenancy::{
     Actor, BulkFailure, BulkNewUser, BulkUserUpdate, CascadeEffects, NewServiceAccount, NewTag,

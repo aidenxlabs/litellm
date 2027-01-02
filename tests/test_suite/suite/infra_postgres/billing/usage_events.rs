@@ -1237,7 +1237,10 @@ async fn hanging_detector_alerts_each_stuck_operation_once() {
                 clock.clone(),
             )),
             clock,
-            &litellm_app::alerting::DetectorSettings::default(),
+            litellm_app::alerting::DetectorPace::new(
+                std::sync::Arc::new(litellm_infra_postgres::alerting::PgAlerts::new(&l.pools)),
+                litellm_app::alerting::DetectorSettingsHandle::default(),
+            ),
         );
         detector.detect().await.unwrap();
         detector.detect().await.unwrap();
