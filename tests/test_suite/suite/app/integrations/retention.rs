@@ -302,6 +302,9 @@ async fn a_scheduled_export_is_not_stalled_by_dropped_days() {
             )
             .await;
         let sink = add(&env, "sink").await;
+        for behind in [export, sink] {
+            set_cursor(&env.pool, behind, 0, "active").await;
+        }
         let clock = Clk::at(ts(MARCH_5_NOON));
         let lease = elect(&env.pool, 1).await;
 

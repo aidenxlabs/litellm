@@ -738,19 +738,25 @@ async fn a_template_replaces_the_limits_of_a_team_until_it_is_given_its_own_agai
         format!("{team}/limit-policy"),
         format!("{team}/limit-template"),
     );
+    // The limits of the team's own, which no route reads back, and the template it names.
     let shown = async || {
-        let (_, read) = get(&rig, &boss, &team).await;
-        (
-            read["limit_policy"]["budget"]["hard_limit"].clone(),
-            read["limit_template_id"].clone(),
+        let own = sqlx::query_scalar!(
+            "SELECT limit_policy->'budget'->>'hard_limit' FROM teams WHERE id = $1",
+            to_uuid(rig.base.team.ulid())
         )
+        .fetch_one(&rig.base.pool)
+        .await
+        .unwrap();
+        let (_, read) = get(&rig, &boss, &team).await;
+        (own, read["limit_template_id"].clone())
     };
+    let its_own = (Some("10".to_owned()), Value::Null);
     let (_, read) = get(&rig, &boss, &team).await;
     let first = read["version"].as_u64().unwrap();
     let own = json!({"policy": monthly("10")});
     let (status, _) = put(&rig, &boss, &policy, Some(first), own.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(shown().await, (json!("10"), Value::Null));
+    assert_eq!(shown().await, its_own);
 
     let silver = template(&rig, &boss, Some(rig.base.org), "silver", "20").await;
     let (other, _) = other_org(&rig).await;
@@ -791,11 +797,11 @@ async fn a_template_replaces_the_limits_of_a_team_until_it_is_given_its_own_agai
     }
     let answer = put(&rig, &plain, &attach, Some(first + 1), body(&silver)).await;
     assert_eq!(answer, forbidden);
-    assert_eq!(shown().await, (json!("10"), Value::Null));
+    assert_eq!(shown().await, its_own);
 
     let (status, _) = put(&rig, &boss, &attach, Some(first + 1), body(&silver)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(shown().await, (Value::Null, json!(silver)));
+    assert_eq!(shown().await, (None, json!(silver)));
     let template = format!("/admin/v1/limit-policy-templates/{silver}");
     let (_, users) = get(&rig, &boss, &format!("{template}/referrers")).await;
     assert_eq!(
@@ -808,7 +814,7 @@ async fn a_template_replaces_the_limits_of_a_team_until_it_is_given_its_own_agai
 
     let (status, _) = put(&rig, &boss, &policy, Some(first + 2), own).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(shown().await, (json!("10"), Value::Null));
+    assert_eq!(shown().await, its_own);
     let (status, _) = call(&rig, &boss, Method::DELETE, &template, None, json!({})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }

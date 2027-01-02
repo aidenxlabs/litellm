@@ -487,6 +487,8 @@ async fn vector_store(
 async fn a_memory_value_is_stored_up_to_its_limit_and_refused_under_its_own_code_above_it() {
     let rig = AdminRig::new("memory_value_limit").await;
     rig.bootstrap().await;
+    super::admin_models::ensure_kek(&rig).await;
+    super::admin_collab::prepare(&rig).await;
     let (admin, _, _) = member(&rig, "memory-admin@example.test", Role::OrgAdmin, None).await;
     let mut vars = BTreeMap::new();
     memory(&rig, "limit", "id", &mut vars).await.unwrap();

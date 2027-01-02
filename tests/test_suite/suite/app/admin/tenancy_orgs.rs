@@ -10,7 +10,7 @@ use litellm_app::admin::limits::LimitTemplateAdmin;
 use litellm_app::admin::scope::failure;
 use litellm_app::admin::tenancy::{Tenancy, TenancyAdmin};
 use litellm_domain::authz::{Caller, Role, RoleGrant, RoleScope, Subject};
-use litellm_domain::ids::{ModelGroupId, OrgId, ProjectId, TeamId, UserId};
+use litellm_domain::ids::{GrantId, ModelGroupId, OrgId, ProjectId, TeamId, UserId};
 use litellm_domain::limits::LimitPolicy;
 use litellm_infra_postgres::admin_grants::PgGrantAdminRepo;
 use litellm_infra_postgres::admin_limits::PgLimitTemplateRepo;
@@ -408,7 +408,7 @@ async fn model_group(rig: &Rig, owner: Option<OrgId>, name: &str) -> ModelGroupI
     id
 }
 
-async fn grant(rig: &Rig, model_group: ModelGroupId, grantee: Grantee) {
+async fn grant(rig: &Rig, model_group: ModelGroupId, grantee: Grantee) -> GrantId {
     rig.grants
         .create_grant(
             &rig.root,
@@ -419,7 +419,7 @@ async fn grant(rig: &Rig, model_group: ModelGroupId, grantee: Grantee) {
             None,
         )
         .await
-        .unwrap();
+        .unwrap()
 }
 
 /// An access group of `owner` that holds `model`, granted to organization `org`.
@@ -500,9 +500,13 @@ async fn a_team_alias_names_a_model_that_an_access_group_gives() {
     let given = model_group(&rig, None, "given").await;
     grant_through_group(&rig, None, given, rig.org_a).await;
     assert!(alias_is_saved(&rig, "given").await);
-    // An organization's own access group gives no global model: that is the platform's to grant.
+    // An organization's own access group gives no global model: that is the platform's to grant,
+    // and what the group still holds after the platform took its grant back gives nothing.
     let held = model_group(&rig, None, "held").await;
+    let granted = grant(&rig, held, Grantee::Org(rig.org_a)).await;
     grant_through_group(&rig, Some(rig.org_a), held, rig.org_a).await;
+    assert!(alias_is_saved(&rig, "held").await);
+    rig.grants.revoke_grant(&rig.root, granted).await.unwrap();
     assert!(!alias_is_saved(&rig, "held").await);
 }
 

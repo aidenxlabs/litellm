@@ -694,12 +694,7 @@ async fn a_global_group_shows_an_organization_the_servers_it_may_see() {
     );
     let mut both = vec![given, unseen];
     both.sort();
-    for (who, seen) in [
-        (&rig.root, both),
-        (&boss, vec![given]),
-        (&lead, vec![given]),
-        (&other, vec![]),
-    ] {
+    for (who, seen) in [(&rig.root, both), (&boss, vec![given]), (&other, vec![])] {
         let members = rig.grants.access_group_members(who, group).await.unwrap();
         let mut listed: Vec<McpServerId> = members.iter().filter_map(|m| m.mcp_server).collect();
         listed.sort();
@@ -713,6 +708,11 @@ async fn a_global_group_shows_an_organization_the_servers_it_may_see() {
             "the other kinds of member are read as before"
         );
     }
+    assert_eq!(
+        rig.grants.access_group_members(&lead, group).await,
+        Err(TenancyError::NotFound),
+        "a team admin reads no access group"
+    );
 }
 
 #[tokio::test]

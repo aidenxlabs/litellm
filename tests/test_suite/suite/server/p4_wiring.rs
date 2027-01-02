@@ -305,8 +305,8 @@ impl Decider {
             } else {
                 json!({
                     "model": "pplx-decider-v1.2",
-                    "answers": [{"type": "predicate", "name": "urgent", "probability": 0.25}],
-                    "usage": {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14},
+                    "answers": {"urgent": {"type": "noul", "noul": 0.25}},
+                    "usage": {"input_tokens": 10, "output_tokens": 4},
                 })
             };
             let kind = [(http::header::CONTENT_TYPE, "application/json")];
